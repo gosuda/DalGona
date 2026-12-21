@@ -609,3 +609,42 @@ func TestDecodeModelsReadsInputModalities(t *testing.T) {
 		t.Fatal("chat-compatible provider must not claim image input for a model outside its listing")
 	}
 }
+
+func TestQuotedChoiceIndexFailsTheStream(t *testing.T) {
+	t.Parallel()
+	const event = `{"choices":[{"index":"0","delta":{"content":"x"}}]}`
+	server := newStreamServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: " + event + "\n\ndata: [DONE]\n\n"))
+	})
+	provider := New(Config{BaseURL: server.URL, APIKey: testKey, Retry: fastRetry()})
+	summary := collectStream(t, provider, model.Request{Model: "test-model"})
+	if summary.failure == nil || string(summary.failure.Body) != event || summary.text != "" {
+		t.Fatalf("summary = %+v", summary)
+	}
+}
+
+func TestEncodeRequestSendsNoNullAssistantContent(t *testing.T) {
+	t.Parallel()
+	body, err := encodeRequest(model.Request{Messages: []model.Message{
+		{Role: "user", Text: "first"},
+		{Role: "assistant"},
+		{Role: "assistant", Reasoning: "thought only"},
+		{Role: "user", Text: "second"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var value struct {
+		Messages []requestMessage `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &value); err != nil {
+		t.Fatalf("request JSON: %v\n%s", err, body)
+	}
+	if len(value.Messages) != 3 || value.Messages[0].Role != "user" || value.Messages[1].Role != "assistant" || value.Messages[2].Role != "user" || string(value.Messages[1].Content) != `""` {
+		t.Fatalf("messages = %+v, want user, reasoning-only assistant with empty content, user: %s", value.Messages, body)
+	}
+	if !bytes.Contains(body, []byte(`"reasoning_content":"thought only"`)) {
+		t.Fatalf("body %s dropped the reasoning content", body)
+	}
+}

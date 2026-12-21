@@ -139,20 +139,35 @@ func encodeTextMessage(encoder *model.JSONEncoder, role, text string) {
 }
 
 func encodeMessage(encoder *model.JSONEncoder, message model.Message) {
-	if message.Role != "user" || len(message.ToolResults) == 0 {
+	if encodesPrimaryMessage(message) {
 		encodeAssistantOrUser(encoder, message)
 	}
-	for _, result := range message.ToolResults {
+	encodeToolResults(encoder, message.ToolResults)
+	if hasTrailingUserContent(message) {
+		encoder.BeginObject()
+		encoder.StringKey("role", "user")
+		encodeUserContent(encoder, message)
+		encoder.EndObject()
+	}
+}
+
+func encodesPrimaryMessage(message model.Message) bool {
+	if message.Role == "user" {
+		return len(message.ToolResults) == 0
+	}
+	return message.Role != "assistant" || message.Text != "" || len(message.ToolCalls) != 0 || message.Reasoning != ""
+}
+
+func hasTrailingUserContent(message model.Message) bool {
+	return message.Role == "user" && len(message.ToolResults) != 0 && (message.Text != "" || len(message.Images) != 0)
+}
+
+func encodeToolResults(encoder *model.JSONEncoder, results []model.ToolResult) {
+	for _, result := range results {
 		encoder.BeginObject()
 		encoder.StringKey("role", "tool")
 		encoder.StringKey("tool_call_id", result.ID)
 		encoder.StringKey("content", model.ToolResultText(result.Output))
-		encoder.EndObject()
-	}
-	if message.Role == "user" && len(message.ToolResults) != 0 && (message.Text != "" || len(message.Images) != 0) {
-		encoder.BeginObject()
-		encoder.StringKey("role", "user")
-		encodeUserContent(encoder, message)
 		encoder.EndObject()
 	}
 }
@@ -161,7 +176,7 @@ func encodeAssistantOrUser(encoder *model.JSONEncoder, message model.Message) {
 	encoder.BeginObject()
 	encoder.StringKey("role", message.Role)
 	switch {
-	case message.Text == "" && message.Role == "assistant":
+	case message.Text == "" && message.Role == "assistant" && len(message.ToolCalls) != 0:
 		encoder.Key("content")
 		encoder.Null()
 	case message.Role == "user":
