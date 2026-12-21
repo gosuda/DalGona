@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -58,9 +59,14 @@ func HardenedGitEnv(base, extraEnv []string, extraConfig ...[2]string) []string 
 }
 
 func gitRun(ctx context.Context, dir string, extraEnv []string, args ...string) ([]byte, error) {
+	return gitRunInput(ctx, dir, extraEnv, nil, args...)
+}
+
+func gitRunInput(ctx context.Context, dir string, extraEnv []string, input io.Reader, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = HardenedGitEnv(os.Environ(), extraEnv)
+	cmd.Stdin = input
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -84,6 +90,18 @@ func snapshotEnv(indexPath string) []string {
 	}
 }
 
+func seedSnapshotIndex(ctx context.Context, repoDir string, env []string) error {
+	entries, err := gitRun(ctx, repoDir, nil, "ls-files", "--stage", "--full-name", "-z", "--", ":/")
+	if err != nil {
+		return err
+	}
+	if _, err = gitRun(ctx, repoDir, env, "read-tree", "--empty"); err != nil {
+		return err
+	}
+	_, err = gitRunInput(ctx, repoDir, env, bytes.NewReader(entries), "update-index", "-z", "--index-info")
+	return err
+}
+
 func SnapshotTreeCommit(ctx context.Context, repoDir, tmpDir string) (string, error) {
 	headRaw, err := gitRun(ctx, repoDir, nil, "rev-parse", "--verify", "HEAD")
 	if err != nil {
@@ -91,7 +109,7 @@ func SnapshotTreeCommit(ctx context.Context, repoDir, tmpDir string) (string, er
 	}
 	headSHA := strings.TrimSpace(string(headRaw))
 	env := snapshotEnv(filepath.Join(tmpDir, "snapshot.index"))
-	if _, err = gitRun(ctx, repoDir, env, "read-tree", "HEAD"); err != nil {
+	if err = seedSnapshotIndex(ctx, repoDir, env); err != nil {
 		return "", err
 	}
 	if _, err = gitRun(ctx, repoDir, env, "add", "-A"); err != nil {

@@ -31,6 +31,58 @@ func writeWorktreeFile(t *testing.T, root, rel, content string) {
 	}
 }
 
+func gitHeadSHA(t *testing.T, dir string) string {
+	t.Helper()
+	return strings.TrimSpace(runTestGit(t, dir, "rev-parse", "HEAD"))
+}
+
+func gitIndexState(t *testing.T, dir string) string {
+	t.Helper()
+	return runTestGit(t, dir, "ls-files", "-s")
+}
+
+func snapshotTreeNames(t *testing.T, dir, commitSHA string) []string {
+	t.Helper()
+	return strings.Fields(runTestGit(t, dir, "ls-tree", "-r", "--name-only", commitSHA))
+}
+
+func requireSnapshotFile(t *testing.T, dir, commitSHA, path, want string) {
+	t.Helper()
+	if got := runTestGit(t, dir, "show", commitSHA+":"+path); got != want {
+		t.Fatalf("snapshot %s = %q, want %q", path, got, want)
+	}
+}
+
+type parentState struct {
+	head   string
+	index  string
+	staged map[string]string
+}
+
+func captureParentState(t *testing.T, dir string, staged map[string]string) parentState {
+	t.Helper()
+	return parentState{
+		head:   gitHeadSHA(t, dir),
+		index:  gitIndexState(t, dir),
+		staged: staged,
+	}
+}
+
+func (p parentState) requirePreserved(t *testing.T, dir, operation string) {
+	t.Helper()
+	if got := gitIndexState(t, dir); got != p.index {
+		t.Fatalf("real index changed across %s:\nbefore:\n%s\nafter:\n%s", operation, p.index, got)
+	}
+	if got := gitHeadSHA(t, dir); got != p.head {
+		t.Fatalf("HEAD changed across %s: before %s, after %s", operation, p.head, got)
+	}
+	for path, want := range p.staged {
+		if got := runTestGit(t, dir, "show", ":"+path); got != want {
+			t.Fatalf("real index %s across %s = %q, want earlier staged bytes %q", path, operation, got, want)
+		}
+	}
+}
+
 func initIgnoredTrackedRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -51,21 +103,84 @@ func TestSnapshotTreeCommitPreservesForceAddedIgnoredFiles(t *testing.T) {
 	dir := initIgnoredTrackedRepo(t)
 	writeWorktreeFile(t, dir, "tracked.secret", "updated-secret\n")
 	writeWorktreeFile(t, dir, "untracked.secret", "ignored-only\n")
+	writeWorktreeFile(t, dir, "staged.secret", "staged-secret\n")
+	runTestGit(t, dir, "add", "-f", "staged.secret")
+	writeWorktreeFile(t, dir, "staged.secret", "latest-secret\n")
+	writeWorktreeFile(t, dir, "notes.txt", "untracked-notes\n")
+	writeWorktreeFile(t, dir, "README.md", "hello-updated\n")
+	parent := captureParentState(t, dir, map[string]string{"staged.secret": "staged-secret\n"})
 
 	commitSHA, err := SnapshotTreeCommit(t.Context(), dir, t.TempDir())
 	if err != nil {
 		t.Fatalf("SnapshotTreeCommit: %v", err)
 	}
-	treeEntries := strings.Fields(runTestGit(t, dir, "ls-tree", "-r", "--name-only", commitSHA))
+	treeEntries := snapshotTreeNames(t, dir, commitSHA)
 	if !slices.Contains(treeEntries, "tracked.secret") {
 		t.Fatalf("snapshot tree %v dropped force-added ignored file tracked.secret", treeEntries)
 	}
 	if slices.Contains(treeEntries, "untracked.secret") {
 		t.Fatalf("snapshot tree %v unexpectedly included untracked ignored file", treeEntries)
 	}
-	if got := runTestGit(t, dir, "show", commitSHA+":tracked.secret"); got != "updated-secret\n" {
-		t.Fatalf("snapshot tracked.secret = %q, want %q", got, "updated-secret\n")
+	if !slices.Contains(treeEntries, "staged.secret") {
+		t.Fatalf("snapshot tree %v dropped newly staged ignored file staged.secret", treeEntries)
 	}
+	if !slices.Contains(treeEntries, "notes.txt") {
+		t.Fatalf("snapshot tree %v dropped untracked nonignored file notes.txt", treeEntries)
+	}
+	requireSnapshotFile(t, dir, commitSHA, "tracked.secret", "updated-secret\n")
+	requireSnapshotFile(t, dir, commitSHA, "staged.secret", "latest-secret\n")
+	requireSnapshotFile(t, dir, commitSHA, "README.md", "hello-updated\n")
+	requireSnapshotFile(t, dir, commitSHA, "notes.txt", "untracked-notes\n")
+	parent.requirePreserved(t, dir, "SnapshotTreeCommit")
+	headEntries := strings.Fields(runTestGit(t, dir, "ls-tree", "-r", "--name-only", "HEAD"))
+	if slices.Contains(headEntries, "staged.secret") {
+		t.Fatalf("HEAD tree %v unexpectedly contains uncommitted staged.secret", headEntries)
+	}
+}
+
+func TestSnapshotTreeCommitExcludesStagedDeletions(t *testing.T) {
+	t.Parallel()
+	dir := initIgnoredTrackedRepo(t)
+	runTestGit(t, dir, "rm", "-q", "-f", "--", "tracked.secret")
+	runTestGit(t, dir, "rm", "-q", "-f", "--", "README.md")
+	writeWorktreeFile(t, dir, "tracked.secret", "recreated-ignored\n")
+	parent := captureParentState(t, dir, nil)
+	if strings.Contains(parent.index, "tracked.secret") {
+		t.Fatalf("setup: real index %q still contains staged-deleted tracked.secret", parent.index)
+	}
+	commitSHA, err := SnapshotTreeCommit(t.Context(), dir, t.TempDir())
+	if err != nil {
+		t.Fatalf("SnapshotTreeCommit: %v", err)
+	}
+	treeEntries := snapshotTreeNames(t, dir, commitSHA)
+	if slices.Contains(treeEntries, "tracked.secret") {
+		t.Fatalf("snapshot tree %v included staged-deleted ignored file recreated as untracked", treeEntries)
+	}
+	if slices.Contains(treeEntries, "README.md") {
+		t.Fatalf("snapshot tree %v included staged-deleted README.md", treeEntries)
+	}
+	if !slices.Contains(treeEntries, ".gitignore") {
+		t.Fatalf("snapshot tree %v dropped surviving tracked .gitignore", treeEntries)
+	}
+	parent.requirePreserved(t, dir, "SnapshotTreeCommit")
+}
+
+func TestSnapshotTreeCommitFailedSnapshotLeavesIndexAndHeadUnchanged(t *testing.T) {
+	t.Parallel()
+	dir := initIgnoredTrackedRepo(t)
+	writeWorktreeFile(t, dir, "staged.secret", "staged-secret\n")
+	runTestGit(t, dir, "add", "-f", "staged.secret")
+	writeWorktreeFile(t, dir, "staged.secret", "latest-secret\n")
+	writeWorktreeFile(t, dir, "README.md", "hello-updated\n")
+	parent := captureParentState(t, dir, map[string]string{"staged.secret": "staged-secret\n"})
+	blocker := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blocker, []byte("not a directory\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SnapshotTreeCommit(t.Context(), dir, blocker); err == nil {
+		t.Fatal("SnapshotTreeCommit with blocker file as temp directory = nil error, want error")
+	}
+	parent.requirePreserved(t, dir, "failed SnapshotTreeCommit")
 }
 
 func TestApplyPatchAtomicModifiesForceAddedIgnoredFile(t *testing.T) {

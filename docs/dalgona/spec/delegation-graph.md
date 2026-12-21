@@ -38,6 +38,8 @@ Empty writes mean no writes. An empty-writes node MUST force a read-only authori
 
 When the requested working directory lies below a Git root, each isolated child MUST start in the corresponding subdirectory of its worktree. Claims, including `.`, MUST stay relative to that subdirectory. Patch capture and application MUST use repository-relative paths and reject changes outside the requested directory.
 
+An isolated child MUST start from a snapshot taken when the child is admitted. The snapshot MUST include paths tracked in the parent staged set at admission. The snapshot MUST include untracked paths that are not ignored. The snapshot MUST use the current contents on disk for every included path. A newly staged ignored file MUST be included with its current contents. An untracked ignored path MUST NOT be included. A path deleted in the staged set and absent on disk MUST NOT be included. If snapshot creation fails, the parent current commit and staged contents MUST remain unchanged.
+
 An omitted schema accepts any output text. A string yielded as data MUST retain its JSON quotes when a schema is present. Without a schema the worker returns the decoded string. With a schema, the node output MUST be one valid JSON value that matches the schema. Whitespace around the value is permitted. An `integer` is a number without a fractional part. The check MUST use the exact decimal value of the number, not a rounded binary value. An `enum` member matches by canonical JSON value. An explicit null schema is invalid. Schemas consume the shared 16384-byte, depth-16 keyword subset with no references and no external resolution.
 
 ## Ordering and overlap
