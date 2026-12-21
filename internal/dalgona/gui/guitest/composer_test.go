@@ -16,6 +16,8 @@ import (
 	"gioui.org/f32"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
@@ -36,6 +38,8 @@ func TestMinimumWindowShowsDistinctComposerStates(t *testing.T) {
 		name string
 		mode theme.Name
 	}{{"day", theme.Day}, {"night", theme.Night}} {
+		colors := palette.mode.Palette()
+		completionInk := renderedCompletionInk(t, colors)
 		seen := make(map[[sha256.Size]byte]string)
 		for _, name := range []string{"composer/empty/first-paint", "composer/draft/typed", "composer/completion/opened", "completion/files/opened", "notices/failed/interrupt"} {
 			t.Run(palette.name+"/"+name, func(t *testing.T) {
@@ -54,7 +58,7 @@ func TestMinimumWindowShowsDistinctComposerStates(t *testing.T) {
 					t.Fatalf("%s painted the same window as %s", name, prior)
 				}
 				seen[digest] = name
-				paintedComposer{img, c.Scene.Theme.Palette()}.check(t, r, name)
+				paintedComposer{img, colors, completionInk}.check(t, r, name)
 			})
 		}
 	}
@@ -78,9 +82,29 @@ func exerciseMinimumComposer(t *testing.T, r *guitest.Rig, c cases.Case) {
 	}
 }
 
+func renderedCompletionInk(t *testing.T, palette theme.Palette) color.NRGBA {
+	t.Helper()
+	if palette.Text.A != 0xff {
+		t.Fatalf("completion text alpha = %d, want 255", palette.Text.A)
+	}
+	r := record.New(t, image.Pt(8, 4), 1, 2)
+	gtx := r.Begin()
+	paint.Fill(gtx.Ops, palette.Tone)
+	paint.FillShape(gtx.Ops, palette.Text, clip.Rect(image.Rect(0, 0, 4, 4)).Op())
+	r.End()
+	img, err := r.Capture()
+	require(t, err)
+	ink, tone := img.RGBAAt(2, 2), img.RGBAAt(6, 2)
+	if ink.A != 0xff || tone.A != 0xff || record.BorderColorMatches(tone, color.NRGBA(ink)) {
+		t.Fatalf("invalid completion reference: text %v on tone %v", ink, tone)
+	}
+	return color.NRGBA(ink)
+}
+
 type paintedComposer struct {
-	img     *image.RGBA
-	palette theme.Palette
+	img           *image.RGBA
+	palette       theme.Palette
+	completionInk color.NRGBA
 }
 
 func (p paintedComposer) check(t *testing.T, r *guitest.Rig, name string) {
@@ -218,12 +242,13 @@ func (p paintedComposer) checkCompletionFace(t *testing.T, hit, face image.Recta
 	if !face.In(hit) || face.Min.Y != hit.Min.Y || face.Max.Y != hit.Max.Y || min(face.Dx(), face.Dy()) < int(theme.TargetMin) || face.Dy() <= 2*int(theme.RadiusCard) {
 		t.Fatalf("completion face %v is clipped inside pointer target %v", face, hit)
 	}
+	barX := face.Min.X + int(theme.SelectionBarWidth)/2
 	for y := face.Min.Y + int(theme.RadiusCard); y < face.Max.Y-int(theme.RadiusCard); y++ {
-		if !record.BorderColorMatches(p.img.RGBAAt(face.Min.X, y), p.palette.Text) {
-			t.Fatalf("selection bar missing at y=%d in the accessible row %v", y, face)
+		if got := p.img.RGBAAt(barX, y); !record.BorderColorMatches(got, p.completionInk) {
+			t.Fatalf("selection bar missing at (%d,%d) in the accessible row %v: got %v, want %v", barX, y, face, got, p.completionInk)
 		}
 	}
-	requireComposerInk(t, p.img, face.Inset(int(theme.Space1)), p.palette.Text)
+	requireComposerInk(t, p.img, face.Inset(int(theme.Space1)), p.completionInk)
 }
 
 func visibleComposerAction(t *testing.T, r *guitest.Rig, name string) platform.SemanticNode {

@@ -30,6 +30,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/record"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
@@ -930,6 +931,7 @@ func checkANSIRow(t *testing.T, img *image.RGBA, cell image.Point, y int, v *ter
 }
 
 func TestTerminalANSIPaintedPairs(t *testing.T) {
+	record.ConfigureHeadlessEnv()
 	p := terminal.Painter{Shaper: text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Collection())), Font: font.Font{Typeface: "Go Mono"}, TextSize: 14}
 	for _, name := range []theme.Name{theme.Night, theme.SoftNight, theme.Day, theme.SoftDay} {
 		p.Palette = terminalPalette(name.Palette())
