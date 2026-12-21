@@ -23,6 +23,7 @@ import { diffLines } from "#lib/verbosity.ts";
 
 interface Props {
 	readonly change: FileChange;
+	readonly clipboardPatch?: string;
 	readonly open: boolean;
 	readonly limit?: number;
 	readonly tail?: boolean;
@@ -45,6 +46,7 @@ type DiffRow =
 
 let {
 	change,
+	clipboardPatch,
 	open,
 	limit = diffLines,
 	tail = false,
@@ -118,7 +120,7 @@ const copyable = $derived(
 );
 const copyTarget = $derived.by(() => {
 	const signal = getAbortSignal();
-	return { signal, text: change.diff };
+	return { signal, change, text: clipboardPatch ?? change.diff };
 });
 let copyNotice = $state.raw<{ signal: AbortSignal; message: string }>();
 let root: HTMLDetailsElement | undefined;
@@ -139,22 +141,27 @@ const selection = $derived(
 );
 const marked = $derived(selection && new Set(selection.lines));
 
-let lastActiveHunk: number | undefined = untrack(() => activeHunk);
-let pendingHunk: number | undefined =
-	lastActiveHunk === undefined || lastActiveHunk === 0
-		? undefined
-		: lastActiveHunk;
+let lastActiveHunk = untrack(() => activeHunk);
+let pendingHunk = untrack(() =>
+	parseNeeded && activeHunk !== 0 ? activeHunk : undefined,
+);
 $effect(() => {
 	const currentHunk = activeHunk;
-	const changed = currentHunk !== lastActiveHunk;
-	lastActiveHunk = currentHunk;
-	if (changed) pendingHunk = currentHunk;
+	if (currentHunk !== lastActiveHunk) {
+		lastActiveHunk = currentHunk;
+		pendingHunk = currentHunk;
+		if (currentHunk !== undefined && !change.diffOmitted) {
+			disclosed = true;
+			expandedOverride = true;
+		}
+	}
 	if (pendingHunk === undefined) return;
 	const targetHunk = pendingHunk;
-	const rowIndex = hunkRows[targetHunk];
-	if (rowIndex === undefined) return;
 	pendingHunk = undefined;
 	void tick().then(() => {
+		if (activeHunk !== targetHunk) return;
+		const rowIndex = hunkRows[targetHunk];
+		if (rowIndex === undefined) return;
 		root
 			?.querySelector("pre.diff")
 			?.children[rowIndex]?.scrollIntoView?.({ block: "start" });

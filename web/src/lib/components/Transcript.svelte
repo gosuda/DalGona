@@ -453,7 +453,7 @@ function closeSearch(): void {
 	searchOpen = false;
 	searchQuery = "";
 	searchIndex = 0;
-	const opener = searchOpener;
+	const opener = searchOpener ?? messageOrTranscript();
 	searchOpener = null;
 	if (
 		opener?.isConnected &&
@@ -461,10 +461,9 @@ function closeSearch(): void {
 		opener.closest("dialog:not([open])") === null
 	) {
 		opener.focus({ preventScroll: opener.id === "transcript" });
-		return;
+		if (document.activeElement === opener) return;
 	}
-	const fallback = messageOrTranscript() ?? viewport;
-	fallback?.focus({ preventScroll: fallback.id === "transcript" });
+	viewport?.focus({ preventScroll: true });
 }
 
 function stepSearch(delta: number): void {

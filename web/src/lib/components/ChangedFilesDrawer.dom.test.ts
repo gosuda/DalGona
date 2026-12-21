@@ -909,6 +909,76 @@ describe("ChangedFilesDrawer", () => {
 		}
 	});
 
+	test.each(["Unified", "Split"])(
+		"%s hunk navigation opens a collapsed summary and scrolls to each selected change",
+		async (view) => {
+			const entry = threeFiles[0];
+			if (!entry) throw new Error("missing two-hunk file");
+			const astSummary = {
+				path: entry.path,
+				language: "typescript",
+				changedLines: 4,
+				collapseBody: true,
+				symbols: [],
+				importsAdded: ["a"],
+				importsRemoved: [],
+				callsChanged: [],
+			};
+			const restore = stubNarrowSheet(false);
+			const scrolled: Element[] = [];
+			const scroll = vi
+				.spyOn(Element.prototype, "scrollIntoView")
+				.mockImplementation(function (this: Element) {
+					scrolled.push(this);
+				});
+			try {
+				const { container } = render(ChangedFilesDrawer, {
+					props: {
+						open: true,
+						files: [{ ...entry, change: { ...entry.change, astSummary } }],
+						onClose: vi.fn(),
+					},
+				});
+				const click = (name: string) =>
+					fireEvent.click(screen.getByRole("button", { name }));
+				await click(view);
+				expect(container.querySelector("pre")).toBeNull();
+				expect(screen.getByText("Hunk 1 of 2")).toBeDefined();
+				for (const [action, header] of [
+					["Next hunk", "@@ -9,1 +9,1 @@"],
+					["Previous hunk", "@@ -1,1 +1,1 @@"],
+				] as const) {
+					await click(action);
+					await tick();
+					const selected = container.querySelector(".active-hunk");
+					expect(selected?.textContent).toBe(header);
+					expect(scrolled.at(-1)).toBe(selected);
+					await click("Collapse diff");
+					expect(container.querySelector("pre")).toBeNull();
+					if (action === "Next hunk") {
+						const filter = screen.getByRole("searchbox", {
+							name: "Filter changed files",
+						});
+						scrolled.length = 0;
+						await fireEvent.input(filter, { target: { value: "unmatched" } });
+						expect(container.querySelector(".file-change")).toBeNull();
+						await fireEvent.input(filter, { target: { value: "" } });
+						await tick();
+						expect(screen.getByText("Hunk 2 of 2")).toBeDefined();
+						expect(
+							screen.getByRole("button", { name: "Expand diff" }),
+						).toBeDefined();
+						expect(container.querySelector("pre")).toBeNull();
+						expect(scrolled).toHaveLength(0);
+					}
+				}
+			} finally {
+				scroll.mockRestore();
+				restore();
+			}
+		},
+	);
+
 	test("does not scroll any diff on open and reveals only the hunk stepped to", async () => {
 		const restore = stubNarrowSheet(false);
 		const original = Object.getOwnPropertyDescriptor(

@@ -764,23 +764,6 @@ export function itemKey(turnId: string | undefined, itemId: string): string {
 	return JSON.stringify([turnId ?? null, itemId]);
 }
 
-export function trackRequest(
-	requests: readonly ServerRequest[],
-	request: ServerRequest,
-): readonly ServerRequest[] {
-	if (!requests.some((entry) => entry.id === request.id)) {
-		return [...requests, request];
-	}
-	return requests.map((entry) => (entry.id === request.id ? request : entry));
-}
-
-export function resolveRequest(
-	requests: readonly ServerRequest[],
-	requestId: RequestId,
-): readonly ServerRequest[] {
-	return requests.filter((entry) => entry.id !== requestId);
-}
-
 export type PatchChanges = Readonly<
 	Record<
 		string,
@@ -893,44 +876,6 @@ function isOpenRequest(
 		threadId !== null &&
 		(entryThreadId === threadId || childThreadIds.includes(entryThreadId))
 	);
-}
-
-export interface ActiveRequestSelection {
-	readonly request: ServerRequest | null;
-	readonly shownID: RequestId | null;
-}
-
-export function activeRequest(
-	requests: readonly ServerRequest[],
-	threadId: string | null,
-	childThreadIds: readonly string[],
-	shownID: RequestId | null = null,
-): ServerRequest | null {
-	if (shownID !== null) {
-		const pinned = requests.find(
-			(entry) =>
-				entry.id === shownID &&
-				isOpenRequest(threadId, childThreadIds, entry.threadId),
-		);
-		if (pinned !== undefined) {
-			return pinned;
-		}
-	}
-	return (
-		requests.find((entry) =>
-			isOpenRequest(threadId, childThreadIds, entry.threadId),
-		) ?? null
-	);
-}
-
-export function selectActiveRequest(
-	requests: readonly ServerRequest[],
-	threadId: string | null,
-	childThreadIds: readonly string[],
-	shownID: RequestId | null,
-): ActiveRequestSelection {
-	const request = activeRequest(requests, threadId, childThreadIds, shownID);
-	return { request, shownID: request?.id ?? null };
 }
 
 function threadRoot(

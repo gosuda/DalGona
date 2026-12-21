@@ -3331,6 +3331,77 @@ describe("request pinning", () => {
 		vi.unstubAllGlobals();
 	});
 
+	test("a queue snapshot replaces numeric 7 in place without displacing string 7", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		try {
+			await openThread(session, "t1");
+			const first = { ...approval("7"), id: 7 };
+			const second = { ...approval("7"), itemId: "call-2" };
+			const replacement = { ...first, detail: "ls -la" };
+			const port = portAt(ports, 0);
+			port.request(first);
+			port.request(second);
+			expect(session.requests).toEqual([first, second]);
+			expect(session.awaitingApproval.size).toBe(2);
+			session.requests = [first, second, replacement];
+			expect(session.requests).toStrictEqual([replacement, second]);
+			expect(session.requests[0]).toBe(replacement);
+			expect(session.requests[1]).toBe(second);
+			expect(session.decisionHeads).toEqual([replacement]);
+			expect(session.currentRequest).toBe(replacement);
+			expect(session.shownRequestId).toBe(7);
+			port.deliver({
+				type: "requestResolved",
+				threadId: "t1",
+				requestId: 7,
+				resolution: "responded",
+			});
+			expect(session.requests).toEqual([second]);
+			expect(session.awaitingApproval.size).toBe(1);
+			expect(session.decisionHeads).toEqual([second]);
+			expect(session.currentRequest).toBe(second);
+			expect(session.shownRequestId).toBe("7");
+		} finally {
+			session.stop();
+		}
+	});
+
+	test("keeps a zero ID pinned across a prepended question and selects by active thread", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		try {
+			await openThread(session, "t1");
+			const other = { ...approval("other"), threadId: "t2" };
+			const zero = { ...approval("zero"), id: 0 };
+			const next = question("next");
+			session.requests = [other];
+			expect(session.currentRequest).toBeNull();
+			expect(session.shownRequestId).toBeNull();
+			session.requests = [other, zero];
+			session.requests = [next, other, zero];
+			expect(session.currentRequest).toBe(zero);
+			expect(session.shownRequestId).toBe(0);
+			portAt(ports, 0).deliver({
+				type: "requestResolved",
+				threadId: "t1",
+				requestId: 0,
+				resolution: "responded",
+			});
+			expect(session.currentRequest).toBe(next);
+			expect(session.shownRequestId).toBe(next.id);
+			await session.selectThread("t2");
+			expect(session.currentRequest).toBe(other);
+			expect(session.shownRequestId).toBe(other.id);
+			session.activeThreadId = null;
+			expect(session.currentRequest).toBeNull();
+		} finally {
+			session.stop();
+		}
+	});
+
 	test("pins shownRequestId at runtime so newly visible child or arriving requests never hijack currentRequest", async () => {
 		const { dial, ports } = fakeDial("t1");
 		const session = new Session(dial, () => undefined);
@@ -3357,6 +3428,7 @@ describe("request pinning", () => {
 			threadId: "t1",
 			childId: "child-1",
 		});
+		expect(session.shownRequestId).toBe("req-parent");
 		expect(session.currentRequest?.id).toBe("req-parent");
 
 		client.question(question("req-question"));
@@ -3369,6 +3441,7 @@ describe("request pinning", () => {
 			resolution: "responded",
 		});
 		expect(session.currentRequest?.id).toBe("req-child");
+		expect(session.shownRequestId).toBe("req-child");
 
 		client.deliver({
 			type: "requestResolved",

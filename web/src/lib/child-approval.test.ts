@@ -1,6 +1,5 @@
 import { describe, expect, test } from "vitest";
 import {
-	activeRequest,
 	familyHeads,
 	forgetPatchChanges,
 	itemDisplayStatus,
@@ -9,10 +8,9 @@ import {
 	patchChangesFor,
 	recordChildThread,
 	recordPatchChanges,
-	resolveRequest,
-	trackRequest,
 	transcriptForThread,
 } from "./reducer";
+import { Session } from "./session.svelte";
 import type { ApprovalRequest, FileChange, ThreadDetail } from "./types";
 
 const childRequest: ApprovalRequest = {
@@ -41,25 +39,32 @@ function parentDetail(id: string): ThreadDetail {
 	};
 }
 
+function parentSession(known: KnownChildThreads): Session {
+	const session = new Session(() => {
+		throw new Error("unexpected connection");
+	});
+	session.activeThreadId = "thread-1";
+	session.knownChildren = known;
+	return session;
+}
+
 describe("child approvals", () => {
 	test("still hides approvals from unrelated threads", () => {
-		const approvals = trackRequest([], {
-			...childRequest,
-			threadId: "thread-2",
-		});
-		expect(activeRequest(approvals, "thread-1", ["child-9"])).toBeNull();
+		const session = parentSession(recordChildThread({}, "thread-1", "child-9"));
+		session.requests = [{ ...childRequest, threadId: "thread-2" }];
+		expect(session.currentRequest).toBeNull();
+		expect(session.openRequests).toEqual([]);
 	});
 
 	test("keeps a child approval visible after the parent reopens", () => {
 		let known: KnownChildThreads = {};
 		known = recordChildThread(known, "thread-1", "child-9");
-		const approvals = trackRequest([], childRequest);
+		const session = parentSession(known);
+		session.requests = [childRequest];
 		const reopened = transcriptForThread(parentDetail("thread-1"), known);
-		expect(
-			activeRequest(approvals, reopened.threadId, reopened.childThreadIds),
-		).toStrictEqual(childRequest);
+		expect(session.currentRequest).toBe(childRequest);
 		const waiting = itemsAwaitingApproval(
-			approvals,
+			session.requests,
 			reopened.threadId,
 			reopened.childThreadIds,
 		);
@@ -93,12 +98,18 @@ describe("child approvals", () => {
 			threadId: "grand-3",
 			itemId: "cmd-grand",
 		};
-		const requests = [grandchildRequest, childRequest, parentRequest];
-		const heads = familyHeads(requests, known, null);
-		expect(heads).toEqual([grandchildRequest]);
-		expect(heads[0]).toBe(grandchildRequest);
-		const released = resolveRequest(requests, grandchildRequest.id);
-		expect(familyHeads(released, known, null)[0]).toBe(childRequest);
+		const session = parentSession(known);
+		session.requests = [grandchildRequest, childRequest, parentRequest];
+		expect(session.openRequests).toEqual([
+			grandchildRequest,
+			childRequest,
+			parentRequest,
+		]);
+		expect(session.decisionHeads).toEqual([grandchildRequest]);
+		expect(session.currentRequest).toBe(grandchildRequest);
+		session.requests = [childRequest, parentRequest];
+		expect(session.decisionHeads).toEqual([childRequest]);
+		expect(session.currentRequest).toBe(childRequest);
 	});
 
 	test("preserves a pinned child request over an older parent request in the same family", () => {

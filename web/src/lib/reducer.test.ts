@@ -3,7 +3,6 @@ import { advisorLabel, kindLabel, stateKey } from "./labels";
 import { stateWords } from "./language.generated";
 import {
 	acceptThreadStatus,
-	activeRequest,
 	applyOpenThreadNotification,
 	computeVisualViewportMetrics,
 	deriveCandyStatus,
@@ -24,10 +23,7 @@ import {
 	patchChangesFor,
 	recordPatchChanges,
 	reduceNotification,
-	resolveRequest,
-	selectActiveRequest,
 	shouldFollowResize,
-	trackRequest,
 	transcriptForThread,
 } from "./reducer";
 import { transcriptRowKeys } from "./transcript";
@@ -727,18 +723,16 @@ describe("approval tracking", () => {
 	}
 
 	test("labels the requested item as waiting until the request resolves", () => {
-		const pending = trackRequest([], request);
+		const pending = [request];
 		expect(statusLabel(pending, "cmd-1")).toBe("Waiting");
 		expect(statusLabel(pending, "cmd-2")).toBe("Working");
-		const resolved = resolveRequest(pending, request.id);
-		expect(statusLabel(resolved, "cmd-1")).toBe("Working");
+		expect(statusLabel([], "cmd-1")).toBe("Working");
 	});
 
 	test("keeps finished items and other threads on their own status", () => {
-		const pending = trackRequest([], {
-			...request,
-			method: "item/fileChange/requestApproval",
-		});
+		const pending: ApprovalRequest[] = [
+			{ ...request, method: "item/fileChange/requestApproval" },
+		];
 		const awaiting = itemsAwaitingApproval(pending, "thread-1", []);
 		expect(
 			itemDisplayStatus(
@@ -755,115 +749,6 @@ describe("approval tracking", () => {
 				awaiting,
 			),
 		).toBe("inProgress");
-	});
-
-	test('trackRequest distinguishes numeric id 7 from string id "7"', () => {
-		const stringRequest: ApprovalRequest = { ...request, id: "7" };
-		const queue = trackRequest(trackRequest([], request), stringRequest);
-		expect(queue).toEqual([request, stringRequest]);
-		const redelivered: ApprovalRequest = { ...request, detail: "ls -la" };
-		const again = trackRequest(queue, redelivered);
-		expect(again).toStrictEqual([redelivered, stringRequest]);
-		expect(again[0]).toBe(redelivered);
-		expect(again[1]).toBe(stringRequest);
-	});
-});
-
-describe("active approval filtering", () => {
-	const first: ApprovalRequest = {
-		id: 7,
-		method: "item/commandExecution/requestApproval",
-		threadId: "thread-1",
-		turnId: "turn-1",
-		itemId: "cmd-1",
-		title: "Run ls",
-		detail: "ls",
-		reason: null,
-	};
-	const other: ApprovalRequest = { ...first, id: 8, threadId: "thread-2" };
-
-	test("shows the approval that belongs to the active thread", () => {
-		expect(activeRequest([other, first], "thread-1", [])).toBe(first);
-		expect(activeRequest([other, first], "thread-2", [])).toBe(other);
-	});
-
-	test("a re-delivered request keeps its place in the queue", () => {
-		const younger: ApprovalRequest = { ...first, id: 9, itemId: "cmd-2" };
-		const redelivered: ApprovalRequest = { ...first, detail: "ls -la" };
-		const queue = trackRequest(trackRequest([], first), younger);
-		const again = trackRequest(queue, redelivered);
-		expect(again).toStrictEqual([redelivered, younger]);
-		expect(activeRequest(again, "thread-1", [])).toBe(redelivered);
-	});
-
-	test("shows nothing when no approval belongs to the active thread", () => {
-		expect(activeRequest([other], "thread-1", [])).toBeNull();
-		expect(activeRequest([other], null, [])).toBeNull();
-	});
-
-	test("pins shownID so arriving or newly visible requests never hijack the active card", () => {
-		const childReq: ApprovalRequest = {
-			...first,
-			id: "req-child",
-			threadId: "child-1",
-			itemId: "cmd-child",
-		};
-		const questionReq: QuestionRequest = {
-			id: "req-question",
-			method: "item/tool/requestUserInput",
-			threadId: "thread-1",
-			turnId: "turn-1",
-			itemId: "q-1",
-			questions: [],
-		};
-
-		const initial = selectActiveRequest(
-			[childReq, first],
-			"thread-1",
-			[],
-			null,
-		);
-		expect(initial).toEqual({ request: first, shownID: first.id });
-
-		const afterChildAppears = selectActiveRequest(
-			[childReq, first],
-			"thread-1",
-			["child-1"],
-			initial.shownID,
-		);
-		expect(afterChildAppears).toEqual({ request: first, shownID: first.id });
-
-		const afterQuestionPrepend = selectActiveRequest(
-			[questionReq, childReq, first],
-			"thread-1",
-			["child-1"],
-			afterChildAppears.shownID,
-		);
-		expect(afterQuestionPrepend).toEqual({ request: first, shownID: first.id });
-
-		const afterResolved = selectActiveRequest(
-			resolveRequest([questionReq, childReq, first], first.id),
-			"thread-1",
-			["child-1"],
-			afterQuestionPrepend.shownID,
-		);
-		expect(afterResolved).toEqual({
-			request: questionReq,
-			shownID: questionReq.id,
-		});
-
-		const afterThreadSwitch = selectActiveRequest(
-			[questionReq, other],
-			"thread-2",
-			[],
-			afterResolved.shownID,
-		);
-		expect(afterThreadSwitch).toEqual({ request: other, shownID: other.id });
-
-		const zeroId: ApprovalRequest = { ...first, id: 0, itemId: "cmd-0" };
-		expect(activeRequest([other, first, zeroId], "thread-1", [], 0)).toBe(
-			zeroId,
-		);
 	});
 });
 
@@ -1110,24 +995,6 @@ describe("family heads", () => {
 		expect(
 			familyHeads(requests, knownChildren, { ...younger, id: 404 }),
 		).toEqual([older]);
-	});
-
-	test("keeps a redelivered request as head in place and promotes the next receipt when the head is released", () => {
-		const first = approvalRequest(7, "thread-1", "cmd-1");
-		const second = approvalRequest(8, "thread-1", "cmd-2");
-		const redelivered: ApprovalRequest = { ...first, detail: "ls -la" };
-		const queue = trackRequest(
-			trackRequest(trackRequest([], first), second),
-			redelivered,
-		);
-		expect(queue).toStrictEqual([redelivered, second]);
-		const heads = familyHeads(queue, {}, null);
-		expect(heads).toEqual([redelivered]);
-		expect(heads[0]).toBe(redelivered);
-		const remaining = resolveRequest(queue, redelivered.id);
-		expect(remaining).toEqual([second]);
-		expect(familyHeads(remaining, {}, redelivered)).toEqual([second]);
-		expect(familyHeads(remaining, {}, redelivered)[0]).toBe(second);
 	});
 
 	test("counts a raw repeated delivery of the same request once", () => {

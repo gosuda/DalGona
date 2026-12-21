@@ -3118,6 +3118,42 @@ describe("collapsible sidebar, mobile drawer, and subagent attention bubbling", 
 		session.stop();
 	});
 
+	test.each(["Escape", "Close"])(
+		"More → Search transcript returns keyboard focus to More on %s",
+		async (dismiss) => {
+			const { session } = connectedSession();
+			const user = userEvent.setup();
+			render(App, { props: { session } });
+			const more = screen.getByRole("button", { name: "More" });
+			more.focus();
+			await user.keyboard("{Enter}");
+			await user.tab();
+			expect(document.activeElement).toBe(
+				screen.getByRole("button", { name: "Search transcript" }),
+			);
+			await user.keyboard("{Enter}");
+			const search = screen.getByRole("searchbox", {
+				name: "Search transcript",
+			});
+			expect(document.activeElement).toBe(search);
+
+			if (dismiss === "Escape") {
+				await user.keyboard("{Escape}");
+			} else {
+				await user.tab();
+				expect(document.activeElement).toBe(
+					within(screen.getByRole("search")).getByRole("button", {
+						name: "Close",
+					}),
+				);
+				await user.keyboard("{Enter}");
+			}
+			expect(search.isConnected).toBe(false);
+			expect(document.activeElement).toBe(more);
+			session.stop();
+		},
+	);
+
 	test("Cmd/Ctrl+K Search transcript opens search and Escape restores focus to the prompt instead of the closed palette", async () => {
 		const { session } = connectedSession();
 		render(App, { props: { session } });

@@ -342,6 +342,7 @@ function closeFileSurface(): void {
 }
 let sidebarTrigger = $state<HTMLButtonElement>();
 let filesTrigger = $state<HTMLButtonElement>();
+let moreTrigger = $state<HTMLButtonElement>();
 let transcriptView = $state<{ openSearch: () => void }>();
 let headerHeight = $state(0);
 let dockHeight = $state(0);
@@ -1060,7 +1061,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				{/if}
 			{/snippet}
 			{#if !narrowViewport.current}{@render actions()}{/if}
-			<button class="quiet more-trigger" type="button" popovertarget="thread-actions">More</button>
+			<button class="quiet more-trigger" type="button" bind:this={moreTrigger} popovertarget="thread-actions">More</button>
 			<div id="thread-actions" popover="auto">
 				{#if narrowViewport.current}
 					{#if session.notices.length > 0 || session.waitingElsewhere.count > 0}
@@ -1079,7 +1080,10 @@ function onWindowKeydown(event: KeyboardEvent): void {
 							class="quiet"
 							popovertarget="thread-actions"
 							popovertargetaction="hide"
-							onclick={() => transcriptView?.openSearch()}
+							onclick={() => {
+								moreTrigger?.focus({ preventScroll: true });
+								transcriptView?.openSearch();
+							}}
 						>Search transcript</button>
 					{/if}
 					<button
