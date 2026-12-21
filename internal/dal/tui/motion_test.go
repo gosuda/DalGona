@@ -61,9 +61,7 @@ func TestRetryWaitCountdownShowsOverRetryNotice(t *testing.T) {
 	if strings.Contains(got, "rate limited") {
 		t.Fatalf("live row after the zero report = %q, want no countdown", got)
 	}
-	if !strings.Contains(got, "Working") {
-		t.Fatalf("live row after the zero report = %q, want the live working row", got)
-	}
+	assertLiveState(t, m, "Stopping")
 }
 
 func TestExpiredAskDoesNotKeepAnIdleTerminalTicking(t *testing.T) {

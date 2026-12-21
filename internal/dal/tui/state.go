@@ -143,6 +143,8 @@ type threadInfo struct {
 	turnStartedAt    time.Time
 	turnSent         bool
 	interruptPending bool
+	interruptSent    rpc.TurnInterruptParams
+	interruptAcked   bool
 	lastTurnStatus   string
 	effort           string
 	turnEffort       *string

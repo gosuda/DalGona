@@ -238,7 +238,7 @@ func tallyAgentWord(snap *subagentSnapshot, id string, word uilanguage.State) {
 	case uilanguage.Waiting:
 		snap.waiting++
 		snap.waitingIDs = append(snap.waitingIDs, id)
-	case uilanguage.Working:
+	case uilanguage.Working, uilanguage.Stopping:
 		snap.working++
 	case uilanguage.Failed:
 		snap.failed++

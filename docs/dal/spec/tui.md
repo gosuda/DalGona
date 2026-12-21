@@ -92,7 +92,14 @@ The composer shows `› ` in the thread hue, then the typed text. The terminal c
 
 States are `idle`, `running`, `awaiting approval`, `awaiting input`, `interrupted`, `failed`, `unknown`, and `disconnected`. Each state MUST appear as text. Color MUST NOT be the only signal. Live text MUST be cut to one row, and a cut text MUST end with `...`, except where fewer than 3 cells remain. At 40 columns no line may exceed 39 cells.
 
-The state words are `Working`, `Waiting`, `Stopped`, `Failed`, `Offline`, `Ready`, `Unknown`, and `Done`. `running` shows `Working`, `awaiting approval` and `awaiting input` show `Waiting`, and `interrupted` shows `Stopped`. `disconnected` shows `Offline`. `idle` shows `Ready`, or `Done` after a completed turn. An idle live row MUST show its state in `dim` unless a diagnostic replaces it.
+The state words are `Working`, `Waiting`, `Stopping`, `Stopped`, `Failed`, `Offline`, `Ready`, `Unknown`, and `Done`.
+`running` shows `Working`, and `awaiting approval` and `awaiting input` show `Waiting`.
+The live tag MUST show `Stopping` from the interrupt request, even before the turn ID arrives.
+An acknowledgement MUST keep `Stopping` until `turn/completed` reports the outcome.
+An interrupted turn MUST then show `Stopped`, a completed turn `Done`, and a failed turn `Failed`.
+If the interrupt request fails, the tag MUST return to the current turn state.
+`disconnected` shows `Offline`. `idle` shows `Ready`, or `Done` after a completed turn.
+An idle live row MUST show its state in `dim` unless a diagnostic replaces it.
 A confirmed completion MUST show `Done` in the live row and window title even when the duration is zero or absent. The state tag starts at cell zero and its word starts at cell two.
 The client MUST show one diagnostic when applicable, in priority order: `High context · 85%+`, `Stuck · <n> fails`, then `Verified`.
 A diagnostic replaces the idle word or follows the ten-cell activity tag and one space in a twenty-cell field.
