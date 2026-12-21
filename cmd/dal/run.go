@@ -134,16 +134,19 @@ func compileDalRecipe(inv dalRunInvocation) (scripthost.CompiledPlan, error) {
 		Goal:      strings.TrimSpace(inv.prompt),
 		ExtraArgs: extra,
 	}
-	if slices.Contains(scripthost.BuiltinRecipes(), inv.target) {
-		input.Recipe = inv.target
-		return scripthost.Compile(input)
-	}
 	if !strings.HasSuffix(inv.target, ".star") {
+		if slices.Contains(scripthost.BuiltinRecipes(), inv.target) {
+			input.Recipe = inv.target
+			return scripthost.Compile(input)
+		}
 		return scripthost.CompiledPlan{}, fmt.Errorf("unknown recipe %q: expected boost, teamwork, swarm, or a .star file", inv.target)
 	}
 	src, err := os.ReadFile(inv.target)
 	if err != nil {
 		return scripthost.CompiledPlan{}, fmt.Errorf("cannot read recipe: %w; check the path and file permissions", err)
+	}
+	if len(src) == 0 {
+		return scripthost.CompiledPlan{}, fmt.Errorf("recipe file %q is empty", inv.target)
 	}
 	input.Recipe = strings.TrimSuffix(filepath.Base(inv.target), ".star")
 	input.Source = src

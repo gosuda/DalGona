@@ -211,6 +211,8 @@ Each `tool_call` hook and each `tool_result` hook MUST run under its own deadlin
 
 `internal/dal/scripthost` MUST provide the declarative DAG compiler and execution runtime for built-in recipes (`boost`, `teamwork`, `swarm`) and workspace `.star` files. `dal run <target> [--arg k=v ...]`, `dalgona run <target> [--arg k=v ...]`, and `/run <target> [prompt]` MUST dispatch through this shared engine.
 
+Both `dal run` and `dalgona run` MUST treat a target ending in `.star` as a file path, even when its base name matches a built-in recipe. If that file is empty or unreadable, the client MUST fail before any node executes and MUST name the target path in the error. A target without the `.star` suffix MUST still resolve named built-ins, and a nonempty `.star` file MUST run from its file contents.
+
 An absolute `.star` target MUST resolve its directory through symlinks and short names before the workspace check. A target whose directory cannot resolve MUST fail.
 
 Child spawning MUST enforce `maxChildren = 4` with FIFO slot parking when all slots are busy. The `"post"` tool MUST stay exempt from child tool ceilings. `Postbox` routing MUST stay scoped to threads within the same orchestration run.

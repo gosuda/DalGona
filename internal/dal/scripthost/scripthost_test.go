@@ -511,6 +511,48 @@ func hasRequestTool(t *testing.T, body []byte, name string) bool {
 	return false
 }
 
+func TestCompiledPlanRestoresExactLeaseLimits(t *testing.T) {
+	t.Parallel()
+	const source = `{"recipe":"swarm","lease":{
+		"maxLeaseIdle":9072000000000001,
+		"heartbeatInterval":30000000007,
+		"maxStagnationFailures":7
+	}}`
+	want := scripthost.LeasePolicy{
+		MaxLeaseIdle:          105*24*time.Hour + time.Nanosecond,
+		HeartbeatInterval:     30*time.Second + 7*time.Nanosecond,
+		MaxStagnationFailures: 7,
+	}
+	var plan scripthost.CompiledPlan
+	if err := json.Unmarshal([]byte(source), &plan); err != nil {
+		t.Fatalf("restore recorded plan: %v", err)
+	}
+	if plan.Lease != want {
+		t.Fatalf("recorded lease = %+v, want %+v", plan.Lease, want)
+	}
+	encoded, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatalf("persist plan: %v", err)
+	}
+	var restored scripthost.CompiledPlan
+	if err := json.Unmarshal(encoded, &restored); err != nil {
+		t.Fatalf("restore persisted plan: %v", err)
+	}
+	if got := scripthost.NewLeaseTable(restored.Lease).Policy(); got != want {
+		t.Fatalf("resumed limits = %+v, want %+v", got, want)
+	}
+	if err := json.Unmarshal([]byte(`{"lease":{"maxLeaseIdle":0}}`), &restored); err != nil {
+		t.Fatalf("restore partial lease: %v", err)
+	}
+	want.MaxLeaseIdle = 0
+	if restored.Lease != want {
+		t.Fatalf("partial lease = %+v, want %+v", restored.Lease, want)
+	}
+	if err := json.Unmarshal([]byte(`{"lease":{"heartbeatInterval":9223372036854775808}}`), &restored); err == nil {
+		t.Fatal("restored an overflowing heartbeat interval")
+	}
+}
+
 func seedCrashedDAGTurn(t *testing.T, h *harness) string {
 	t.Helper()
 	plan, err := scripthost.Compile(scripthost.CompileInput{

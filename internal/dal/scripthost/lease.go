@@ -1,6 +1,8 @@
 package scripthost
 
 import (
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"sync"
@@ -19,9 +21,40 @@ var (
 )
 
 type LeasePolicy struct {
-	MaxLeaseIdle          time.Duration `json:"maxLeaseIdle,omitzero"`
-	HeartbeatInterval     time.Duration `json:"heartbeatInterval,omitzero"`
-	MaxStagnationFailures int           `json:"maxStagnationFailures,omitzero"`
+	MaxLeaseIdle          time.Duration
+	HeartbeatInterval     time.Duration
+	MaxStagnationFailures int
+}
+
+type leasePolicyWire struct {
+	MaxLeaseIdle          int64 `json:"maxLeaseIdle,omitzero"`
+	HeartbeatInterval     int64 `json:"heartbeatInterval,omitzero"`
+	MaxStagnationFailures int   `json:"maxStagnationFailures,omitzero"`
+}
+
+func (p LeasePolicy) wire() leasePolicyWire {
+	return leasePolicyWire{
+		MaxLeaseIdle:          p.MaxLeaseIdle.Nanoseconds(),
+		HeartbeatInterval:     p.HeartbeatInterval.Nanoseconds(),
+		MaxStagnationFailures: p.MaxStagnationFailures,
+	}
+}
+
+func (p LeasePolicy) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, p.wire())
+}
+
+func (p *LeasePolicy) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	wire := p.wire()
+	if err := json.UnmarshalDecode(dec, &wire); err != nil {
+		return err
+	}
+	*p = LeasePolicy{
+		MaxLeaseIdle:          time.Duration(wire.MaxLeaseIdle),
+		HeartbeatInterval:     time.Duration(wire.HeartbeatInterval),
+		MaxStagnationFailures: wire.MaxStagnationFailures,
+	}
+	return nil
 }
 
 func (p LeasePolicy) normalized() LeasePolicy {

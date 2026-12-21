@@ -99,15 +99,18 @@ func parseWorkflowInvocation(args []string) (workflowInvocation, error) {
 }
 
 func loadWorkflowSource(entry string) (string, error) {
-	if slices.Contains(scripthost.BuiltinRecipes(), entry) {
-		return "", nil
-	}
 	if !strings.HasSuffix(entry, ".star") {
+		if slices.Contains(scripthost.BuiltinRecipes(), entry) {
+			return "", nil
+		}
 		return "", fmt.Errorf("unknown recipe %q: expected boost, teamwork, swarm, or a .star file", entry)
 	}
 	raw, err := os.ReadFile(entry)
 	if err != nil {
 		return "", fmt.Errorf("cannot read workflow: %w; check the path and file permissions", err)
+	}
+	if len(raw) == 0 {
+		return "", fmt.Errorf("recipe file %q is empty", entry)
 	}
 	return string(raw), nil
 }
