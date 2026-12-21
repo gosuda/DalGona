@@ -18,6 +18,7 @@ import (
 	"gioui.org/f32"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
+	"gioui.org/io/semantic"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
@@ -134,6 +135,240 @@ func TestEnterSteersRunningTurnAndKeepsChips(t *testing.T) {
 	}
 }
 
+func TestDisplayedTurnSteerClickKeepsOriginalTargetAndRestoresRefusedText(t *testing.T) {
+	h := newHarness(t, Host{})
+	tv := h.view.openThread("turn-A")
+	h.focus()
+	h.typeText("go left")
+	h.click("Steer")
+	held := intentsOf[state.Steer](h)
+	if len(held) != 1 || held[0].Key != testKey || held[0].Draft.Text != "go left" {
+		t.Fatalf("Steer click submitted %+v, want the typed draft", held)
+	}
+
+	tv.ActiveTurn = "turn-B"
+	h.view.drafts[testKey] = held[0].Draft
+	h.frame()
+	if held[0].Turn != "turn-A" || h.text() != "go left" {
+		t.Fatalf("held steer = %+v, field = %q, want turn-A and restored text", held[0], h.text())
+	}
+	h.focus()
+	h.press(key.NameReturn, 0)
+	requireLatestSteer(h, 2, "turn-B", "go left")
+}
+
+func requireLatestSteer(h *harness, count int, turn, text string) {
+	h.t.Helper()
+	got := intentsOf[state.Steer](h)
+	if len(got) != count || got[count-1].Turn != turn || got[count-1].Key != testKey || got[count-1].Draft.Text != text {
+		h.t.Fatalf("steers = %+v, want %d with last text %q sent to %s", got, count, text, turn)
+	}
+}
+
+func queueDisplayedClick(h *harness, label string) {
+	h.t.Helper()
+	for _, n := range h.nodes {
+		if n.Desc.Class != semantic.Button || n.Desc.Label != label || n.Desc.Bounds.Empty() {
+			continue
+		}
+		b := n.Desc.Bounds
+		at := f32.Pt(float32(b.Min.X+b.Max.X)/2, float32(b.Min.Y+b.Max.Y)/2)
+		h.router.Queue(
+			pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: at},
+			pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: at},
+		)
+		return
+	}
+	h.t.Fatalf("no visible button named %q", label)
+}
+
+func queuedSteerAfterTurnChange(t *testing.T, next string) *harness {
+	t.Helper()
+	h := newHarness(t, Host{})
+	tv := h.view.openThread("turn-A")
+	h.focus()
+	h.typeText("go left")
+	queueDisplayedClick(h, "Steer")
+	tv.ActiveTurn = next
+	h.frame()
+	h.frame()
+	if held := intentsOf[state.Steer](h); len(held) != 0 {
+		requireLatestSteer(h, 1, "turn-A", "go left")
+		h.view.drafts[testKey] = held[0].Draft
+		h.frame()
+	}
+	if len(intentsOf[state.Send](h)) != 0 || len(intentsOf[state.Interrupt](h)) != 0 || h.text() != "go left" {
+		t.Fatalf("queued Steer after turn change to %q: intents %+v, field %q", next, h.intents, h.text())
+	}
+	return h
+}
+
+func TestDisplayedTurnQueuedSteerCannotSteerReplacement(t *testing.T) {
+	h := queuedSteerAfterTurnChange(t, "turn-B")
+	before := len(intentsOf[state.Steer](h))
+	h.click("Steer")
+	requireLatestSteer(h, before+1, "turn-B", "go left")
+}
+
+func TestDisplayedTurnQueuedSteerCannotSendWhenIdle(t *testing.T) {
+	h := queuedSteerAfterTurnChange(t, "")
+	h.click("Send")
+	got := intentsOf[state.Send](h)
+	if len(got) != 1 || got[0].Key != testKey || got[0].Draft.Text != "go left" {
+		t.Fatalf("fresh Send lost the recovered draft: %+v", got)
+	}
+}
+
+func queuedInterruptAfterTurnChange(t *testing.T, next string) *harness {
+	t.Helper()
+	h := newHarness(t, Host{})
+	tv := h.view.openThread("turn-A")
+	h.view.drafts[testKey] = state.Draft{Attachments: []state.Attachment{
+		{ID: "paste-1", Kind: state.AttachmentText, Name: "Pasted text · 10 lines", Text: tenLines()},
+	}}
+	h.focus()
+	queueDisplayedClick(h, "Interrupt")
+	tv.ActiveTurn = next
+	h.frame()
+	h.frame()
+	want := state.Interrupt{Window: testWindow, Thread: testThreadKey, Turn: "turn-A"}
+	if got := intentsOf[state.Interrupt](h); len(got) > 1 || len(got) == 1 && got[0] != want {
+		t.Fatalf("queued Interrupt after turn change to %q targeted %+v", next, got)
+	}
+	if len(intentsOf[state.Send](h)) != 0 || len(intentsOf[state.Steer](h)) != 0 || !h.shows("Attachments") {
+		t.Fatalf("queued Interrupt consumed the attachment after turn change to %q: %+v", next, h.intents)
+	}
+	return h
+}
+
+func TestDisplayedTurnQueuedInterruptCannotInterruptReplacement(t *testing.T) {
+	h := queuedInterruptAfterTurnChange(t, "turn-B")
+	before := len(intentsOf[state.Interrupt](h))
+	h.click("Interrupt")
+	want := state.Interrupt{Window: testWindow, Thread: testThreadKey, Turn: "turn-B"}
+	if got := intentsOf[state.Interrupt](h); len(got) != before+1 || got[before] != want {
+		t.Fatalf("fresh Interrupt = %+v, want one more targeting %+v", got, want)
+	}
+}
+
+func TestDisplayedTurnQueuedInterruptCannotSendWhenIdle(t *testing.T) {
+	h := queuedInterruptAfterTurnChange(t, "")
+	h.click("Send")
+	got := intentsOf[state.Send](h)
+	if len(got) != 1 || got[0].Key != testKey || len(got[0].Draft.Attachments) != 1 || got[0].Draft.Attachments[0].Text != tenLines() {
+		t.Fatalf("fresh Send lost the attachment: %+v", got)
+	}
+}
+
+func TestDisplayedTurnInterruptClicksTargetEachDisplayedTurn(t *testing.T) {
+	h := newHarness(t, Host{})
+	tv := h.view.openThread("turn-A")
+	h.focus()
+	h.click("Interrupt")
+	tv.ActiveTurn = "turn-B"
+	h.frame()
+	h.click("Interrupt")
+	want := []state.Interrupt{
+		{Window: testWindow, Thread: testThreadKey, Turn: "turn-A"},
+		{Window: testWindow, Thread: testThreadKey, Turn: "turn-B"},
+	}
+	if got := intentsOf[state.Interrupt](h); !slices.Equal(got, want) {
+		t.Fatalf("Interrupt clicks = %+v, want %+v", got, want)
+	}
+}
+
+const (
+	staleIdleDraft   = "draft before the turn"
+	staleIdleWarning = "Rate limited: the turn will start again shortly"
+)
+
+type staleIdleGesture struct {
+	name  string
+	queue func(h *harness)
+	fresh func(h *harness)
+	check func(h *harness)
+}
+
+func queueIdleKey(mods key.Modifiers) func(h *harness) {
+	return func(h *harness) {
+		h.router.Queue(key.Event{Name: key.NameReturn, Modifiers: mods, State: key.Press})
+	}
+}
+
+func staleIdleGestures() []staleIdleGesture {
+	steered := func(h *harness) { requireLatestSteer(h, 1, "turn-B", staleIdleDraft) }
+	return []staleIdleGesture{
+		{name: "Enter", queue: queueIdleKey(0), fresh: func(h *harness) { h.press(key.NameReturn, 0) }, check: steered},
+		{name: "Alt+Enter", queue: queueIdleKey(key.ModAlt), fresh: func(h *harness) { h.press(key.NameReturn, key.ModAlt) }, check: func(h *harness) {
+			queued := intentsOf[state.Enqueue](h)
+			if len(queued) != 1 || queued[0].Key != testKey || queued[0].Draft.Text != staleIdleDraft {
+				h.t.Fatalf("fresh Alt+Enter queued %+v, want the kept draft", queued)
+			}
+		}},
+		{name: "click", queue: func(h *harness) { queueDisplayedClick(h, "Send") }, fresh: func(h *harness) { h.click("Steer") }, check: steered},
+	}
+}
+
+func dispatchedTurnActions(h *harness) int {
+	return len(intentsOf[state.Send](h)) + len(intentsOf[state.Steer](h)) + len(intentsOf[state.Enqueue](h)) + len(intentsOf[state.Interrupt](h))
+}
+
+func staleIdleSendAfterTurnStart(t *testing.T, queue func(h *harness)) *harness {
+	t.Helper()
+	h := newHarness(t, Host{})
+	h.ax = accesstest.New()
+	tv := h.view.openThread("")
+	tv.Warning = staleIdleWarning
+	h.focus()
+	h.typeText(staleIdleDraft)
+	if !h.shows("Send") || h.shows("Steer") {
+		t.Fatal("the idle composer did not display Send for the draft")
+	}
+	queue(h)
+	tv.ActiveTurn = "turn-B"
+	h.frame()
+	h.frame()
+	if n := dispatchedTurnActions(h); n != 0 || h.text() != staleIdleDraft {
+		t.Fatalf("stale idle gesture dispatched %+v, field %q", h.intents, h.text())
+	}
+	return h
+}
+
+func explainsTurnStarted(name string) bool {
+	s := strings.ToLower(name)
+	return strings.Contains(s, "turn") && strings.Contains(s, "start") && (strings.Contains(s, "again") || strings.Contains(s, "retry"))
+}
+
+func turnStartedNotice(h *harness) (platform.SemanticNode, bool) {
+	for _, n := range h.ax.Nodes {
+		if n.Role == platform.RoleError && n.Name != staleIdleWarning && explainsTurnStarted(n.Name) {
+			return n, true
+		}
+	}
+	return platform.SemanticNode{}, false
+}
+
+func TestIdleSendGestureQueuedBeforeTurnStartsRefusesAndExplains(t *testing.T) {
+	for _, g := range staleIdleGestures() {
+		t.Run(g.name, func(t *testing.T) {
+			h := staleIdleSendAfterTurnStart(t, g.queue)
+			notice, ok := turnStartedNotice(h)
+			if !ok {
+				t.Fatalf("no visible error explains that a new turn started; nodes %+v", h.ax.Nodes)
+			}
+			h.requireInWindow(notice.Name, notice.Bounds)
+			g.fresh(h)
+			g.check(h)
+			if h.text() != "" {
+				t.Fatalf("fresh %s kept the field %q", g.name, h.text())
+			}
+			if _, still := turnStartedNotice(h); still {
+				t.Fatalf("fresh %s left the new-turn notice visible", g.name)
+			}
+		})
+	}
+}
+
 func TestAltEnterQueuesWhileRunning(t *testing.T) {
 	h := newHarness(t, Host{})
 	h.view.openThread("turn-1")
@@ -177,6 +412,51 @@ func TestEscapeArmsGuardThenInterrupts(t *testing.T) {
 	got := intentsOf[state.Interrupt](h)
 	if len(got) != 1 || got[0].Thread != testThreadKey || got[0].Window != testWindow {
 		t.Fatalf("interrupt = %+v", got)
+	}
+}
+
+func TestDisplayedTurnEscapeMustRearmOnReplacement(t *testing.T) {
+	h := newHarness(t, Host{})
+	tv := h.view.openThread("turn-A")
+	h.focus()
+	h.press(key.NameEscape, 0)
+	if got := intentsOf[state.Interrupt](h); len(got) != 0 || !h.showsPrefix(helpArmed) {
+		t.Fatalf("first Escape on turn-A must only arm the guard, got %+v", got)
+	}
+
+	tv.ActiveTurn = "turn-B"
+	h.wait(interruptWindow / 4)
+	h.press(key.NameEscape, 0)
+	if got := intentsOf[state.Interrupt](h); len(got) != 0 || !h.showsPrefix(helpArmed) {
+		t.Fatalf("first Escape on turn-B reused turn-A's guard: %+v", got)
+	}
+	h.press(key.NameEscape, 0)
+	want := state.Interrupt{Window: testWindow, Thread: testThreadKey, Turn: "turn-B"}
+	if got := intentsOf[state.Interrupt](h); len(got) != 1 || got[0] != want {
+		t.Fatalf("second Escape on turn-B = %+v, want only %+v", got, want)
+	}
+}
+
+func TestDisplayedTurnEscapeBypassesGuardOnlyForActiveRateLimit(t *testing.T) {
+	h := newHarness(t, Host{})
+	tv := h.view.openThread("turn-B")
+	tv.Turns = []state.TurnView{
+		{ID: "turn-A", RetryWait: 30 * time.Second, RetryWaitAt: h.now},
+		{ID: "turn-B"},
+	}
+	h.focus()
+	h.press(key.NameEscape, 0)
+	if got := intentsOf[state.Interrupt](h); len(got) != 0 || !h.showsPrefix(helpArmed) {
+		t.Fatalf("turn-A's wait bypassed turn-B's guard: %+v", got)
+	}
+
+	h.wait(interruptWindow + time.Millisecond)
+	tv.Turns[1].RetryWait, tv.Turns[1].RetryWaitAt = 30*time.Second, h.now
+	h.frame()
+	h.press(key.NameEscape, 0)
+	want := state.Interrupt{Window: testWindow, Thread: testThreadKey, Turn: "turn-B"}
+	if got := intentsOf[state.Interrupt](h); len(got) != 1 || got[0] != want {
+		t.Fatalf("Escape during turn-B's rate-limit wait = %+v, want immediate %+v", got, want)
 	}
 }
 
@@ -1363,5 +1643,203 @@ func TestSlashRunPaletteSelectionPrimesFieldAndSettlesResult(t *testing.T) {
 	h.frame()
 	if len(announced) != 1 || announced[0].Text != "Started recipe boost" {
 		t.Fatalf("announced = %+v", announced)
+	}
+}
+
+const staleKeyText = "go left"
+
+func staleKeyHarness(t *testing.T) (*harness, *state.ThreadView) {
+	t.Helper()
+	h := newHarness(t, Host{})
+	tv := h.view.openThread("turn-A")
+	h.view.drafts[testKey] = state.Draft{Text: staleKeyText, Revision: 1, Attachments: []state.Attachment{
+		{ID: "paste-1", Kind: state.AttachmentText, Name: "Pasted text · 10 lines", Text: tenLines()},
+	}}
+	h.focus()
+	if h.text() != staleKeyText || !h.shows("Attachments") || !h.shows("Steer") {
+		t.Fatalf("frame A did not show the draft with Steer: field %q", h.text())
+	}
+	return h, tv
+}
+
+func queueKeyAcrossTurnChange(h *harness, tv *state.ThreadView, next string, name key.Name, mods key.Modifiers) {
+	h.router.Queue(key.Event{Name: name, Modifiers: mods, State: key.Press})
+	tv.ActiveTurn = next
+	h.frame()
+	h.frame()
+}
+
+func requireStaleKeyDraftKept(h *harness) {
+	h.t.Helper()
+	if h.text() != staleKeyText || !h.shows("Attachments") {
+		h.t.Fatalf("stale key lost the draft: field %q, attachments shown %v", h.text(), h.shows("Attachments"))
+	}
+}
+
+func requireNoReplacementSubmit(h *harness, before int) {
+	h.t.Helper()
+	for _, i := range h.intents[before:] {
+		switch v := i.(type) {
+		case state.Steer:
+			if v.Turn != "turn-A" {
+				h.t.Fatalf("key queued on frame A steered %q: %+v", v.Turn, v)
+			}
+			h.view.drafts[testKey] = v.Draft
+			h.frame()
+		case state.Send, state.Enqueue, state.Interrupt:
+			h.t.Fatalf("key queued on frame A became a new action on the replacement: %+v", v)
+		}
+	}
+}
+
+func requireFreshEnter(h *harness, next string, mods key.Modifiers) {
+	h.t.Helper()
+	steers := len(intentsOf[state.Steer](h))
+	h.focus()
+	h.press(key.NameReturn, mods)
+	switch {
+	case next == "":
+		requireIdleFreshEnterSend(h)
+	case mods.Contain(key.ModAlt):
+		requireFreshAltEnterEnqueue(h)
+	default:
+		requireLatestSteer(h, steers+1, next, staleKeyText)
+		if !h.shows("Attachments") {
+			h.t.Fatal("fresh steer on frame B dropped the attachment")
+		}
+	}
+}
+
+func requireIdleFreshEnterSend(h *harness) {
+	h.t.Helper()
+	got := intentsOf[state.Send](h)
+	if len(got) != 1 || got[0].Key != testKey || got[0].Draft.Text != staleKeyText || len(got[0].Draft.Attachments) != 1 || got[0].Draft.Attachments[0].Text != tenLines() {
+		h.t.Fatalf("fresh Enter on idle frame B = %+v, want one Send with text and attachment", got)
+	}
+}
+
+func requireFreshAltEnterEnqueue(h *harness) {
+	h.t.Helper()
+	got := intentsOf[state.Enqueue](h)
+	if len(got) != 1 || got[0].Key != testKey || got[0].Draft.Text != staleKeyText {
+		h.t.Fatalf("fresh Alt+Enter on frame B = %+v, want one follow-up", got)
+	}
+}
+
+func TestDisplayedTurnQueuedKeyEnterCannotActOnReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		next string
+		mods key.Modifiers
+	}{
+		{"Enter replacement", "turn-B", 0},
+		{"Alt+Enter replacement", "turn-B", key.ModAlt},
+		{"Enter idle", "", 0},
+		{"Alt+Enter idle", "", key.ModAlt},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, tv := staleKeyHarness(t)
+			before := len(h.intents)
+			queueKeyAcrossTurnChange(h, tv, tc.next, key.NameReturn, tc.mods)
+			requireNoReplacementSubmit(h, before)
+			requireStaleKeyDraftKept(h)
+			requireFreshEnter(h, tc.next, tc.mods)
+		})
+	}
+}
+
+func requireStaleEscapeInert(h *harness) {
+	h.t.Helper()
+	if got := intentsOf[state.Interrupt](h); len(got) != 0 {
+		h.t.Fatalf("Escape queued on frame A interrupted the replacement: %+v", got)
+	}
+	if h.dock.guard.armed(h.now) || h.showsPrefix(helpArmed) {
+		h.t.Fatal("Escape queued on frame A armed the replacement's interrupt guard")
+	}
+}
+
+func requireFreshEscape(h *harness, next string, limited bool) {
+	h.t.Helper()
+	want := []state.Interrupt{{Window: testWindow, Thread: testThreadKey, Turn: next}}
+	h.press(key.NameEscape, 0)
+	if !limited {
+		if got := intentsOf[state.Interrupt](h); len(got) != 0 || !h.showsPrefix(helpArmed) {
+			h.t.Fatalf("first fresh Escape on frame B must only arm the guard, got %+v", got)
+		}
+		h.press(key.NameEscape, 0)
+	}
+	if got := intentsOf[state.Interrupt](h); !slices.Equal(got, want) {
+		h.t.Fatalf("fresh Escape on frame B = %+v, want %+v", got, want)
+	}
+}
+
+func requireIdleEscapeThenSend(h *harness) {
+	h.t.Helper()
+	before := len(h.intents)
+	h.press(key.NameEscape, 0)
+	if len(h.intents) != before {
+		h.t.Fatalf("fresh Escape on idle frame B submitted %+v", h.intents[before:])
+	}
+	requireStaleKeyDraftKept(h)
+	requireFreshEnter(h, "", 0)
+}
+
+func TestDisplayedTurnQueuedKeyEscapeCannotArmOrInterruptReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		next    string
+		limited bool
+	}{
+		{"replacement", "turn-B", false},
+		{"rate-limited replacement", "turn-B", true},
+		{"idle", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, tv := staleKeyHarness(t)
+			if tc.limited {
+				tv.Turns = []state.TurnView{{ID: "turn-A"}, {ID: "turn-B", RetryWait: 30 * time.Second, RetryWaitAt: h.now}}
+			}
+			queueKeyAcrossTurnChange(h, tv, tc.next, key.NameEscape, 0)
+			requireStaleEscapeInert(h)
+			requireStaleKeyDraftKept(h)
+			if tc.next == "" {
+				requireIdleEscapeThenSend(h)
+				return
+			}
+			requireFreshEscape(h, tc.next, tc.limited)
+		})
+	}
+}
+
+func openSearchOverCommand(h *harness) {
+	h.typeText("/mo")
+	h.press(key.NameEscape, 0)
+	h.press("R", key.ModCtrl)
+}
+
+func TestDisplayedTurnQueuedKeyEscapeStillCancelsPopupAndSearch(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		open  func(*harness)
+		shown func(*harness) bool
+	}{
+		{"command list", func(h *harness) { h.typeText("/mo") }, func(h *harness) bool { return h.shows("Commands") }},
+		{"reverse search", openSearchOverCommand, func(h *harness) bool { return h.dock.search.open }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, Host{})
+			tv := h.view.openThread("turn-A")
+			h.focus()
+			tc.open(h)
+			if !tc.shown(h) || h.dock.guard.armed(h.now) {
+				t.Fatalf("frame A did not open the %s without arming", tc.name)
+			}
+			queueKeyAcrossTurnChange(h, tv, "turn-B", key.NameEscape, 0)
+			if tc.shown(h) || h.text() != "/mo" {
+				t.Fatalf("Escape queued on frame A left the %s open or changed the field to %q", tc.name, h.text())
+			}
+			requireStaleEscapeInert(h)
+			requireFreshEscape(h, "turn-B", false)
+		})
 	}
 }

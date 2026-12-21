@@ -16,7 +16,10 @@ const (
 	settleDelay     = 120 * time.Millisecond
 )
 
-type interruptGuard struct{ until time.Time }
+type interruptGuard struct {
+	turn  string
+	until time.Time
+}
 
 func (g *interruptGuard) escape(now time.Time, rateLimited bool) bool {
 	if rateLimited || now.Before(g.until) {

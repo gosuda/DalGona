@@ -197,6 +197,7 @@ type Archive struct {
 	base
 	target  state.ThreadKey
 	stop    form.Control
+	stopFor state.Interrupt
 	archive form.Control
 	risk    boxRisk
 	riskGen uint64
@@ -213,6 +214,7 @@ func newArchive(h *Hub) *Archive {
 func (a *Archive) Opened(route shell.Route) {
 	a.reopen()
 	a.target = route.Thread
+	a.stopFor = state.Interrupt{}
 	a.riskGen++
 	a.risk = boxRisk{}
 	a.pull.reset()
@@ -229,10 +231,7 @@ func (a *Archive) Layout(gtx layout.Context, host shell.Env) layout.Dimensions {
 	if clicked(gtx, &a.risk.retry, a.risk.loading) {
 		a.risk.load(a.hub, &a.work, b, a.target.Thread, a.riskGen)
 	}
-	running := activeTurn(env.View, a.target) != ""
-	if clicked(gtx, &a.stop, !running) {
-		env.Submit(state.Interrupt{Window: env.Window, Thread: a.target})
-	}
+	running := a.updateStop(gtx, env)
 	a.pull.update(gtx, pullWork{hub: a.hub, work: &a.work, view: env.View}, b, a.target.Thread)
 	off := a.blocked(b, running) != ""
 	if clicked(gtx, &a.archive, off) {
@@ -247,6 +246,19 @@ func (a *Archive) Layout(gtx layout.Context, host shell.Env) layout.Dimensions {
 		body:         a.body(env, b, running),
 		footer:       a.footer(b, running),
 	})
+}
+
+func (a *Archive) updateStop(gtx layout.Context, env scene) bool {
+	next := state.Interrupt{Window: env.Window, Thread: a.target, Turn: activeTurn(env.View, a.target)}
+	running := next.Turn != ""
+	activated := a.stop.Clicked(gtx)
+	if a.stopFor != next {
+		a.stop = form.Control{}
+		a.stopFor = next
+	} else if running && activated {
+		env.Submit(a.stopFor)
+	}
+	return running
 }
 
 func (a *Archive) body(env scene, b binding, running bool) []layout.Widget {

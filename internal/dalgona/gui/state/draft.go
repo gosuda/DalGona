@@ -137,6 +137,18 @@ func (m *machine) activeTurn(key ThreadKey) string {
 	return ts.proj.activeTurn
 }
 
+func (m *machine) requireTurn(key ThreadKey, turn, refusal string) bool {
+	if turn != m.activeTurn(key) {
+		refusal = messages.EndpointTurnEnded
+	} else if turn != "" {
+		return true
+	}
+	if refusal != "" {
+		m.notify(Notice{Endpoint: key.Endpoint, Thread: key.Thread, Text: refusal})
+	}
+	return false
+}
+
 func (m *machine) enqueue(key DraftKey, d Draft) {
 	if !m.fresh(key, d) || d.empty() {
 		return

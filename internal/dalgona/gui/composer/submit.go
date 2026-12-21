@@ -80,11 +80,12 @@ func (d *Dock) submitMessage(env frame, body string, queue bool) {
 		d.notice.fail(reason)
 		return
 	}
+	turn := activeTurn(env)
 	kind := submitSend
 	switch {
-	case queue:
+	case queue && turn != "":
 		kind = submitQueue
-	case running(env):
+	case turn != "":
 		kind = submitSteer
 	}
 	typed := body
@@ -95,7 +96,7 @@ func (d *Dock) submitMessage(env frame, body string, queue bool) {
 		d.notice.fail(refusal)
 		return
 	}
-	d.commit(env, kind, typed)
+	d.commit(env, kind, typed, turn)
 }
 
 func (d *Dock) refuseMessage(env frame, kind submitKind, typed string) string {
@@ -131,7 +132,7 @@ func queueFull(queue []state.FollowUp, typed string) bool {
 	return len(queue) >= followUpLimit || used > followUpBytes
 }
 
-func (d *Dock) commit(env frame, kind submitKind, typed string) {
+func (d *Dock) commit(env frame, kind submitKind, typed, turn string) {
 	current := d.editor.Draft()
 	if kind == submitQueue {
 		d.draft.revision++
@@ -143,7 +144,7 @@ func (d *Dock) commit(env frame, kind submitKind, typed string) {
 	case submitSend:
 		env.Submit(state.Send{Key: d.key, Draft: payload})
 	case submitSteer:
-		env.Submit(state.Steer{Key: d.key, Draft: payload})
+		env.Submit(state.Steer{Key: d.key, Turn: turn, Draft: payload})
 	case submitQueue:
 		env.Submit(state.Enqueue{Key: d.key, Draft: payload})
 	}

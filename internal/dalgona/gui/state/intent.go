@@ -39,6 +39,7 @@ type (
 	}
 	Steer struct {
 		Key   DraftKey
+		Turn  string
 		Draft Draft
 	}
 	Enqueue struct {
@@ -261,13 +262,11 @@ func (i Send) apply(m *machine) {
 }
 
 func (i Steer) apply(m *machine) {
-	turn := m.activeTurn(i.Key.thread())
-	if turn == "" {
-		m.notify(Notice{Endpoint: i.Key.Endpoint, Thread: i.Key.Thread, Text: messages.EndpointNoTurnToSteer})
+	if !m.requireTurn(i.Key.thread(), i.Turn, messages.EndpointNoTurnToSteer) {
 		m.keep(i.Key, i.Draft)
 		return
 	}
-	params := rpc.TurnSteerParams{ThreadID: i.Key.Thread, ExpectedTurnID: turn, Input: i.Draft.input()}
+	params := rpc.TurnSteerParams{ThreadID: i.Key.Thread, ExpectedTurnID: i.Turn, Input: i.Draft.input()}
 	m.submit(i.Key, i.Draft, &mutation{key: i.Key, method: methodTurnSteer, params: params, payload: i.Draft})
 }
 
@@ -289,16 +288,11 @@ func (i RemoveFollowUp) apply(m *machine) { m.dropFollowUp(i.Key, i.ID) }
 func (i DiscardFollowUps) apply(m *machine) { delete(m.queues, i.Key) }
 
 func (i Interrupt) apply(m *machine) {
-	turn := m.activeTurn(i.Thread)
-	if turn == "" {
-		return
-	}
-	if i.Turn != "" && i.Turn != turn {
-		m.notify(Notice{Endpoint: i.Thread.Endpoint, Thread: i.Thread.Thread, Text: messages.EndpointTurnEnded})
+	if !m.requireTurn(i.Thread, i.Turn, "") {
 		return
 	}
 	key := DraftKey{Endpoint: i.Thread.Endpoint, Window: i.Window, Thread: i.Thread.Thread}
-	params := rpc.TurnInterruptParams{ThreadID: i.Thread.Thread, TurnID: turn}
+	params := rpc.TurnInterruptParams{ThreadID: i.Thread.Thread, TurnID: i.Turn}
 	m.admit(m.endpoint(i.Thread.Endpoint), &mutation{key: key, method: methodTurnInterrupt, params: params})
 }
 

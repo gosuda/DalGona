@@ -10,6 +10,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 func callsOn(p *fakePort, method string, endpoint client.EndpointID) []portCall {
@@ -55,11 +56,12 @@ func TestSteerTargetsTheRunningTurnAndIsRefusedWithoutOne(t *testing.T) {
 	withOwner(t, func(t *testing.T, p *fakePort) {
 		p.handle(methodTurnSteer, func(context.Context, portCall) (any, error) { return map[string]string{"turnId": "turn-1"}, nil })
 		p.owner.Submit(OpenView{Window: "w1", Thread: localThread})
-		synctest.Wait()
-		p.owner.Submit(Steer{Key: localDraft, Draft: Draft{Text: "go left", Revision: 1}})
+		turn := threadView(t, p, localThread).ActiveTurn
+		p.owner.Submit(Steer{Key: localDraft, Turn: turn, Draft: Draft{Text: "go left", Revision: 1}})
 		expectSteerRefused(t, p)
 		p.event(p.link("local"), "t1", "turn/started", turnNote{Turn: liveTurn{ID: "turn-1", Status: turnInProgress}})
-		p.owner.Submit(Steer{Key: localDraft, Draft: Draft{Text: "go left", Revision: 1}})
+		turn = threadView(t, p, localThread).ActiveTurn
+		p.owner.Submit(Steer{Key: localDraft, Turn: turn, Draft: Draft{Text: "go left", Revision: 1}})
 		v := settled(p)
 		steers := p.calls(methodTurnSteer)
 		if !oneReceipted(steers) || len(p.calls(methodTurnStart)) != 0 {
@@ -68,6 +70,100 @@ func TestSteerTargetsTheRunningTurnAndIsRefusedWithoutOne(t *testing.T) {
 		expectSteerParams(t, steers[0])
 		if !v.Draft(localDraft).empty() || len(v.Mutations()) != 0 {
 			t.Fatalf("an accepted steer left draft %+v and mutations %+v", v.Draft(localDraft), v.Mutations())
+		}
+	})
+}
+
+func openDisplayedTurn(p *fakePort, turn string) {
+	p.owner.Submit(OpenView{Window: localDraft.Window, Thread: localThread})
+	synctest.Wait()
+	p.event(p.link("local"), "t1", "turn/started", turnNote{Turn: liveTurn{ID: turn, Status: turnInProgress}})
+	synctest.Wait()
+}
+
+func replaceDisplayedTurn(p *fakePort, previous, next string) {
+	link := p.link("local")
+	p.event(link, "t1", "turn/completed", turnNote{Turn: liveTurn{ID: previous, Status: "completed"}})
+	synctest.Wait()
+	p.event(link, "t1", "turn/started", turnNote{Turn: liveTurn{ID: next, Status: turnInProgress}})
+	synctest.Wait()
+}
+
+func requireEndedTurnRefusal(t *testing.T, p *fakePort, want Draft) {
+	t.Helper()
+	v := settled(p)
+	for _, method := range []string{methodTurnStart, methodTurnSteer, methodTurnInterrupt} {
+		if calls := p.calls(method); len(calls) != 0 {
+			t.Fatalf("held turn-A action sent %s after turn-B started: %+v", method, calls)
+		}
+	}
+	if pending := v.Mutations(); len(pending) != 0 {
+		t.Fatalf("held turn-A action left mutations %+v", pending)
+	}
+	if got := v.Draft(localDraft); got.Text != want.Text || got.Revision != want.Revision || !slices.Equal(got.Attachments, want.Attachments) {
+		t.Fatalf("held turn-A action left draft %+v, want %+v", got, want)
+	}
+	if got := noticeTexts(v); !slices.Contains(got, messages.EndpointTurnEnded) {
+		t.Fatalf("held turn-A action showed %q, want an ended-turn notice", got)
+	}
+}
+
+func TestDisplayedTurnSteerRefusesReplacedTurnAndKeepsDraft(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		p.handle(methodTurnSteer, func(context.Context, portCall) (any, error) {
+			return map[string]string{"turnId": "turn-B"}, nil
+		})
+		openDisplayedTurn(p, "turn-A")
+		held := Steer{Key: localDraft, Turn: "turn-A", Draft: Draft{Text: "go left", Revision: 7}}
+		replaceDisplayedTurn(p, "turn-A", "turn-B")
+		p.owner.Submit(held)
+		requireEndedTurnRefusal(t, p, held.Draft)
+
+		p.owner.Submit(Steer{Key: localDraft, Turn: "turn-B", Draft: held.Draft})
+		v := settled(p)
+		calls := p.calls(methodTurnSteer)
+		if !oneReceipted(calls) || !v.Draft(localDraft).empty() {
+			t.Fatalf("fresh steer sent %+v and left draft %+v, want one accepted steer", calls, v.Draft(localDraft))
+		}
+		params := calls[0].params.(rpc.TurnSteerParams)
+		if params.ThreadID != "t1" || params.ExpectedTurnID != "turn-B" || len(params.Input) != 1 || params.Input[0].Text != "go left" {
+			t.Fatalf("fresh steer = %+v, want go left on t1/turn-B", params)
+		}
+	})
+}
+
+func TestDisplayedTurnSteerCannotOverwriteNewerDraft(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		openDisplayedTurn(p, "turn-A")
+		held := Steer{Key: localDraft, Turn: "turn-A", Draft: Draft{Text: "go left", Revision: 7}}
+		replaceDisplayedTurn(p, "turn-A", "turn-B")
+		newer := Draft{Text: "new instructions", Revision: 8, Attachments: []Attachment{{ID: "notes", Text: "keep this"}}}
+		p.owner.Submit(PutDraft{Key: localDraft, Draft: newer})
+		p.owner.Submit(held)
+		requireEndedTurnRefusal(t, p, newer)
+	})
+}
+
+func TestDisplayedTurnInterruptRefusesReplacedTurnAndTargetsFreshTurn(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		p.handle(methodTurnInterrupt, func(context.Context, portCall) (any, error) { return struct{}{}, nil })
+		openDisplayedTurn(p, "turn-A")
+		held := Interrupt{Window: localDraft.Window, Thread: localThread, Turn: "turn-A"}
+		replaceDisplayedTurn(p, "turn-A", "turn-B")
+		draft := Draft{Text: "still editing", Revision: 9}
+		p.owner.Submit(PutDraft{Key: localDraft, Draft: draft})
+		p.owner.Submit(held)
+		requireEndedTurnRefusal(t, p, draft)
+
+		p.owner.Submit(Interrupt{Window: localDraft.Window, Thread: localThread, Turn: "turn-B"})
+		v := settled(p)
+		calls := p.calls(methodTurnInterrupt)
+		if len(calls) != 1 || v.Draft(localDraft).Text != draft.Text {
+			t.Fatalf("fresh interrupt sent %+v and left draft %+v, want one interrupt and an intact draft", calls, v.Draft(localDraft))
+		}
+		params := calls[0].params.(rpc.TurnInterruptParams)
+		if params.ThreadID != "t1" || params.TurnID != "turn-B" {
+			t.Fatalf("fresh interrupt = %+v, want t1/turn-B", params)
 		}
 	})
 }

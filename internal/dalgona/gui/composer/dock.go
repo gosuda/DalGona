@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"gioui.org/io/event"
 	"gioui.org/layout"
@@ -133,7 +134,8 @@ type stateView interface {
 
 type frame struct {
 	shell.Env
-	view stateView
+	view        stateView
+	clickedTurn *string
 }
 
 func (d *Dock) Layout(gtx layout.Context, env shell.Env) layout.Dimensions {
@@ -161,9 +163,11 @@ func (d *Dock) render(gtx layout.Context, env frame) layout.Dimensions {
 	d.shell.advance(d, env)
 	d.settleRecipeRun(env)
 	d.claim()
+	d.syncGuard(env)
 	if d.guard.armed(gtx.Now) {
 		gtx.Execute(op.InvalidateCmd{At: d.guard.until})
 	}
+	d.rememberActions(env)
 	return d.layout(gtx, env)
 }
 
@@ -178,6 +182,9 @@ func (d *Dock) bind(env frame) {
 	}
 	if d.bound {
 		d.savePosition()
+		clear(d.queue.steer)
+		clear(d.queue.edit)
+		clear(d.queue.remove)
 	}
 	d.bound, d.key = true, key
 	d.guard = interruptGuard{}
@@ -350,18 +357,38 @@ func threadOf(env frame) (*state.ThreadView, bool) {
 	return env.view.Thread(env.Thread)
 }
 
-func running(env frame) bool {
+func activeTurn(env frame) string {
+	if env.clickedTurn != nil {
+		return *env.clickedTurn
+	}
 	tv, ok := threadOf(env)
-	return ok && tv.ActiveTurn != ""
+	if !ok {
+		return ""
+	}
+	return tv.ActiveTurn
 }
 
-func rateLimited(env frame) bool {
+func running(env frame) bool { return activeTurn(env) != "" }
+
+func (d *Dock) syncGuard(env frame) *state.ThreadView {
 	tv, ok := threadOf(env)
 	if !ok || tv.ActiveTurn == "" {
+		d.guard = interruptGuard{}
+		return nil
+	}
+	if d.guard.turn != tv.ActiveTurn {
+		d.guard = interruptGuard{turn: tv.ActiveTurn}
+	}
+	return tv
+}
+
+func rateLimited(tv *state.ThreadView, now time.Time) bool {
+	at := slices.IndexFunc(tv.Turns, func(t state.TurnView) bool { return t.ID == tv.ActiveTurn })
+	if at < 0 {
 		return false
 	}
-	at := slices.IndexFunc(tv.Turns, func(t state.TurnView) bool { return t.ID == tv.ActiveTurn })
-	return at >= 0 && tv.Turns[at].RetryWait > 0
+	t := &tv.Turns[at]
+	return t.RetryWait > 0 && now.Before(t.RetryWaitAt.Add(t.RetryWait))
 }
 
 func (d *Dock) context(env frame) threadContext {

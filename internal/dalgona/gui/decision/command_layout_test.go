@@ -70,7 +70,9 @@ func commandPixels(t *testing.T, gtx layout.Context, size image.Point) *image.RG
 func openCompactNote(t *testing.T) (*harness, scene) {
 	h := newHarness(t)
 	h.size, h.textScale, h.still = image.Pt(296, 264), 2, true
-	sc := sceneWith(thread(request("r1", methodCommand, 1, commandParams)))
+	req := request("r1", methodCommand, 1, commandParams)
+	req.Turn = "u1"
+	sc := sceneWith(thread(req))
 	h.frame(sc)
 	h.click("More actions", semantic.Button)
 	h.frame(sc)
@@ -96,12 +98,7 @@ func TestCompactDeclineNote(t *testing.T) {
 	if decisionOf(t, h.onlyAnswer().Result) != "decline" {
 		t.Fatal("note did not decline")
 	}
-	for _, intent := range h.submitted {
-		if steer, ok := intent.(state.Steer); ok && steer.Draft.Text == "use dry-run instead" {
-			return
-		}
-	}
-	t.Fatal("lost decline note")
+	requireDeclineSteer(t, h, "u1", "use dry-run instead")
 }
 
 func TestCompactDeclineNoteReflow(t *testing.T) {
@@ -139,6 +136,7 @@ func TestShrinkingDeclineNoteKeepsCompositionAndShortcutText(t *testing.T) {
 	h := newHarness(t)
 	h.size, h.still = image.Pt(900, 600), true
 	req := request("r1", methodCommand, 1, commandParams)
+	req.Turn = "u1"
 	sc := sceneWith(thread(req))
 	h.frame(sc)
 	h.frame(sc)
@@ -173,12 +171,17 @@ func TestShrinkingDeclineNoteKeepsCompositionAndShortcutText(t *testing.T) {
 	if got := h.onlyAnswer(); got.Request != req.Key || decisionOf(t, got.Result) != "decline" {
 		t.Fatalf("explicit decline sent %+v", got)
 	}
+	requireDeclineSteer(t, h, req.Turn, "use 한YAN")
+}
+
+func requireDeclineSteer(t *testing.T, h *harness, turn, text string) {
+	t.Helper()
 	for _, intent := range h.submitted {
-		if steer, ok := intent.(state.Steer); ok && steer.Draft.Text == "use 한YAN" {
+		if steer, ok := intent.(state.Steer); ok && steer.Turn == turn && steer.Draft.Text == text {
 			return
 		}
 	}
-	t.Fatalf("expected retained note %q, got %v", "use 한YAN", h.submitted)
+	t.Fatalf("expected retained note %q for turn %q, got %v", text, turn, h.submitted)
 }
 
 func requireVisibleDeclineInput(t *testing.T, h *harness, composing bool) {

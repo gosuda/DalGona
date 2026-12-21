@@ -133,7 +133,7 @@ func TestArchiveWaitsForTheRunningTurnAndOffersStop(t *testing.T) {
 	}
 	r.mustShow("Archive is unavailable while a turn is working; wait for it to finish or interrupt it first.")
 	r.click(p, "Interrupt turn")
-	want := state.Interrupt{Window: "w", Thread: remoteThread}
+	want := state.Interrupt{Window: "w", Thread: remoteThread, Turn: "turn-1"}
 	if !slices.Contains(r.submitted, state.Intent(want)) {
 		t.Fatalf("Interrupt turn submitted %v, want %+v", r.submitted, want)
 	}
@@ -141,6 +141,44 @@ func TestArchiveWaitsForTheRunningTurnAndOffersStop(t *testing.T) {
 	r.settle(p, &p.work)
 	if n := len(r.daemon.sent(rpc.MethodThreadArchive)); n != 0 {
 		t.Fatalf("a running thread was archived %d times", n)
+	}
+}
+
+func TestArchiveDisplayedTurnQueuedInterruptCannotRetarget(t *testing.T) {
+	r := archiveRig(t, "turn-a")
+	p := r.panels.Archive
+	r.daemon.on(rpc.MethodRemoteStatus, func(call) (any, error) { return rpc.RemoteStatusResult{}, nil })
+	p.Opened(shell.Route{Panel: "archive", Thread: remoteThread})
+	r.settle(p, &p.work)
+	r.press(r.button("Interrupt turn").Desc.Bounds)
+
+	if err := r.daemon.Disconnect(remoteEndpoint); err != nil {
+		t.Fatal(err)
+	}
+	r.await(func(v *state.View) bool {
+		ep, ok := v.Endpoint(remoteEndpoint)
+		return ok && !ep.Live
+	})
+	r.daemon.thread(remoteThread, "Remote name", "turn-b", "/work/remote")
+	r.connect(remoteEndpoint)
+	r.open(remoteThread)
+	r.await(func(v *state.View) bool {
+		tv, ok := v.Thread(remoteThread)
+		return ok && tv.ActiveTurn == "turn-b"
+	})
+
+	r.frame(p)
+	displayed := state.Interrupt{Window: "w", Thread: remoteThread, Turn: "turn-a"}
+	for _, intent := range r.submitted {
+		if got, ok := intent.(state.Interrupt); ok && got != displayed {
+			t.Fatalf("click queued on turn-a was retargeted to %+v", got)
+		}
+	}
+	before := len(r.submitted)
+	r.click(p, "Interrupt turn")
+	want := state.Interrupt{Window: "w", Thread: remoteThread, Turn: "turn-b"}
+	if got := r.submitted[before:]; !slices.Equal(got, []state.Intent{want}) {
+		t.Fatalf("fresh click on turn-b submitted %v, want %+v", got, want)
 	}
 }
 

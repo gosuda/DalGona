@@ -44,7 +44,10 @@ const (
 	previewByteLimit = 16 << 10
 )
 
+const noticeTurnStarted = "A new turn started. Check the message and try again."
+
 type dockWidgets struct {
+	shown        actionTarget
 	primary      form.Control
 	queue        form.Control
 	attach       form.Control
@@ -53,6 +56,85 @@ type dockWidgets struct {
 	tools        popupList
 	queueShown   bool
 	caption      layout.List
+}
+
+type actionTarget struct {
+	key      state.DraftKey
+	turn     string
+	text     string
+	revision uint64
+}
+
+func (d *Dock) actionTarget(env frame) actionTarget {
+	return actionTarget{key: d.key, turn: activeTurn(env), text: d.editor.Draft().Text, revision: d.draft.revision}
+}
+
+func (a actionTarget) interrupt() bool {
+	return a.turn != "" && whitespaceOnly(a.text)
+}
+
+func (d *Dock) rememberActions(env frame) {
+	next := d.actionTarget(env)
+	if next == d.ui.shown {
+		return
+	}
+	if next.turn != d.ui.shown.turn {
+		for _, c := range d.queue.steer {
+			*c = form.Control{}
+		}
+	}
+	d.ui.primary, d.ui.queue = form.Control{}, form.Control{}
+	d.ui.shown = next
+}
+
+func (d *Dock) acceptsTurn(env frame) bool {
+	shown := d.ui.shown
+	if shown.key != d.key {
+		return false
+	}
+	if shown.turn != activeTurn(env) {
+		d.notice.fail(staleTurnNotice(shown.turn))
+		return false
+	}
+	if d.notice.text == messages.EndpointTurnEnded || d.notice.text == noticeTurnStarted {
+		d.notice.clear()
+	}
+	return true
+}
+
+func staleTurnNotice(shown string) string {
+	if shown == "" {
+		return noticeTurnStarted
+	}
+	return messages.EndpointTurnEnded
+}
+
+func (d *Dock) activateAction(gtx layout.Context, env frame, queue bool) {
+	if !d.acceptsTurn(env) {
+		return
+	}
+	shown := &d.ui.shown
+	if shown.revision != d.draft.revision || shown.text != d.editor.Draft().Text {
+		d.notice.fail(messages.EndpointDraftChanged)
+		return
+	}
+	env.clickedTurn = &shown.turn
+	if !queue && shown.interrupt() {
+		d.interruptTurn(env, shown.turn)
+		return
+	}
+	if !d.actionEnabled(env, queue) {
+		return
+	}
+	d.act(env, queue)
+	gtx.Execute(focusEditor(d))
+}
+
+func (d *Dock) actionEnabled(env frame, queue bool) bool {
+	if queue {
+		return running(env) && d.editor.Draft().Text != exitText && sendBlock(env) == ""
+	}
+	return d.primaryControl(env).reason == ""
 }
 
 func focusEditor(d *Dock) key.FocusCmd { return key.FocusCmd{Tag: d.editor.Tag()} }
@@ -86,8 +168,6 @@ func (d *Dock) chooseCommand(env frame, i int) {
 }
 
 func (d *Dock) syncControlDisabled(env frame) {
-	d.ui.primary.Disabled = d.primaryControl(env).reason != ""
-	d.ui.queue.Disabled = !running(env) || d.editor.Draft().Text == exitText || sendBlock(env) != ""
 	d.ui.attach.Disabled = d.host.PickImages == nil || d.attachBlock(env) != ""
 	d.ui.correct.Disabled = !imagesRefused(env, d.draft.chips)
 	d.ui.copyRejected.Disabled = d.notice.rejected == ""
@@ -96,16 +176,10 @@ func (d *Dock) syncControlDisabled(env frame) {
 func (d *Dock) actionClicks(gtx layout.Context, env frame) {
 	d.syncControlDisabled(env)
 	if d.ui.primary.Clicked(gtx) {
-		if d.primaryIsStop(env) {
-			d.interrupt(env)
-		} else {
-			d.act(env, false)
-			gtx.Execute(focusEditor(d))
-		}
+		d.activateAction(gtx, env, false)
 	}
 	if d.ui.queue.Clicked(gtx) {
-		d.act(env, true)
-		gtx.Execute(focusEditor(d))
+		d.activateAction(gtx, env, true)
 	}
 	if d.ui.attach.Clicked(gtx) {
 		d.pickImages(env)
@@ -518,25 +592,22 @@ func (d *Dock) noticePart(env frame, look dockLook) layout.Widget {
 	}
 }
 
-func (d *Dock) primaryIsStop(env frame) bool {
-	return running(env) && d.entry().kind != entryShell && whitespaceOnly(d.editor.Draft().Text)
-}
-
 func (d *Dock) primaryControl(env frame) control {
+	target := d.actionTarget(env)
 	c := control{
 		ctl: &d.ui.primary, label: "Send", variant: variantPoint,
 		height: theme.FieldActionHeight, radius: chrome.InnerRadiusDp(theme.RadiusField, theme.Space2),
 	}
 	switch {
-	case d.editor.Draft().Text == exitText:
+	case target.text == exitText:
 		c.label, c.variant = "Close window", variantSecondary
 	case d.entry().kind == entryShell:
 		c.label, c.variant = "Run", variantSecondary
 		c.reason = d.refuseShellReason(env)
-	case d.primaryIsStop(env):
+	case target.interrupt():
 		c.label, c.variant = "Interrupt", variantDestructive
 		c.describe = "Interrupt active turn"
-	case running(env):
+	case target.turn != "":
 		c.label, c.variant = "Steer", variantSecondary
 		c.reason = sendBlock(env)
 	default:

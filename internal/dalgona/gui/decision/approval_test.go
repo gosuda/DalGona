@@ -382,7 +382,10 @@ func TestGlobalShortcutApprovesPendingDecisionAndRespectsModal(t *testing.T) {
 
 func TestOptionalDeclineNoteDeclinesAndSteers(t *testing.T) {
 	h := newHarness(t)
-	sc := sceneWith(thread(request("r1", methodCommand, 1, commandParams)))
+	req := request("r1", methodCommand, 1, commandParams)
+	req.Turn = "u1"
+	tv := thread(req)
+	sc := sceneWith(tv)
 	h.frame(sc)
 	h.frame(sc)
 	h.click(declineToggleLabel, semantic.Button)
@@ -393,6 +396,7 @@ func TestOptionalDeclineNoteDeclinesAndSteers(t *testing.T) {
 		key.SelectionEvent{Start: 19, End: 19},
 	)
 	h.frame(sc)
+	tv.ActiveTurn = "u2"
 	h.click(declineSubmitLabel, semantic.Button)
 	h.frame(sc)
 	if got := decisionOf(t, h.onlyAnswer().Result); got != "decline" {
@@ -404,8 +408,8 @@ func TestOptionalDeclineNoteDeclinesAndSteers(t *testing.T) {
 			steers = append(steers, s)
 		}
 	}
-	if len(steers) != 1 || steers[0].Draft.Text != "use dry-run instead" {
-		t.Fatalf("steers = %+v, want note steer", steers)
+	if len(steers) != 1 || steers[0].Turn != req.Turn || steers[0].Draft.Text != "use dry-run instead" {
+		t.Fatalf("steers = %+v, want note steer for turn %q", steers, req.Turn)
 	}
 }
 

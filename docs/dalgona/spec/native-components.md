@@ -463,6 +463,8 @@ An invalid or oversized candidate MUST remain recoverable without modifying comm
 | Shift+Tab | Message field | Cycle thinking effort, or cycle approval mode when the model has one effort. |
 | Ctrl+R | Message field | Open reverse prompt history search and step through older matches. |
 
+Steer and Interrupt MUST target the turn displayed at the gesture. Admission MUST refuse a replaced or ended turn without an RPC. A refused Steer MUST preserve unsent input without overwriting newer text. A turn change MUST reset an armed Escape guard. The immediate rate-limit exception MUST apply only to that same turn. When an idle Send gesture meets a newly active turn, reject it without an RPC, keep the draft, and visibly explain the retry.
+
 Recall MUST place the caret at the recalled text's start.
 Editing recalled text MUST make it the current draft.
 Recall MUST preserve the original draft until the user edits or sends its replacement.

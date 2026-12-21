@@ -40,15 +40,10 @@ func followUpSummary(f state.FollowUp) string {
 func (q *followUpQueue) update(gtx layout.Context, d *Dock, env frame) {
 	items := env.view.FollowUps(d.key)
 	live := make(map[uint64]bool, len(items))
-	active := running(env)
 	for _, f := range items {
 		live[f.ID] = true
-		if c := q.steer[f.ID]; c != nil {
-			c.Disabled = !active
-			if c.Clicked(gtx) {
-				env.Submit(state.RemoveFollowUp{Key: d.key, ID: f.ID})
-				env.Submit(state.Steer{Key: d.key, Draft: state.Draft{Text: f.Text, Attachments: slices.Clone(f.Attachments)}})
-			}
+		if c := q.steer[f.ID]; c != nil && c.Clicked(gtx) {
+			d.steerFollowUp(env, f)
 		}
 		if c := q.edit[f.ID]; c != nil && c.Clicked(gtx) {
 			env.Submit(state.EditFollowUp{Key: d.key, ID: f.ID})
@@ -60,6 +55,15 @@ func (q *followUpQueue) update(gtx layout.Context, d *Dock, env frame) {
 		}
 	}
 	q.prune(live)
+}
+
+func (d *Dock) steerFollowUp(env frame, f state.FollowUp) {
+	if !d.acceptsTurn(env) || d.ui.shown.turn == "" {
+		return
+	}
+	env.Submit(state.RemoveFollowUp{Key: d.key, ID: f.ID})
+	draft := state.Draft{Text: f.Text, Attachments: slices.Clone(f.Attachments)}
+	env.Submit(state.Steer{Key: d.key, Turn: d.ui.shown.turn, Draft: draft})
 }
 
 func (q *followUpQueue) prune(live map[uint64]bool) {
