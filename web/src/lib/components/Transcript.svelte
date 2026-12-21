@@ -117,18 +117,18 @@ let {
 let viewport = $state<HTMLElement>();
 let inner = $state<HTMLElement>();
 let running = $derived(turnStatus === "inProgress");
-const announcement = $derived.by(() => {
+const priorityAnnouncement = $derived.by(() => {
 	if (loading) return "Loading transcript…";
 	if (turnStatus === "failed") return error ? `Failed: ${error}` : "Failed";
 	if (turnStatus === "interrupted") return "Stopped";
 	if (retryRemainingMs !== null && retryRemainingMs > 0)
 		return "Rate limited, retrying";
 	if (awaitingApproval.size > 0) return "Waiting for your reply";
-	if (reviewNote !== null && reviewNote !== "") return reviewNote;
-	if (turnStatus === "completed") return "Done";
-	if (turnStatus === "inProgress") return "Working";
-	return "";
+	return null;
 });
+const turnAnnouncement = $derived(
+	turnStatus === "completed" ? "Done" : running ? "Working" : "",
+);
 let paintedItems = $state.raw(untrack(() => items));
 let paintedThread = untrack(() => threadId);
 let paintFrame: number | undefined;
@@ -308,8 +308,23 @@ function onTouchEnd(): void {
 	lastTouchY = null;
 }
 
+let previousStatus: string | undefined;
+let spokenReview = "";
 $effect(() => {
-	const text = announcement;
+	const priority = priorityAnnouncement;
+	const status = priority ?? turnAnnouncement;
+	const note = reviewNote ?? "";
+	const statusChanged = status !== previousStatus;
+	const reviewChanged = priority === null && note !== spokenReview;
+	if (!note || reviewChanged) spokenReview = note;
+	if (!statusChanged && !reviewChanged) return;
+
+	previousStatus = status;
+	const review = reviewChanged ? note : "";
+	const text =
+		statusChanged && status && review
+			? `${status}. ${review}`
+			: review || status;
 	untrack(() => onAnnounce?.(text));
 });
 
