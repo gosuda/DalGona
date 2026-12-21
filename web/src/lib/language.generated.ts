@@ -7,6 +7,7 @@ export const stateWords = {
 	idle: "Ready",
 	inProgress: "Working",
 	interrupted: "Stopped",
+	stopping: "Stopping",
 	timedOut: "Timed out",
 } as const;
 
