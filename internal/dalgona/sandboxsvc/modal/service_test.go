@@ -12,7 +12,8 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dalgona/sandboxsvc"
-	sdk "github.com/modal-labs/modal-client/go"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type fakeProcess struct {
@@ -27,10 +28,11 @@ func (p *fakeProcess) Close() error                   { return nil }
 func (p *fakeProcess) Wait() (int, error)             { return p.code, nil }
 
 type fakeBox struct {
-	commands   [][]string
-	pollExit   *int
-	terminated int
-	output     string
+	commands     [][]string
+	pollExit     *int
+	terminated   int
+	terminateErr error
+	output       string
 }
 
 func (b *fakeBox) Exec(_ context.Context, argv []string) (Process, error) {
@@ -41,7 +43,7 @@ func (b *fakeBox) Exec(_ context.Context, argv []string) (Process, error) {
 func (b *fakeBox) Poll(context.Context) (*int, error) { return b.pollExit, nil }
 func (b *fakeBox) Terminate(context.Context) error {
 	b.terminated++
-	return nil
+	return b.terminateErr
 }
 
 type fakeAPI struct {
@@ -65,7 +67,7 @@ func (a *fakeAPI) Create(_ context.Context, request CreateRequest) (Box, string,
 
 func (a *fakeAPI) FromID(_ context.Context, id string) (Box, error) {
 	if a.goneIDs[id] {
-		return nil, sdk.NotFoundError{}
+		return &fakeBox{terminateErr: status.Error(codes.NotFound, "sandbox not found")}, nil
 	}
 	box := a.boxes[id]
 	if box == nil {
