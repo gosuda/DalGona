@@ -3,6 +3,8 @@ package agent
 import (
 	"cmp"
 	"context"
+	"encoding/json/jsontext"
+	"errors"
 	"maps"
 	"slices"
 	"sync"
@@ -288,9 +290,39 @@ func (w *worker) resolveInBand(ctx context.Context, p *prepared, toolCall event.
 	return w.executeInBand(ctx, p)
 }
 
+func (w *worker) maskStoredArgs(args jsontext.Value) (jsontext.Value, error) {
+	if w.t.host.cfg.Auth == nil || len(args) == 0 {
+		return args, nil
+	}
+	var err error
+	masked, ok := MaskJSONStrings(args, func(value string) string {
+		if err != nil {
+			return value
+		}
+		value, err = w.t.host.mask(value)
+		return value
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errors.New("agent: invalid tool arguments")
+	}
+	return jsontext.Value(masked), nil
+}
+
 func (w *worker) journalCover(ctx context.Context, toolCall event.ToolCall) error {
+	args, err := w.maskStoredArgs(toolCall.Args)
+	if err != nil {
+		return err
+	}
+	toolCall.Args = args
+	calls := []event.ToolCall{toolCall}
+	if err := w.storeCallArgs(calls); err != nil {
+		return err
+	}
 	cover := event.AssistantMessage{
-		ItemID: newID("item-"), TurnID: w.turnID, ToolCalls: []event.ToolCall{toolCall},
+		ItemID: newID("item-"), TurnID: w.turnID, ToolCalls: calls,
 		StopReason: "tool_calls", ContextSeq: w.inBand.requestSeq(),
 	}
 	if _, err := w.t.appendEvents(ctx, cover); err != nil {

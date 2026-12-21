@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/gosuda/dalgona/internal/dal/agent"
+	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
 )
 
@@ -56,11 +57,7 @@ func (b *Binder) PullReport(ctx context.Context, threadID string, progress Progr
 	}
 	result := PullResult{BindingRevision: agent.BindingRevision(info.created.Runner, info.bound)}
 	progress(client.ProgressConnecting, 0, nil)
-	svc, err := b.services.Service(ctx, b.runnerSpec(*info.bound))
-	if err != nil {
-		return result, err
-	}
-	_, l, err := connect(ctx, svc, info.bound.BoxID)
+	l, err := b.attachBound(ctx, *info.bound)
 	if err != nil {
 		return result, err
 	}
@@ -71,6 +68,18 @@ func (b *Binder) PullReport(ctx context.Context, threadID string, progress Progr
 		return result, err
 	}
 	return result, b.merge(ctx, info.created.Cwd, diff, &result, progress)
+}
+
+func (b *Binder) attachBound(ctx context.Context, bound event.RunnerBound) (*link, error) {
+	svc, err := b.services.Service(ctx, b.runnerSpec(bound))
+	if err != nil {
+		return nil, err
+	}
+	books, err := b.readLedger()
+	if err != nil {
+		return nil, err
+	}
+	return b.connectTracked(ctx, svc, books.resolve(boxOf(bound)))
 }
 
 func (b *Binder) merge(ctx context.Context, cwd string, diff []byte, result *PullResult, progress Progress) error {

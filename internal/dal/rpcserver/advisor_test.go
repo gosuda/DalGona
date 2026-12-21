@@ -32,7 +32,7 @@ func newAdvisorRig(t *testing.T, registry *advisor.Registry, enabled bool) *rig 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	credentials, err := auth.Load(r.home)
+	credentials, err := auth.Load(t.Context(), r.home)
 	if err != nil {
 		t.Fatal(err)
 	}

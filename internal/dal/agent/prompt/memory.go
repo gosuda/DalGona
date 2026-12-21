@@ -54,7 +54,7 @@ func resolveProjectMemoryPath(cwd string) (string, bool, error) {
 	if _, statErr := os.Lstat(candidate); errors.Is(statErr, os.ErrNotExist) {
 		return "", false, nil
 	}
-	resolved, ok := regularWorkspaceFile(root, candidate)
+	resolved, ok := RegularWorkspaceFile(root, candidate)
 	return resolved, ok, nil
 }
 

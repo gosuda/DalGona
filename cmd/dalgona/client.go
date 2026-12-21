@@ -20,11 +20,11 @@ func runClient(ctx context.Context, args []string, std stdio) int {
 	if err != nil {
 		return fail(std, 1, err)
 	}
-	dial, closeSession := headlessDial(cfg, std)
+	dial, closeSession := headlessDial(ctx, cfg, std)
 	defer closeSession()
 	initial := std.remoteName(cfg.Remote)
 	openRemotes := func() (*client.Remotes, error) {
-		store, err := authStore(cfg)
+		store, err := authStore(ctx, cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -34,7 +34,8 @@ func runClient(ctx context.Context, args []string, std stdio) int {
 	env := app.CLIEnv{
 		Product: config.ProductDalgona, Home: cfg.Home, Remote: initial,
 		Dial: dial, Stdin: std.in, Stdout: std.out, Stderr: std.errOut,
-		TUI: herdr.Wrap(herdr.Dalgona, cfg.Herdr.SubagentPanes, launchTUI(cfg, initial, openRemotes)),
+		TUI:          herdr.Wrap(herdr.Dalgona, cfg.Herdr.SubagentPanes, launchTUI(cfg, initial, openRemotes)),
+		ValidateKeys: tui.ValidateKeys,
 	}
 	return app.RunCLI(ctx, env, args)
 }
@@ -57,11 +58,11 @@ func launchTUI(cfg config.Config, initial string, openRemotes func() (*client.Re
 	})
 }
 
-func headlessDial(cfg config.Config, std stdio) (func(context.Context) (io.ReadWriteCloser, error), func()) {
+func headlessDial(ctx context.Context, cfg config.Config, std stdio) (func(context.Context) (io.ReadWriteCloser, error), func()) {
 	var session *client.Session
 	open := sync.OnceValues(func() (*client.Session, error) {
 		var err error
-		session, err = openSession(cfg, std)
+		session, err = openSession(ctx, cfg, std)
 		return session, err
 	})
 	return func(ctx context.Context) (io.ReadWriteCloser, error) {

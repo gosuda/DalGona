@@ -3,6 +3,7 @@ package advisor
 import (
 	"context"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -459,6 +460,31 @@ func TestRuntime_watchdogReachesTheAdvisorOnly(t *testing.T) {
 		if strings.Contains(body, marker) {
 			t.Fatalf("primary request %d carries the WATCHDOG.md content", i)
 		}
+	}
+}
+
+func TestRuntime_untrustedPrimaryWatchdogReadsOnlyTheHomeFile(t *testing.T) {
+	const repoMarker, homeMarker = "repo-watchdog-9c1e", "home-watchdog-4b2d"
+	h := newHarness(t, func(cfg *config.Config) { cfg.Advisor.Review = config.AdvisorReviewAgentEnd })
+	h.write("WATCHDOG.md", "check "+repoMarker+"\n")
+	if err := os.WriteFile(filepath.Join(h.home, "WATCHDOG.md"), []byte("check "+homeMarker+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	thread, err := h.host.Start(t.Context(), agent.ThreadSpec{UntrustedWorkspace: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := h.attach(h.host, thread)
+	h.submit(thread, "first task")
+	h.model.waitRequests(roleAdvisor, 1)
+	h.waitIdle(thread)
+	waitReviewSettled(h, rt)
+	instructions, _ := h.model.request(roleAdvisor, 0)["instructions"].(string)
+	if !strings.Contains(instructions, homeMarker) {
+		t.Fatalf("advisor instructions lack the home WATCHDOG.md content:\n%s", instructions)
+	}
+	if strings.Contains(instructions, repoMarker) {
+		t.Fatalf("advisor instructions carry the untrusted workspace WATCHDOG.md content:\n%s", instructions)
 	}
 }
 

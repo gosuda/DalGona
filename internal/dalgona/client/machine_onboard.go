@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
+	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 )
@@ -88,12 +90,34 @@ func (r *Remotes) addMachine(ctx context.Context, name string, enroll func() (co
 		return config.RemoteSpec{}, err
 	}
 	if err := config.CheckRemote(name, spec); err != nil {
-		return config.RemoteSpec{}, err
+		return config.RemoteSpec{}, r.publicationFailure(spec, err)
 	}
-	if err := ctx.Err(); err != nil {
-		return config.RemoteSpec{}, err
+	if err := r.publishMachine(name, spec); err != nil {
+		return config.RemoteSpec{}, r.publicationFailure(spec, err)
 	}
-	return spec, r.publishMachine(name, spec)
+	return spec, nil
+}
+
+func (r *Remotes) publicationFailure(spec config.RemoteSpec, err error) error {
+	if spec.Kind != config.RemoteDevice {
+		return err
+	}
+	unlock, lockErr := auth.LockHome(r.home)
+	if lockErr != nil {
+		return fmt.Errorf("device paired but settings could not be locked; credential retained: %w", errors.Join(err, lockErr))
+	}
+	defer func() { _ = unlock() }()
+	referenced, readErr := config.RemoteTokenReferenced(r.home, spec.TokenFile)
+	if readErr != nil {
+		return fmt.Errorf("device paired but endpoint publication could not be verified; credential retained: %w", errors.Join(err, readErr))
+	}
+	if referenced {
+		return fmt.Errorf("device paired and credential referenced by a saved endpoint; credential retained: %w", err)
+	}
+	if removeErr := os.Remove(spec.TokenFile); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+		err = errors.Join(err, removeErr)
+	}
+	return fmt.Errorf("device paired but its endpoint could not be recorded; revoke it on the daemon and issue a new grant: %w", err)
 }
 
 func (r *Remotes) machineSlot(name string) (string, error) {

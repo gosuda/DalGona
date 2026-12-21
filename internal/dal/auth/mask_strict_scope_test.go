@@ -7,7 +7,7 @@ import (
 
 func TestStore_UnmaskStrictIgnoresNonGrammar(t *testing.T) {
 	home := t.TempDir()
-	store, err := NewWithPatterns(home, []string{`token-[a-z0-9]{8,}`})
+	store, err := NewWithPatterns(t.Context(), home, []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,14 +23,14 @@ func TestStore_UnmaskStrictIgnoresNonGrammar(t *testing.T) {
 
 func TestStore_UnmaskStrictFailsOnMissingGrammar(t *testing.T) {
 	home := t.TempDir()
-	store, err := NewWithPatterns(home, []string{`token-[a-z0-9]{8,}`})
+	store, err := NewWithPatterns(t.Context(), home, []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, token := range []string{
 		"{{secret:pattern0:0}}",
 		"{{secret:STRICT_SCOPE_TEST_API_KEY}}",
-		"{{secret:auth:openai}}",
+		"{{secret:auth:openai:0123456789abcdef}}",
 		"{{secret:builtin6:3}}",
 		"{{secret:keyword:2}}",
 	} {
@@ -43,7 +43,7 @@ func TestStore_UnmaskStrictFailsOnMissingGrammar(t *testing.T) {
 }
 
 func TestStore_UnmaskStrictIgnoresMalformedFamilies(t *testing.T) {
-	store, err := NewWithPatterns(t.TempDir(), nil)
+	store, err := NewWithPatterns(t.Context(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,6 +53,10 @@ func TestStore_UnmaskStrictIgnoresMalformedFamilies(t *testing.T) {
 		"{{secret:builtin6:}}",
 		"{{secret:keyword0:3}}",
 		"{{secret:keyword:}}",
+		"{{secret:auth:openai:dead}}",
+		"{{secret:auth:openai:abc:refresh}}",
+		"{{secret:auth:openai:0123456789abcdef0}}",
+		"{{secret:auth:openai:0123456789abcdef0:refresh}}",
 	} {
 		if got, err := store.UnmaskStrict(literal); err != nil || got != literal {
 			t.Fatalf("UnmaskStrict(%q) = %q, %v, want unchanged", literal, got, err)

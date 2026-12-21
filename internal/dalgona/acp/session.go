@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"io"
 	"sync"
@@ -24,15 +25,17 @@ const (
 var errDaemonLost = errors.New("the daemon connection closed")
 
 type session struct {
-	id          string
-	mu          sync.Mutex
-	turn        *activeTurn
-	streamed    map[string]struct{}
-	cancelAsked bool
+	id         string
+	mu         sync.Mutex
+	turn       *activeTurn
+	streamed   map[string]struct{}
+	received   uint64
+	cancelUpTo uint64
 }
 
 type activeTurn struct {
 	id    string
+	seq   uint64
 	done  chan struct{}
 	over  bool
 	final rpc.Turn
@@ -42,14 +45,13 @@ func newSession(id string) *session {
 	return &session{id: id, streamed: make(map[string]struct{})}
 }
 
-func (s *session) begin() (*activeTurn, bool) {
+func (s *session) begin(seq uint64) (*activeTurn, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.turn != nil {
 		return nil, false
 	}
-	s.turn = &activeTurn{done: make(chan struct{})}
-	s.cancelAsked = false
+	s.turn = &activeTurn{seq: seq, done: make(chan struct{})}
 	return s.turn, true
 }
 
@@ -57,7 +59,6 @@ func (s *session) end() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.turn = nil
-	s.cancelAsked = false
 	clear(s.streamed)
 }
 
@@ -68,7 +69,7 @@ func (s *session) adopt(turnID string) bool {
 		return false
 	}
 	s.turn.id = cmp.Or(s.turn.id, turnID)
-	return s.cancelAsked && !s.turn.over
+	return s.turn.seq <= s.cancelUpTo && !s.turn.over
 }
 
 func (s *session) finish(turn rpc.Turn) {
@@ -82,14 +83,54 @@ func (s *session) finish(turn rpc.Turn) {
 	close(t.done)
 }
 
-func (s *session) requestCancel() string {
+func (s *session) requestCancel(upTo uint64) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cancelAsked = true
-	if s.turn == nil || s.turn.over {
+	s.cancelUpTo = max(s.cancelUpTo, upTo)
+	if s.turn == nil || s.turn.over || s.turn.seq > upTo {
 		return ""
 	}
 	return s.turn.id
+}
+
+func (s *session) receive(method string) uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if method == "session/prompt" {
+		s.received++
+	}
+	return s.received
+}
+
+type promptTicket struct {
+	s   *session
+	seq uint64
+}
+
+type ticketKey struct{}
+
+func (a *adapter) ticket(ctx context.Context, m message) context.Context {
+	if m.Method != "session/prompt" && m.Method != "session/cancel" {
+		return ctx
+	}
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if json.Unmarshal(m.Params, &p) != nil {
+		return ctx
+	}
+	s := a.lookup(p.SessionID)
+	if s == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, ticketKey{}, promptTicket{s: s, seq: s.receive(m.Method)})
+}
+
+func ticketSeq(ctx context.Context, s *session) uint64 {
+	if t, ok := ctx.Value(ticketKey{}).(promptTicket); ok && t.s == s {
+		return t.seq
+	}
+	return s.receive("session/prompt")
 }
 
 func (s *session) markStreamed(itemID string) {
@@ -358,7 +399,7 @@ func (a *adapter) prompt(ctx context.Context, params jsontext.Value) (reply, err
 	if err != nil {
 		return reply{}, err
 	}
-	turn, ok := s.begin()
+	turn, ok := s.begin(ticketSeq(ctx, s))
 	if !ok {
 		return reply{}, rpcError(codeInvalidRequest, "session "+s.id+" already runs a prompt")
 	}
@@ -445,19 +486,16 @@ func (a *adapter) cancel(ctx context.Context, params jsontext.Value) (reply, err
 	if err != nil {
 		return reply{}, err
 	}
-	if _, err = a.conn(); err != nil {
-		return reply{}, err
-	}
-	s := a.lookup(p.SessionID)
-	if s == nil {
-		return reply{}, nil
-	}
 	d, err := a.conn()
 	if err != nil {
 		return reply{}, err
 	}
-	if id := s.requestCancel(); id != "" {
-		a.interrupt(ctx, d, s.id, id)
+	ticket, ok := ctx.Value(ticketKey{}).(promptTicket)
+	if !ok || ticket.s.id != p.SessionID {
+		return reply{}, nil
+	}
+	if id := ticket.s.requestCancel(ticket.seq); id != "" {
+		a.interrupt(ctx, d, ticket.s.id, id)
 	}
 	return reply{}, nil
 }

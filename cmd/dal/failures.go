@@ -39,7 +39,7 @@ func runFailures(ctx context.Context, home string, args []string, stdout, stderr
 }
 
 func listFailures(ctx context.Context, store *failure.Store, stdout io.Writer) error {
-	records, err := store.List(ctx, failure.Query{})
+	records, err := allFailures(ctx, store)
 	if err != nil {
 		return err
 	}
@@ -54,6 +54,25 @@ func listFailures(ctx context.Context, store *failure.Store, stdout io.Writer) e
 	out.WriteString("run dal failures <id> to print a report you can file by hand\n")
 	_, err = io.WriteString(stdout, out.String())
 	return err
+}
+
+const failurePageSize = 100
+
+func allFailures(ctx context.Context, store *failure.Store) ([]failure.Record, error) {
+	var records []failure.Record
+	query := failure.Query{Limit: failurePageSize}
+	for {
+		page, err := store.List(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		records = append(records, page...)
+		if len(page) < failurePageSize {
+			return records, nil
+		}
+		last := page[len(page)-1]
+		query.OlderThan = &failure.Position{Time: last.Time, ID: last.ID}
+	}
 }
 
 func printFailure(ctx context.Context, store *failure.Store, id string, stdout io.Writer) error {

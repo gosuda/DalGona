@@ -87,7 +87,7 @@ func loadTemplateEntry(root, dir string, entry os.DirEntry, seen map[string]stru
 	if _, dup := seen[name]; dup {
 		return Template{}, false
 	}
-	resolved, ok := regularWorkspaceFile(root, filepath.Join(dir, entry.Name()))
+	resolved, ok := RegularWorkspaceFile(root, filepath.Join(dir, entry.Name()))
 	if !ok {
 		return Template{}, false
 	}

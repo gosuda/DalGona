@@ -5,6 +5,7 @@ package client
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"syscall"
@@ -21,11 +22,11 @@ func spawn(home, exe string) error {
 	if err := cmd.Start(); err != nil {
 		return errors.Join(fmt.Errorf("start daemon: %w", err), logFile.Close())
 	}
-	if err := cmd.Process.Release(); err != nil {
-		killErr := cmd.Process.Kill()
-		_, waitErr := cmd.Process.Wait()
-		return errors.Join(fmt.Errorf("release daemon: %w", err), killErr, waitErr, logFile.Close())
-	}
+	go func() {
+		if err := cmd.Wait(); err != nil {
+			slog.Debug("daemon exited", "pid", cmd.Process.Pid, "error", err)
+		}
+	}()
 	if err := logFile.Close(); err != nil {
 		return fmt.Errorf("close daemon log: %w", err)
 	}

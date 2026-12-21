@@ -174,6 +174,7 @@ var errFoldDamaged = errors.New("agent: stop replay at fold damage")
 func (h *Host) projectInfo(info *ThreadInfo, state event.State) {
 	info.Parent, info.ForkOf, info.Advisor = state.Parent, state.ForkOf, state.Advisor
 	info.Cwd, info.Model = state.Cwd, state.Model
+	info.UntrustedWorkspace = state.UntrustedWorkspace
 	info.Name, info.Archived, info.Created = state.Name, state.Archived, state.CreatedAt
 	info.Preview = h.resolvePreview(info.ID, state)
 }
@@ -587,6 +588,7 @@ func (h *Host) noteAppend(id string, head uint64, state event.State) {
 	info.Head, info.Updated = head, h.clock().UTC()
 	info.Parent, info.ForkOf, info.Advisor = state.Parent, state.ForkOf, state.Advisor
 	info.Cwd, info.Model = state.Cwd, state.Model
+	info.UntrustedWorkspace = state.UntrustedWorkspace
 	info.Name, info.Archived, info.Created = state.Name, state.Archived, state.CreatedAt
 	if info.Preview == "" {
 		info.Preview = preview

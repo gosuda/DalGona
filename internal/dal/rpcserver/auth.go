@@ -243,7 +243,7 @@ func (s *server) authProviders(ctx context.Context, params jsontext.Value) (json
 	ids := providerTargetIDs()
 	targets := make([]rpc.AuthDescriptor, 0, len(ids))
 	for _, id := range ids {
-		entry, entryErr := s.auth.providerEntry(s.host, id)
+		entry, entryErr := s.auth.providerEntry(ctx, s.host, id)
 		if entryErr != nil {
 			return nil, entryErr
 		}
@@ -360,22 +360,23 @@ func (s *server) authLogout(ctx context.Context, params jsontext.Value) (jsontex
 	if entry.Forget == nil {
 		return nil, nativeFailure(rpc.ErrorUnavailable, entry.Descriptor.UnavailableReason)
 	}
-	if err := s.forgetAuthTarget(ctx, *p.Target, entry, selector); err != nil {
+	if err = s.forgetAuthTarget(ctx, *p.Target, entry, selector); err != nil {
 		return nil, err
 	}
-	return encodeNative(rpc.AuthLogoutResponse{SignedIn: s.providerSignedIn(*p.Target)})
+	signedIn, err := s.providerSignedIn(ctx, *p.Target)
+	if err != nil {
+		return nil, err
+	}
+	return encodeNative(rpc.AuthLogoutResponse{SignedIn: signedIn})
 }
 
-func (s *server) providerSignedIn(target rpc.AuthTarget) bool {
-	if target.Kind != rpc.AuthKindProvider {
-		return false
-	}
+func (s *server) providerSignedIn(ctx context.Context, target rpc.AuthTarget) (bool, error) {
 	store := s.host.Auth()
-	if store == nil {
-		return false
+	if target.Kind != rpc.AuthKindProvider || store == nil {
+		return false, nil
 	}
-	signedIn, _, _ := providerAccount(store, target.ID)
-	return signedIn
+	account, err := providerAccount(ctx, store, target.ID)
+	return account.SignedIn, err
 }
 
 func (s *server) forgetAuthTarget(ctx context.Context, target rpc.AuthTarget, entry AuthTargetEntry, selector authSlotSelector) error {
@@ -387,7 +388,7 @@ func (s *server) forgetAuthTarget(ctx context.Context, target rpc.AuthTarget, en
 
 func (a *AuthService) resolve(ctx context.Context, host *agent.Host, target rpc.AuthTarget) (AuthTargetEntry, error) {
 	if target.Kind == rpc.AuthKindProvider {
-		return a.providerEntry(host, target.ID)
+		return a.providerEntry(ctx, host, target.ID)
 	}
 	if a.catalog != nil {
 		entry, ok, err := a.catalog.Resolve(ctx, host, target, a.loopback)
@@ -401,7 +402,7 @@ func (a *AuthService) resolve(ctx context.Context, host *agent.Host, target rpc.
 	return AuthTargetEntry{}, invalidNative("target kind must be provider, mcp, or reporter")
 }
 
-func (a *AuthService) providerEntry(host *agent.Host, id string) (AuthTargetEntry, error) {
+func (a *AuthService) providerEntry(ctx context.Context, host *agent.Host, id string) (AuthTargetEntry, error) {
 	if !slices.Contains(providerTargetIDs(), id) {
 		return AuthTargetEntry{}, invalidNative("unknown provider " + id + "; known providers: " + strings.Join(providerTargetIDs(), ", "))
 	}
@@ -418,11 +419,14 @@ func (a *AuthService) providerEntry(host *agent.Host, id string) (AuthTargetEntr
 		entry.Descriptor.UnavailableReason = "the credential store is not available"
 		return entry, nil
 	}
-	signedIn, accountLabel, slots := providerAccount(store, id)
-	entry.Descriptor.SignedIn = signedIn
-	entry.Descriptor.AccountLabel = accountLabel
-	entry.Descriptor.Slots = slots
-	entry.Descriptor.Group = providerGroup(id, signedIn)
+	account, err := providerAccount(ctx, store, id)
+	if err != nil {
+		return AuthTargetEntry{}, err
+	}
+	entry.Descriptor.SignedIn = account.SignedIn
+	entry.Descriptor.AccountLabel = account.AccountLabel
+	entry.Descriptor.Slots = account.Slots
+	entry.Descriptor.Group = providerGroup(id, account.SignedIn)
 	entry.Forget = func() error {
 		return a.logoutProvider(context.Background(), host, id, authSlotSelector{})
 	}
@@ -687,31 +691,33 @@ func compareAuthDescriptors(a, b rpc.AuthDescriptor) int {
 	return cmp.Compare(a.Target.ID, b.Target.ID)
 }
 
-func providerAccount(store *auth.Store, id string) (bool, string, []rpc.AuthSlotSummary) {
-	for _, entry := range store.Entries() {
-		if entry.ID != id {
-			continue
-		}
-		slots := make([]rpc.AuthSlotSummary, 0, len(entry.Slots))
-		for idx, cred := range entry.Slots {
-			slots = append(slots, rpc.AuthSlotSummary{
-				ID:     id + ":" + cred.IdentityKey(),
-				Index:  idx,
-				Label:  cred.DisplayLabel(idx),
-				Kind:   cred.Type,
-				Source: cmp.Or(cred.Source, "stored"),
-				Status: "available",
-				Active: idx == 0,
-			})
-		}
-		label := cmp.Or(entry.Credential.Email, entry.Credential.AccountID, entry.Credential.Account, entry.Credential.OrgName, entry.Credential.OrgID)
-		return len(slots) > 0, label, slots
+func providerAccount(ctx context.Context, store *auth.Store, id string) (rpc.AuthDescriptor, error) {
+	credentials, err := store.StoredSlots(ctx, id)
+	if err != nil {
+		return rpc.AuthDescriptor{}, err
 	}
-	if _, native := decide.LookupVendor(id); native {
-		_, signedIn := store.EnvCredential(id, "")
-		return signedIn, "", nil
+	if len(credentials) == 0 {
+		var signedIn bool
+		if _, native := decide.LookupVendor(id); native {
+			_, signedIn = store.EnvCredential(id, "")
+		}
+		return rpc.AuthDescriptor{SignedIn: signedIn}, nil
 	}
-	return false, "", nil
+	slots := make([]rpc.AuthSlotSummary, 0, len(credentials))
+	for idx, cred := range credentials {
+		slots = append(slots, rpc.AuthSlotSummary{
+			ID:     id + ":" + cred.IdentityKey(),
+			Index:  idx,
+			Label:  cred.DisplayLabel(idx),
+			Kind:   cred.Type,
+			Source: cmp.Or(cred.Source, "stored"),
+			Status: "available",
+			Active: idx == 0,
+		})
+	}
+	first := credentials[0]
+	label := cmp.Or(first.Email, first.AccountID, first.Account, first.OrgName, first.OrgID)
+	return rpc.AuthDescriptor{SignedIn: true, AccountLabel: label, Slots: slots}, nil
 }
 
 func parseSlotSelector(p rawAuthTargetParams) (authSlotSelector, error) {

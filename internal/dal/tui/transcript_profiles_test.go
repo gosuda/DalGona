@@ -112,7 +112,8 @@ func TestTranscriptASCIICommandKeepsSourceInReview(t *testing.T) {
 	m.screen.iconsSetting = "ascii"
 	m = notifyItem(t, m, "item/started", `{"type":"commandExecution","id":"c1","command":"show `+source+`","status":"inProgress"}`)
 	m = rawUpdate(t, m, newNotification("item/commandExecution/outputDelta", []byte(`{"threadId":"t1","turnId":"turn-1","itemId":"c1","delta":"`+source+`"}`)))
-	assertContains(t, stripANSI(m.liveRow()), "Running show "+source+" : "+source)
+	live := stripANSI(m.liveRow())
+	assertContains(t, live, "Running show "+source, "Esc Esc stops")
 	output := numberedLines(11) + source
 	completed := newNotification("item/completed", []byte(`{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"commandExecution","id":"c1","status":"failed","exitCode":2,"aggregatedOutput":`+viewQuote(t, output)+`}}`))
 	m, cmd := updateWithCommand(t, m, completed)
@@ -167,7 +168,7 @@ func TestTranscriptASCIIKeepsMachineAndFailureText(t *testing.T) {
 		t.Fatalf("interruption notification lost its machine, state or title: want %q", want.Msg)
 	}
 	assertContains(t, m.View().WindowTitle, "dalgona : "+machine+" : "+title+" : Stopped")
-	assertContains(t, m.notice, "Held : 1 : Enter")
+	assertContains(t, liveRowText(m), "Enter sends next : 1 held")
 	m.applyMailResult(resultMsg{value: &rpc.MailStatus{Pending: 1, AutoTurns: 2, RunOnMail: true, HeldReason: title}})
 	assertContains(t, m.notice, "1 mail pending : 2 automatic mail turns : run-on-mail on : "+title)
 	m.applyResult(resultMsg{op: "send", text: "retry", err: &rpc.RPCError{Message: "quota exhausted " + title}})

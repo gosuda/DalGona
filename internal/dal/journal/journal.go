@@ -148,6 +148,9 @@ func open(dir string, shared bool) (_ *Store, retErr error) {
 		}
 		return nil, err
 	}
+	if err := s.markMissingJournals(); err != nil {
+		return nil, err
+	}
 	s.startBackup()
 	return s, nil
 }
@@ -301,7 +304,18 @@ func (s *Store) rebuildMirror() error {
 		return err
 	}
 	s.setMirror(db)
-	s.idx = &dbIndex{events: map[string]*sessIndex{}, sessions: map[string]sessionRow{}}
+	idx := &dbIndex{events: map[string]*sessIndex{}, sessions: map[string]sessionRow{}}
+	for sid, row := range s.idx.sessions {
+		if !s.missingFromReconciliation(sid, row) {
+			continue
+		}
+		row.status = string(SessionDamaged)
+		if err := upsertSession(db, sid, row.status, row.headSeq); err != nil {
+			return err
+		}
+		idx.sessions[sid] = row
+	}
+	s.idx = idx
 	return nil
 }
 
@@ -368,22 +382,10 @@ func (s *Store) Append(ctx context.Context, session string, events ...[]byte) (u
 	l := s.lockFor(session)
 	l.Lock()
 	defer l.Unlock()
-	if s.shared {
-		if err := s.refreshOwned(session); err != nil {
-			return 0, err
-		}
+	st, err := s.appendState(session)
+	if err != nil {
+		return 0, err
 	}
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return 0, errors.New("journal: store is closed")
-	}
-	st := s.sessions[session]
-	if st == nil {
-		st = &sessionState{hash: genesisPrev}
-		s.sessions[session] = st
-	}
-	s.mu.Unlock()
 	if st.damaged {
 		return st.seq, fmt.Errorf("journal: thread %s is damaged at seq %d", session, st.damagedSeq)
 	}
@@ -391,6 +393,25 @@ func (s *Store) Append(ctx context.Context, session string, events ...[]byte) (u
 		return st.seq, nil
 	}
 	return s.writeBatch(session, st, events)
+}
+
+func (s *Store) appendState(session string) (*sessionState, error) {
+	if s.shared && !s.journalStillMissing(session) {
+		if err := s.refreshOwned(session); err != nil {
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, errors.New("journal: store is closed")
+	}
+	st := s.sessions[session]
+	if st == nil {
+		st = &sessionState{hash: genesisPrev}
+		s.sessions[session] = st
+	}
+	return st, nil
 }
 
 func (s *Store) writeBatch(session string, st *sessionState, events [][]byte) (uint64, error) {

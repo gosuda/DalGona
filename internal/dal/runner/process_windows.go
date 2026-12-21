@@ -164,16 +164,19 @@ func watchCancelWhileWaiting(dir string, pgid int, runID string, done <-chan str
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	var leaseTermAt time.Time
+	var lastSent signalDelivery
 	for {
 		select {
 		case <-done:
 			return
 		case <-ticker.C:
-			sig, ok := shimControlSignal(dir, time.Now(), &leaseTermAt)
-			if !ok {
+			next, ok := shimControlSignal(dir, time.Now(), &leaseTermAt)
+			if !ok || next == lastSent {
 				continue
 			}
-			_ = signalRun(identity, pgid, runID, sig)
+			if err := signalRun(identity, pgid, runID, next.signal); err == nil {
+				lastSent = next
+			}
 		}
 	}
 }

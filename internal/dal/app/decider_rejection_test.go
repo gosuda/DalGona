@@ -39,7 +39,7 @@ func checkRejectedChatKey(t *testing.T, status int) {
 			"local": {BaseURL: server.URL, APIKeyEnv: "LOCAL_KEY"},
 		},
 	}
-	store, err := auth.NewWithPatterns(cfg.Home, nil)
+	store, err := auth.NewWithPatterns(t.Context(), cfg.Home, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

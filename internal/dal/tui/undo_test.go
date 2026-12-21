@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -179,10 +178,20 @@ func TestUndoKeepsTheHundredNewestSteps(t *testing.T) {
 func TestHelpListsUndoAndRedo(t *testing.T) {
 	t.Parallel()
 	m, _ := corpusModel(t)
-	body := stripANSI(strings.Join(m.helpBody(), "\n"))
-	if !strings.Contains(strings.Join(strings.Fields(body), " "), "Ctrl+-, Ctrl+^ undo and redo an edit of the draft") {
-		t.Fatalf("help lacks the undo and redo row:\n%s", body)
+	m = typeText(t, m, "ab")
+	m, _ = drive(t, m, press(tea.KeyF1, 0, ""))
+	if m.help == nil {
+		t.Fatal("F1 with a draft did not open Keys")
 	}
+	_, lines := keysDocCollect(t, m)
+	keysDocAssert(t, lines, "Compose", "Ctrl+-", "undo")
+	keysDocAssert(t, lines, "Compose", "Ctrl+^", "redo")
+	m, _ = drive(t, m, press(tea.KeyEscape, 0, ""))
+	assertDraft(t, m, "closing Keys", "ab", 2)
+	m, _ = drive(t, m, press('-', tea.ModCtrl, ""))
+	assertDraft(t, m, "ctrl+- listed in Keys", "", 0)
+	m, _ = drive(t, m, press('6', tea.ModCtrl|tea.ModShift, ""))
+	assertDraft(t, m, "ctrl+shift+6 redo alias", "ab", 2)
 }
 
 func TestEnterAfterABackslashIsItsOwnUndoStep(t *testing.T) {

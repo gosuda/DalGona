@@ -1,8 +1,11 @@
 package prompt
 
 import (
+	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -18,6 +21,7 @@ import (
 const (
 	maxMentionTreeDepth   = 4
 	maxMentionTreeEntries = 200
+	mentionReadLimit      = tool.ProjectionLimit + utf8.UTFMax - 1
 )
 
 var (
@@ -134,40 +138,156 @@ func parseMentionSlice(token string) (mentionSlice, bool) {
 }
 
 func loadFileMention(root, display, path string, startLine, endLine int) (Mention, bool) {
-	resolved, ok := regularWorkspaceFile(root, path)
+	resolved, ok := RegularWorkspaceFile(root, path)
 	if !ok {
 		return Mention{}, false
 	}
-	data, err := os.ReadFile(resolved)
+	file, err := os.Open(resolved)
 	if err != nil {
 		return Mention{}, false
 	}
-	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+	defer file.Close()
+	head, err := io.ReadAll(io.LimitReader(file, mentionReadLimit))
+	if err != nil {
+		return Mention{}, false
+	}
+	total := int64(len(head))
+	if total == mentionReadLimit {
+		info, err := file.Stat()
+		if err != nil {
+			return Mention{}, false
+		}
+		total = info.Size()
+	}
+	if !textHead(head, total > int64(len(head))) {
 		return Mention{Path: display, Text: "[binary file skipped]"}, true
 	}
 	if startLine > 0 {
-		sliced := sliceFileLines(string(data), startLine, endLine)
-		text, _ := tool.Project([]byte(sliced), tool.KeepHead, resolved)
-		return Mention{Path: display, Text: text}, true
+		return loadMentionSlice(io.MultiReader(bytes.NewReader(head), file), display, resolved, startLine, endLine)
 	}
-	text, _ := tool.Project(data, tool.KeepHead, resolved)
+	text, _ := tool.ProjectSized(head, total, tool.KeepHead, resolved)
 	return Mention{Path: display, Text: text}, true
 }
 
-func sliceFileLines(content string, startLine, endLine int) string {
-	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
-	if len(lines) > 0 && lines[len(lines)-1] == "" {
-		lines = lines[:len(lines)-1]
+func loadMentionSlice(r io.Reader, display, resolved string, startLine, endLine int) (Mention, bool) {
+	sliced, err := sliceFileLines(r, startLine, endLine)
+	if err != nil {
+		return Mention{}, false
 	}
-	if startLine > len(lines) {
-		return fmt.Sprintf("[No lines at or after %d; file has %d lines.]", startLine, len(lines))
+	if !textHead(sliced.text, sliced.total > int64(len(sliced.text))) {
+		return Mention{Path: display, Text: "[binary file skipped]"}, true
 	}
-	last := min(endLine, len(lines))
-	var out strings.Builder
-	for lineNum := startLine; lineNum <= last; lineNum++ {
-		fmt.Fprintf(&out, "%d:%s\n", lineNum, lines[lineNum-1])
+	text, _ := tool.ProjectSized(sliced.text, sliced.total, tool.KeepHead, resolved)
+	return Mention{Path: display, Text: text}, true
+}
+
+func textHead(head []byte, truncated bool) bool {
+	if bytes.IndexByte(head, 0) >= 0 {
+		return false
 	}
-	return strings.TrimSuffix(out.String(), "\n")
+	for i := len(head) - 1; truncated && i >= 0 && i >= len(head)-utf8.UTFMax; i-- {
+		if !utf8.RuneStart(head[i]) {
+			continue
+		}
+		if !utf8.FullRune(head[i:]) {
+			head = head[:i]
+		}
+		break
+	}
+	return utf8.Valid(head)
+}
+
+type lineSlice struct {
+	text  []byte
+	total int64
+}
+
+func (s *lineSlice) write(p []byte) {
+	s.total += int64(len(p))
+	room := max(mentionReadLimit-len(s.text), 0)
+	s.text = append(s.text, p[:min(len(p), room)]...)
+}
+
+func sliceFileLines(r io.Reader, startLine, endLine int) (lineSlice, error) {
+	reader := bufio.NewReader(r)
+	var out lineSlice
+	var number []byte
+	lines := 0
+	for lines < endLine {
+		if _, err := reader.Peek(1); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return lineSlice{}, err
+		}
+		lines++
+		if lines < startLine {
+			if err := skipLine(reader); err != nil {
+				return lineSlice{}, err
+			}
+			continue
+		}
+		if lines > startLine {
+			out.write([]byte{'\n'})
+		}
+		number = append(strconv.AppendInt(number[:0], int64(lines), 10), ':')
+		out.write(number)
+		if err := copyLine(reader, &out); err != nil {
+			return lineSlice{}, err
+		}
+	}
+	if lines < startLine {
+		missing := fmt.Appendf(nil, "[No lines at or after %d; file has %d lines.]", startLine, lines)
+		return lineSlice{text: missing, total: int64(len(missing))}, nil
+	}
+	return out, nil
+}
+
+func skipLine(reader *bufio.Reader) error {
+	for {
+		_, err := reader.ReadSlice('\n')
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	}
+}
+
+type lineCopier struct {
+	out      *lineSlice
+	carriage bool
+}
+
+func copyLine(reader *bufio.Reader, out *lineSlice) error {
+	copier := lineCopier{out: out}
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		full := errors.Is(err, bufio.ErrBufferFull)
+		if err != nil && !full && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if copier.copyChunk(chunk, err == nil, full) {
+			return nil
+		}
+	}
+}
+
+func (c *lineCopier) copyChunk(chunk []byte, terminated, full bool) bool {
+	if terminated {
+		chunk = chunk[:len(chunk)-1]
+	}
+	if c.carriage && (!terminated || len(chunk) > 0) {
+		c.out.write([]byte{'\r'})
+	}
+	c.carriage = false
+	if (terminated || full) && len(chunk) > 0 && chunk[len(chunk)-1] == '\r' {
+		chunk = chunk[:len(chunk)-1]
+		c.carriage = full
+	}
+	c.out.write(chunk)
+	return !full
 }
 
 type treeWalker struct {
@@ -266,7 +386,7 @@ func statWorkspaceEntry(root, path string) (string, os.FileInfo, bool) {
 	return resolved, info, true
 }
 
-func regularWorkspaceFile(root, path string) (string, bool) {
+func RegularWorkspaceFile(root, path string) (string, bool) {
 	resolved, info, ok := statWorkspaceEntry(root, path)
 	return resolved, ok && info.Mode().IsRegular()
 }

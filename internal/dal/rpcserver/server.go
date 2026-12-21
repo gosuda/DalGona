@@ -49,7 +49,7 @@ func init() {
 		"config/value/write":       (*server).configValueWrite,
 		"config/batchWrite":        (*server).configBatchWrite,
 		"skills/list":              (*server).skillsList,
-		"mcpServerStatus/list":     (*server).mcpServerStatusList,
+		"mcpServerStatus/list":     deadline(MetadataDeadline, (*server).mcpServerStatusList),
 		"command/exec":             (*server).commandExec,
 		"command/exec/terminate":   (*server).commandExecTerminate,
 		"fuzzyFileSearch":          (*server).fuzzyFileSearch,

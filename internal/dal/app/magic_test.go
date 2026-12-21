@@ -104,7 +104,7 @@ func newMagicHost(t *testing.T, smol string) magicHost {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = closeHost() })
-	store, err := auth.NewWithPatterns(home, nil)
+	store, err := auth.NewWithPatterns(t.Context(), home, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -209,7 +209,7 @@ func TestToolSetWiresMagicCompleterAndRefusesWithoutIt(t *testing.T) {
 	env := localEnv(t, cwd)
 	input, _ := jsontext.AppendQuote(nil, "# a.txt\n- make it two")
 	call := tool.Call{ID: "c", Args: jsontext.Value(`{"input":` + string(input) + `}`)}
-	none := func(context.Context, string) []tool.Tool { return nil }
+	none := func(context.Context, string) ([]tool.Tool, error) { return nil, nil }
 
 	_, err := patchTool(t, buildTools(t, toolSet(cfg, none), cwd)).Run(t.Context(), call, env)
 	if err == nil || !strings.Contains(err.Error(), "MagicCompleter") {

@@ -98,11 +98,12 @@ func verifyJournalNegativeControl(t *testing.T, home string) {
 	}()
 
 	var ids []uint64
-	if err := store.Replay("s1", func(seq uint64, _ []byte) error {
+	err = store.Replay("s1", func(seq uint64, _ []byte) error {
 		ids = append(ids, seq)
 		return nil
-	}); err != nil {
-		t.Fatal(err)
+	})
+	if err == nil || err.Error() != "journal: thread s1 journal missing" {
+		t.Fatalf("renamed journal replay error = %v, want missing journal error", err)
 	}
 	if len(ids) != 0 {
 		t.Fatalf("renamed journal replayed %v, want no events", ids)
@@ -118,11 +119,15 @@ func verifyAuthNegativeControl(t *testing.T, home string) {
 	if err := os.Rename(filepath.Join(renamed, "auth.json"), filepath.Join(renamed, "auth2.json")); err != nil {
 		t.Fatal(err)
 	}
-	cred, err := auth.Load(renamed)
+	cred, err := auth.Load(t.Context(), renamed)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range cred.Entries() {
+	entries, err := cred.Entries(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
 		if entry.ID == "openai" {
 			t.Fatal("renamed auth.json still contains openai credential")
 		}
@@ -148,7 +153,7 @@ func verifyCopiedJournalBytes(t *testing.T, src, dst string) {
 
 func verifyAuth(t *testing.T, home string) {
 	t.Helper()
-	cred, err := auth.Load(home)
+	cred, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,12 +285,16 @@ func verifyCopiedJournal(t *testing.T, dst string) {
 
 func verifyCopiedAuth(t *testing.T, dst string) {
 	t.Helper()
-	cred, err := auth.Load(dst)
+	cred, err := auth.Load(t.Context(), dst)
 	if err != nil {
 		t.Fatal(err)
 	}
 	found := false
-	for _, entry := range cred.Entries() {
+	entries, err := cred.Entries(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
 		if entry.ID == "openai" {
 			found = true
 		}

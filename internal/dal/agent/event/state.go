@@ -110,6 +110,7 @@ type State struct {
 	PromptBindings          map[string]PromptBound
 	CurrentBaseGeneration   uint64
 	CurrentMemoryGeneration uint64
+	UntrustedWorkspace      bool
 }
 
 type recoveryCount struct {
@@ -320,6 +321,7 @@ func foldSessionCreated(s *State, value SessionCreated) error {
 	s.SessionID = value.ID
 	s.Parent, s.ForkOf, s.Advisor = value.Parent, value.ForkOf, value.Advisor
 	s.Cwd, s.SessionModel, s.Model, s.CreatedAt = value.Cwd, value.Model, value.Model, value.CreatedAt
+	s.UntrustedWorkspace = value.UntrustedWorkspace
 	return nil
 }
 

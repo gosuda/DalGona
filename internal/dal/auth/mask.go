@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"context"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -69,7 +71,7 @@ func (s *Store) maskLocked(text string) string {
 	}
 	replacements := s.credentialReplacements()
 	hits := s.collectHits(text, replacements)
-	if err := s.persistMaskHits(hits); err != nil {
+	if err := s.persistMaskHits(context.Background(), hits); err != nil {
 		return maskPersistenceFailure
 	}
 	replacements = append(replacements, s.lookupPatternReplacements(text)...)
@@ -79,11 +81,11 @@ func (s *Store) maskLocked(text string) string {
 	return applyReplacements(text, replacements)
 }
 
-func (s *Store) persistMaskHits(hits []patternHit) error {
+func (s *Store) persistMaskHits(ctx context.Context, hits []patternHit) error {
 	if len(hits) == 0 && !s.secretsDirty {
 		return nil
 	}
-	if err := s.syncPatternSecrets(hits); err != nil {
+	if err := s.syncPatternSecrets(ctx, hits); err != nil {
 		s.secretsDirty = true
 		s.maskErr = fmt.Errorf("persist pattern secrets: %w", err)
 		return s.maskErr
@@ -96,9 +98,15 @@ func (s *Store) persistMaskHits(hits []patternHit) error {
 func (s *Store) Unmask(text string) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.reloadForMask()
 	s.refreshSecrets()
-	replacements := invertReplacements(s.credentialReplacements())
+	var items []replacement
+	if err := s.reloadAuthIfChanged(); err != nil {
+		slog.Warn("auth: skipping stored credentials", "error", err)
+		items = appendEnvironmentReplacements(nil)
+	} else {
+		items = s.credentialReplacements()
+	}
+	replacements := invertReplacements(items)
 	for placeholder, secret := range s.secrets {
 		replacements = append(replacements, replacement{from: placeholder, to: secret})
 	}
@@ -108,8 +116,10 @@ func (s *Store) Unmask(text string) string {
 func (s *Store) UnmaskStrict(text string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.reloadForMask()
 	s.refreshSecrets()
+	if err := s.reloadAuthIfChanged(); err != nil {
+		return "", err
+	}
 	replacements := invertReplacements(s.credentialReplacements())
 	for placeholder, secret := range s.secrets {
 		replacements = append(replacements, replacement{from: placeholder, to: secret})
@@ -126,24 +136,22 @@ func ContainsSecretPlaceholder(text string) bool {
 	return ok
 }
 
+const (
+	authPartExpression    = `(?:access|refresh|account|token)`
+	authSlotExpression    = `(?:[0-9a-f]{16}|[0-9]+)`
+	authExpression        = `auth:[^\x00-\x20:{}]+(?::(?:` + authPartExpression + `|` + authSlotExpression + `(?::` + authPartExpression + `)?))?`
+	envExpression         = `(?:trim:)?(?:CLOUDFLARE_ACCOUNT_ID|(?:[A-Za-z_][A-Za-z_0-9]*)?_(?:API_KEY|TOKEN|SECRET|PASSWORD))`
+	placeholderExpression = `\{\{secret:(?:(?:(?:pattern|builtin)[0-9]+|keyword):[0-9]+|` + authExpression + `|` + envExpression + `)\}\}`
+)
+
+var placeholderPattern = regexp.MustCompile(placeholderExpression)
+
 func nextPlaceholder(text string, offset int) (int, int, bool) {
-	for offset < len(text) {
-		rel := strings.Index(text[offset:], "{{secret:")
-		if rel < 0 {
-			return 0, 0, false
-		}
-		start := offset + rel
-		endRel := strings.Index(text[start:], "}}")
-		if endRel < 0 {
-			return 0, 0, false
-		}
-		end := start + endRel + 2
-		if isSecretPlaceholder(text[start:end]) {
-			return start, end, true
-		}
-		offset = start + 1
+	match := placeholderPattern.FindStringIndex(text[offset:])
+	if match == nil {
+		return 0, 0, false
 	}
-	return 0, 0, false
+	return offset + match[0], offset + match[1], true
 }
 
 func unresolvedPlaceholder(text string) (string, bool) {
@@ -175,53 +183,6 @@ func placeholderBody(token string) (string, bool) {
 	return strings.CutSuffix(inner, "}}")
 }
 
-func isSecretPlaceholder(token string) bool {
-	inner, ok := placeholderBody(token)
-	if !ok || inner == "" {
-		return false
-	}
-	if _, numbered := placeholderPrefix(token); numbered {
-		return true
-	}
-	if strings.HasPrefix(inner, "auth:") {
-		return isAuthPlaceholder(inner)
-	}
-	return isEnvPlaceholder(inner)
-}
-
-func isAuthPlaceholder(inner string) bool {
-	rest, ok := strings.CutPrefix(inner, "auth:")
-	if !ok || rest == "" {
-		return false
-	}
-	provider, tail, found := strings.Cut(rest, ":")
-	if !isProviderID(provider) {
-		return false
-	}
-	return !found || isAuthPlaceholderTail(tail)
-}
-
-func isAuthPlaceholderTail(tail string) bool {
-	if head, sub, hasSub := strings.Cut(tail, ":"); hasSub {
-		return isDecimalDigits(head) && isCredentialPart(sub)
-	}
-	return isCredentialPart(tail) || isDecimalDigits(tail)
-}
-
-func isCredentialPart(part string) bool {
-	return part == "access" || part == "refresh" || part == "account" || part == "token"
-}
-
-func isEnvPlaceholder(inner string) bool {
-	if strings.ContainsAny(inner, ":{}") {
-		return false
-	}
-	if !SecretEnvironmentName(inner) {
-		return false
-	}
-	return isEnvName(inner)
-}
-
 func isDecimalDigits(text string) bool {
 	for i := range len(text) {
 		if text[i] < '0' || text[i] > '9' {
@@ -231,47 +192,7 @@ func isDecimalDigits(text string) bool {
 	return len(text) > 0
 }
 
-func isEnvName(text string) bool {
-	if text == "" {
-		return false
-	}
-	for i := range len(text) {
-		if !isEnvChar(text[i]) {
-			return false
-		}
-	}
-	return !isDigit(text[0])
-}
-
-func isEnvChar(c byte) bool {
-	switch {
-	case c == '_':
-		return true
-	case isDigit(c):
-		return true
-	case c >= 'A' && c <= 'Z':
-		return true
-	case c >= 'a' && c <= 'z':
-		return true
-	default:
-		return false
-	}
-}
-
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
-
-func isProviderID(text string) bool {
-	if text == "" {
-		return false
-	}
-	for i := range len(text) {
-		c := text[i]
-		if c <= ' ' || c == ':' || c == '{' || c == '}' {
-			return false
-		}
-	}
-	return true
-}
 
 func (s *Store) MaskError() error {
 	s.mu.Lock()
@@ -279,14 +200,8 @@ func (s *Store) MaskError() error {
 	return s.maskErr
 }
 
-func (s *Store) reloadForMask() {
-	if err := s.reloadAuthIfChanged(); err != nil {
-		slog.Warn("auth: keeping cached credentials", "error", err)
-	}
-}
-
 func (s *Store) refreshSecrets() {
-	unlock, err := LockHome(s.dir)
+	unlock, err := s.lockHome(context.Background())
 	if err != nil {
 		slog.Warn("auth: keeping cached pattern secrets", "error", err)
 		return
@@ -460,8 +375,8 @@ func (s *Store) recordedBuiltinReplacements(include func(string) bool) []replace
 	return items
 }
 
-func (s *Store) syncPatternSecrets(hits []patternHit) error {
-	unlock, err := LockHome(s.dir)
+func (s *Store) syncPatternSecrets(ctx context.Context, hits []patternHit) error {
+	unlock, err := s.lockHome(ctx)
 	if err != nil {
 		return err
 	}
@@ -593,25 +508,85 @@ func invertReplacements(items []replacement) []replacement {
 
 func (s *Store) credentialReplacements() []replacement {
 	items := make([]replacement, 0, len(s.slots)+8)
-	for _, provider := range sortedSlotIDs(s.slots) {
-		for index, credential := range s.slots[provider] {
-			items = append(items, providerSlotReplacements(provider, index, credential)...)
+	for _, slots := range []map[string][]Credential{s.slots, s.maskOnly} {
+		for _, provider := range sortedSlotIDs(slots) {
+			for _, credential := range slots[provider] {
+				items = append(items, providerSlotReplacements(provider, credential)...)
+			}
 		}
 	}
+	return appendEnvironmentReplacements(items)
+}
+
+func MaskDiagnostic(home, text string, patterns []string) string {
+	const redacted = "<redacted>"
+	if len(secrets.Scan(text)) != 0 {
+		return redacted
+	}
+	compiled, err := compilePatterns(patterns)
+	if err != nil {
+		return redacted
+	}
+	store := Store{dir: home, patterns: compiled, secrets: make(map[string]string)}
+	if len(store.collectPatternHits(text)) != 0 {
+		return redacted
+	}
+	if home != "" {
+		if err := store.readDiagnosticSecrets(); err != nil {
+			return redacted
+		}
+	}
+	items := store.credentialReplacements()
+	for _, value := range store.secrets {
+		items = appendSecret(items, replacement{from: value, to: redacted})
+	}
+	return applyReplacements(text, items)
+}
+
+func (s *Store) readDiagnosticSecrets() error {
+	if err := s.loadSecrets(); err != nil {
+		return err
+	}
+	_, raw, err := readSecureInfo(s.authPath())
+	if err != nil || raw == nil {
+		return err
+	}
+	s.slots = make(map[string][]Credential)
+	return readObject(raw, func(provider string, value jsontext.Value) error {
+		decoded, _, err := decodeProviderSlots(provider, value)
+		if err != nil {
+			return err
+		}
+		s.slots[provider] = decoded
+		return nil
+	})
+}
+
+func appendEnvironmentReplacements(items []replacement) []replacement {
 	for _, entry := range os.Environ() {
 		name, value, ok := strings.Cut(entry, "=")
 		if ok && SecretEnvironmentName(name) {
-			items = appendSecret(items, replacement{from: value, to: "{{secret:" + name + "}}"})
+			placeholder := "{{secret:" + name + "}}"
+			items = appendSecret(items, replacement{from: value, to: placeholder})
+			if trimmed := strings.TrimSpace(value); trimmed != value {
+				items = appendSecret(items, replacement{from: trimmed, to: "{{secret:trim:" + name + "}}"})
+			}
 		}
 	}
 	return items
 }
 
-func providerSlotReplacements(provider string, slotIndex int, credential Credential) []replacement {
-	base := "{{secret:auth:" + provider
-	if slotIndex > 0 {
-		base += ":" + strconv.Itoa(slotIndex)
+func placeholderProvider(provider string) string {
+	if provider != "" && provider[0] != '~' && !strings.ContainsFunc(provider, func(r rune) bool {
+		return r <= ' ' || r == ':' || r == '{' || r == '}'
+	}) {
+		return provider
 	}
+	return "~" + hex.EncodeToString([]byte(provider))
+}
+
+func providerSlotReplacements(provider string, credential Credential) []replacement {
+	base := "{{secret:auth:" + placeholderProvider(provider) + ":" + credential.ID
 	keySuff, accSuff, refSuff := "}}", ":access}}", ":refresh}}"
 	if credential.Key == "" {
 		accSuff = "}}"

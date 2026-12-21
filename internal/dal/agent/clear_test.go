@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -133,19 +134,30 @@ func TestClearContextRotatesOnlyTheProviderConversation(t *testing.T) {
 	})
 	thread := h.idleThread("before clear")
 	id := thread.ID()
-	if err := thread.ClearContext(t.Context()); err != nil {
-		t.Fatal(err)
+	want := []string{id}
+	for range 2 {
+		if err := thread.ClearContext(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		history := h.events(id)
+		last := history[len(history)-1]
+		marker, ok := last.Event.(event.Compaction)
+		if !ok || marker.Method != event.CompactionClear {
+			t.Fatalf("expected clear marker, got %+v", last)
+		}
+		want = append(want, fmt.Sprintf("%s-clear-%d", id, last.Seq))
+		if _, err := thread.AskSideQuestion(t.Context(), "after clear"); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := thread.AskSideQuestion(t.Context(), "after clear"); err != nil {
-		t.Fatal(err)
-	}
+	want = append(want, want[len(want)-1])
 	thread = reopenThread(t, h, id)
 	h.submit(thread, "after restart")
 	h.waitIdle(thread)
 	mu.Lock()
 	defer mu.Unlock()
-	if thread.ID() != id || len(sessions) != 3 || sessions[0] == sessions[1] || sessions[1] == "" || sessions[1] != sessions[2] {
-		t.Fatalf("thread %q changed to %q with provider conversations %q", id, thread.ID(), sessions)
+	if thread.ID() != id || !slices.Equal(sessions, want) {
+		t.Fatalf("thread %q changed to %q with provider conversations %q, want %q", id, thread.ID(), sessions, want)
 	}
 }
 

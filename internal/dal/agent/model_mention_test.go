@@ -12,7 +12,7 @@ import (
 
 func withCatalog(t *testing.T, ids ...string) func(*harness) {
 	return func(h *harness) {
-		store, err := auth.NewWithPatterns(t.TempDir(), nil)
+		store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), nil)
 		if err != nil {
 			t.Fatal(err)
 		}

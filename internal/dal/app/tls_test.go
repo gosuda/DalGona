@@ -294,7 +294,7 @@ func runPrivateDeviceLogin(t *testing.T, setting func(caFile string) []string) (
 
 func storedDeviceCredential(t *testing.T, home string) bool {
 	t.Helper()
-	for _, entry := range loadStore(t, home).Entries() {
+	for _, entry := range storedEntries(t, loadStore(t, home)) {
 		if entry.ID == "chatgpt" && entry.Credential.Access == "chatgpt-device-access" {
 			return true
 		}

@@ -53,6 +53,7 @@ func pageItemHeader(t *testing.T, c *nativeClient, threadID, itemType string) rp
 }
 
 func TestNativeHeadersKeepJournalBlobDescriptors(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connectNative(ServeOptions{})
 	threadID := c.startThread(r)
@@ -79,6 +80,7 @@ func TestNativeHeadersKeepJournalBlobDescriptors(t *testing.T) {
 }
 
 func TestNativeOutputSpillIsOneCompleteReference(t *testing.T) {
+	parallelRig(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("needs POSIX printf")
 	}

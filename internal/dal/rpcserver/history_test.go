@@ -100,6 +100,7 @@ func assertTurnRange(t *testing.T, page rpc.HistoryPage, from, to int) {
 }
 
 func TestHistoryContinuesInsideAnOversizedTurn(t *testing.T) {
+	parallelRig(t)
 	s := pagingServer(t)
 	const items = 5000
 	records := syntheticJournal(3, func(turn int) int {

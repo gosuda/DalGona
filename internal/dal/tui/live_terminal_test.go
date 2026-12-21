@@ -182,12 +182,16 @@ func TestInterruptedExecAfterApprovalFillsTheFreedRows(t *testing.T) {
 		time.Sleep(150 * time.Millisecond)
 		synctest.Wait()
 		run.send(press(tea.KeyEscape, 0, ""))
-		run.waitFor(t, "interrupt reply shown", func(_, s string) bool { return strings.Contains(s, "Stopped") })
+		run.waitFor(t, "stopping shown", func(_, s string) bool { return strings.Contains(s, "Stopping") })
 		time.Sleep(500 * time.Millisecond)
 		synctest.Wait()
 		run.send(newNotification("item/completed", []byte(`{"threadId":"t1","turnId":"turn-1","completedAtMs":4,"item":{"type":"commandExecution","id":"c-sleep","command":"sleep 6","commandActions":[],"cwd":"/work","status":"failed","aggregatedOutput":"interrupted: the turn was interrupted","exitCode":null}}`)))
 		run.send(turnCompleted("interrupted"))
 		run.waitFor(t, "exec row printed", func(h, s string) bool { return rowCount(h, s, "the turn was interrupted") == 1 })
+		run.waitFor(t, "stopped shown", func(_, s string) bool { return strings.Contains(s, "Stopped") })
+		if history, screen := run.history(), run.screen(); strings.Contains(history+screen, "interrupt requested") {
+			t.Fatalf("history plus screen contains %q:\nhistory:\n%s\nscreen:\n%s", "interrupt requested", history, screen)
+		}
 		bandAtBottom(t, run, em, height, "turn end")
 		between := rowsBetween(t, transcriptRows(run), "run the sleeper", "sleep 6")
 		if len(between) != 1 || between[0] != "" {
@@ -198,21 +202,53 @@ func TestInterruptedExecAfterApprovalFillsTheFreedRows(t *testing.T) {
 	})
 }
 
+func dockWordRow(dockText, word string) string {
+	for _, line := range strings.Split(dockText, "\n") {
+		if strings.Contains(line, word) {
+			return line
+		}
+	}
+	return ""
+}
+
+func assertDockWord(t *testing.T, m model, want, other string) {
+	t.Helper()
+	dockText := ansi.Strip(m.View().Content)
+	row := dockWordRow(dockText, want)
+	if !strings.Contains(row, want) || strings.Contains(dockText, other) {
+		t.Fatalf("live row = %q, dock = %q, want %s, not %s", row, dockText, want, other)
+	}
+}
+
 func TestDockStaysWhileAnInterruptedTurnAwaitsItsEnd(t *testing.T) {
 	t.Parallel()
-	m := yieldModel(t)
+	caller := new(fakeCaller)
+	m := newTestModel(caller, Options{})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 100, Height: 24})
+	m, _ = drive(t, m, turnStartedMsg())
+	m, _ = drive(t, m, approvalRequest("make all"))
+	m.anchorState().needed = false
+	m = armModel(m)
 	m, _ = drive(t, m, press('y', 0, "y"))
 	if !m.anchorState().yielded {
 		t.Fatal("the dock did not stay after the card closed")
 	}
-	m, _ = drive(t, m, resultMsg{op: "interrupt", text: m.thread.id, turnID: m.thread.turnID})
-	if m.thread.state != stateInterrupted {
-		t.Fatalf("state after the interrupt reply = %q, want interrupted", m.thread.state)
+	m, command := acceptedStop(t, m, caller)
+	entries := len(m.out.entries)
+	m = runCommand(t, m, command, "the double-Esc stop sent no request")
+	if len(m.out.entries) != entries {
+		t.Fatalf("the interrupt acknowledgement journaled %d rows, want no growth from Stopping", len(m.out.entries)-entries)
+	}
+	assertStopping(t, m)
+	assertDockWord(t, m, "Stopping", "Stopped")
+	if count := entryCount(m, "interrupt requested"); count != 0 {
+		t.Fatalf("entries contain %q %d times, want none", "interrupt requested", count)
 	}
 	if anchor := m.anchorState(); anchor.needed || !anchor.yielded {
 		t.Fatalf("after the interrupt reply: needed %t, yielded %t, want the dock to stay until the turn ends", anchor.needed, anchor.yielded)
 	}
 	m, _ = drive(t, m, turnCompleted("interrupted"))
+	assertDockWord(t, m, "Stopped", "Stopping")
 	if anchor := m.anchorState(); !anchor.needed || anchor.yielded {
 		t.Fatalf("after the turn ended: needed %t, yielded %t, want the dock to move to the bottom", anchor.needed, anchor.yielded)
 	}

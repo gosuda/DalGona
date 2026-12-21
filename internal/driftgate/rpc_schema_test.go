@@ -47,6 +47,15 @@ func TestCheckRPCSchemaBijection(t *testing.T) {
 		assertExactSymbols(t, got, []string{"dalgona/secret"})
 	})
 
+	t.Run("undocumented conn and native notifications fail", func(t *testing.T) {
+		root := writeMinimalRPCSchemaTree(t)
+		writeFixture(t, root, map[string]string{
+			rpcServerPkgDirRel + "/emit.go": "package rpcserver\nconst methodWorkspaceChanged = \"dalgona/workspace/changed\"\nfunc emitAll(s *server) {\n\t_ = s.conn.Notify(methodWorkspaceChanged, nil)\n\ts.nativeNotify(nil, \"dalgona/native/only\", nil)\n}\n",
+		})
+		got := CheckRPCSchemaBijection(root)
+		assertExactSymbols(t, got, []string{"dalgona/native/only", "dalgona/workspace/changed"})
+	})
+
 	t.Run("textparams drift fails", func(t *testing.T) {
 		root := writeMinimalRPCSchemaTree(t)
 		writeFixture(t, root, map[string]string{

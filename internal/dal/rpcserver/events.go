@@ -234,6 +234,14 @@ func (s *server) itemHeader(it rpc.Item, blobs fieldBlobs, reference func(itemFi
 	if err != nil {
 		return rpc.ItemHeader{}, err
 	}
+	header, err := assembleItemHeader(it, metadata, fields, reference)
+	if err != nil {
+		return rpc.ItemHeader{}, err
+	}
+	return finishItemHeader(header)
+}
+
+func assembleItemHeader(it rpc.Item, metadata map[string]jsontext.Value, fields []itemField, reference func(itemField) (rpc.ContentReference, error)) (rpc.ItemHeader, error) {
 	header := rpc.ItemHeader{ID: it.ID, Type: it.Type, Metadata: metadata, Contents: make([]rpc.ContentReference, 0, len(fields))}
 	for _, field := range fields {
 		ref, refErr := reference(field)
@@ -242,10 +250,14 @@ func (s *server) itemHeader(it rpc.Item, blobs fieldBlobs, reference func(itemFi
 		}
 		header.Contents = append(header.Contents, ref)
 	}
+	return header, nil
+}
+
+func finishItemHeader(header rpc.ItemHeader) (rpc.ItemHeader, error) {
 	header.ItemRevision = itemRevision(header)
 	encoded, err := json.Marshal(header)
 	if err != nil {
-		return rpc.ItemHeader{}, fmt.Errorf("encode item header %s: %w", it.ID, err)
+		return rpc.ItemHeader{}, fmt.Errorf("encode item header %s: %w", header.ID, err)
 	}
 	if len(encoded) > itemHeaderLimit {
 		return rpc.ItemHeader{}, rpc.NativeKind(rpc.ErrorLimitExceeded)

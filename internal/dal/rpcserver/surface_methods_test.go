@@ -84,7 +84,7 @@ func newPricedQuotaRig(t *testing.T) (*rig, *auth.QuotaFetcher) {
 	r.cfg.Config.UsageReservePct = 15
 	reopen(t, r)
 
-	store, err := auth.Load(r.home)
+	store, err := auth.Load(t.Context(), r.home)
 	if err != nil {
 		t.Fatal(err)
 	}

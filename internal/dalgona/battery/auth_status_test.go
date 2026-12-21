@@ -108,7 +108,7 @@ oauth = true
 		}
 	})
 	project := t.TempDir()
-	extra.Tools(t.Context(), project)
+	batteryTools(t, extra, project)
 	got := map[string][3]string{}
 	for _, status := range extra.MCPStatus(t.Context(), project) {
 		got[status.Name] = [3]string{status.AuthStatus, status.Status, status.Error}
@@ -125,7 +125,7 @@ oauth = true
 
 func bindLoggedInServer(t *testing.T, home, mcpURL string) *auth.Store {
 	t.Helper()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}

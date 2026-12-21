@@ -23,6 +23,7 @@ type killGuard struct {
 	daemonPID int
 	parentPID int
 	labels    func(pid int) []string
+	dir       string
 }
 
 type killArgs struct {
@@ -39,9 +40,9 @@ type patternArgs struct {
 	fold     bool
 }
 
-func CheckProcessKillGuard(argv []string, daemonPID int, parentPID int) error {
-	guard := killGuard{daemonPID: daemonPID, parentPID: parentPID, labels: processLabels}
-	if guard.refusesTokens(argv, 0) {
+func CheckProcessKillGuard(spec ProcessSpec, daemonPID int, parentPID int) error {
+	guard := killGuard{daemonPID: daemonPID, parentPID: parentPID, labels: processLabels, dir: spec.Dir}
+	if guard.refusesTokens(spec.Argv, 0) {
 		return fmt.Errorf("%w: cannot signal protected process", ErrProcessKillGuard)
 	}
 	return nil
@@ -59,10 +60,17 @@ func (g killGuard) inspect(tokens []string, depth int, fed bool) bool {
 	if depth > guardMaxDepth {
 		return true
 	}
-	tokens = commandWords(tokens)
+	tokens, watchArgs := commandWords(tokens)
+	if len(watchArgs) > 0 && g.refusesCommand(strings.Join(watchArgs, " "), depth+1) {
+		return true
+	}
 	if len(tokens) == 0 {
 		return false
 	}
+	return g.refusesWords(tokens, depth, fed)
+}
+
+func (g killGuard) refusesWords(tokens []string, depth int, fed bool) bool {
 	if shellargs.IsWrapper(tokens[0]) {
 		return slices.ContainsFunc(tokens, containsKill)
 	}
@@ -76,15 +84,33 @@ func (g killGuard) inspect(tokens []string, depth int, fed bool) bool {
 	return g.refusesNested(name, args, depth)
 }
 
-func commandWords(tokens []string) []string {
+func commandWords(tokens []string) ([]string, []string) {
+	var watchArgs []string
 	for {
-		tokens = shellargs.StripWrappers(tokens)
-		rest, ok := skipRedirection(tokens)
+		words := shellargs.StripWrappers(tokens)
+		if watchArgs == nil {
+			watchArgs = strippedWatchArgs(tokens, len(tokens)-len(words))
+		}
+		rest, ok := skipRedirection(words)
 		if !ok {
-			return tokens
+			return words, watchArgs
 		}
 		tokens = rest
 	}
+}
+
+func strippedWatchArgs(tokens []string, stripped int) []string {
+	for i, token := range tokens[:stripped] {
+		if path.Base(strings.TrimSpace(token)) != "watch" || len(shellargs.StripWrappers(tokens[:i])) != 0 {
+			continue
+		}
+		args := tokens[i+1:]
+		if len(args) > 0 && args[0] == "--" {
+			return args[1:]
+		}
+		return args
+	}
+	return nil
 }
 
 func skipRedirection(tokens []string) ([]string, bool) {
@@ -186,9 +212,33 @@ func (g killGuard) refusesPatternKill(name string, args []string) bool {
 }
 
 func (g killGuard) selectsName(name string, fold bool) bool {
+	base := name
+	if strings.Contains(name, "/") {
+		if targetsExecutable(g.dir, name) {
+			return true
+		}
+		base = filepath.Base(name)
+	}
 	return slices.ContainsFunc(g.protectedLabels(), func(label string) bool {
-		return label == name || fold && strings.EqualFold(label, name)
+		return label == base || fold && strings.EqualFold(label, base) ||
+			base != name && (label == name || fold && strings.EqualFold(label, name))
 	})
+}
+
+func targetsExecutable(dir, name string) bool {
+	if dir != "" && !filepath.IsAbs(name) {
+		name = filepath.Join(dir, name)
+	}
+	target, err := os.Stat(name)
+	if err != nil {
+		return false
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	daemon, err := os.Stat(exe)
+	return err == nil && os.SameFile(target, daemon)
 }
 
 func (g killGuard) selectsRegexp(pattern string, fold bool) bool {

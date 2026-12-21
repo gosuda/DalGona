@@ -105,6 +105,7 @@ func requireCommandRefusedAtLimit(t *testing.T, w *workspaceWindow, gate *gatedR
 }
 
 func TestWorkspaceExecLimitsConcurrentCommandsToFour(t *testing.T) {
+	parallelRig(t)
 	r, gate := gatedRig(t)
 	w := openWorkspaceWindow(t, r)
 	opened := w.open(startWorkspaceThread(t, r, r.cwd), "terminal")

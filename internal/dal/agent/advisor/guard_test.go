@@ -198,3 +198,21 @@ func TestParseSeverity(t *testing.T) {
 		t.Fatal("ParseSeverity accepted a non-canonical name")
 	}
 }
+
+func TestGuard_withdrawnBlockerRestoresDisplacedSlot(t *testing.T) {
+	t.Parallel()
+	guard := advisor.NewGuard(1)
+	runAdmits(t, guard, []admitStep{
+		{note: "pending concern", severity: advisor.SeverityConcern, want: advisor.VerdictAccepted},
+	})
+	blocker := guard.Admit("pending concern", advisor.SeverityBlocker)
+	if blocker.Verdict != advisor.VerdictAccepted || blocker.Displaced == "" {
+		t.Fatalf("blocker Admit = %+v, want accepted with the pending slot displaced", blocker)
+	}
+	guard.Withdraw(blocker)
+	runAdmits(t, guard, []admitStep{
+		{note: "later concern", severity: advisor.SeverityConcern, want: advisor.VerdictBudget},
+		{note: "pending concern", severity: advisor.SeverityConcern, want: advisor.VerdictDuplicate},
+		{note: "later blocker", severity: advisor.SeverityBlocker, want: advisor.VerdictAccepted},
+	})
+}

@@ -35,7 +35,7 @@ func LoginMCP(ctx context.Context, cfg config.Config, name string, prompt OAuthP
 	if err != nil {
 		return err
 	}
-	store, err := auth.NewWithPatterns(cfg.Home, cfg.Secrets.Patterns, auth.WithBuiltinPatterns(cfg.Secrets.Builtin))
+	store, err := auth.NewWithPatterns(ctx, cfg.Home, cfg.Secrets.Patterns, auth.WithBuiltinPatterns(cfg.Secrets.Builtin))
 	if err != nil {
 		return err
 	}

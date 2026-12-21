@@ -21,6 +21,22 @@ func barPicker(t *testing.T, columns int, levels string) model {
 	return m
 }
 
+func assertEffortHairline(t *testing.T, m model, columns int, levels string) {
+	t.Helper()
+	panel := m.panelLines()
+	lines := m.dockLines()
+	if len(panel) == 0 {
+		t.Fatalf("%d columns, %s: no panel lines", columns, levels)
+	}
+	if len(lines) == 0 {
+		t.Fatalf("%d columns, %s: no dock lines", columns, levels)
+	}
+	hairline := stripANSI(lines[0])
+	if m.screen.cells(panel[0]) != min(78, columns-1) || m.screen.cells(lines[0]) != m.screen.cells(panel[0]) || strings.Trim(stripANSI(lines[0]), m.iconSet().rule) != "" {
+		t.Errorf("%d columns, %s: hairline %q, panel header %d cells", columns, levels, hairline, m.screen.cells(panel[0]))
+	}
+}
+
 func TestEffortBarRows(t *testing.T) {
 	t.Parallel()
 	for _, columns := range []int{80, 40} {
@@ -32,7 +48,7 @@ func TestEffortBarRows(t *testing.T) {
 		} {
 			m := barPicker(t, columns, tc.levels)
 			view := dockText(m)
-			t.Logf("%d columns, %s:\n%s", columns, tc.levels, view)
+			assertEffortHairline(t, m, columns, tc.levels)
 			want := tc.wide
 			if columns == 40 {
 				want = tc.narrow

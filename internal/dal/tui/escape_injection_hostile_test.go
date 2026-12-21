@@ -173,7 +173,7 @@ func (c *hostileCapture) drain() {
 		case c.m.out.settling:
 			c.feed(settledMsg{n: c.m.out.settleN})
 		case c.m.out.printing:
-			c.feed(printedMsg{})
+			c.feed(printedMsg{prints: c.m.anchorState().prints})
 		default:
 			return
 		}

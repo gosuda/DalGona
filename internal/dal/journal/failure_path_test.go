@@ -119,8 +119,8 @@ func TestReplayReportsMissingJournal(t *testing.T) {
 		calls++
 		return nil
 	})
-	if err == nil || err.Error() != "journal: session s journal missing" {
-		t.Fatalf("Replay = %v, want journal: session s journal missing", err)
+	if err == nil || err.Error() != "journal: thread s journal missing" {
+		t.Fatalf("Replay = %v, want journal: thread s journal missing", err)
 	}
 	if calls != 0 {
 		t.Fatalf("Replay delivered %d events from a missing journal", calls)

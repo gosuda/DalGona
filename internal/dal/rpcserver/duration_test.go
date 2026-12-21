@@ -17,6 +17,7 @@ import (
 )
 
 func TestDurationsComeFromTheJournal(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	base := time.Date(2026, 11, 11, 10, 0, 0, 0, time.UTC)
 	var ticks atomic.Int64

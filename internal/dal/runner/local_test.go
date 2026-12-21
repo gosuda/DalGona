@@ -20,6 +20,52 @@ import (
 	"time"
 )
 
+func TestLocalRenewedLeaseSendsTermAgain(t *testing.T) {
+	dir := t.TempDir()
+	local := newTestLocal(t, filepath.Join(dir, "runs"))
+	const script = `n=0
+trap 'echo term; n=$((n+1)); if [ "$n" = 2 ]; then exit 0; fi' TERM
+: > ready
+while :; do sleep 1 2>/dev/null; done`
+	spec := ProcessSpec{
+		ID: "two-expiries", Dir: dir, Argv: []string{"sh", "-c", script},
+		Sandbox: Sandbox{Mode: SandboxOff},
+	}
+	startTestProcess(t, local, spec)
+	deadline := time.Now().Add(4 * time.Second)
+	waitForLeaseTrap(t, filepath.Join(dir, "ready"), deadline)
+	if err := local.RenewLease(t.Context(), spec.ID, 500*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if data := waitForBoundedOutput(t, local, spec.ID, time.Until(deadline)); string(data) != "term\n" {
+		t.Fatalf("first expiry output = %q", data)
+	}
+	if err := local.RenewLease(t.Context(), spec.ID, 500*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	state := waitForExit(t, local, spec.ID)
+	if state.Exit.Code != 0 || bytes.Count(state.Data, []byte("term\n")) != 2 {
+		t.Fatalf("after renewal: exit = %+v, output = %q, want two TERM deliveries", state.Exit, state.Data)
+	}
+}
+
+func waitForLeaseTrap(t *testing.T, path string, deadline time.Time) {
+	t.Helper()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for time.Now().Before(deadline) {
+		_, err := os.Stat(path)
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		<-ticker.C
+	}
+	t.Fatal("shell did not install TERM trap within 4s")
+}
+
 func TestLocal_survivesReopen(t *testing.T) {
 	dir := t.TempDir()
 	local, err := NewLocal(filepath.Join(dir, "runs"))
@@ -553,9 +599,7 @@ func startTestProcess(t *testing.T, local *Local, spec ProcessSpec) {
 }
 
 func TestLocal_sandboxConfinesWrites(t *testing.T) {
-	if UnavailableCause() != "" {
-		t.Skip("landlock ABI is 0")
-	}
+	requireConformanceSandbox(t)
 	dir := t.TempDir()
 	local := newTestLocal(t, filepath.Join(dir, "runs"))
 	outside := filepath.Join(t.TempDir(), "outside")
@@ -579,9 +623,7 @@ func TestLocal_sandboxConfinesWrites(t *testing.T) {
 }
 
 func TestLocal_sandboxDeniesWriteThroughSymlink(t *testing.T) {
-	if UnavailableCause() != "" {
-		t.Skip("landlock ABI is 0")
-	}
+	requireConformanceSandbox(t)
 	fixture := setupSymlinkEscape(t)
 	local := newTestLocal(t, filepath.Join(fixture.dir, "runs"))
 	script := `touch ./inside-ok; if echo pwned >> "$1"; then echo link-ok; else echo link-denied; fi`

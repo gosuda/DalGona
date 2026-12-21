@@ -115,25 +115,27 @@ func signalTerminal(t *testing.T, cmd *exec.Cmd) func() {
 	before := state()
 	cmd.Stdin, cmd.Stdout = slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
-	go func() {
-		var output bytes.Buffer
-		buf := make([]byte, 4096)
-		for {
-			n, err := master.Read(buf)
-			if err != nil {
-				return
-			}
-			output.Write(buf[:n])
-			if bytes.Contains(output.Bytes(), []byte("started ")) {
-				break
-			}
-		}
-		_, _ = io.WriteString(master, "hold\r")
-		_, _ = io.Copy(io.Discard, master)
-	}()
+	go drainTerminalAndSendHold(master)
 	return func() {
 		if state() != before {
 			t.Error("dal left terminal in raw mode")
 		}
 	}
+}
+
+func drainTerminalAndSendHold(master *os.File) {
+	var output bytes.Buffer
+	buf := make([]byte, 4096)
+	for {
+		n, err := master.Read(buf)
+		if err != nil {
+			return
+		}
+		output.Write(buf[:n])
+		if bytes.Contains(output.Bytes(), []byte("Send a prompt")) && bytes.Contains(output.Bytes(), []byte("Ready")) {
+			break
+		}
+	}
+	_, _ = io.WriteString(master, "hold\r")
+	_, _ = io.Copy(io.Discard, master)
 }

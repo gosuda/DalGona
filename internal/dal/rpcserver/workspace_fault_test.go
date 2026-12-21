@@ -85,6 +85,7 @@ func TestWorkspaceCommitReportsUnknownOutcomeWhenRunnerDisconnects(t *testing.T)
 }
 
 func TestWorkspaceRemovedRootRefusesOperations(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		writeTree(t, r.cwd, map[string]string{"a.txt": "old"})
 		w := openWorkspaceWindow(t, r)

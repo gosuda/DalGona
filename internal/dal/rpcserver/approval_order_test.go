@@ -77,6 +77,7 @@ func approvalAfterResolution(t *testing.T, c *wireClient) (string, bool) {
 }
 
 func TestServeOwnApprovalInterruptedAtOfferGetsNoRequestAfterItsResolution(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := connectWithQuiesce(t, r)
 	thread := startQuestionThread(t, r, c)
@@ -102,6 +103,7 @@ func TestServeOwnApprovalInterruptedAtOfferGetsNoRequestAfterItsResolution(t *te
 }
 
 func TestServeChildApprovalWithdrawnAtOfferGetsNoRequestAfterItsResolution(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := connectWithQuiesce(t, r)
 	parent := startQuestionThread(t, r, c)

@@ -39,7 +39,7 @@ func initTestGitRepo(t *testing.T, dir string) {
 func TestScriptRunMasksRegisteredSecretsInJournalAndBlobs(t *testing.T) {
 	t.Parallel()
 	secretVal := strings.Join([]string{"sk", "ant", "api03", "recipepromptsecret987654"}, "-")
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

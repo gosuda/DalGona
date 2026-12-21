@@ -12,7 +12,7 @@ import (
 
 func TestReproMaskFailureFailsClosed(t *testing.T) {
 	authHome := t.TempDir()
-	store, err := auth.NewWithPatterns(authHome, []string{`token-[a-z0-9]{8,}`})
+	store, err := auth.NewWithPatterns(t.Context(), authHome, []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestReproMaskFailureFailsClosed(t *testing.T) {
 func TestTriggerCorrectionMaskFailureStopsBeforeRecovery(t *testing.T) {
 	const phrase = `token-"abcdefgh"`
 	authHome := t.TempDir()
-	store, err := auth.NewWithPatterns(authHome, []string{phrase})
+	store, err := auth.NewWithPatterns(t.Context(), authHome, []string{phrase})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestTriggerReasonMaskFailureStopsBeforeRecovery(t *testing.T) {
 	t.Parallel()
 	const phrase = "synthetic-violet"
 	authHome := t.TempDir()
-	store, err := auth.NewWithPatterns(authHome, []string{`rule:no-token.*` + phrase})
+	store, err := auth.NewWithPatterns(t.Context(), authHome, []string{`rule:no-token.*` + phrase})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +110,7 @@ func TestTriggerReasonMaskFailureStopsBeforeRecovery(t *testing.T) {
 
 func TestProjectInstructionsAreMaskedBeforeStore(t *testing.T) {
 	const secret = "token-abcdefgh1234"
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{`token-[a-z0-9]{8,}`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}

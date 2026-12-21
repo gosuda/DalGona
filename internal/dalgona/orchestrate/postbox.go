@@ -91,11 +91,30 @@ type routedPost struct {
 	from       event.MailAddress
 	request    PostboxRequest
 	reply      chan postResult
+	claim      *postClaim
 }
 
 type postResult struct {
 	receipt PostboxReceipt
 	err     error
+}
+
+const (
+	postPending uint32 = iota
+	postCommitted
+	postAbandoned
+)
+
+type postClaim struct {
+	state atomic.Uint32
+}
+
+func (c *postClaim) commit() bool {
+	return c.state.CompareAndSwap(postPending, postCommitted)
+}
+
+func (c *postClaim) abandon() bool {
+	return c.state.CompareAndSwap(postPending, postAbandoned)
 }
 
 func NewPostbox(ctx context.Context, options PostboxOptions) (*Postbox, error) {
@@ -134,8 +153,12 @@ func (s *Postbox) route(ctx context.Context) {
 			s.drainQueue()
 			return
 		case pending := <-s.queue:
+			if !pending.claim.commit() {
+				pending.reply <- postResult{err: errors.New("post: caller abandoned the message")}
+				continue
+			}
 			pending.ctx = ctx
-			pending.reply <- s.handle(pending)
+			s.handle(pending)
 		}
 	}
 }
@@ -470,6 +493,7 @@ func (snd *PostboxSender) Post(ctx context.Context, request PostboxRequest) (Pos
 		return PostboxReceipt{}, err
 	}
 	reply := make(chan postResult, 1)
+	claim := new(postClaim)
 	pending := routedPost{
 		sender:     snd.thread,
 		senderID:   snd.threadID,
@@ -477,10 +501,11 @@ func (snd *PostboxSender) Post(ctx context.Context, request PostboxRequest) (Pos
 		from:       snd.from,
 		request:    request,
 		reply:      reply,
+		claim:      claim,
 	}
 	select {
 	case snd.service.queue <- pending:
-		return snd.awaitReceipt(ctx, reply)
+		return snd.awaitReceipt(ctx, claim, reply)
 	case <-snd.service.closing:
 		return PostboxReceipt{}, errors.New("post: service closed")
 	case <-ctx.Done():
@@ -488,7 +513,7 @@ func (snd *PostboxSender) Post(ctx context.Context, request PostboxRequest) (Pos
 	}
 }
 
-func (snd *PostboxSender) awaitReceipt(ctx context.Context, reply <-chan postResult) (PostboxReceipt, error) {
+func (snd *PostboxSender) awaitReceipt(ctx context.Context, claim *postClaim, reply <-chan postResult) (PostboxReceipt, error) {
 	select {
 	case result := <-reply:
 		return result.receipt, result.err
@@ -500,6 +525,10 @@ func (snd *PostboxSender) awaitReceipt(ctx context.Context, reply <-chan postRes
 			return PostboxReceipt{}, errors.New("post: service closed")
 		}
 	case <-ctx.Done():
-		return PostboxReceipt{}, ctx.Err()
+		if claim.abandon() {
+			return PostboxReceipt{}, ctx.Err()
+		}
+		result := <-reply
+		return result.receipt, result.err
 	}
 }

@@ -227,6 +227,7 @@ func TestCommandExecShutdownCancelsAndDrainsActiveProcess(t *testing.T) {
 }
 
 func TestCommandExecStreamsOverOneMebibyteInChunks(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	payload := bytes.Repeat([]byte("chunkdata!"), ((1<<20)+(64<<10))/10)
@@ -262,6 +263,7 @@ func TestCommandExecStreamsOverOneMebibyteInChunks(t *testing.T) {
 }
 
 func TestCommandExecBufferedFrameLimitKeepsConnectionAlive(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	huge := bytes.Repeat([]byte("A"), rpc.FrameLimit)
@@ -313,6 +315,7 @@ func callWithRawID(t *testing.T, c *wireClient, rawID, method string, params any
 }
 
 func TestCommandExecEnvelopeJustOverFrameLimitKeepsConnectionAlive(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	dir := t.TempDir()

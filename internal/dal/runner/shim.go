@@ -164,23 +164,28 @@ func stopCommand(cmd *exec.Cmd, signal Signal, runID string) {
 	}
 }
 
-func shimControlSignal(dir string, now time.Time, termAt *time.Time) (Signal, bool) {
+type signalDelivery struct {
+	signal Signal
+	termAt time.Time
+}
+
+func shimControlSignal(dir string, now time.Time, termAt *time.Time) (signalDelivery, bool) {
 	if sig, ok := readCancel(dir); ok {
-		return sig, true
+		return signalDelivery{signal: sig}, true
 	}
 	deadline, ok := readLeaseDeadline(dir)
 	if !ok || now.Before(deadline) {
 		*termAt = time.Time{}
-		return 0, false
+		return signalDelivery{}, false
 	}
-	if termAt.IsZero() {
+	if termAt.IsZero() || termAt.Before(deadline) {
 		*termAt = now
-		return SignalTerm, true
+		return signalDelivery{signal: SignalTerm, termAt: *termAt}, true
 	}
 	if now.Sub(*termAt) >= leaseKillGrace {
-		return SignalKill, true
+		return signalDelivery{signal: SignalKill, termAt: *termAt}, true
 	}
-	return 0, false
+	return signalDelivery{}, false
 }
 
 func cancelShim(dir string, out *os.File, signal Signal) error {

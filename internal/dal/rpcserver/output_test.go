@@ -9,6 +9,7 @@ import (
 )
 
 func TestSpilledOutputCarriesSpillAndReadsBack(t *testing.T) {
+	parallelRig(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("needs POSIX printf")
 	}

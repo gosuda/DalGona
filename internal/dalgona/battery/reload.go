@@ -69,14 +69,11 @@ func (p *projects) reconnectUser(ctx context.Context, next []discovery.MCPServer
 	starts, changed := p.native.retain(next)
 	p.startUntargeted(starts, names)
 	reconnected, targetChanged, err := p.reconnectTargets(ctx, byName, names)
-	if err != nil {
-		return reconnected, err
-	}
 	_, realigned := p.realignAll(cwds)
 	if changed || targetChanged || realigned || len(starts) > 0 {
 		p.toolEpoch.Add(1)
 	}
-	return reconnected, nil
+	return reconnected, err
 }
 
 func indexDiscoveryServers(servers []discovery.MCPServer) map[string]discovery.MCPServer {
@@ -305,12 +302,12 @@ func (s *servers) stopDetached(run *serverRun) {
 }
 
 func reconnectClient(ctx context.Context, client *mcp.Client, spec discovery.MCPServer, creds mcpAuth) (*mcp.Client, []tool.Tool, error) {
-	if spec.OAuth && mcp.AuthStatus(creds.options(spec)) != mcp.AuthOAuth {
-		_ = client.Close()
-		return nil, nil, &mcp.LoginRequiredError{Name: spec.Name}
-	}
 	rctx, cancel := context.WithTimeout(ctx, mcpStartTimeout)
 	defer cancel()
+	if err := checkOAuth(rctx, creds.options(spec)); err != nil {
+		_ = client.Close()
+		return nil, nil, err
+	}
 	if err := client.Reconnect(rctx); err != nil {
 		_ = client.Close()
 		return nil, nil, err

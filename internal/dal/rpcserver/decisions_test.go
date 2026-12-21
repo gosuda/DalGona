@@ -20,6 +20,7 @@ func unsubscribeStatus(t *testing.T, c *nativeClient, threadID string) string {
 }
 
 func TestUnsubscribeDetachesOneConnectionWithoutStoppingTheTurn(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	a := r.connectNative(ServeOptions{})
 	b := r.connectNative(ServeOptions{})

@@ -98,26 +98,17 @@ func requireLoginLiveRowNamesCommand(t *testing.T, live string) {
 	}
 }
 
-func TestLoginNoticeWaitsForProvider(t *testing.T) {
+func TestLoginStartWithoutLinkReturnsToMethods(t *testing.T) {
 	t.Parallel()
-	m := newModel(nil, Options{}, nil)
-	m.applyLogin(&rpc.AuthStatus{
+	m := openLoginPanel(t, new(fakeCaller), "chatgpt")
+	m, _ = drive(t, m, press(tea.KeyEnter, 0, ""))
+	m, _ = drive(t, m, resultMsg{op: "login", value: &rpc.AuthStatus{
 		TransactionID: "tx-1",
 		State:         rpc.AuthStateWaiting,
-		Challenge:     &rpc.AuthChallenge{Kind: rpc.AuthFlowDeviceCode, VerificationURL: "https://example.test/auth", UserCode: "ABCD-1234"},
-	})
-	want := "Open https://example.test/auth to sign in; enter code ABCD-1234; waiting for the provider to confirm"
-	if m.notice != want {
-		t.Fatalf("notice = %q, want %q", m.notice, want)
-	}
-}
-
-func TestLoginResponseWithoutURLShowsNothing(t *testing.T) {
-	t.Parallel()
-	m := newModel(nil, Options{}, nil)
-	m.applyLogin(&rpc.AuthStatus{TransactionID: "tx-1", State: rpc.AuthStateAwaitingInput, Challenge: &rpc.AuthChallenge{Kind: rpc.AuthFlowAPIKey}})
-	if m.notice != "" {
-		t.Fatalf("notice = %q, want no notice; the outcome arrives as dalgona/auth/completed", m.notice)
+		Challenge:     &rpc.AuthChallenge{Kind: rpc.AuthFlowBrowserCallback},
+	}})
+	if m.login == nil || m.login.phase != loginMethods || m.login.err != "the provider returned no sign-in link" || m.login.txID != "" {
+		t.Fatalf("start without a link: panel = %#v, want the methods step with err %q and no transaction", m.login, "the provider returned no sign-in link")
 	}
 }
 
@@ -655,10 +646,7 @@ func TestLoginRefusedKeyKeepsFieldAndEscClearsIt(t *testing.T) {
 	m, _ = drive(t, m, press(tea.KeyEnter, 0, ""))
 	m = typeText(t, m, "sk-bad")
 	m, command := drive(t, m, press(tea.KeyEnter, 0, ""))
-	if command == nil {
-		t.Fatal("Enter on the key field sent no request")
-	}
-	m, _ = drive(t, m, resultMsg{op: "loginKeyStart", value: &rpc.AuthStatus{TransactionID: "tx-1", State: rpc.AuthStateAwaitingInput}})
+	m, _ = drive(t, m, keyStartReply(t, command, "tx-1"))
 	m, _ = drive(t, m, resultMsg{op: "loginKeySubmit", value: &rpc.AuthStatus{TransactionID: "tx-1", State: rpc.AuthStateFailed, Error: "401 invalid key"}})
 	requireLoginField(t, m, "a refused key", loginAPIKey, "sk-bad")
 	assertContains(t, stripANSI(m.View().Content), "API key", "anthropic", "401 invalid key")

@@ -538,7 +538,7 @@ func (m *model) topologyGraphStatus(d2Source string) string {
 		return "Fallback (SSH/tmux)" + icons.separator + lanes
 	}
 	if m.shouldRenderTopologyImage(d2Source) {
-		return "Graph" + icons.separator + "local >=80 cols" + icons.separator + "press o or Ctrl+O for D2 image"
+		return "Graph" + icons.separator + "local >=80 cols" + icons.separator + "press o or " + m.screen.keys.label(keyReview) + " for D2 image"
 	}
 	return "Graph" + icons.separator + "local >=80 cols" + icons.separator + lanes
 }

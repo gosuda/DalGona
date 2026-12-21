@@ -126,10 +126,33 @@ func TestCodeBlockRowsKeepSignificantTrailingSpaces(t *testing.T) {
 func TestPlanRowAlignsStepsAndEndsWithBlankRow(t *testing.T) {
 	t.Parallel()
 	m := holdPrints(rowModel(t, 80))
+	m = notifyTurn(t, m, "turn/started", "inProgress")
 	m = rawUpdate(t, m, newNotification("turn/plan/updated", []byte(`{"threadId":"t1","turnId":"turn-1","plan":[{"step":"Read the code","status":"completed"},{"step":"Write the fix","status":"inProgress"},{"step":"Run the tests","status":"pending"}]}`)))
-	want := []string{"  Plan", "+ Done     Read the code", "▪ Working  Write the fix", "  Pending  Run the tests", ""}
-	if got := pendingRows(m); !slices.Equal(got, want) {
-		t.Fatalf("plan row = %q, want %q", got, want)
+	rows := pendingRows(m)
+	header := slices.Index(rows, "  Plan at update 1")
+	if header < 0 {
+		t.Fatalf("plan header %q not found:\n%q", "  Plan at update 1", rows)
+	}
+	block := rows[header+1:]
+	if len(block) != 4 {
+		t.Fatalf("plan block after header = %q, want exactly 3 step rows and one blank row", block)
+	}
+	wantSteps := []struct {
+		prefix string
+		text   string
+	}{
+		{"+ Done     ", "Read the code"},
+		{"▪ Working  ", "Write the fix"},
+		{"  Pending  ", "Run the tests"},
+	}
+	for i, step := range wantSteps {
+		row := block[i]
+		if !strings.HasPrefix(row, step.prefix+step.text) {
+			t.Fatalf("step %d row = %q, want text %q after prefix %q", i, row, step.text, step.prefix)
+		}
+	}
+	if block[3] != "" {
+		t.Fatalf("plan block row after steps = %q, want a blank row: %q", block[3], block)
 	}
 }
 
@@ -148,13 +171,17 @@ func TestPlanReviewEntryHoldsEveryStepInFull(t *testing.T) {
 		steps = append(steps, "Step "+strconv.Itoa(i))
 	}
 	m := holdPrints(rowModel(t, 80))
+	m = notifyTurn(t, m, "turn/started", "inProgress")
 	m = rawUpdate(t, m, newNotification("turn/plan/updated", planParams(steps)))
 	printed := strings.Join(pendingRows(m), "\n")
-	assertContains(t, printed, "+2 more")
+	assertContains(t, printed, "Plan at update 1", "+2 more")
 	if strings.Contains(printed, "then the tests") || strings.Contains(printed, "Step 7") {
 		t.Fatalf("the printed plan is not capped:\n%s", printed)
 	}
-	entry := entryText(t, m, "plan:turn-1:0")
+	entry := planEntryText(m, "Plan at update 1")
+	if entry == "" {
+		t.Fatalf("plan review entry %q not found", "Plan at update 1")
+	}
 	assertContains(t, entry, "then the tests", "Step 6", "Step 7")
 	if strings.Contains(entry, "more") {
 		t.Fatalf("the plan review entry is capped:\n%s", entry)
@@ -164,15 +191,20 @@ func TestPlanReviewEntryHoldsEveryStepInFull(t *testing.T) {
 func TestPlanStepWrapsAtTheBodyColumnWithCJK(t *testing.T) {
 	t.Parallel()
 	m := holdPrints(rowModel(t, 60))
+	m = notifyTurn(t, m, "turn/started", "inProgress")
 	m = rawUpdate(t, m, newNotification("turn/plan/updated", planParams([]string{strings.Repeat("게임을 하나 만들어봐 ", 8)})))
 	rows := pendingRows(m)
-	if len(rows) < 4 {
+	header := slices.Index(rows, "  Plan at update 1")
+	if header < 0 {
+		t.Fatalf("plan header %q not found:\n%q", "  Plan at update 1", rows)
+	}
+	if len(rows)-header < 4 {
 		t.Fatalf("the long step did not wrap: %q", rows)
 	}
-	if !strings.HasPrefix(rows[1], "▪ Working  게임을") {
-		t.Fatalf("step row = %q, want the text at cell 11", rows[1])
+	if !strings.HasPrefix(rows[header+1], "▪ Working  게임을") {
+		t.Fatalf("step row = %q, want the text at cell 11", rows[header+1])
 	}
-	for _, row := range rows[2 : len(rows)-1] {
+	for _, row := range rows[header+2 : len(rows)-1] {
 		if !strings.HasPrefix(row, strings.Repeat(" ", 11)) || strings.HasPrefix(row, strings.Repeat(" ", 12)) {
 			t.Fatalf("wrapped step row %q does not start at cell 11", row)
 		}

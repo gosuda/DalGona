@@ -66,6 +66,7 @@ type fileDocBase struct {
 	Advisors             map[string]advisorsDoc `toml:"advisors"`
 	Daltoki              daltokiDoc             `toml:"daltoki"`
 	FailureReports       failureReportsDoc      `toml:"failure_reports"`
+	Keys                 map[string]string      `toml:"keys"`
 }
 
 type fileDoc struct {
@@ -831,6 +832,176 @@ func validateProductLayer(product Product, current layer) error {
 		return nil
 	}
 	return fmt.Errorf("%s:%d: %s is a dalgona setting", found.file, found.line, foundKey)
+}
+
+func withoutTerminalKeys(raw []byte) ([]byte, error) {
+	var parser unstable.Parser
+	parser.Reset(raw)
+	var projected []byte
+	start := 0
+	var section string
+	for parser.NextExpression() {
+		expr := parser.Expression()
+		if expr.Kind == unstable.Table || expr.Kind == unstable.ArrayTable {
+			section = firstKeyPart(expr)
+		}
+		skip := section == "keys" || section == "" && firstKeyPart(expr) == "keys"
+		if skip == (start < 0) {
+			continue
+		}
+		parts := expr.Key()
+		parts.Next()
+		offset := bytes.LastIndexByte(raw[:parts.Node().Raw.Offset], '\n') + 1
+		if skip {
+			projected = append(projected, raw[start:offset]...)
+			start = -1
+		} else {
+			start = offset
+		}
+	}
+	if start >= 0 {
+		projected = append(projected, raw[start:]...)
+	}
+	return projected, parser.Error()
+}
+
+func diagnosticPatterns(raw []byte) ([]string, error) {
+	projected, err := withoutTerminalKeys(raw)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Secrets secretsDoc `toml:"secrets"`
+	}
+	if err := toml.Unmarshal(projected, &doc); err != nil {
+		return nil, err
+	}
+	return doc.Secrets.Patterns, nil
+}
+
+func terminalActionAt(raw []byte, line int, decode *toml.DecodeError) (action string, found bool, missingLine int) {
+	var parser unstable.Parser
+	parser.Reset(raw)
+	section := ""
+	lastOffset, keyLine := 0, 1
+	for parser.NextExpression() {
+		expr := parser.Expression()
+		switch {
+		case expr.Kind == unstable.Table, expr.Kind == unstable.ArrayTable:
+			section = firstKeyPart(expr)
+		case section == "keys" && expr.Kind == unstable.KeyValue:
+			parts := expr.Key()
+			parts.Next()
+			offset := int(parts.Node().Raw.Offset)
+			keyLine += bytes.Count(raw[lastOffset:offset], []byte{'\n'})
+			lastOffset = offset
+			if keyLine == line {
+				return string(parts.Node().Data), true, 0
+			}
+		}
+	}
+	if action, missingLine := missingTerminalAction(raw, &parser, section, line, decode); missingLine != 0 {
+		return action, true, missingLine
+	}
+	key := decode.Key()
+	if len(key) >= 2 && key[0] == "keys" {
+		return key[1], true, 0
+	}
+	return "", false, 0
+}
+
+func missingTerminalAction(raw []byte, parser *unstable.Parser, section string, line int, decode *toml.DecodeError) (string, int) {
+	syntax, ok := errors.AsType[*unstable.ParserError](parser.Error())
+	if !ok || decode.Error() != "toml: "+syntax.Message {
+		return "", 0
+	}
+	offset, ok := missingValueOffset(raw, parser, syntax)
+	if !ok {
+		return "", 0
+	}
+	missingLine := 1 + bytes.Count(raw[:offset], []byte{'\n'})
+	if offset != len(raw) && missingLine != line {
+		return "", 0
+	}
+	prefix := raw[:offset]
+	action, ok := terminalAssignmentAction(prefix, section)
+	if !ok {
+		return "", 0
+	}
+	return action, missingLine
+}
+
+func missingValueOffset(raw []byte, parser *unstable.Parser, syntax *unstable.ParserError) (int, bool) {
+	if syntax.Message == "expected value, not end of input" {
+		return len(raw), true
+	}
+	if len(syntax.Highlight) == 0 {
+		return 0, false
+	}
+	offset := int(parser.Range(syntax.Highlight).Offset)
+	return offset, strings.ContainsRune("\r\n#},", rune(raw[offset]))
+}
+
+func terminalAssignmentAction(prefix []byte, section string) (string, bool) {
+	if !bytes.HasSuffix(bytes.TrimRight(prefix, " \t"), []byte("=")) {
+		return "", false
+	}
+	offset := len(prefix)
+	candidate := make([]byte, offset+1, offset+2)
+	copy(candidate, prefix)
+	candidate[offset] = '0'
+	var parser unstable.Parser
+	parser.Reset(candidate)
+	action, found := parsedTerminalAction(&parser, section, offset)
+	if parser.Error() == nil {
+		return action, found
+	}
+	candidate = append(candidate, '}')
+	parser.Reset(candidate)
+	return parsedTerminalAction(&parser, section, offset)
+}
+
+func parsedTerminalAction(parser *unstable.Parser, section string, offset int) (string, bool) {
+	for parser.NextExpression() {
+		expr := parser.Expression()
+		if expr.Kind != unstable.KeyValue {
+			continue
+		}
+		value := expr.Value()
+		if value.Kind == unstable.Integer && int(value.Raw.Offset) == offset {
+			return scalarTerminalAction(expr, section)
+		}
+		if action, ok := inlineTerminalAction(expr, section, offset); ok {
+			return action, true
+		}
+	}
+	return "", false
+}
+
+func scalarTerminalAction(expr *unstable.Node, section string) (string, bool) {
+	parts := expr.Key()
+	parts.Next()
+	if section == "keys" {
+		return string(parts.Node().Data), true
+	}
+	if section == "" && string(parts.Node().Data) == "keys" && parts.Next() {
+		return string(parts.Node().Data), true
+	}
+	return "", false
+}
+
+func inlineTerminalAction(expr *unstable.Node, section string, offset int) (string, bool) {
+	if section != "" || expr.Value().Kind != unstable.InlineTable || tomlKey(expr) != "keys" {
+		return "", false
+	}
+	fields := expr.Value().Children()
+	for fields.Next() {
+		field := fields.Node()
+		if field.Kind == unstable.KeyValue && field.Value().Kind == unstable.Integer && int(field.Value().Raw.Offset) == offset {
+			return firstKeyPart(field), true
+		}
+	}
+	return "", false
 }
 
 func lineMap(path string, raw []byte) map[string]origin {

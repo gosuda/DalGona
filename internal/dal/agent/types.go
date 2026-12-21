@@ -278,17 +278,18 @@ type Update struct {
 }
 
 type ThreadInfo struct {
-	ID       string
-	Parent   string
-	ForkOf   string
-	Advisor  string
-	Cwd      string
-	Model    string
-	Name     string
-	Preview  string
-	Archived bool
-	Created  time.Time
-	Updated  time.Time
-	Head     uint64
-	Damaged  bool
+	ID                 string
+	Parent             string
+	ForkOf             string
+	Advisor            string
+	Cwd                string
+	Model              string
+	Name               string
+	Preview            string
+	Archived           bool
+	Created            time.Time
+	Updated            time.Time
+	Head               uint64
+	Damaged            bool
+	UntrustedWorkspace bool
 }

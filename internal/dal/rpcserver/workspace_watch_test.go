@@ -88,6 +88,7 @@ func numberedNames(count int, format string) []string {
 }
 
 func TestWorkspaceWatchBudgetAndAbsentDirectory(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		writeTree(t, r.cwd, map[string]string{"d/seed": ""})
 		w := openWorkspaceWindow(t, r)

@@ -121,7 +121,7 @@ type projectionPlans struct {
 func (s *Store) planProjection(p *projectionInputs) (projectionPlans, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	credentials, err := s.readerCredentials()
+	credentials, err := s.readerCredentials(p.raw.ctx)
 	if err != nil {
 		return projectionPlans{}, err
 	}
@@ -150,7 +150,7 @@ func (s *Store) persistProjectionHits(p *projectionInputs, credentials []replace
 		return nil, err
 	}
 	hits := slices.Concat(suffix, joined)
-	if err := s.persistMaskHits(hits); err != nil {
+	if err := s.persistMaskHits(p.joined.ctx, hits); err != nil {
 		return nil, err
 	}
 	return hits, nil

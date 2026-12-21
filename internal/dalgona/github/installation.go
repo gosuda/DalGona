@@ -33,9 +33,17 @@ type InstallationCredential struct {
 	repositories  map[Repository]bool
 	baseURL       string
 	client        *http.Client
+	reqMu         sync.Mutex
 	mu            sync.Mutex
 	installations map[Repository]int64
 	tokens        map[Repository]cachedToken
+	identity      *appIdentity
+}
+
+type appIdentity struct {
+	done  chan struct{}
+	login string
+	err   error
 }
 
 type cachedToken struct {
@@ -155,26 +163,39 @@ func parseRSAPrivateKey(pemBytes []byte) (*rsa.PrivateKey, error) {
 }
 
 func (c *InstallationCredential) Token(ctx context.Context, request CredentialRequest) (Token, error) {
-	if request.Workflow {
-		return Token{}, errors.New("github: workflow permission requires a workflow-capable credential")
+	if err := c.validateTokenRequest(request); err != nil {
+		return Token{}, err
 	}
 	repo := request.Repository
-	if !c.repositories[repo] {
-		return Token{}, errors.New("github: repository is not allowlisted")
-	}
-
 	c.mu.Lock()
-	if cached, ok := c.tokens[repo]; ok {
-		if cached.wait != nil {
-			wait := cached.wait
-			c.mu.Unlock()
-			return c.waitForToken(ctx, repo, wait)
-		}
-		if cached.err == nil && time.Until(cached.token.ExpiresAt) > 120*time.Second {
-			token := cached.token
-			c.mu.Unlock()
-			return token, nil
-		}
+	cached := c.tokens[repo]
+	c.mu.Unlock()
+	if cached.wait != nil {
+		return c.waitForToken(ctx, repo, cached.wait)
+	}
+	if time.Until(cached.token.ExpiresAt) > 120*time.Second {
+		return cached.token, nil
+	}
+	c.reqMu.Lock()
+	defer c.reqMu.Unlock()
+	return c.tokenLocked(ctx, repo)
+}
+
+func (c *InstallationCredential) validateTokenRequest(request CredentialRequest) error {
+	if request.Workflow {
+		return errors.New("github: workflow permission requires a workflow-capable credential")
+	}
+	if !c.repositories[request.Repository] {
+		return errors.New("github: repository is not allowlisted")
+	}
+	return nil
+}
+
+func (c *InstallationCredential) tokenLocked(ctx context.Context, repo Repository) (Token, error) {
+	c.mu.Lock()
+	if cached := c.tokens[repo]; time.Until(cached.token.ExpiresAt) > 120*time.Second {
+		c.mu.Unlock()
+		return cached.token, nil
 	}
 	wait := make(chan struct{})
 	c.tokens[repo] = cachedToken{wait: wait}
@@ -319,6 +340,94 @@ func decodeBounded(resp *http.Response, value any, what string) error {
 		return fmt.Errorf("%s: %w", what, err)
 	}
 	return nil
+}
+
+type BotIdentity interface {
+	BotLogin(ctx context.Context) (string, error)
+}
+
+func (c *Client) BotLogin(ctx context.Context) (string, error) {
+	identity, ok := c.credential.(BotIdentity)
+	if !ok {
+		return "", errors.New("github: credential has no bot identity")
+	}
+	return identity.BotLogin(ctx)
+}
+
+func (c *InstallationCredential) BotLogin(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	if identity := c.identity; identity != nil {
+		if identity.login != "" {
+			c.mu.Unlock()
+			return identity.login, nil
+		}
+		c.mu.Unlock()
+		select {
+		case <-identity.done:
+			return identity.login, identity.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	identity := &appIdentity{done: make(chan struct{})}
+	c.identity = identity
+	c.mu.Unlock()
+
+	slug, err := c.appSlug(ctx)
+	c.mu.Lock()
+	if err != nil {
+		identity.err = err
+		c.identity = nil
+	} else {
+		identity.login = slug + "[bot]"
+	}
+	close(identity.done)
+	c.mu.Unlock()
+	return identity.login, identity.err
+}
+
+type appCredential struct {
+	installation *InstallationCredential
+}
+
+func (a appCredential) Token(context.Context, CredentialRequest) (Token, error) {
+	jwt, err := a.installation.appJWT()
+	return Token{Value: jwt}, err
+}
+
+func (c *InstallationCredential) appSlug(ctx context.Context) (string, error) {
+	client := Client{
+		reqMu:      &c.reqMu,
+		policy:     policyBot,
+		credential: appCredential{installation: c},
+		now:        time.Now,
+		sleeper:    sleepContext,
+	}
+	client.http = client.buildHTTPClient(c.client)
+	result, err := client.do(ctx, requestSpec{
+		method:    http.MethodGet,
+		url:       c.baseURL + "/app",
+		operation: "fetch app",
+	})
+	if err != nil {
+		return "", err
+	}
+	if result.meta.Status != http.StatusOK {
+		return "", fmt.Errorf("github: fetch app: status %d", result.meta.Status)
+	}
+	if len(result.data) > 1<<20 {
+		return "", errors.New("github: app response exceeds 1048576 bytes")
+	}
+	var decoded struct {
+		Slug string `json:"slug"`
+	}
+	if err := json.Unmarshal(result.data, &decoded); err != nil {
+		return "", fmt.Errorf("github: decode app response: %w", err)
+	}
+	if decoded.Slug == "" {
+		return "", errors.New("github: app response missing slug")
+	}
+	return decoded.Slug, nil
 }
 
 func (c *InstallationCredential) appJWT() (string, error) {

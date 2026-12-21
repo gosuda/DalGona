@@ -5,6 +5,7 @@ import (
 	json "encoding/json/v2"
 	"maps"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ func drainNotes(c *wireClient) []message {
 }
 
 func TestCommandExecBuffered(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	var response rpc.CommandExecResponse
@@ -35,6 +37,7 @@ func TestCommandExecBuffered(t *testing.T) {
 }
 
 func TestCommandExecStreams(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	m := c.call("command/exec", map[string]any{
@@ -103,35 +106,61 @@ func TestCommandExecRejectsBadParams(t *testing.T) {
 func TestCommandExecLimitCountsEveryCommand(t *testing.T) {
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
+	release := filepath.Join(r.cwd, "release")
 	argv := []string{os.Args[0]}
 	const commands = execMaxProcesses + 1
 	answers := make(chan message, commands)
-	for range commands {
-		go func() {
-			answers <- c.call("command/exec", map[string]any{
-				"command": argv, "timeoutMs": 8000, "env": map[string]any{"RPC_TEST_SLEEP": "1"},
-			})
-		}()
+	deadline, ok := t.Deadline()
+	if ok {
+		deadline = time.Now().Add(time.Until(deadline) / 2)
+	} else {
+		deadline = time.Now().Add(waitLimit)
 	}
-	refused := 0
-	timer := time.NewTimer(waitLimit)
-	defer timer.Stop()
+	watchdog := time.NewTimer(time.Until(deadline))
+	defer watchdog.Stop()
+	env := map[string]any{"RPC_TEST_RELEASE_FILE": release, "RPC_TEST_RELEASE_DEADLINE": deadline.Format(time.RFC3339Nano)}
 	for range commands {
-		timer.Reset(waitLimit)
-		select {
-		case m := <-answers:
-			if m.Error != nil {
-				expect(t, m.Error.Message == "too many running commands", "refused command/exec", m.Error.Message)
-				refused++
-			}
-		case <-timer.C:
-			t.Fatal("command/exec did not answer")
+		c.sendCall("command/exec", map[string]any{"command": argv, "env": env}, answers)
+	}
+	first := commandAnswer(t, answers, watchdog.C)
+	if first.Error == nil || first.Error.Message != "too many running commands" {
+		t.Fatalf("first command/exec reply = %+v, want refusal at the sixteen-command limit", first)
+	}
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	requireAdmittedCommands(t, answers, watchdog.C, first)
+}
+
+func requireAdmittedCommands(t *testing.T, answers <-chan message, timeout <-chan time.Time, refused message) {
+	t.Helper()
+	seen := map[string]bool{string(refused.ID): true}
+	for range execMaxProcesses {
+		m := commandAnswer(t, answers, timeout)
+		if seen[string(m.ID)] {
+			t.Fatalf("duplicate command/exec reply for request %s", m.ID)
+		}
+		seen[string(m.ID)] = true
+		var response rpc.CommandExecResponse
+		if m.Error != nil || json.Unmarshal(m.Result, &response) != nil || response.ExitCode != 0 {
+			t.Errorf("admitted command/exec failed: %+v", m)
 		}
 	}
-	expect(t, refused == 1, "commands refused by the sixteen-command limit", refused)
+}
+
+func commandAnswer(t *testing.T, answers <-chan message, timeout <-chan time.Time) message {
+	t.Helper()
+	select {
+	case m := <-answers:
+		return m
+	case <-timeout:
+		t.Fatal("command/exec did not answer")
+		return message{}
+	}
 }
 
 func TestCommandExecRefusesOutOfRangeLimits(t *testing.T) {
+	parallelRig(t)
 	const (
 		negativeTimeout = "timeoutMs must not be negative"
 		outputCapRange  = "outputBytesCap must be from 1 to 67108864"

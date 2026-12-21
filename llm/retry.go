@@ -267,6 +267,7 @@ type retryWatchKey struct{}
 type RetryWatch struct {
 	Attended   func() bool
 	Tick       func(remaining time.Duration)
+	Wait       func(delay time.Duration)
 	ReplaySafe func() bool
 }
 
@@ -379,6 +380,10 @@ func retrySleep(ctx context.Context, sleep func(context.Context, time.Duration) 
 		sleep = sleepContext
 	}
 	watch := retryWatchFrom(ctx)
+	if watch.Wait != nil {
+		watch.Wait(delay)
+		defer watch.Wait(0)
+	}
 	ticking := watch.Tick != nil && delay > maxUnattendedRetryAfter
 	if ticking {
 		defer watch.Tick(0)

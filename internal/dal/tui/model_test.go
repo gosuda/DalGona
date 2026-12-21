@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -253,10 +254,35 @@ func TestModelFollowupAndInterrupt(t *testing.T) {
 	m = firstEscArms(t, m, caller)
 	m, command = drive(t, m, press(tea.KeyEscape, 0, ""))
 	m = runCommand(t, m, command, "Esc did not interrupt the active turn")
-	last = caller.calls[len(caller.calls)-1]
-	if last.method != "turn/interrupt" || m.thread.state != stateInterrupted || last.params != (rpc.TurnInterruptParams{ThreadID: "t1", TurnID: "turn-1"}) {
-		t.Fatalf("interrupt = %q, state %q", last.method, m.thread.state)
+	checkStopRequested(t, m, caller)
+	m, _ = drive(t, m, newNotification("turn/completed", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"interrupted"}}`)))
+	checkInterruptedTurnEnded(t, m)
+}
+
+func checkStopRequested(t *testing.T, m model, caller *fakeCaller) {
+	t.Helper()
+	last := caller.calls[len(caller.calls)-1]
+	if last.method != "turn/interrupt" || last.params != (rpc.TurnInterruptParams{ThreadID: "t1", TurnID: "turn-1"}) {
+		t.Fatalf("stop request = %#v, want turn/interrupt for turn-1", last)
 	}
+	if m.thread.state != stateRunning {
+		t.Fatalf("stop request changed state to %q, want %q", m.thread.state, stateRunning)
+	}
+	if !m.thread.interruptPending {
+		t.Fatal("stop request did not mark interrupt pending")
+	}
+	assertContains(t, stripANSI(m.liveRow()), "Stopping")
+}
+
+func checkInterruptedTurnEnded(t *testing.T, m model) {
+	t.Helper()
+	if m.thread.state != stateInterrupted {
+		t.Fatalf("interrupted turn state = %q, want %q", m.thread.state, stateInterrupted)
+	}
+	if m.thread.interruptPending {
+		t.Fatal("interrupted turn left interrupt pending")
+	}
+	assertContains(t, strings.Join(strings.Fields(m.View().Content), " "), "Stopped")
 }
 
 func firstEscArms(t *testing.T, m model, caller *fakeCaller) model {
@@ -460,7 +486,7 @@ func TestModelHoldsFollowupAfterInterruptedTurn(t *testing.T) {
 		t.Fatalf("interrupted turn released follow-up: calls %#v", caller.calls)
 	}
 	assertContains(t, strings.Join(strings.Fields(m.View().Content), " "), "Stopped")
-	assertShown(t, m, "Held · 1 · Enter on an empty prompt sends the next")
+	assertShown(t, m, fmt.Sprintf("Enter sends next%s1 held", m.iconSet().separator))
 	m, command := drive(t, m, press(tea.KeyEnter, 0, ""))
 	runCommand(t, m, command, "empty Enter did not release the held follow-up")
 	params, ok := caller.calls[0].params.(rpc.TurnStartParams)
@@ -548,9 +574,13 @@ func TestModelIgnoresStaleStatusAndInterruptAcknowledgement(t *testing.T) {
 	if m.thread.state != stateRunning || m.thread.seq != 4 {
 		t.Fatalf("stale status changed state to %q seq %d", m.thread.state, m.thread.seq)
 	}
+	m.thread.interruptPending = true
 	m, _ = drive(t, m, resultMsg{op: "interrupt", text: "t1", turnID: "turn-old"})
 	if m.thread.state != stateRunning {
 		t.Fatalf("stale interrupt changed state to %q", m.thread.state)
+	}
+	if !m.thread.interruptPending {
+		t.Fatal("stale interrupt acknowledgement cleared pending state")
 	}
 	if len(caller.calls) != 0 {
 		t.Fatalf("stale messages caused calls %#v", caller.calls)
@@ -612,8 +642,8 @@ func TestNestedTodoWritesPlanRowOnly(t *testing.T) {
 	if got, want := planKeys(m), []string{"plan:turn-1:0"}; !slices.Equal(got, want) {
 		t.Fatalf("plan keys = %v, want %v", got, want)
 	}
-	if first, _, _ := strings.Cut(entryText(t, m, "plan:turn-1:0"), "\n"); first != "  Plan" {
-		t.Fatalf("plan row starts with %q, want Plan", first)
+	if first, _, _ := strings.Cut(entryText(t, m, "plan:turn-1:0"), "\n"); first != "  Plan at update 1" {
+		t.Fatalf("plan row starts with %q, want \"  Plan at update 1\"", first)
 	}
 }
 

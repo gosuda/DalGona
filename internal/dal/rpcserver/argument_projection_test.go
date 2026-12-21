@@ -30,7 +30,7 @@ func requireProjectedArguments(t *testing.T, data jsontext.Value) {
 
 func TestToolArgumentsMaskDecodedNamesAndValuesOnBothTransports(t *testing.T) {
 	t.Parallel()
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{`sample-[a-z]{8}`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`sample-[a-z]{8}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestToolArgumentsMaskDecodedNamesAndValuesOnBothTransports(t *testing.T) {
 func TestToolArgumentsWithholdUnsafeJSONWithoutErasingTheCall(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	store, err := auth.NewWithPatterns(home, []string{`"sensitive":"[^"]+"`, `sample-[a-z]{8}`})
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{`"sensitive":"[^"]+"`, `sample-[a-z]{8}`})
 	if err != nil {
 		t.Fatal(err)
 	}

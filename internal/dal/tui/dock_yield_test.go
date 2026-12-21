@@ -73,8 +73,8 @@ func resizeReservedDock(t *testing.T, state string, size tea.WindowSizeMsg) {
 	t.Helper()
 	em, run := startInitialized(100, 24)
 	defer run.stop()
-	run.send(resultMsg{op: "new", value: &rpc.ThreadStartResponse{Thread: rpc.Thread{ID: "t1"}}})
-	bandAtBottom(t, run, em, 24, "thread started")
+	run.send(resultMsg{op: "new", value: &rpc.ThreadStartResponse{Thread: rpc.Thread{ID: "t1", Name: "resized"}}})
+	bandAtBottom(t, run, em, 24, "new thread")
 	if state == stateRunning {
 		run.send(turnStartedMsg())
 	}
@@ -102,7 +102,7 @@ func resizeReservedDock(t *testing.T, state string, size tea.WindowSizeMsg) {
 func assertReservedTranscript(t *testing.T, run *emulatedRun, size tea.WindowSizeMsg) {
 	t.Helper()
 	history, screen := run.history(), run.screen()
-	for _, row := range []string{"dalgona test", "started t1"} {
+	for _, row := range []string{"dalgona test", "New thread · resized"} {
 		if count := rowCount(history, screen, row); count != 1 {
 			t.Fatalf("%dx%d: %q occurs %d times, want once:\n%s%s", size.Width, size.Height, row, count, history, screen)
 		}
@@ -122,23 +122,23 @@ func TestIdleDockDoesNotStrandBlankHistoryBetweenThreadAndLoginRows(t *testing.T
 		const height = 40
 		em, run := startInitialized(100, height)
 		defer run.stop()
-		start := func(id string) {
-			run.send(resultMsg{op: "new", value: &rpc.ThreadStartResponse{Thread: rpc.Thread{ID: id}}})
-			run.waitFor(t, id, func(h, s string) bool { return rowCount(h, s, "started "+id) == 1 })
+		start := func(id, name string) {
+			run.send(resultMsg{op: "new", value: &rpc.ThreadStartResponse{Thread: rpc.Thread{ID: id, Name: name}}})
+			run.waitFor(t, id, func(h, s string) bool { return rowCount(h, s, "New thread · "+name) == 1 })
 			bandAtBottom(t, run, em, height, id)
 		}
-		start("idle-one")
+		start("idle-one", "idle one")
 		for _, id := range []string{"link-one", "link-two"} {
 			idleLoginLink(t, run, id)
 			bandAtBottom(t, run, em, height, "login closed")
 		}
-		start("idle-two")
+		start("idle-two", "idle two")
 		run.send(commitRows("after-login", height+1))
 		run.waitFor(t, "history flushed", func(h, s string) bool {
-			return strings.Contains(h, "started idle-two") && rowCount(h, s, "after-login-41") == 1
+			return strings.Contains(h, "New thread · idle two") && rowCount(h, s, "after-login-41") == 1
 		})
 		rows := transcriptRows(run)
-		labels := []string{"started idle-one", "link-one", "link-two", "started idle-two", "after-login-01"}
+		labels := []string{"New thread · idle one", "link-one", "link-two", "New thread · idle two", "after-login-01"}
 		for i, label := range labels[1:] {
 			between := rowsBetween(t, rows, labels[i], label)
 			if len(between) > 1 || len(between) == 1 && between[0] != "" {

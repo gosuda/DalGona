@@ -181,7 +181,7 @@ func (s *viewSession) settle() {
 		case s.m.out.settling:
 			s.step(settledMsg{n: s.m.out.settleN})
 		case s.m.out.printing:
-			s.step(printedMsg{})
+			s.step(printedMsg{prints: s.m.anchorState().prints})
 		default:
 			return
 		}
@@ -339,13 +339,115 @@ func (s *viewSession) assertDock(msg tea.Msg, view tea.View) {
 	if len(lines) != hairline+composer+len(want) || !slices.Equal(lines[hairline+composer:], want) {
 		fail("want %d hairline, %d composer rows, then %d panel rows, then %d band rows", hairline, composer, len(panel), len(want)-len(panel))
 	}
-	if hairline == 1 && lines[0] != dockHairline(&m.screen, terminalWidth(m.screen.width)) {
-		fail("row 0 is %q, want dock hairline", lines[0])
+	if hairline == 1 {
+		s.assertHairline(fail, lines, panel)
 	}
 	if lineCount(view.Content) != len(lines) {
 		fail("view has %d rows, dock has %d", lineCount(view.Content), len(lines))
 	}
 	s.assertDockCaret(fail, view.Cursor, hairline, composer)
+}
+
+func (s *viewSession) assertHairline(fail func(string, ...any), lines, panel []string) {
+	s.t.Helper()
+	m := &s.m
+	want := s.hairlineWant(panel)
+	plain := stripANSI(lines[0])
+	labelled := s.hairlineLabelled(plain, panel)
+	if got := m.screen.cells(lines[0]); got != want && (!labelled || got != want-1) {
+		fail("row 0 hairline has %d cells, want %d", got, want)
+	}
+	if strings.Trim(plain, m.iconSet().rule) != "" && !labelled {
+		fail("row 0 is %q, want a dock hairline of %d cells", plain, want)
+	}
+}
+
+func (s *viewSession) hairlineWant(panel []string) int {
+	m := &s.m
+	want := terminalWidth(m.screen.width)
+	if len(panel) > 0 {
+		want = min(78, want)
+	}
+	return want
+}
+
+func (s *viewSession) hairlineLabelled(plain string, panel []string) bool {
+	return dockRuleCue(&s.m, plain, s.hairlineWant(panel), len(panel) > 0)
+}
+
+func dockRuleCue(m *model, plain string, want int, hasPanel bool) bool {
+	if want <= 0 {
+		return false
+	}
+	if got := m.screen.cells(plain); got != want && got != want-1 {
+		return false
+	}
+	return dockCueMatch(m, plain, want, hasPanel)
+}
+
+func dockCueMatch(m *model, plain string, want int, hasPanel bool) bool {
+	icons := m.iconSet()
+	rest, ok := strings.CutPrefix(plain, strings.Repeat(icons.rule, 2)+" ")
+	if !ok {
+		return false
+	}
+	label := dockCueLabel(rest, icons.rule)
+	return label != "" && dockCueAllowed(m, label, want, hasPanel)
+}
+
+func dockCueLabel(rest, rule string) string {
+	head := strings.TrimRight(rest, rule)
+	if head != rest && strings.HasSuffix(head, " ") {
+		return strings.TrimSuffix(head, " ")
+	}
+	return rest
+}
+
+func dockCueAllowed(m *model, label string, want int, hasPanel bool) bool {
+	icons := m.iconSet()
+	if !hasPanel {
+		if phrase, ok := m.composeHint(); ok && m.composeMoved(want, phrase) && label == phrase {
+			return true
+		}
+	}
+	if label == icons.hint("F1 keys") || label == icons.hint("Ctrl+O details") || label == icons.hint("F1 keys · Ctrl+O details") {
+		return true
+	}
+	return m.thread.parentID != "" && dockChildCue(m, label, want)
+}
+
+func dockChildCue(m *model, label string, want int) bool {
+	icons := m.iconSet()
+	sep := icons.separator
+	lead := strings.Repeat(icons.rule, 2) + " "
+	avail := want - m.screen.cells(lead)
+	if avail <= 0 {
+		return false
+	}
+	prefix := "Back to "
+	parent := m.thread.parentTitle
+	if parent == "" {
+		parent = m.thread.parentID
+	}
+	parent = sanitizeText(parent)
+	chord := sep + "Alt+B"
+	base := prefix + parent + chord
+	if m.screen.cells(base) <= avail {
+		return label == base || dockCueSuffix(m, label, base, sep)
+	}
+	if room := avail - m.screen.cells(prefix) - m.screen.cells(chord); room >= 1 {
+		return label == prefix+m.screen.fit(parent, room)+chord
+	}
+	return label == m.screen.fit(base, avail)
+}
+
+func dockCueSuffix(m *model, label, base, sep string) bool {
+	rest, ok := strings.CutPrefix(label, base+sep)
+	if !ok {
+		return false
+	}
+	icons := m.iconSet()
+	return rest == icons.hint("F1 keys") || rest == icons.hint("Ctrl+O details") || rest == icons.hint("F1 keys · Ctrl+O details")
 }
 
 func (s *viewSession) assertDockCaret(fail func(string, ...any), cursor *tea.Cursor, hairline, composer int) {
@@ -512,7 +614,7 @@ func viewAdvance(s *viewSession, _ *fuzzReader) {
 	case s.m.out.settling:
 		s.step(settledMsg{n: s.m.out.settleN})
 	case s.m.out.printing:
-		s.step(printedMsg{})
+		s.step(printedMsg{prints: s.m.anchorState().prints})
 	default:
 		s.step(flushMsg{})
 	}

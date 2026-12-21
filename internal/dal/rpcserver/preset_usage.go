@@ -62,7 +62,7 @@ func (s *server) presetSet(ctx context.Context, params jsontext.Value) (jsontext
 	if err != nil {
 		return nil, err
 	}
-	name, spec, err := s.validatePresetSet(p)
+	name, spec, err := s.validatePresetSet(ctx, p)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func resolvePresetScope(rawScope, threadID string) (string, error) {
 	}
 }
 
-func (s *server) validatePresetSet(p rpc.PresetSetParams) (string, config.PresetSpec, error) {
+func (s *server) validatePresetSet(ctx context.Context, p rpc.PresetSetParams) (string, config.PresetSpec, error) {
 	name := strings.TrimSpace(p.Name)
 	if p.Reset {
 		if name != "" {
@@ -129,7 +129,11 @@ func (s *server) validatePresetSet(p rpc.PresetSetParams) (string, config.Preset
 	if name == "" {
 		return "", config.PresetSpec{}, invalidParams("name is required")
 	}
-	spec, ok := s.host.Config().LookupPreset(name, auth.AuthenticatedProviders(s.host.Auth())...)
+	providers, err := auth.AuthenticatedProviders(ctx, s.host.Auth())
+	if err != nil {
+		return "", config.PresetSpec{}, err
+	}
+	spec, ok := s.host.Config().LookupPreset(name, providers...)
 	if !ok {
 		return "", config.PresetSpec{}, invalidParams("unknown preset " + name)
 	}
@@ -155,17 +159,21 @@ func (s *server) applyPresetSet(ctx context.Context, scope string, p rpc.PresetS
 	}
 	err := s.writeEdits(presetSettingEdits(spec)...)
 	if data, ok := rpc.ErrorDataOf(err); ok && data.Kind == rpc.ErrorUnavailable {
-		return s.presetUnavailable(spec.Default, err)
+		return s.presetUnavailable(ctx, spec.Default, err)
 	}
 	return err
 }
 
-func (s *server) presetUnavailable(modelID string, cause error) error {
+func (s *server) presetUnavailable(ctx context.Context, modelID string, cause error) error {
 	provider, _, ok := strings.Cut(modelID, "/")
 	if !ok || !slices.Contains(providerTargetIDs(), provider) || s.host.Auth() == nil {
 		return cause
 	}
-	if s.providerSignedIn(rpc.AuthTarget{Kind: rpc.AuthKindProvider, ID: provider}) {
+	signedIn, lookupErr := s.providerSignedIn(ctx, rpc.AuthTarget{Kind: rpc.AuthKindProvider, ID: provider})
+	if lookupErr != nil {
+		return lookupErr
+	}
+	if signedIn {
 		return cause
 	}
 	err := rpc.NativeError(rpc.ErrorData{Kind: rpc.ErrorUnavailable, Stage: "signin"})
@@ -317,12 +325,15 @@ func (s *server) applyRoleSet(ctx context.Context, req validatedRoleSet) error {
 	if err := s.requireOptionalThread(req.threadID); err != nil {
 		return err
 	}
-	return s.applyGlobalRoleSet(req)
+	return s.applyGlobalRoleSet(ctx, req)
 }
 
-func (s *server) applyGlobalRoleSet(req validatedRoleSet) error {
+func (s *server) applyGlobalRoleSet(ctx context.Context, req validatedRoleSet) error {
 	if req.role == rpc.PresetRoleDefault {
-		edits := s.globalDefaultRoleEdits(req)
+		edits, err := s.globalDefaultRoleEdits(ctx, req)
+		if err != nil {
+			return err
+		}
 		if len(edits) == 0 {
 			return nil
 		}
@@ -352,15 +363,19 @@ func globalNamedRoleEdits(req validatedRoleSet) []config.SettingEdit {
 	return edits
 }
 
-func (s *server) globalDefaultRoleEdits(req validatedRoleSet) []config.SettingEdit {
+func (s *server) globalDefaultRoleEdits(ctx context.Context, req validatedRoleSet) ([]config.SettingEdit, error) {
 	if req.reset {
 		edits := []config.SettingEdit{{Key: "reasoning", Value: string(config.ReasoningDefault)}}
 		cfg := s.host.Config()
 		active := cmp.Or(cfg.Preset, config.PresetBalanced)
-		if spec, ok := cfg.LookupPreset(active, auth.AuthenticatedProviders(s.host.Auth())...); ok && spec.Default != "" {
+		providers, err := auth.AuthenticatedProviders(ctx, s.host.Auth())
+		if err != nil {
+			return nil, err
+		}
+		if spec, ok := cfg.LookupPreset(active, providers...); ok && spec.Default != "" {
 			edits = append(edits, config.SettingEdit{Key: "model", Value: spec.Default})
 		}
-		return edits
+		return edits, nil
 	}
 	var edits []config.SettingEdit
 	if req.modelID != "" {
@@ -369,7 +384,7 @@ func (s *server) globalDefaultRoleEdits(req validatedRoleSet) []config.SettingEd
 	if req.effort != "" {
 		edits = append(edits, config.SettingEdit{Key: "reasoning", Value: req.effort})
 	}
-	return edits
+	return edits, nil
 }
 
 func presetOverrideError(err error, threadID string) error {
@@ -423,7 +438,10 @@ func (s *server) requireOptionalThread(threadID string) error {
 
 func (s *server) buildPresetList(ctx context.Context, threadID string) (rpc.PresetListResult, error) {
 	cfg := s.host.Config()
-	providers := auth.AuthenticatedProviders(s.host.Auth())
+	providers, err := auth.AuthenticatedProviders(ctx, s.host.Auth())
+	if err != nil {
+		return rpc.PresetListResult{}, err
+	}
 	resolved := cfg.ResolvedPresets(providers...)
 	globalActive := cmp.Or(cfg.Preset, config.PresetBalanced)
 	if threadID == "" {

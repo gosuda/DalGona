@@ -30,9 +30,10 @@ func (m *model) applyProviders(msg resultMsg) {
 
 func (m *model) applyKeyStart(msg resultMsg) tea.Cmd {
 	panel := m.login
-	if panel == nil || panel.phase != loginAPIKey {
+	if panel == nil || panel.phase != loginAPIKey || panel.keyStart == "" || msg.text != panel.keyStart {
 		return m.cancelOrphanAuthStart(msg)
 	}
+	panel.keyStart = ""
 	status, ok := m.decodeKeyStart(msg)
 	if !ok {
 		return nil
@@ -101,7 +102,7 @@ func (m *model) applyKeySubmit(msg resultMsg) {
 
 func (m *model) applyTerminalKeyStatus(status *rpc.AuthStatus) {
 	if status.State == rpc.AuthStateSucceeded {
-		m.closeLogin()
+		m.closeSignedInLogin()
 		return
 	}
 	if !liveAuthState(status.State) {
@@ -132,7 +133,7 @@ func (m *model) applyManualSubmit(msg resultMsg) {
 		panel.submitting = true
 	case rpc.AuthStateSucceeded:
 		panel.submitting = false
-		m.closeLogin()
+		m.closeSignedInLogin()
 	default:
 		panel.submitting = false
 		if !liveAuthState(status.State) {
@@ -157,10 +158,23 @@ func (m *model) applyLoginStart(msg resultMsg) tea.Cmd {
 		m.loginRetry(loginError(msg.err))
 		return nil
 	}
-	if m.login != nil && m.loginStarted(msg.value) {
-		return nil
+	if cmd, stale := m.staleLoginStart(msg); stale {
+		return cmd
 	}
-	return m.applyLogin(msg.value)
+	if m.login != nil {
+		m.loginStarted(msg.value)
+	}
+	return nil
+}
+
+func (m *model) staleLoginStart(msg resultMsg) (tea.Cmd, bool) {
+	if m.login != nil && m.login.phase == loginWaiting {
+		status, ok := msg.value.(*rpc.AuthStatus)
+		if !ok || status.TransactionID == "" || m.login.txID == "" || m.login.txID == status.TransactionID {
+			return nil, false
+		}
+	}
+	return m.cancelOrphanAuthStart(msg), true
 }
 
 func (m *model) finishCancelledStart(msg resultMsg) tea.Cmd {
@@ -176,27 +190,27 @@ func (m *model) finishCancelledStart(msg resultMsg) tea.Cmd {
 	return m.call("loginCancel", rpc.MethodAuthCancel, rpc.AuthTransactionParams{TransactionID: status.TransactionID}, new(rpc.AuthCancelResponse), "")
 }
 
-func (m *model) loginStarted(value any) bool {
+func (m *model) loginStarted(value any) {
 	if m.login.phase != loginWaiting {
-		return false
+		return
 	}
 	status, ok := value.(*rpc.AuthStatus)
 	if !ok {
 		m.loginRetry("sign-in response has an unexpected shape")
-		return false
+		return
 	}
 	if status.State == rpc.AuthStateSucceeded {
-		m.closeLogin()
-		return true
+		m.closeSignedInLogin()
+		return
 	}
 	if !liveAuthState(status.State) {
 		m.loginRetry(cmp.Or(status.Error, "sign-in "+status.State))
-		return true
+		return
 	}
 	url, code := challengeFields(status.Challenge)
 	if url == "" {
 		m.loginRetry("the provider returned no sign-in link")
-		return false
+		return
 	}
 	m.login.txID, m.login.url, m.login.code = status.TransactionID, url, code
 	printed := []string{"Sign-in URL: " + url}
@@ -205,7 +219,6 @@ func (m *model) loginStarted(value any) bool {
 		full = []string{printed[0], "User code: " + code}
 	}
 	m.commitFull("login-url:"+status.TransactionID, printed, full)
-	return true
 }
 
 func challengeFields(challenge *rpc.AuthChallenge) (string, string) {

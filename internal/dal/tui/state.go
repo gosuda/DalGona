@@ -80,6 +80,7 @@ type model struct {
 	login          *loginPanel
 	deciderLogin   string
 	help           *helpPanel
+	parkedHelp     *parkedHelp
 	info           *infoPanel
 	machines       *machinePanel
 	matchSeq       int
@@ -90,6 +91,11 @@ type model struct {
 	prefs          map[string]string
 	prefsSeq       uint64
 	pending        *pendingResume
+}
+
+type parkedHelp struct {
+	panel    *helpPanel
+	threadID string
 }
 
 const pendingResumeLimit = 4096
@@ -123,58 +129,77 @@ type connInfo struct {
 }
 
 type threadInfo struct {
-	id               string
-	parentID         string
-	parentTitle      string
-	titles           map[string]string
-	cwd              string
-	turnID           string
-	state            string
-	seq              uint64
-	completedTurns   map[string]struct{}
-	title            string
-	modelName        string
-	approvalMode     string
-	sandbox          string
-	sandboxMasked    bool
-	sandboxForcedOff bool
-	effectiveSandbox *rpc.EffectiveSandbox
-	sandboxFallback  *rpc.SandboxFallback
-	turnStartedAt    time.Time
-	turnSent         bool
-	interruptPending bool
-	lastTurnStatus   string
-	effort           string
-	turnEffort       *string
-	turnEffortAuto   bool
-	turnRevision     uint64
-	usage            rpc.ThreadTokenUsage
-	levels           map[string][]string
-	inputModalities  map[string][]string
-	models           []rpc.Model
-	candy            candyState
-	candyFails       int
-	candyLastTurn    string
-	turnHasVerify    bool
-	turnFailed       bool
-	compacted        bool
+	id                string
+	parentID          string
+	parentTitle       string
+	titles            map[string]string
+	cwd               string
+	turnID            string
+	state             string
+	seq               uint64
+	completedTurns    map[string]struct{}
+	title             string
+	modelName         string
+	approvalMode      string
+	sandbox           string
+	sandboxMasked     bool
+	sandboxForcedOff  bool
+	effectiveSandbox  *rpc.EffectiveSandbox
+	sandboxFallback   *rpc.SandboxFallback
+	turnStartedAt     time.Time
+	turnSent          bool
+	openingPending    bool
+	interruptPending  bool
+	interruptSent     bool
+	interruptSentTurn string
+	interruptOthers   map[string]string
+	steerAccepted     bool
+	steers            []pendingSteer
+	lastTurnStatus    string
+	effort            string
+	turnEffort        *string
+	turnEffortAuto    bool
+	turnRevision      uint64
+	usage             rpc.ThreadTokenUsage
+	levels            map[string][]string
+	inputModalities   map[string][]string
+	models            []rpc.Model
+	candyFails        int
+	steerSeq          int
+	compacted         bool
+}
+
+type pendingSteer struct {
+	seq       int
+	replyTurn string
+	item      string
+	receipt   string
+	lines     []string
+}
+
+type retryState struct {
+	turn string
+	msg  string
+	seen bool
 }
 
 type liveState struct {
-	items      []liveItem
-	byID       map[string]int
-	deltas     *deltaDecoder
-	plan       []rpc.TurnPlanStep
-	retryUntil time.Time
-	asks       map[string]askRecord
-	planN      int
-	planTurn   string
-	patches    map[patchKey][]rpc.FileChange
-	subagents  subagentDock
-	agentsTab  agentsViewTab
-	topology   *rpc.TopologyReadResult
-	resolved   map[requestKey]struct{}
-	caughtUp   string
+	items         []liveItem
+	byID          map[string]int
+	deltas        *deltaDecoder
+	plan          []rpc.TurnPlanStep
+	retryUntil    time.Time
+	asks          map[string]askRecord
+	planN         int
+	planTurn      string
+	retry         retryState
+	retryBoundary map[string]struct{}
+	patches       map[patchKey][]rpc.FileChange
+	subagents     subagentDock
+	agentsTab     agentsViewTab
+	topology      *rpc.TopologyReadResult
+	resolved      map[requestKey]struct{}
+	caughtUp      string
 }
 
 type suspendedDraft struct {
@@ -239,6 +264,7 @@ type screenState struct {
 	verbosity     string
 	env           tea.EnvMsg
 	notifications bool
+	keys          keymap
 }
 
 type outState struct {
@@ -311,15 +337,19 @@ type searchResultMsg struct {
 }
 
 type resultMsg struct {
-	op       string
-	value    any
-	text     string
-	verbatim bool
-	approval string
-	sandbox  string
-	seq      int
-	turnID   string
-	err      error
+	op            string
+	value         any
+	text          string
+	verbatim      bool
+	approval      string
+	sandbox       string
+	seq           int
+	turnID        string
+	err           error
+	steerResponse *rpc.TurnSteerResponse
+	originThread  string
+	originTurn    string
+	sendSeq       int
 }
 
 type followup struct {
@@ -341,7 +371,7 @@ func newModel(client caller, opts Options, done <-chan struct{}) model {
 		conn:    connInfo{client: client, opts: opts, done: done, clock: time.Now, resumeSlot: make(chan struct{}, 1)},
 		input:   inputState{composer: newEditor()},
 		prefs:   map[string]string{"approval": "auto"},
-		screen:  screenState{width: 80, focused: true, color: true, profile: colorprofile.ASCII, motion: true, spin: newSpinner(motionTick, unicodeIcons.solid), notifications: true},
+		screen:  screenState{width: 80, focused: true, color: true, profile: colorprofile.ASCII, motion: true, spin: newSpinner(motionTick, unicodeIcons.solid), notifications: true, keys: opts.bindings},
 		out:     outState{markdown: make(map[mdKey]goldmark.Markdown), printed: make(map[string]struct{})},
 		live:    liveState{deltas: new(deltaDecoder)},
 		thread:  threadInfo{state: stateIdle, title: "new thread", modelName: opts.Model, approvalMode: opts.Approval, sandbox: cmp.Or(opts.Sandbox, "workspace-write")},

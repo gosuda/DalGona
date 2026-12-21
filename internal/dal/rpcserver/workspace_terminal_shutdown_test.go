@@ -231,6 +231,7 @@ func releaseAllTerminalShutdownTerms(host *TerminalHost) {
 }
 
 func TestWorkspaceShutdownIgnoresTerminalLease(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	counter := &shutdownHandleCounter{}
 	installTerminalShutdownRunner(t, r, counter)

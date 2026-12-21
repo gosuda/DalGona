@@ -129,7 +129,7 @@ func (m model) candyState() candyState {
 	if m.highContext() || m.thread.candyFails >= candyFailLimit {
 		return candyHairlineCrack
 	}
-	return m.thread.candy
+	return candyIntact
 }
 
 const autoEffort = "auto"

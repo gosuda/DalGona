@@ -36,7 +36,7 @@ func run(ctx context.Context, initial string, open tui.OpenMachines, opts app.TU
 	return tui.Run(ctx, open, tui.Options{
 		OnStatus: onStatus, OnChildSpawned: opts.OnChildSpawned, Input: opts.Stdin, Output: opts.Stdout,
 		ThreadID: opts.ThreadID, Latest: opts.Latest, InitialMachine: initial, Model: opts.Model,
-		Approval: opts.Approval, Sandbox: opts.Sandbox, Cwd: opts.Cwd, ExplicitCwd: opts.ExplicitCwd,
+		Approval: opts.Approval, Sandbox: opts.Sandbox, Gate: opts.Gate, Cwd: opts.Cwd, ExplicitCwd: opts.ExplicitCwd, Keys: opts.Keys,
 	})
 }
 

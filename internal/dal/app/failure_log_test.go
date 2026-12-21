@@ -118,7 +118,7 @@ func probeFailingTool(t *testing.T, product config.Product) (string, *deliveredR
 	delivered := &deliveredRecords{}
 	batteries := func(context.Context, Base) (Batteries, error) {
 		return Batteries{
-			Tools:       func(context.Context, string) []tool.Tool { return []tool.Tool{brokenHelperTool{}} },
+			Tools:       func(context.Context, string) ([]tool.Tool, error) { return []tool.Tool{brokenHelperTool{}}, nil },
 			FailureSink: delivered.take,
 		}, nil
 	}

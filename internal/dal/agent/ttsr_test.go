@@ -413,7 +413,7 @@ func TestSecondTriggerAfterRecoveryKeepsAnswer(t *testing.T) {
 func TestTriggerCorrectionMasksRuleInstructions(t *testing.T) {
 	t.Parallel()
 	const secret = `synthetic-violet"north\west`
-	correctionFor := func(t *testing.T, phrase, body string) string {
+	correctionFor := func(t *testing.T, phrase, body string) (string, string) {
 		t.Helper()
 		h := newHarness(t, withCatalog(t))
 		if err := h.cfg.Auth.SetAPIKey("stub", secret); err != nil {
@@ -430,21 +430,21 @@ func TestTriggerCorrectionMasksRuleInstructions(t *testing.T) {
 		if strings.Contains(correction, secret) || strings.Contains(correction, `synthetic-violet\"north\\west`) {
 			t.Fatal("corrective request contains the raw or escaped rule secret")
 		}
-		return correction
+		return correction, authSlotPlaceholder(t, h.cfg.Auth, "stub")
 	}
 
 	t.Run("body", func(t *testing.T) {
 		t.Parallel()
-		correction := correctionFor(t, "println", "Use structured logging with "+secret+" and keep the request ID.")
-		if !strings.Contains(correction, "Use structured logging with {{secret:auth:stub}} and keep the request ID.") {
+		correction, placeholder := correctionFor(t, "println", "Use structured logging with "+secret+" and keep the request ID.")
+		if !strings.Contains(correction, "Use structured logging with "+placeholder+" and keep the request ID.") {
 			t.Fatal("corrective request did not preserve the rule instructions around the masked value")
 		}
 	})
 	t.Run("phrase", func(t *testing.T) {
 		t.Parallel()
 		const body = "Use structured logging and keep the request ID."
-		correction := correctionFor(t, secret, body)
-		if !strings.Contains(correction, `contained "{{secret:auth:stub}}"`) || !strings.Contains(correction, body) {
+		correction, placeholder := correctionFor(t, secret, body)
+		if !strings.Contains(correction, `contained "`+placeholder+`"`) || !strings.Contains(correction, body) {
 			t.Fatal("corrective request did not quote the masked trigger phrase and preserve the rule instructions")
 		}
 	})
@@ -460,7 +460,7 @@ func TestUnrecoveredTripMasksTurnFailure(t *testing.T) {
 	w.attempt.sideEffects.Store(true)
 	trip := &ttsrTripError{rule: "rule:no-token", detail: "omit " + secret}
 	_, _, err := w.handleTTSRTrip(t.Context(), view{}, nil, trip)
-	if err == nil || !strings.Contains(failedOutcome(t.Context(), err).failure, "omit {{secret:auth:stub}}") || strings.Contains(err.Error(), secret) {
+	if err == nil || !strings.Contains(failedOutcome(t.Context(), err).failure, "omit "+authSlotPlaceholder(t, h.cfg.Auth, "stub")) || strings.Contains(err.Error(), secret) {
 		t.Fatal("unrecovered trip did not mask the turn failure")
 	}
 }
@@ -473,6 +473,7 @@ func TestTriggerRecoveryMasksJournalReason(t *testing.T) {
 	if err := h.cfg.Auth.SetAPIKey("stub", secret); err != nil {
 		t.Fatal(err)
 	}
+	placeholder := authSlotPlaceholder(t, h.cfg.Auth, "stub")
 	installTrigger(t, h.home, "no-token", phrase)
 	h.model.push(text(phrase), text("clean"))
 	thread := h.start()
@@ -486,7 +487,7 @@ func TestTriggerRecoveryMasksJournalReason(t *testing.T) {
 		if !ok || action.Kind != event.GuardActionStreamRecovery {
 			continue
 		}
-		if strings.Contains(action.Reason, secret) || !strings.Contains(action.Reason, "omit {{secret:auth:stub}} here") {
+		if strings.Contains(action.Reason, secret) || !strings.Contains(action.Reason, "omit "+placeholder+" here") {
 			t.Fatal("journaled recovery reason did not mask the secret and preserve the surrounding phrase")
 		}
 	}

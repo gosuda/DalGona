@@ -26,14 +26,15 @@ const (
 )
 
 type lifeTurn struct {
-	id        string
-	known     bool
-	done      bool
-	touched   bool
-	startSeen bool
-	serverEnd bool
-	status    string
-	items     []rpc.Item
+	id          string
+	known       bool
+	done        bool
+	touched     bool
+	startSeen   bool
+	serverEnd   bool
+	status      string
+	items       []rpc.Item
+	interruptOK int
 }
 
 type lifeRequest struct {
@@ -222,6 +223,7 @@ func (h *lifeHarness) interrupt(params rpc.TurnInterruptParams) error {
 		return err
 	}
 	turn := h.active
+	turn.interruptOK++
 	h.queue = slices.DeleteFunc(h.queue, func(event lifeEvent) bool { return dropOnInterrupt(event, turn.id) })
 	for _, request := range h.requests {
 		if request.turn == turn.id && len(request.answers) > 0 && !request.settled {
@@ -698,6 +700,14 @@ func (h *lifeHarness) check() {
 	if want := h.currentID(); m.thread.turnID != want {
 		h.fail("tracked turn %q, want %q from the last server truth", m.thread.turnID, want)
 	}
+	if m.thread.interruptPending && (!m.turnActiveState() || !h.liveTurn()) {
+		h.fail("interrupt pending while state %q is not a live active turn", m.thread.state)
+	}
+	for _, turn := range h.turns {
+		if turn.interruptOK > 1 {
+			h.fail("turn %s accepted %d interrupts, want at most one", turn.id, turn.interruptOK)
+		}
+	}
 	h.checkCards()
 	h.checkLiveItems()
 	if !h.liveTurn() {
@@ -751,12 +761,14 @@ func (h *lifeHarness) checkEnded() {
 		h.fail("turn still live after every turn ended: state %q, retry until %v", m.thread.state, m.live.retryUntil)
 	case m.thread.state != h.endState:
 		h.fail("state %q after the turn ended, want %q", m.thread.state, h.endState)
-	case m.noticeRetry || m.notice == interruptNotice:
+	case m.thread.interruptPending:
+		h.fail("interrupt still pending after the turn ended")
+	case m.noticeRetry:
 		h.fail("stale notice %q after the turn ended", m.notice)
 	case m.live.plan != nil:
 		h.fail("plan %v stays after the turn ended", m.live.plan)
-	case len(m.live.items) == 0 && len(m.approvals) == 0 && m.activity() != "":
-		h.fail("activity %q stays after the turn ended", m.activity())
+	case len(m.live.items) == 0 && len(m.approvals) == 0 && m.activityText() != "":
+		h.fail("activity %q stays after the turn ended", m.activityText())
 	}
 }
 
@@ -836,21 +848,42 @@ func TestCardInterruptResultAfterItsTurnEndedChangesNothing(t *testing.T) {
 		m, _ = drive(t, m, serverRequestMsg{method: "item/commandExecution/requestApproval", requestID: "r1", params: params, answer: answer})
 		m = armModel(m)
 		m, command := drive(t, m, press(tea.KeyEscape, 0, ""))
-		var reply tea.Msg
-		for _, msg := range commandMsgs(command) {
-			if result, ok := msg.(resultMsg); ok && result.op == "interrupt" {
-				reply = result
-			}
-		}
-		if reply == nil {
-			t.Fatal("Esc on the card sent no turn/interrupt")
-		}
+		reply := requireCardInterruptReply(t, interruptReplyFromCommand(command))
+		assertNotStopping(t, m)
 		m, _ = drive(t, m, turnCompleted("completed"))
 		m, _ = drive(t, m, reply)
-		if m.thread.state != stateIdle || m.notice == interruptNotice {
-			t.Fatalf("state %q, notice %q after a late interrupt result, want idle and no interrupt notice", m.thread.state, m.notice)
-		}
+		requireIdleNoPending(t, m)
+		assertNotStopping(t, m)
 	})
+}
+
+func interruptReplyFromCommand(command tea.Cmd) tea.Msg {
+	var reply tea.Msg
+	for _, msg := range commandMsgs(command) {
+		if result, ok := msg.(resultMsg); ok && result.op == "interrupt" {
+			reply = result
+		}
+	}
+	return reply
+}
+
+func requireCardInterruptReply(t *testing.T, reply tea.Msg) tea.Msg {
+	t.Helper()
+	if reply == nil {
+		t.Fatal("Esc on the card sent no turn/interrupt")
+	}
+	result, ok := reply.(resultMsg)
+	if !ok || result.op != "interrupt" || result.text != "t1" || result.turnID != "turn-1" {
+		t.Fatalf("Esc on the card sent %T %+v, want an interrupt for t1/turn-1", reply, reply)
+	}
+	return reply
+}
+
+func requireIdleNoPending(t *testing.T, m model) {
+	t.Helper()
+	if m.thread.state != stateIdle || m.thread.interruptPending {
+		t.Fatalf("state %q, interruptPending %v after a late interrupt result, want idle and no pending stop", m.thread.state, m.thread.interruptPending)
+	}
 }
 
 func TestStaleResumeSnapshotKeepsTurnsThatEndedSinceTheRequest(t *testing.T) {
@@ -889,14 +922,30 @@ func TestRepeatedTurnStartedKeepsEveryPlanRow(t *testing.T) {
 	}
 }
 
-func TestInterruptNoticeEndsWhenTheTurnCompletesFirst(t *testing.T) {
+func TestStoppingEndsWhenTheTurnCompletesFirst(t *testing.T) {
 	t.Parallel()
 	caller := new(fakeCaller)
 	m := liveTurnModel(t, caller)
 	m = firstEscArms(t, m, caller)
-	m, _ = drive(t, m, press(tea.KeyEscape, 0, ""))
-	m, _ = drive(t, m, turnCompleted("completed"))
-	if m.notice == interruptNotice {
-		t.Fatalf("notice %q stays after the turn completed before the interrupt result", m.notice)
+	m, command := drive(t, m, press(tea.KeyEscape, 0, ""))
+	assertStopping(t, m)
+	var reply tea.Msg
+	for _, msg := range commandMsgs(command) {
+		if result, ok := msg.(resultMsg); ok && result.op == "interrupt" {
+			reply = result
+		}
 	}
+	if reply == nil {
+		t.Fatal("second Esc sent no turn/interrupt")
+	}
+	m, _ = drive(t, m, turnCompleted("completed"))
+	if m.thread.interruptPending || m.thread.state != stateIdle {
+		t.Fatalf("state %q, interruptPending %v after the turn completed, want idle and no pending stop", m.thread.state, m.thread.interruptPending)
+	}
+	assertNotStopping(t, m)
+	m, _ = drive(t, m, reply)
+	if m.thread.state != stateIdle || m.thread.interruptPending {
+		t.Fatalf("state %q, interruptPending %v after a late interrupt result, want idle and no pending stop", m.thread.state, m.thread.interruptPending)
+	}
+	assertNotStopping(t, m)
 }

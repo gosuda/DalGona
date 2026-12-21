@@ -78,7 +78,7 @@ func TestStore_AdoptExternalChangesAndRemoveSlot(t *testing.T) {
 	if err := storeA.AddSlot("openai", auth.Credential{Type: "api_key", Key: "sk-slot-two-2222"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := storeB.AdoptExternalChanges(); err != nil {
+	if err := storeB.AdoptExternalChanges(t.Context()); err != nil {
 		t.Fatalf("AdoptExternalChanges: %v", err)
 	}
 	slots, err := storeB.StoredSlots(t.Context(), "openai")
@@ -102,6 +102,7 @@ func TestStore_RefreshSlotUnderLockPreventsDoubleBurn(t *testing.T) {
 	if err := storeA.SetCredential("chatgpt", initial); err != nil {
 		t.Fatal(err)
 	}
+	slotID := storedSlotID(t, storeA, "chatgpt", 0)
 	var refreshCalls atomic.Int32
 	refreshFn := func(_ context.Context, current auth.Credential) (auth.Credential, bool, error) {
 		if current.Access != "expired-access" {
@@ -121,7 +122,7 @@ func TestStore_RefreshSlotUnderLockPreventsDoubleBurn(t *testing.T) {
 	for i, st := range []*auth.Store{storeA, storeB} {
 		wg.Go(func() {
 			<-start
-			results[i], errs[i] = st.RefreshSlotUnderLock(t.Context(), "chatgpt", initial.IdentityKey(), refreshFn)
+			results[i], errs[i] = st.RefreshSlotUnderLock(t.Context(), "chatgpt", slotID, refreshFn)
 		})
 	}
 	close(start)
@@ -161,7 +162,7 @@ func requireEnvToken(t *testing.T, store *auth.Store, provider string, want auth
 	}
 }
 
-func TestStore_RefreshSlotUnderLockResolvesByIdentityAfterRemove(t *testing.T) {
+func TestStore_RefreshSlotUnderLockResolvesBySlotIDAfterRemove(t *testing.T) {
 	home := t.TempDir()
 	storeA := loadStore(t, home)
 	storeB := loadStore(t, home)
@@ -169,11 +170,12 @@ func TestStore_RefreshSlotUnderLockResolvesByIdentityAfterRemove(t *testing.T) {
 	credB := auth.Credential{Type: "oauth", Access: "acc-b-1", Refresh: "ref-b-1", AccountID: "acct-b", Email: "b@example.com"}
 	mustAddStoreSlot(t, storeA, "chatgpt", credA)
 	mustAddStoreSlot(t, storeA, "chatgpt", credB)
+	idA, idB := storedSlotID(t, storeA, "chatgpt", 0), storedSlotID(t, storeA, "chatgpt", 1)
 
 	if err := storeB.RemoveSlot("chatgpt", 0); err != nil {
 		t.Fatalf("RemoveSlot(0): %v", err)
 	}
-	refreshedB, err := storeA.RefreshSlotUnderLock(t.Context(), "chatgpt", credB.IdentityKey(), func(_ context.Context, current auth.Credential) (auth.Credential, bool, error) {
+	refreshedB, err := storeA.RefreshSlotUnderLock(t.Context(), "chatgpt", idB, func(_ context.Context, current auth.Credential) (auth.Credential, bool, error) {
 		if current.AccountID != "acct-b" {
 			t.Errorf("wrong account loaded under lock: %+v", current)
 		}
@@ -183,7 +185,7 @@ func TestStore_RefreshSlotUnderLockResolvesByIdentityAfterRemove(t *testing.T) {
 	if err != nil || refreshedB.Access != "acc-b-2" {
 		t.Fatalf("refresh shifted slot B = %+v, %v", refreshedB, err)
 	}
-	if _, missingErr := storeA.RefreshSlotUnderLock(t.Context(), "chatgpt", credA.IdentityKey(), func(_ context.Context, current auth.Credential) (auth.Credential, bool, error) {
+	if _, missingErr := storeA.RefreshSlotUnderLock(t.Context(), "chatgpt", idA, func(_ context.Context, current auth.Credential) (auth.Credential, bool, error) {
 		t.Errorf("removed slot A callback invoked with %+v", current)
 		return current, false, nil
 	}); !errors.Is(missingErr, auth.ErrNoCredential) {

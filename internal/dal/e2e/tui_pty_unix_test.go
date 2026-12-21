@@ -38,7 +38,6 @@ const (
 	ptyStubKey       = "sk-pty-e2e"
 	ptyFixtureScript = "testdata/tui_pty.json"
 	ptyWaitTimeout   = 25 * time.Second
-	ptyBuildTimeout  = 2 * time.Minute
 	ptyExitTimeout   = 10 * time.Second
 	ptyLeakTimeout   = 3 * time.Second
 	ptySettleQuiet   = 80 * time.Millisecond
@@ -67,31 +66,36 @@ type stubProcess struct {
 }
 
 type ptyLaunchOpts struct {
-	bin      ptyBinaries
-	baseURL  string
-	wsDir    string
-	term     string
-	extraEnv []string
-	cols     uint16
-	rows     uint16
+	bin          ptyBinaries
+	baseURL      string
+	wsDir        string
+	term         string
+	extraEnv     []string
+	cols         uint16
+	rows         uint16
+	exe          string
+	home         string
+	settingsTOML string
 }
 
 type ptySession struct {
-	cmd         *exec.Cmd
-	ptmx        *os.File
-	em          *cvt.Emulator
-	mu          sync.Mutex
-	writeMu     sync.Mutex
-	raw         bytes.Buffer
-	lastOutput  time.Time
-	changed     chan struct{}
-	ptyReadDone chan struct{}
-	replyDone   chan struct{}
-	exitedDone  chan struct{}
-	exitErr     error
-	closeOnce   sync.Once
-	cols        int
-	rows        int
+	cmd            *exec.Cmd
+	ptmx           *os.File
+	pts            *os.File
+	em             *cvt.Emulator
+	mu             sync.Mutex
+	writeMu        sync.Mutex
+	raw            bytes.Buffer
+	lastOutput     time.Time
+	changed        chan struct{}
+	ptyReadDone    chan struct{}
+	replyDone      chan struct{}
+	exitedDone     chan struct{}
+	exitErr        error
+	closeOnce      sync.Once
+	slaveCloseOnce sync.Once
+	cols           int
+	rows           int
 }
 
 func TestTUIPTY(t *testing.T) {
@@ -441,7 +445,7 @@ func runPTYResizeCleanExitScenario(t *testing.T, bin ptyBinaries) {
 
 	s.sendInput(t, "?")
 	s.waitUntil(t, "help panel open at 120x36", ptyWaitTimeout, func(_, screen, _ string) bool {
-		return strings.Contains(screen, "╭─ Keys") && strings.Contains(screen, "╰─ ")
+		return strings.Contains(screen, "╭─ Keys") && strings.Contains(screen, "╰─ ") && findPanelHairlineRow(s, 120, 36) >= 0
 	})
 	s.waitSettled(t, ptySettleQuiet)
 	assertPanelAndDockFit(t, s, 120, 36)
@@ -477,7 +481,7 @@ func resizeAndVerifyHelpDock(t *testing.T, s *ptySession, cols, rows uint16, wan
 		if !strings.Contains(bottom, "dal") || (wantModel != "" && !strings.Contains(bottom, wantModel)) {
 			return false
 		}
-		return strings.Contains(screen, "╭─ Keys") && strings.Contains(screen, "╰─ ") && findHairlineRow(s, w, h) >= 0
+		return strings.Contains(screen, "╭─ Keys") && strings.Contains(screen, "╰─ ") && findPanelHairlineRow(s, w, h) >= 0
 	})
 	s.waitSettled(t, ptySettleQuiet)
 	assertPanelAndDockFit(t, s, w, h)
@@ -573,7 +577,10 @@ func joinWelcomeContinuation(lines []string) string {
 }
 
 func isWelcomeStop(trimmed string) bool {
-	return strings.HasPrefix(trimmed, "started ") || strings.HasPrefix(trimmed, "─────")
+	return strings.HasPrefix(trimmed, "── New thread") ||
+		strings.HasPrefix(trimmed, "── Resumed") ||
+		strings.HasPrefix(trimmed, "── Forked") ||
+		strings.HasPrefix(trimmed, "─────")
 }
 
 func findHairlineRow(s *ptySession, cols, rows int) int {
@@ -581,6 +588,30 @@ func findHairlineRow(s *ptySession, cols, rows int) int {
 	for y := range rows {
 		if strings.TrimRight(s.physicalRow(y), " ") == want {
 			return y
+		}
+	}
+	return -1
+}
+
+func wantPanelRowWidth(cols int) int {
+	return min(78, cols-1)
+}
+
+func findPanelHairlineRow(s *ptySession, cols, rows int) int {
+	want := strings.Repeat("─", wantPanelRowWidth(cols))
+	for y := range rows {
+		if strings.TrimRight(s.physicalRow(y), " ") == want {
+			return y
+		}
+	}
+	return -1
+}
+
+func panelTopEdgeWidth(s *ptySession, rows int) int {
+	for y := range rows {
+		row := strings.TrimRight(s.physicalRow(y), " ")
+		if strings.HasPrefix(row, "╭─") {
+			return ansi.StringWidth(row)
 		}
 	}
 	return -1
@@ -653,6 +684,22 @@ func assertPanelAndDockFit(t *testing.T, s *ptySession, cols, rows int) {
 		t.Fatalf("status band not anchored on bottom row %d at %dx%d: %q", rows-1, cols, rows, s.physicalRow(rows-1))
 	}
 	assertRowsFitWidth(t, s, cols, rows)
+	assertPanelHairlineExact(t, s, cols, rows)
+}
+
+func assertPanelHairlineExact(t *testing.T, s *ptySession, cols, rows int) {
+	t.Helper()
+	want := wantPanelRowWidth(cols)
+	if got := panelTopEdgeWidth(s, rows); got != want {
+		_, screen, _ := s.snapshot()
+		t.Fatalf("panel top edge at %dx%d is %d cells, want %d:\n%s", cols, rows, got, want, screen)
+	}
+	y := findPanelHairlineRow(s, cols, rows)
+	if y < 0 {
+		_, screen, _ := s.snapshot()
+		t.Fatalf("panel hairline at %dx%d is not exactly %d cells:\n%s", cols, rows, want, screen)
+	}
+	assertHairlineStyledFaintNoBg(t, s, y, want)
 }
 
 func assertScreenHasAll(t *testing.T, s *ptySession, label string, wants ...string) {
@@ -702,23 +749,48 @@ func assertKittyCleanup(t *testing.T, raw string, minIDs int) {
 	}
 }
 
+var (
+	ptyBuildOnce sync.Once
+	ptyBuildErr  error
+)
+
 func buildPTYBinaries(t *testing.T) ptyBinaries {
 	t.Helper()
-	dir := t.TempDir()
-	root := ptyRepoRoot(t)
-	ctx, cancel := context.WithTimeout(t.Context(), ptyBuildTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", dir+string(filepath.Separator), "./cmd/dal", "./llmstub/cmd/llmstub")
-	cmd.Dir = root
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("build dal and llmstub: %v\n%s", err, out)
+	ptyBuildOnce.Do(func() {
+		ptyBuildDir, ptyBuildErr = os.MkdirTemp("", "dal-pty-*")
+		if ptyBuildErr == nil {
+			ptyBuildErr = compilePTYBinaries(t, ptyBuildDir)
+		}
+	})
+	if ptyBuildErr != nil {
+		t.Fatalf("build dal and llmstub: %v", ptyBuildErr)
 	}
+	dir := ptyBuildDir
 	return ptyBinaries{
 		dir:     dir,
 		dal:     filepath.Join(dir, "dal"),
 		llmstub: filepath.Join(dir, "llmstub"),
 	}
+}
+
+func compilePTYBinaries(t *testing.T, dir string) error {
+	ctx := t.Context()
+	if deadline, ok := t.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/2)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, "go", "build", "-trimpath", "-o", dir+string(filepath.Separator), "./cmd/dal", "./llmstub/cmd/llmstub")
+	cmd.Dir = ptyRepoRoot(t)
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return fmt.Errorf("PTY build interrupted: %w\n%s", ctx.Err(), out)
+	}
+	if err != nil {
+		return fmt.Errorf("%w\n%s", err, out)
+	}
+	return nil
 }
 
 func ptyRepoRoot(t *testing.T) string {
@@ -837,25 +909,44 @@ func (p *stubProcess) stop() {
 func startPTYSession(t *testing.T, opts ptyLaunchOpts) *ptySession {
 	t.Helper()
 	homeDir := filepath.Join(t.TempDir(), "home")
-	dalHome := filepath.Join(t.TempDir(), "dal")
 	if err := os.MkdirAll(homeDir, 0o700); err != nil {
 		t.Fatalf("mkdir home: %v", err)
 	}
-	writePTYConfig(t, dalHome, opts.baseURL)
+	dalHome := opts.home
+	if dalHome == "" {
+		dalHome = filepath.Join(t.TempDir(), "dal")
+		writePTYConfig(t, dalHome, opts.baseURL)
+	} else if err := os.MkdirAll(dalHome, 0o700); err != nil {
+		t.Fatalf("mkdir prestarted home: %v", err)
+	}
+	if opts.settingsTOML != "" {
+		if err := os.WriteFile(filepath.Join(dalHome, "settings.toml"), []byte(opts.settingsTOML), 0o600); err != nil {
+			t.Fatalf("write settings.toml: %v", err)
+		}
+	}
 
 	cols, rows := int(opts.cols), int(opts.rows)
 	em := cvt.NewEmulator(cols, rows)
 	em.SetDefaultBackgroundColor(color.RGBA{R: 16, G: 15, B: 15, A: 255})
 
-	envExtras := append([]string{
+	envExtras := []string{
 		"HOME=" + homeDir,
 		"DAL_HOME=" + dalHome,
 		"LOCAL_LLM_KEY=" + ptyStubKey,
 		"TERM=" + opts.term,
 		"COLORTERM=truecolor",
+		"LC_ALL=C.UTF-8",
 		"LANG=C.UTF-8",
-	}, opts.extraEnv...)
-	cmd := exec.Command(opts.bin.dal)
+	}
+	if opts.home != "" {
+		envExtras = append(envExtras, "DALGONA_HOME="+dalHome)
+	}
+	envExtras = append(envExtras, opts.extraEnv...)
+	exe := opts.bin.dal
+	if opts.exe != "" {
+		exe = opts.exe
+	}
+	cmd := exec.Command(exe)
 	cmd.Dir = opts.wsDir
 	cmd.Env = cleanProcessEnv(envExtras)
 
@@ -1008,6 +1099,10 @@ func (s *ptySession) historyLocked() string {
 func (s *ptySession) physicalRow(y int) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.physicalRowLocked(y)
+}
+
+func (s *ptySession) physicalRowLocked(y int) string {
 	var row strings.Builder
 	for x := range s.em.Width() {
 		if cell := s.em.CellAt(x, y); cell != nil {
@@ -1082,6 +1177,7 @@ func (s *ptySession) waitExit(t *testing.T) int {
 	t.Helper()
 	select {
 	case <-s.exitedDone:
+		s.closeSlave()
 		s.drainPTYAfterExit()
 		s.closeIO()
 		if s.exitErr == nil {
@@ -1106,8 +1202,17 @@ func (s *ptySession) drainPTYAfterExit() {
 	}
 }
 
+func (s *ptySession) closeSlave() {
+	s.slaveCloseOnce.Do(func() {
+		if s.pts != nil {
+			_ = s.pts.Close()
+		}
+	})
+}
+
 func (s *ptySession) closeIO() {
 	s.closeOnce.Do(func() {
+		s.closeSlave()
 		_ = s.ptmx.Close()
 		<-s.ptyReadDone
 		if closer, ok := s.em.InputPipe().(io.Closer); ok {
@@ -1195,11 +1300,17 @@ func assertBinarySlashPaletteParity(t *testing.T, s *ptySession) {
 type humanePTYEnv struct {
 	session *ptySession
 	server  *rpc.Conn
-	pts     *os.File
 	cancel  context.CancelFunc
 }
 
 func startHumanePTYSession(t *testing.T, cols, rows uint16) *humanePTYEnv {
+	t.Helper()
+	return startHumanePTYSessionWithHandler(t, cols, rows, humanePTYRPCHandler, func(history, screen string) bool {
+		return strings.Contains(history+"\n"+screen, "dal") && strings.Contains(screen, "local/qwen-test")
+	})
+}
+
+func startHumanePTYSessionWithHandler(t *testing.T, cols, rows uint16, handler func(string) rpc.Handler, ready func(history, screen string) bool) *humanePTYEnv {
 	t.Helper()
 	ws := newPTYWorkspace(t)
 	ptmx, pts, err := pty.Open()
@@ -1215,6 +1326,7 @@ func startHumanePTYSession(t *testing.T, cols, rows uint16) *humanePTYEnv {
 	em.SetDefaultBackgroundColor(color.RGBA{R: 16, G: 15, B: 15, A: 255})
 	s := &ptySession{
 		ptmx:        ptmx,
+		pts:         pts,
 		em:          em,
 		lastOutput:  time.Now(),
 		changed:     make(chan struct{}, 1),
@@ -1229,7 +1341,7 @@ func startHumanePTYSession(t *testing.T, cols, rows uint16) *humanePTYEnv {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	clientPipe, serverPipe := net.Pipe()
-	serverConn := rpc.NewConn(ctx, serverPipe, humanePTYRPCHandler(ws))
+	serverConn := rpc.NewConn(ctx, serverPipe, handler(ws))
 	go func() {
 		defer close(s.exitedDone)
 		_ = tui.Run(ctx, tui.Local(func(context.Context) (io.ReadWriteCloser, error) {
@@ -1242,10 +1354,10 @@ func startHumanePTYSession(t *testing.T, cols, rows uint16) *humanePTYEnv {
 			Height: int(rows),
 		})
 	}()
-	env := &humanePTYEnv{session: s, server: serverConn, pts: pts, cancel: cancel}
+	env := &humanePTYEnv{session: s, server: serverConn, cancel: cancel}
 	t.Cleanup(env.close)
 	s.waitUntil(t, "in-process PTY startup", ptyWaitTimeout, func(history, screen, _ string) bool {
-		return strings.Contains(history+"\n"+screen, "dal") && strings.Contains(screen, "local/qwen-test")
+		return ready(history, screen)
 	})
 	s.waitSettled(t, ptySettleQuiet)
 	return env
@@ -1258,7 +1370,6 @@ func (e *humanePTYEnv) close() {
 	case <-e.session.exitedDone:
 	case <-time.After(ptyExitTimeout):
 	}
-	_ = e.pts.Close()
 	e.session.closeIO()
 }
 
@@ -1362,25 +1473,64 @@ func humanePTYModalHandler(method string, params jsontext.Value) (jsontext.Value
 	}
 }
 
-func ptyDockRowCount(s *ptySession) int {
-	for y := s.rows - 1; y >= 0; y-- {
-		row := strings.TrimSpace(s.physicalRow(y))
-		if strings.HasPrefix(row, "────") {
-			return s.rows - y
+var ptyDockDetailsPattern = regexp.MustCompile(`^(?:F(?:[1-9]|1[0-2])|(?:Ctrl|Alt)\+(?:[A-Z]|Enter|Up|Down|Left|Right|Tab)|Enter|Up|Down|Left|Right|Tab) details$`)
+
+func ptyDockRuleRow(s *ptySession, y int) bool {
+	row := strings.TrimRight(s.physicalRowLocked(y), " ")
+	want := s.cols - 1
+	if want < 4 {
+		return false
+	}
+	if row == strings.Repeat("─", want) {
+		return true
+	}
+	if ansi.StringWidth(row) != want {
+		return false
+	}
+	rest, ok := strings.CutPrefix(row, "── ")
+	if !ok {
+		return false
+	}
+	phrase, tail, ok := strings.Cut(rest, " ─")
+	if !ok {
+		return false
+	}
+	for _, r := range tail {
+		if r != '─' {
+			return false
 		}
 	}
-	return 0
+	if phrase == "F1 keys" {
+		return true
+	}
+	phrase = strings.TrimPrefix(phrase, "F1 keys · ")
+	return ptyDockDetailsPattern.MatchString(phrase)
+}
+
+func ptyDockTopRow(s *ptySession) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dockTopRowLocked()
+}
+
+func (s *ptySession) dockTopRowLocked() int {
+	for y := s.rows - 1; y >= 0; y-- {
+		if ptyDockRuleRow(s, y) {
+			return y
+		}
+	}
+	return s.rows
+}
+
+func ptyDockRowCount(s *ptySession) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rows - s.dockTopRowLocked()
 }
 
 func ptyTranscriptAboveDock(s *ptySession) string {
 	history, _, _ := s.snapshot()
-	hairline := s.rows
-	for y := s.rows - 1; y >= 0; y-- {
-		if strings.HasPrefix(strings.TrimSpace(s.physicalRow(y)), "────") {
-			hairline = y
-			break
-		}
-	}
+	hairline := ptyDockTopRow(s)
 	var above strings.Builder
 	above.WriteString(history)
 	for y := range hairline {
@@ -1437,6 +1587,33 @@ func assertPTYSlashPanels(t *testing.T, s *ptySession) {
 	})
 }
 
+func waitForSubagentDock(t *testing.T, s *ptySession, what string, ready func(history, screen string) bool) int {
+	t.Helper()
+	var height int
+	s.waitUntil(t, what, ptyWaitTimeout, func(history, screen, _ string) bool {
+		if !ready(history, screen) {
+			return false
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if time.Since(s.lastOutput) < ptySettleQuiet || s.em.String() != screen {
+			return false
+		}
+		bottom := s.physicalRowLocked(s.rows - 1)
+		if !strings.Contains(bottom, "dal") || !strings.Contains(bottom, "local/qwen-test") {
+			return false
+		}
+		pos := s.em.CursorPosition()
+		if pos.X != 2 || !strings.HasPrefix(s.physicalRowLocked(pos.Y), "› ") {
+			return false
+		}
+		top := s.dockTopRowLocked()
+		height = s.rows - top
+		return top+1 == pos.Y
+	})
+	return height
+}
+
 func assertPTYSubagentDock(t *testing.T, env *humanePTYEnv) {
 	t.Helper()
 	s := env.session
@@ -1452,12 +1629,9 @@ func assertPTYSubagentDock(t *testing.T, env *humanePTYEnv) {
 		ThreadID: "t-pty-1", TurnID: "turn-1",
 		Item: rpc.Item{Type: "agentMessage", ID: "msg-1", Status: "completed", Text: "Immutable baseline transcript row."},
 	})
-	s.waitUntil(t, "committed transcript row", ptyWaitTimeout, func(history, screen, _ string) bool {
+	idleDock := waitForSubagentDock(t, s, "committed transcript row and painted dock", func(history, screen string) bool {
 		return strings.Contains(history+"\n"+screen, "Immutable baseline transcript row.")
 	})
-	s.waitSettled(t, ptySettleQuiet)
-
-	idleDock := ptyDockRowCount(s)
 	if idleDock != 4 {
 		t.Fatalf("idle PTY dock height = %d, want 4", idleDock)
 	}
@@ -1465,12 +1639,11 @@ func assertPTYSubagentDock(t *testing.T, env *humanePTYEnv) {
 		ThreadID: "t-pty-1", TurnID: "turn-1",
 		Item: rpc.Item{Type: "dynamicToolCall", ID: "sub-1", Tool: "task", Status: "inProgress", Arguments: jsontext.Value(`{"prompt":"auth"}`)},
 	})
-	s.waitUntil(t, "fixed-slot subagent capsule (1 working)", ptyWaitTimeout, func(_, screen, _ string) bool {
+	activeDock := waitForSubagentDock(t, s, "fixed-slot subagent capsule (1 working)", func(_, screen string) bool {
 		return strings.Contains(screen, "1 Working   0 Waiting   0 Failed")
 	})
-	s.waitSettled(t, ptySettleQuiet)
-	if got := ptyDockRowCount(s); got != idleDock {
-		t.Fatalf("active subagent PTY dock height = %d, want zero-jitter %d", got, idleDock)
+	if activeDock != idleDock {
+		t.Fatalf("active subagent PTY dock height = %d, want zero-jitter %d", activeDock, idleDock)
 	}
 
 	notify("dalgona/topology/updated", struct {
@@ -1485,21 +1658,22 @@ func assertPTYSubagentDock(t *testing.T, env *humanePTYEnv) {
 			{ID: "test", Label: "test", State: "running", Summary: "Running go test"},
 		},
 	})
-	s.waitUntil(t, "batched 2 active subagent capsule", ptyWaitTimeout, func(_, screen, _ string) bool {
+	batchedDock := waitForSubagentDock(t, s, "batched 2 active subagent capsule", func(_, screen string) bool {
 		return strings.Contains(screen, "2 Working   0 Waiting   0 Failed")
 	})
-	s.waitSettled(t, ptySettleQuiet)
-	if got := ptyDockRowCount(s); got != idleDock {
-		t.Fatalf("subagent PTY dock height drifted to %d, want fixed %d", got, idleDock)
+	if batchedDock != idleDock {
+		t.Fatalf("subagent PTY dock height drifted to %d, want fixed %d", batchedDock, idleDock)
 	}
 
 	notify("turn/completed", rpc.TurnCompletedNotification{
 		ThreadID: "t-pty-1", Turn: rpc.Turn{ID: "turn-1", Status: "completed"},
 	})
-	s.waitUntil(t, "subagent capsule cleared on turn end", ptyWaitTimeout, func(_, screen, _ string) bool {
-		return !strings.Contains(screen, "Agents ·") && !strings.Contains(screen, " Working   ") && ptyDockRowCount(s) == idleDock
+	clearedDock := waitForSubagentDock(t, s, "subagent capsule cleared on turn end", func(_, screen string) bool {
+		return !strings.Contains(screen, "Agents ·") && !strings.Contains(screen, " Working   ")
 	})
-	s.waitSettled(t, ptySettleQuiet)
+	if clearedDock != idleDock {
+		t.Fatalf("cleared subagent PTY dock height = %d, want %d", clearedDock, idleDock)
+	}
 }
 
 func assertPTYBtwZeroMutation(t *testing.T, s *ptySession) {

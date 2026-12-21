@@ -2,18 +2,30 @@ package advisor
 
 import (
 	"html"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/gosuda/dalgona/internal/dal/agent/prompt"
 )
 
-const watchdogFile = "WATCHDOG.md"
+const (
+	watchdogFile  = "WATCHDOG.md"
+	watchdogLimit = 32 * 1024
+)
+
+type watchdogCandidate struct {
+	root string
+	path string
+}
 
 func Watchdog(home, cwd string) string {
 	var out strings.Builder
-	for _, path := range watchdogPaths(home, cwd) {
-		data, ok := readRegular(path)
+	for _, candidate := range watchdogPaths(home, cwd) {
+		data, ok := readWatchdog(candidate.root, candidate.path)
 		if !ok {
 			continue
 		}
@@ -21,7 +33,7 @@ func Watchdog(home, cwd string) string {
 			out.WriteString("\n\n")
 		}
 		out.WriteString(`<watchdog path="`)
-		out.WriteString(html.EscapeString(path))
+		out.WriteString(html.EscapeString(candidate.path))
 		out.WriteString(`">`)
 		out.Write(data)
 		out.WriteString("</watchdog>")
@@ -29,25 +41,68 @@ func Watchdog(home, cwd string) string {
 	return out.String()
 }
 
-func readRegular(path string) ([]byte, bool) {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, false
+func resolveWatchdog(root, path string) (string, bool) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return "", false
 	}
-	data, err := os.ReadFile(path)
-	return data, err == nil
+	resolvedRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return "", false
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return "", false
+	}
+	return prompt.RegularWorkspaceFile(resolvedRoot, absPath)
 }
 
-func watchdogPaths(home, cwd string) []string {
-	paths := []string{filepath.Join(filepath.Clean(home), watchdogFile)}
-	for _, dir := range projectDirectories(filepath.Clean(cwd)) {
+func readWatchdog(root, path string) ([]byte, bool) {
+	resolved, ok := resolveWatchdog(root, path)
+	if !ok {
+		return nil, false
+	}
+	file, err := os.Open(resolved)
+	if err != nil {
+		return nil, false
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, watchdogLimit+1))
+	if closeErr := file.Close(); readErr != nil || closeErr != nil {
+		return nil, false
+	}
+	if len(data) > watchdogLimit {
+		data = trimPartialRune(data[:watchdogLimit])
+	}
+	return data, true
+}
+
+func trimPartialRune(data []byte) []byte {
+	for i := len(data) - 1; i >= 0 && i >= len(data)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(data[i]) {
+			if utf8.FullRune(data[i:]) {
+				return data
+			}
+			return data[:i]
+		}
+	}
+	return data
+}
+
+func watchdogPaths(home, cwd string) []watchdogCandidate {
+	home = filepath.Clean(home)
+	candidates := []watchdogCandidate{{root: home, path: filepath.Join(home, watchdogFile)}}
+	if cwd == "" {
+		return candidates
+	}
+	dirs := projectDirectories(filepath.Clean(cwd))
+	for _, dir := range dirs {
 		for _, path := range [...]string{filepath.Join(dir, watchdogFile), filepath.Join(dir, ".dalgona", watchdogFile)} {
-			if !slices.Contains(paths, path) {
-				paths = append(paths, path)
+			if !slices.ContainsFunc(candidates, func(c watchdogCandidate) bool { return c.path == path }) {
+				candidates = append(candidates, watchdogCandidate{root: dirs[0], path: path})
 			}
 		}
 	}
-	return paths
+	return candidates
 }
 
 func projectDirectories(cwd string) []string {

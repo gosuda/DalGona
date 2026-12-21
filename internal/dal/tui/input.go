@@ -170,6 +170,16 @@ func (c editor) empty() bool {
 	return len(c.text) == 0 && len(c.chips) == 0
 }
 
+func (m *model) draftOrFieldHasText() bool {
+	switch m.textMode() {
+	case inputPrompt, inputShell:
+		return !m.input.composer.empty()
+	case inputFilter, inputTarget, inputAnswer, inputAPIKey, inputInfo:
+		return len(m.input.field.text) > 0
+	}
+	return !m.input.composer.empty()
+}
+
 func (c *editor) SetValue(value string) {
 	c.text = []rune(value)
 	c.cursor = len(c.text)

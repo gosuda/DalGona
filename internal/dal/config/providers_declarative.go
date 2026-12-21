@@ -43,14 +43,14 @@ func decodeTOMLDocument(path string, raw []byte) (*fileDoc, error) {
 		var doc arrayFileDoc
 		decoder := toml.NewDecoder(bytes.NewReader(raw)).DisallowUnknownFields().EnableUnmarshalerInterface()
 		if err := decoder.Decode(&doc); err != nil {
-			return nil, formatDecode(path, err)
+			return nil, formatDecode(path, raw, err)
 		}
 		return &fileDoc{fileDocBase: doc.fileDocBase, DeclarativeProviders: doc.Providers}, nil
 	}
 	var doc tableFileDoc
 	decoder := toml.NewDecoder(bytes.NewReader(raw)).DisallowUnknownFields().EnableUnmarshalerInterface()
 	if err := decoder.Decode(&doc); err != nil {
-		return nil, formatDecode(path, err)
+		return nil, formatDecode(path, raw, err)
 	}
 	return &fileDoc{fileDocBase: doc.fileDocBase, Providers: doc.Providers}, nil
 }

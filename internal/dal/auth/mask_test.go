@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/gosuda/dalgona/internal/dal/auth"
 )
@@ -33,9 +34,64 @@ func builtinCases() []builtinCase {
 
 func awsKey(fill string) string { return "AKIA" + strings.Repeat(fill, 16) }
 
+func TestUnmaskStrictRechecksAfterSecretLockWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		home := t.TempDir()
+		store := loadStore(t, home)
+		const key = "credential-before-logout"
+		if err := store.SetAPIKey("openai", key); err != nil {
+			t.Fatal(err)
+		}
+		placeholder := store.Mask(key)
+		unlock, err := auth.LockHome(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var restored string
+		var restoreErr error
+		done := make(chan struct{})
+		go func() {
+			restored, restoreErr = store.UnmaskStrict(placeholder)
+			close(done)
+		}()
+		synctest.Wait()
+		writeAuthFile(t, home, "auth.json", `{}`, 0o600)
+		if err = unlock(); err != nil {
+			t.Fatal(err)
+		}
+		<-done
+		if restoreErr == nil || restored != "" {
+			t.Fatal("restored a slot removed during the secret-map lock wait")
+		}
+	})
+}
+
+func TestUnmaskReloadFailurePreservesOnlyIndependentReplacements(t *testing.T) {
+	home := t.TempDir()
+	const raw = `{"mcp-first":{"type":"api_key","key":"removed-private-key"},"mcp-second":{"type":"api_key","key":"remaining-private-key"}}`
+	writeAuthFile(t, home, "auth.json", raw, 0o600)
+	t.Setenv("DAL_UNMASK_SECRET", "independent-env")
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{`manual-[0-9]+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	masked, err := store.MaskWithError("removed-private-key independent-env manual-123456")
+	if err != nil || !strings.Contains(masked, "{{secret:auth:mcp-first:") || !strings.Contains(masked, "{{secret:DAL_UNMASK_SECRET}}") || !strings.Contains(masked, "{{secret:pattern") {
+		t.Fatal("expected auth, environment and pattern placeholders", err)
+	}
+	if err = loadStore(t, home).Logout("mcp-first"); err != nil {
+		t.Fatal(err)
+	}
+	writeAuthFile(t, home, "auth.json", `{`, 0o600)
+	placeholder, _, _ := strings.Cut(masked, " ")
+	if store.Unmask(masked) != placeholder+" independent-env manual-123456" {
+		t.Fatal("unmask restored a removed credential or dropped independent replacements")
+	}
+}
+
 func newBuiltinStore(t *testing.T, home string) *auth.Store {
 	t.Helper()
-	store, err := auth.NewWithPatterns(home, nil)
+	store, err := auth.NewWithPatterns(t.Context(), home, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +189,7 @@ func TestBuiltinDiscoveryCanBeDisabled(t *testing.T) {
 	home := t.TempDir()
 	recorded, fresh := awsKey("Q"), awsKey("R")
 	masked := newBuiltinStore(t, home).Mask(recorded)
-	off, err := auth.NewWithPatterns(home, nil, auth.WithBuiltinPatterns(false))
+	off, err := auth.NewWithPatterns(t.Context(), home, nil, auth.WithBuiltinPatterns(false))
 	if err != nil {
 		t.Fatal(err)
 	}

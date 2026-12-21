@@ -26,7 +26,7 @@ func TestClearKeepsThreadNewStartsAnother(t *testing.T) {
 	threadStep(t, s, seed, "Approved and steered cleanly.")
 	home, first := notesSession(t, s)
 	threadStep(t, s, "/clear", "Clear the model context?")
-	threadStep(t, s, "", "context cleared; thread history kept")
+	threadStep(t, s, "", "Context cleared · earlier messages stay visible but leave model context")
 	threadStep(t, s, "hello", "Hello from pty e2e.")
 	if _, id := notesSession(t, s); id != first {
 		t.Fatalf("/clear moved from %s to %s", first, id)
@@ -34,7 +34,7 @@ func TestClearKeepsThreadNewStartsAnother(t *testing.T) {
 	assertClearedRequest(t, stub.recordPath)
 	before := threadJournal(t, home, first, seed, "hello")
 	threadStep(t, s, "/new", "Start a new thread?")
-	threadStep(t, s, "", "started ")
+	threadStep(t, s, "", "New thread ·")
 	threadStep(t, s, "show diagrams", "Diagrams ready.")
 	if code := s.quitCleanly(t); code != 0 {
 		t.Fatalf("dal exited with code %d", code)

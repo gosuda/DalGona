@@ -18,7 +18,7 @@ func TestConflictingMasksDeclineBeforeDecide(t *testing.T) {
 		{"remote", `"note":"token-abcdefgh"`, gateCall{class: tool.ClassRemote, args: jsontext.Value(`{"note":"token-abcdefgh"}`)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store, err := auth.NewWithPatterns(t.TempDir(), []string{tc.whole, `token-[a-z]{8}`})
+			store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{tc.whole, `token-[a-z]{8}`})
 			if err != nil {
 				t.Fatal(err)
 			}

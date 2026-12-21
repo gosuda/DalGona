@@ -127,7 +127,7 @@ func resolveSkillFile(base, root string, entry os.DirEntry) (string, bool) {
 		if !ok || !info.IsDir() {
 			return "", false
 		}
-		return regularWorkspaceFile(base, filepath.Join(resolvedDir, "SKILL.md"))
+		return RegularWorkspaceFile(base, filepath.Join(resolvedDir, "SKILL.md"))
 	}
 	if !skillEntryIsDir(root, entry) {
 		return "", false

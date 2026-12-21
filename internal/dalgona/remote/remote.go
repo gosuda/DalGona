@@ -165,24 +165,43 @@ func (info *threadInfo) apply(decoded event.Event) {
 
 type redialRunner struct {
 	runner.Runner
-	connect func(ctx context.Context) (runner.Runner, error)
+	b       *Binder
+	svc     sandboxsvc.Service
+	service string
+	mu      sync.Mutex
+	boxID   string
 }
 
 func (r *redialRunner) Redial(ctx context.Context) (runner.Runner, error) {
-	return r.connect(ctx)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	books, err := r.b.readLedger()
+	if err != nil {
+		return nil, err
+	}
+	key := books.resolve(boxKey{r.service, r.boxID})
+	fresh, err := r.b.connectTracked(ctx, r.svc, key)
+	if err != nil {
+		return nil, err
+	}
+	return fresh.remote, nil
 }
 
-func newRedialRunner(l *link, svc sandboxsvc.Service, boxID string) *redialRunner {
-	return &redialRunner{
-		Runner: l.remote,
-		connect: func(ctx context.Context) (runner.Runner, error) {
-			_, fresh, err := connect(ctx, svc, boxID)
-			if err != nil {
-				return nil, err
-			}
-			return fresh.remote, nil
-		},
+func newRedialRunner(b *Binder, l *link, svc sandboxsvc.Service, service, boxID string) *redialRunner {
+	return &redialRunner{Runner: l.remote, b: b, svc: svc, service: service, boxID: boxID}
+}
+
+func (b *Binder) connectTracked(ctx context.Context, svc sandboxsvc.Service, key boxKey) (*link, error) {
+	current, err := svc.Attach(ctx, key.id)
+	if err != nil {
+		return nil, fmt.Errorf("remote: attach box %s: %w", key.id, err)
 	}
+	if current != key.id {
+		if err := b.appendLedger("replaced", key.service, key.id, current); err != nil {
+			return nil, err
+		}
+	}
+	return openLink(ctx, svc, current)
 }
 
 func connect(ctx context.Context, svc sandboxsvc.Service, boxID string) (string, *link, error) {
@@ -190,15 +209,20 @@ func connect(ctx context.Context, svc sandboxsvc.Service, boxID string) (string,
 	if err != nil {
 		return "", nil, fmt.Errorf("remote: attach box %s: %w", boxID, err)
 	}
+	l, err := openLink(ctx, svc, current)
+	return current, l, err
+}
+
+func openLink(ctx context.Context, svc sandboxsvc.Service, current string) (*link, error) {
 	conn, err := svc.Connect(ctx, current, sandboxsvc.ExecServer)
 	if err != nil {
-		return "", nil, fmt.Errorf("remote: connect box %s: %w", current, err)
+		return nil, fmt.Errorf("remote: connect box %s: %w", current, err)
 	}
 	w := &wire{ReadWriteCloser: conn}
 	r, err := runner.NewRemote(ctx, current, w)
 	if err != nil {
 		_ = conn.Close()
-		return "", nil, err
+		return nil, err
 	}
-	return current, &link{remote: r, wire: w}, nil
+	return &link{remote: r, wire: w}, nil
 }

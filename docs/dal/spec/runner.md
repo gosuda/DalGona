@@ -40,6 +40,7 @@ The guard MUST read signal options separately from operands. The options are `-s
 The guard MUST refuse a `pkill` or `killall` command in each of these cases:
 
 - A pattern or name matches `dal`, `dalgona`, or the running binary name.
+- A path names the running executable. The guard MUST resolve relative paths from the command’s working directory.
 - A pattern or name matches the process name or command line of the daemon or its parent. The guard reads them from `/proc` on Linux only.
 - The command ignores letter case with `pkill -i` or `killall -I`, and a pattern or name matches one of those names in a different letter case.
 - A pattern is not a valid regular expression.
@@ -84,7 +85,7 @@ On Windows the runner MUST retry a call-directory file open that fails with a sh
 
 The shim MUST read `cancel` after it writes `pid` and before it starts the command. If `cancel` exists, the shim MUST NOT start the command. It MUST write `exit` as for a command that the recorded signal stopped. On Unix, `code` MUST be -1 and `signal` MUST be the signal text. On Windows, `code` MUST be 1 for `TERM` and 137 for `KILL`. The shim MUST read `cancel` again after it writes `pgid` and assigns the job object. If `cancel` exists, the shim MUST send the recorded signal to the command itself. If that fails, it MUST kill the command process. Each side writes its own file before it reads the file of the other side. So a terminate request that arrives before `pid` or `pgid` exists MUST still stop the command, and the command MUST NOT outlive the request. `cancel` is on disk, so the request MUST survive a daemon restart.
 
-When `ProcessSpec.Lease` is positive, the runner MUST write an atomic `lease` deadline file in the run directory before launching the shim. `RenewLease` (and remote RPC `process/renewLease`) MUST replace `lease` with a fresh deadline while the run has no `exit` record. The shim MUST check `lease` before start, after start, and while waiting for the command. When the recorded deadline passes without renewal, the shim MUST send `TERM` to the command run. It MUST escalate to `KILL` after five seconds. Background leases therefore stay enforced even after host exit.
+When `ProcessSpec.Lease` is positive, the runner MUST write an atomic `lease` deadline file in the run directory before launching the shim. `RenewLease` (and remote RPC `process/renewLease`) MUST replace `lease` with a fresh deadline while the run has no `exit` record. The shim MUST check `lease` before start, after start, and while waiting for the command. The shim MUST send `TERM` each time the lease expires. A renewal MUST reset the five-second grace period. The shim MUST escalate to `KILL` if the lease stays expired for five seconds. Background leases therefore stay enforced even after host exit.
 
 Closing the exec tool MUST wait for pending background lease terminations and report any failure to observe exit within the termination deadline.
 `exec` MUST report background lease expiry cleanup errors once on the next `Close`, even if cleanup finished before `Close` began.

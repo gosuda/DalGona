@@ -20,7 +20,7 @@ func (offlineDecisionVendor) RoundTrip(req *http.Request) (*http.Response, error
 func TestDecisionKeyLoginChecksBeforeReplacing(t *testing.T) {
 	restoreDefaultTransport(t)
 	http.DefaultTransport = offlineDecisionVendor{}
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

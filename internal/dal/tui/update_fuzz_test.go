@@ -482,7 +482,7 @@ func fuzzAdvance(s *fuzzSession, _ *fuzzReader, _ bool) {
 	case s.m.out.settling:
 		s.send(settledMsg{n: s.m.out.settleN}, false)
 	case s.m.out.printing:
-		s.send(printedMsg{}, false)
+		s.send(printedMsg{prints: s.m.anchorState().prints}, false)
 	default:
 		s.send(flushMsg{}, false)
 	}

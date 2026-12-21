@@ -6,20 +6,24 @@ import (
 	"unicode/utf8"
 )
 
-const projectionLimit = 64 * 1024
+const ProjectionLimit = 64 * 1024
 
 func Project(out []byte, keep Keep, spill string) (string, bool) {
-	if len(out) <= projectionLimit {
+	return ProjectSized(out, int64(len(out)), keep, spill)
+}
+
+func ProjectSized(out []byte, total int64, keep Keep, spill string) (string, bool) {
+	if len(out) <= ProjectionLimit && total <= int64(len(out)) {
 		return string(out), false
 	}
 	part := projectionWindow(out, keep)
-	total := strconv.Itoa(len(out))
+	size := strconv.FormatInt(max(total, int64(len(out))), 10)
 	const prefix, middle, suffix = "\n[output truncated: ", " bytes total; full output: ", "; page it with read offset/limit]"
 	var b strings.Builder
-	b.Grow(len(part) + len(prefix) + len(total) + len(middle) + len(spill) + len(suffix))
+	b.Grow(len(part) + len(prefix) + len(size) + len(middle) + len(spill) + len(suffix))
 	b.Write(part)
 	b.WriteString(prefix)
-	b.WriteString(total)
+	b.WriteString(size)
 	b.WriteString(middle)
 	b.WriteString(spill)
 	b.WriteString(suffix)
@@ -28,9 +32,9 @@ func Project(out []byte, keep Keep, spill string) (string, bool) {
 
 func projectionWindow(out []byte, keep Keep) []byte {
 	if keep == KeepTail {
-		return trimToRuneStart(out[len(out)-projectionLimit:])
+		return trimToRuneStart(out[max(0, len(out)-ProjectionLimit):])
 	}
-	return trimPartialRune(out[:projectionLimit])
+	return trimPartialRune(out[:min(len(out), ProjectionLimit)])
 }
 
 func trimPartialRune(data []byte) []byte {

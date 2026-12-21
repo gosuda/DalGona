@@ -169,16 +169,26 @@ func (m moduleFile) toolchainFindings(rows map[string][]pinRow, heading int) []f
 			line:   heading,
 		}}
 	}
+	var out []finding
+	if len(pinned) > 1 {
+		out = append(out, finding{
+			kind:   "duplicate-row",
+			module: "Go toolchain",
+			want:   "one row",
+			got:    fmt.Sprintf("%d rows", len(pinned)),
+			line:   pinned[1].line,
+		})
+	}
 	if pinned[0].pin != m.toolchain {
-		return []finding{{
+		out = append(out, finding{
 			kind:   "toolchain-mismatch",
 			module: "Go toolchain",
 			want:   m.toolchain,
 			got:    pinned[0].pin,
 			line:   pinned[0].line,
-		}}
+		})
 	}
-	return nil
+	return out
 }
 
 func (m moduleFile) toolFindings(heading int) []finding {
@@ -517,6 +527,16 @@ func TestCheckPins(t *testing.T) {
 			want: []finding{{
 				kind: "toolchain-mismatch", module: "Go toolchain",
 				want: "go1.27.4", got: "go1.27.3", line: 7,
+			}},
+		},
+		{
+			name:  "duplicate toolchain row",
+			goMod: cleanGoMod,
+			doc: edit(cleanDoc, "|Go toolchain|go1.27.4|2026-11-10|toolchain|none|\n",
+				"|Go toolchain|go1.27.4|2026-11-10|toolchain|none|\n|Go toolchain|go1.27.3|2026-10-07|toolchain|none|\n"),
+			want: []finding{{
+				kind: "duplicate-row", module: "Go toolchain",
+				want: "one row", got: "2 rows", line: 8,
 			}},
 		},
 		{

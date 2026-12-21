@@ -97,6 +97,8 @@ func (s *state) applyPlan(p planArgs) error {
 		if err := next.setGoal(p); err != nil {
 			return err
 		}
+	} else if p.Direction != "" || p.Hold != nil || p.Directions != nil {
+		return errors.New("direction, hold and directions require a target")
 	}
 	if err := next.setReps(p.Reps); err != nil {
 		return err
@@ -104,13 +106,21 @@ func (s *state) applyPlan(p planArgs) error {
 	if err := next.setStop(p.Plateau, p.Rounds); err != nil {
 		return err
 	}
-	if p.Command != "" {
-		if !strings.Contains(p.Command, "{variant}") {
-			return errors.New("command must contain {variant}")
-		}
-		next.Command = p.Command
+	if err := next.setCommand(p.Command); err != nil {
+		return err
 	}
 	*s = next
+	return nil
+}
+
+func (s *state) setCommand(command string) error {
+	if command == "" {
+		return nil
+	}
+	if !strings.Contains(command, "{variant}") {
+		return errors.New("command must contain {variant}")
+	}
+	s.Command = command
 	return nil
 }
 
@@ -125,7 +135,12 @@ func (s *state) setGoal(p planArgs) error {
 		return fmt.Errorf("direction must be higher or lower: %s", p.Direction)
 	}
 	directions := make(map[string]string, len(p.Directions))
-	maps.Copy(directions, p.Directions)
+	for metric, direction := range p.Directions {
+		if direction != directionH && direction != directionL {
+			return fmt.Errorf("direction for %s must be higher or lower: %s", metric, direction)
+		}
+		directions[metric] = direction
+	}
 	s.Goal = goal{
 		Target:     p.Target,
 		Direction:  cmp.Or(p.Direction, defaultDirection(p.Target)),

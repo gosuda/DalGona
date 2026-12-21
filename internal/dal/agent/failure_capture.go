@@ -173,7 +173,7 @@ func (w *worker) callFailure(p *prepared, class failure.Class, step *failure.Fai
 func (w *worker) replayStep(ctx context.Context, p *prepared) *failure.FailureStep {
 	step, err := failure.BuildFailureStep(context.WithoutCancel(ctx), w.t.host.failures.masker, failure.ConvertInput{
 		Tool: p.call.Name, Freeform: p.call.Freeform, OrigArgs: p.args, Workspace: w.t.created.Cwd,
-		Completed: true, Unavailable: providerCallState(p.call),
+		Product: w.t.host.failures.product, Completed: true, Unavailable: providerCallState(p.call),
 	})
 	if err != nil {
 		return unavailableStep(failure.ReasonTiming)

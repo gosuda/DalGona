@@ -21,7 +21,7 @@ func TestRecoveryNeverTargetsOtherProductHome(t *testing.T) {
 	defer server.Close()
 	for _, product := range []config.Product{config.ProductDal, config.ProductDalgona} {
 		t.Run(string(product), func(t *testing.T) {
-			store, err := auth.Load(t.TempDir())
+			store, err := auth.Load(t.Context(), t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}

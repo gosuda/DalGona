@@ -180,6 +180,29 @@ func TestHTTPCloseDeletesSession(t *testing.T) {
 	}
 }
 
+func TestCloseSkipsSessionDeleteWhenTokenUnavailable(t *testing.T) {
+	const env = "MCP_CLOSE_BEARER"
+	t.Setenv(env, "session-access")
+	fixture := &jsonServer{listBody: echoListResult}
+	server := newJSONServer(t, fixture)
+	client, err := connectWith(t, server.URL, mcp.AuthOptions{Name: "web", BearerTokenEnv: env})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = client.Tools(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(env, "")
+	if err = client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fixture.mu.Lock()
+	defer fixture.mu.Unlock()
+	if fixture.lastSession == "" || fixture.deletedSession != "" {
+		t.Fatal("expected an active session with no unauthenticated DELETE")
+	}
+}
+
 func TestHTTPRepeatedCursorFails(t *testing.T) {
 	t.Parallel()
 	fixture := &jsonServer{listBody: `{"tools":[],"nextCursor":"loop"}`}

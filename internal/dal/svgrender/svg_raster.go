@@ -35,12 +35,12 @@ func newRaster(geom *shape, rule fillRule, resolution float64) (*raster, bool) {
 	if !ok || resolution <= 0 {
 		return nil, false
 	}
-	w := math.Ceil((hi.x - lo.x) * resolution)
-	h := math.Ceil((hi.y - lo.y) * resolution)
-	if w*h > rasterPixelLimit {
+	w := max(1, math.Ceil((hi.x-lo.x)*resolution))
+	h := max(1, math.Ceil((hi.y-lo.y)*resolution))
+	if !(w*h <= rasterPixelLimit) {
 		return nil, false
 	}
-	r := &raster{lo: lo, resolution: resolution, width: max(int(w), 1), height: max(int(h), 1), rule: rule}
+	r := &raster{lo: lo, resolution: resolution, width: int(w), height: int(h), rule: rule}
 	for _, line := range geom.flatten(0.2 / resolution) {
 		r.addPolygon(line.points)
 	}

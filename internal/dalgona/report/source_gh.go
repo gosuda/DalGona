@@ -72,9 +72,10 @@ func (s *GHSource) fetch(ctx context.Context) ([]byte, error) {
 	cmd.Stdin = nil
 	cmd.Env = strippedGHEnv(os.Environ())
 	var out bytes.Buffer
-	cmd.Stdout = &cappedWriter{w: &out, cap: ghTokenMaxBytes + 1}
+	stdout := &cappedWriter{w: &out, cap: ghTokenMaxBytes + 1}
+	cmd.Stdout = stdout
 	cmd.Stderr = io.Discard
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Run(); err != nil || stdout.overflow {
 		return nil, errors.New("failure reporting gh credential unavailable")
 	}
 	return out.Bytes(), nil
@@ -120,14 +121,16 @@ func parseGHToken(raw string) (string, error) {
 }
 
 type cappedWriter struct {
-	w   io.Writer
-	n   int
-	cap int
+	w        io.Writer
+	n        int
+	cap      int
+	overflow bool
 }
 
 func (c *cappedWriter) Write(p []byte) (int, error) {
 	c.n += len(p)
 	if c.n > c.cap {
+		c.overflow = true
 		return len(p), nil
 	}
 	return c.w.Write(p)

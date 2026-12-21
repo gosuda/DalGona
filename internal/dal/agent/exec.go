@@ -156,14 +156,15 @@ func (c *execCollector) poll(ctx context.Context) error {
 }
 
 func (c *execCollector) settle(ctx context.Context) error {
-	now := time.Now()
-	deadline := now.Add(execStopGrace)
-	if requestDeadline, ok := ctx.Deadline(); ok && requestDeadline.Before(deadline) {
-		deadline = requestDeadline
+	stop := context.WithoutCancel(ctx)
+	grace := execStopGrace
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		stop, cancel = context.WithDeadline(stop, deadline)
+		defer cancel()
+		grace = min(grace, time.Until(deadline))
 	}
-	stop, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
-	defer cancel()
-	term, cancelTerm := context.WithDeadline(stop, now.Add(deadline.Sub(now)*3/4))
+	term, cancelTerm := context.WithTimeout(stop, grace*3/4)
 	c.signal(term, runner.SignalTerm)
 	err := c.poll(term)
 	cancelTerm()
@@ -171,7 +172,9 @@ func (c *execCollector) settle(ctx context.Context) error {
 		return nil
 	}
 	c.signal(stop, runner.SignalKill)
-	return c.poll(stop)
+	confirm, cancelConfirm := context.WithTimeout(stop, execStopGrace/4)
+	defer cancelConfirm()
+	return c.poll(confirm)
 }
 
 func (c *execCollector) signal(ctx context.Context, signal runner.Signal) {

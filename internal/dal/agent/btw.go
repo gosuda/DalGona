@@ -43,7 +43,10 @@ func (t *Thread) prepareSideRequest(ctx context.Context, question string) (sideP
 	if err != nil {
 		return sidePrepared{}, err
 	}
-	settings := t.host.effectiveSettings(t.created, v.records, t.host.Config())
+	settings, err := t.SettingsAt(ctx, v.records)
+	if err != nil {
+		return sidePrepared{}, err
+	}
 	provider, modelID, err := model.ParseModelID(settings.Model)
 	if err != nil {
 		return sidePrepared{}, err

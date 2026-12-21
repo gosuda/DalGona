@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/gosuda/dalgona/internal/dal/auth"
 )
 
 func doctorHome(t *testing.T) string {
@@ -19,11 +21,10 @@ func doctorHome(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("DALGONA_HOME", home)
-	for _, name := range []string{
-		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "DEVIN_API_KEY",
-		"CHATGPT_API_KEY", "ANTIGRAVITY_API_KEY", "CURSOR_API_KEY",
-	} {
-		t.Setenv(name, "")
+	for _, provider := range auth.Providers() {
+		for _, name := range auth.ProviderEnvNames(provider) {
+			t.Setenv(name, "")
+		}
 	}
 	return home
 }

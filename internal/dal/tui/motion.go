@@ -128,9 +128,16 @@ func (m *model) clearActiveTimers() {
 	m.thread.turnStartedAt = time.Time{}
 	m.thread.turnSent = false
 	m.thread.interruptPending = false
+	m.thread.interruptSent = false
+	m.thread.interruptSentTurn = ""
+	m.resetSteering()
 	if !m.needsTick() {
 		m.screen.stopTick()
 	}
+}
+
+func (m *model) clearOtherInterrupt() {
+	clear(m.thread.interruptOthers)
 }
 
 func (m *model) retryRemaining() (time.Duration, bool) {
@@ -143,7 +150,7 @@ func (m *model) retryRemaining() (time.Duration, bool) {
 
 func retryLine(left time.Duration) string {
 	seconds := int((left + time.Second - 1) / time.Second)
-	return fmt.Sprintf("rate limited · retrying in %dm %02ds · esc stops", seconds/60, seconds%60)
+	return fmt.Sprintf("Esc stops · retry in %dm %02ds", seconds/60, seconds%60)
 }
 
 func (m *model) expireHint(msg hintExpiredMsg) {

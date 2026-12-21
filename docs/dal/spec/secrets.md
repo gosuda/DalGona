@@ -2,6 +2,8 @@
 
 Context exports MUST mask each string value before JSON encoding, including decoded strings inside tool arguments and results.
 
+In-band tool covers, including denials, and `tool.started` MUST mask decoded argument strings before journal or blob storage. Masking MUST preserve execution input. Assistant replies MUST skip already covered resolved calls before storing arguments.
+
 Credentials, configured secret-pattern matches, and built-in secret matches MUST be masked before tool output or prompts enter the journal or a model request. Values shorter than eight bytes MUST NOT be masked. Workspace MCP approval prompts MUST show only env keys as `KEY=<redacted>` with no raw values in the summary, reason, commands, or RPC log (see [mcp.md](../../dalgona/spec/mcp.md)).
 The host MUST mask approval decider state before sending it.
 If approval state masking fails, the host MUST decline the action without calling any decider.
@@ -9,7 +11,7 @@ The host MUST mask decoded remote argument strings and the complete command befo
 If overlapping masks produce conflicting results for remote arguments or commands, the host MUST decline the action before calling a decider.
 Model mention annotations MUST omit identifiers changed by masking before journal storage and when rebuilding model requests.
 
-Masking MUST use reversible placeholders. Environment values use `{{secret:<ENV_NAME>}}`. The environment source includes every variable whose name ends in `_API_KEY`, `_TOKEN`, `_SECRET`, or `_PASSWORD`.
+Masking MUST use reversible placeholders. Environment values use `{{secret:<ENV_NAME>}}`. When trimming surrounding whitespace changes a value, the trimmed spelling uses `{{secret:trim:<ENV_NAME>}}`. The environment source includes every variable whose name ends in `_API_KEY`, `_TOKEN`, `_SECRET`, or `_PASSWORD`.
 
 Login-shell capture uses `auth.SecretEnvironmentName` to exclude secret variables from its cached delta.
 The snapshot MUST NOT persist, journal, spill, or broadcast capture bytes.
@@ -17,7 +19,11 @@ The capture buffer is cleared after parsing or failure.
 Existing daemon variables remain available to child processes.
 Filtering the delta does not remove credentials from the daemon environment.
 
-The primary credential value for a provider uses `{{secret:auth:<provider>}}`. Additional OAuth access or refresh values MUST use distinct provider-qualified placeholders so unmasking cannot interchange them.
+Each stored credential slot has a stable `id` of 16 lowercase hexadecimal digits (see [oauth.md](oauth.md#multi-slot-credentials-and-rotation-pool)). The primary value of a slot uses `{{secret:auth:<provider>:<id>}}`. OAuth access and refresh values that are not primary use `{{secret:auth:<provider>:<id>:access}}` and `{{secret:auth:<provider>:<id>:refresh}}`, so unmasking cannot interchange them. Workers AI account and token parts use the `:account` and `:token` suffixes after the `id`.
+
+For unknown providers, dal MUST preserve the stored entry and any explicit slot ID. For missing IDs, dal MUST use the first 16 lowercase hexadecimal digits of HMAC-SHA256 over the provider name followed by canonical slot JSON. The auth home MUST store the 32 random key bytes in `auth-slots.key` with mode `0600`. Creation MUST publish the complete, synced key atomically without replacing an existing key. Competing creators MUST read the winning key. Readers MUST reject invalid key lengths or permissions and reload derived IDs when the key changes. If the key cannot be created or read, loading MUST fail without publishing placeholders.
+
+An auth placeholder MUST restore only when its `id` names a current slot of its provider. Removing or reordering other slots MUST NOT change the value it restores. Positional forms such as `{{secret:auth:<provider>}}` and `{{secret:auth:<provider>:1}}` MUST NOT restore. `Unmask` MUST leave them unchanged and `UnmaskStrict` MUST refuse them.
 
 Pattern matches use `{{secret:pattern<i>:<n>}}`. The pattern index identifies the configured RE2 pattern. The value index MUST remain stable for the same pattern and value across calls and process restarts. New distinct values MUST receive new indexes.
 

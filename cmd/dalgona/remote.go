@@ -127,8 +127,8 @@ func isInlinePassthroughFlag(arg string) bool {
 		strings.HasPrefix(arg, "--worktree=")
 }
 
-func authStore(cfg config.Config) (*auth.Store, error) {
-	return auth.NewWithPatterns(cfg.Home, cfg.Secrets.Patterns, auth.WithBuiltinPatterns(cfg.Secrets.Builtin))
+func authStore(ctx context.Context, cfg config.Config) (*auth.Store, error) {
+	return auth.NewWithPatterns(ctx, cfg.Home, cfg.Secrets.Patterns, auth.WithBuiltinPatterns(cfg.Secrets.Builtin))
 }
 
 func runPull(ctx context.Context, args []string, std stdio) int {
@@ -150,7 +150,7 @@ func callRemote(ctx context.Context, std stdio, method string, params any) int {
 	if err != nil {
 		return fail(std, 1, err)
 	}
-	session, err := openSession(cfg, std)
+	session, err := openSession(ctx, cfg, std)
 	if err != nil {
 		return fail(std, 1, err)
 	}

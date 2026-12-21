@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -55,6 +57,55 @@ func assertResolvedRoles(t *testing.T, host *Host, threadID string, want map[str
 		if got != want[role] {
 			t.Fatalf("ResolveRoleForThread(%q, %q) = %q, want %q", threadID, role, got, want[role])
 		}
+	}
+}
+
+func TestSettingsAdoptsExternalPresetCredentials(t *testing.T) {
+	home := t.TempDir()
+	clearPresetProviderEnv(t)
+	store, err := auth.Load(t.Context(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.SetAPIKey("openai", "first-provider-key"); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, func(h *harness) { h.cfg.Auth = store })
+	thread := h.start()
+	if err = thread.SetPreset(t.Context(), config.PresetBalanced, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	requireBalancedModel(t, thread, "openai/")
+	other, err := auth.Load(t.Context(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = other.SetAPIKey("anthropic", "new-provider-key"); err != nil {
+		t.Fatal(err)
+	}
+	requireBalancedModel(t, thread, "anthropic/")
+	if err = os.WriteFile(filepath.Join(home, "auth.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = thread.Settings(); err == nil {
+		t.Fatal("model selection ignored a failed credential reload")
+	}
+}
+
+func clearPresetProviderEnv(t *testing.T) {
+	t.Helper()
+	for _, id := range auth.Providers() {
+		for _, name := range auth.ProviderEnvNames(id) {
+			t.Setenv(name, "")
+		}
+	}
+}
+
+func requireBalancedModel(t *testing.T, thread *Thread, prefix string) {
+	t.Helper()
+	settings, err := thread.Settings()
+	if err != nil || !strings.HasPrefix(settings.Model, prefix) {
+		t.Fatalf("Balanced model = %q, %v; want provider %s", settings.Model, err, prefix)
 	}
 }
 
@@ -377,7 +428,7 @@ func (p *noticeProvider) Stream(ctx context.Context, _ model.Request) (model.Str
 func TestFallbackContextOnNoticeEmitsThreadWarningAndLogs(t *testing.T) {
 	t.Parallel()
 	const secret = "secret-fb123456"
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{`secret-[a-z0-9]{8}`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`secret-[a-z0-9]{8}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +488,10 @@ func assertDefaultModelAndSettings(t *testing.T, h *harness, thread *Thread, wan
 	if gotSettings.Model != wantModel || gotSettings.Effort != wantEffort {
 		t.Fatalf("thread.Settings() = (%q, %q), want (%q, %q)", gotSettings.Model, gotSettings.Effort, wantModel, wantEffort)
 	}
-	eff := h.host.effectiveSettings(thread.created, h.events(thread.ID()), h.host.Config())
+	eff, err := thread.SettingsAt(t.Context(), h.events(thread.ID()))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if eff.Model != wantModel || eff.Effort != wantEffort {
 		t.Fatalf("effectiveSettings = (%q, %q), want (%q, %q)", eff.Model, eff.Effort, wantModel, wantEffort)
 	}

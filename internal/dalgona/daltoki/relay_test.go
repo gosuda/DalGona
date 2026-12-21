@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -198,6 +199,8 @@ func TestRelayRejectsForgedEnvelopeWithoutAck(t *testing.T) {
 	harness := newRelayHarness(t, []Envelope{forged})
 	store := &fakeIntakeStore{failAfter: -1}
 	intake := testRelayIntake(t, harness.server, store)
+	var logged bytes.Buffer
+	intake.Logger = slog.New(slog.NewTextHandler(&logged, nil))
 
 	if _, err := intake.PollOnce(context.Background(), ""); err != nil {
 		t.Fatalf("PollOnce: %v", err)
@@ -210,6 +213,9 @@ func TestRelayRejectsForgedEnvelopeWithoutAck(t *testing.T) {
 	harness.mu.Unlock()
 	if len(acks) != 1 || acks[0] != "delivery-9" {
 		t.Fatalf("acks = %v", acks)
+	}
+	if !strings.Contains(logged.String(), "failed verification") || !strings.Contains(logged.String(), "delivery-9") {
+		t.Fatalf("forged envelope not logged: %q", logged.String())
 	}
 }
 

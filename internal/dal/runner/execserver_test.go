@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -305,6 +306,20 @@ func TestParseRPC_rejectsTrailingValue(t *testing.T) {
 	line := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize"} {}`)
 	if _, err := parseRPC(line); err == nil {
 		t.Fatal("parseRPC accepted a trailing JSON value")
+	}
+}
+
+func TestParseRPC_rejectsQuotedErrorCode(t *testing.T) {
+	line := []byte(`{"jsonrpc":"2.0","id":1,"error":{"code":"5","message":"bad"}}`)
+	if _, err := parseRPC(line); err == nil {
+		t.Fatal("parseRPC accepted a quoted error code")
+	}
+}
+
+func TestDecodeReadParams_rejectsQuotedOffset(t *testing.T) {
+	params := jsontext.Value(`{"processId":"p","offset":"5"}`)
+	if _, err := decodeReadParams(params); !errors.Is(err, errInvalidParams) {
+		t.Fatalf("decodeReadParams error = %v, want errInvalidParams", err)
 	}
 }
 

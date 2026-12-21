@@ -684,7 +684,7 @@ func (c *questionCard) previewLines(s *screenState, width int) []string {
 	first, _, _ := strings.Cut(preview, "\n")
 	suffix := ""
 	if more := strings.Count(preview, "\n"); more > 0 {
-		suffix = fmt.Sprintf(" … %d more lines · Ctrl+O", more)
+		suffix = fmt.Sprintf(" … %d more lines · %s", more, s.keys.label(keyReview))
 	}
 	rail := cardRail(s)
 	room := max(width-s.cells(rail)-s.cells(suffix), 1)

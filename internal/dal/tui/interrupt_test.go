@@ -2,14 +2,13 @@ package tui
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 )
-
-const wantInterruptNotice = "interrupt requested; wait for turn completion before sending"
 
 func liveTurnModel(t *testing.T, caller caller) model {
 	t.Helper()
@@ -19,58 +18,289 @@ func liveTurnModel(t *testing.T, caller caller) model {
 	return m
 }
 
-func TestSecondEscShowsTheInterruptAtOnce(t *testing.T) {
-	t.Parallel()
-	caller := new(fakeCaller)
-	m := liveTurnModel(t, caller)
+func interruptCalls(caller *fakeCaller) []rpc.TurnInterruptParams {
+	var out []rpc.TurnInterruptParams
+	for _, call := range caller.calls {
+		if call.method != "turn/interrupt" {
+			continue
+		}
+		params, _ := call.params.(rpc.TurnInterruptParams)
+		out = append(out, params)
+	}
+	return out
+}
+
+func assertStopping(t *testing.T, m model) {
+	t.Helper()
+	if !m.thread.interruptPending {
+		t.Fatalf("interrupt not pending in state %q, want Stopping", m.thread.state)
+	}
+	assertContains(t, liveRowText(m), "Stopping")
+}
+
+func assertNotStopping(t *testing.T, m model) {
+	t.Helper()
+	if m.thread.interruptPending {
+		t.Fatalf("interrupt still pending in state %q, want settled", m.thread.state)
+	}
+	if row := liveRowText(m); strings.Contains(row, "Stopping") {
+		t.Fatalf("live row %q still shows Stopping, want the settled state", row)
+	}
+}
+
+func acceptedStop(t *testing.T, m model, caller *fakeCaller) (model, tea.Cmd) {
+	t.Helper()
 	m = firstEscArms(t, m, caller)
+	entries := len(m.out.entries)
 	m, command := drive(t, m, press(tea.KeyEscape, 0, ""))
 	if command == nil {
 		t.Fatal("the second Esc sent no request")
 	}
-	if m.notice != wantInterruptNotice || m.noticeError {
-		t.Fatalf("notice before the reply = %q, error %t, want %q", m.notice, m.noticeError, wantInterruptNotice)
+	if !m.thread.interruptPending {
+		t.Fatal("the second Esc did not mark the stop pending")
 	}
+	if m.notice != "" || m.noticeError {
+		t.Fatalf("notice %q, error %t after the second Esc, want none", m.notice, m.noticeError)
+	}
+	if len(m.out.entries) != entries {
+		t.Fatalf("the second Esc journaled %d rows, want no growth from Stopping", len(m.out.entries)-entries)
+	}
+	assertStopping(t, m)
+	return m, command
+}
+
+func assertInterruptParams(t *testing.T, caller *fakeCaller, want ...rpc.TurnInterruptParams) {
+	t.Helper()
+	calls := interruptCalls(caller)
+	if len(calls) != len(want) {
+		t.Fatalf("interrupt calls = %+v, want %+v", calls, want)
+	}
+	for i := range want {
+		if calls[i] != want[i] {
+			t.Fatalf("interrupt calls = %+v, want %+v", calls, want)
+		}
+	}
+}
+
+func assertQuietRunning(t *testing.T, m model) {
+	t.Helper()
+	if m.thread.state != stateRunning {
+		t.Fatalf("state = %q, want running", m.thread.state)
+	}
+	if m.notice != "" || m.noticeError {
+		t.Fatalf("notice %q, error %t, want none", m.notice, m.noticeError)
+	}
+}
+
+func assertNoJournalGrowth(t *testing.T, m model, entries int) {
+	t.Helper()
+	if len(m.out.entries) != entries {
+		t.Fatalf("journaled %d rows, want no growth", len(m.out.entries)-entries)
+	}
+}
+
+func assertErrorNotice(t *testing.T, m model, want string) {
+	t.Helper()
+	if m.notice != want || !m.noticeError {
+		t.Fatalf("notice = %q, error %t, want %q as an error", m.notice, m.noticeError, want)
+	}
+}
+
+func pressEscWhilePending(t *testing.T, m model) model {
+	t.Helper()
+	for range 2 {
+		var command tea.Cmd
+		m, command = drive(t, m, press(tea.KeyEscape, 0, ""))
+		m = runResults(t, m, command)
+	}
+	return m
+}
+
+func interruptReply(t *testing.T, command tea.Cmd) resultMsg {
+	t.Helper()
+	var reply resultMsg
+	found := false
+	for _, msg := range commandMsgs(command) {
+		if result, ok := msg.(resultMsg); ok && result.op == "interrupt" {
+			reply = result
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("dispatched interrupt sent no interrupt reply")
+	}
+	return reply
+}
+
+func assertSecondEscSettles(t *testing.T, status string, wantState string, wantWord string) {
+	t.Helper()
+	caller := new(fakeCaller)
+	m := liveTurnModel(t, caller)
+	m, command := acceptedStop(t, m, caller)
 	if m.thread.state != stateRunning {
 		t.Fatalf("state before the reply = %q, want running", m.thread.state)
 	}
+	entries := len(m.out.entries)
 	m = runCommand(t, m, command, "the second Esc sent no request")
-	last := caller.calls[len(caller.calls)-1]
-	params, _ := last.params.(rpc.TurnInterruptParams)
-	if last.method != "turn/interrupt" || params.TurnID != "turn-1" || m.thread.state != stateInterrupted {
-		t.Fatalf("call %q %+v, state %q, want turn/interrupt for turn-1 and stopped", last.method, last.params, m.thread.state)
+	wantTurn := rpc.TurnInterruptParams{ThreadID: "t1", TurnID: "turn-1"}
+	assertInterruptParams(t, caller, wantTurn)
+	assertQuietRunning(t, m)
+	assertNoJournalGrowth(t, m, entries)
+	assertStopping(t, m)
+	m = pressEscWhilePending(t, m)
+	assertInterruptParams(t, caller, wantTurn)
+	assertStopping(t, m)
+	m, _ = drive(t, m, turnCompleted(status))
+	if m.thread.state != wantState {
+		t.Fatalf("state after the host settled it = %q, want %q", m.thread.state, wantState)
+	}
+	assertNotStopping(t, m)
+	assertContains(t, liveRowText(m), wantWord)
+}
+
+func TestSecondEscShowsStoppingUntilTheHostEndsTheTurn(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name      string
+		status    string
+		wantState string
+		wantWord  string
+	}{
+		{name: "interrupted", status: "interrupted", wantState: stateInterrupted, wantWord: "Stopped"},
+		{name: "racing completed", status: "completed", wantState: stateIdle, wantWord: "Done"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			assertSecondEscSettles(t, test.status, test.wantState, test.wantWord)
+		})
 	}
 }
 
 func TestFailedInterruptNamesHowToTryAgain(t *testing.T) {
 	t.Parallel()
-	m := liveTurnModel(t, new(fakeCaller))
-	m, _ = drive(t, m, resultMsg{op: "interrupt", turnID: "turn-1", err: errors.New("turn turn-1 is not running")})
-	want := "Interrupt failed: turn turn-1 is not running. If the turn is still running, press Esc twice."
-	if m.notice != want || !m.noticeError {
-		t.Fatalf("notice = %q, error %t, want %q as an error", m.notice, m.noticeError, want)
+	caller := new(fakeCaller)
+	m := liveTurnModel(t, caller)
+	m, command := acceptedStop(t, m, caller)
+	reply := interruptReply(t, command)
+	if reply.turnID != "turn-1" {
+		t.Fatalf("dispatched interrupt reply turn %q, want turn-1", reply.turnID)
 	}
+	m, _ = drive(t, m, resultMsg{op: "interrupt", text: "t1", turnID: "turn-1", err: errors.New("turn turn-1 is not running")})
+	want := "Interrupt failed: turn turn-1 is not running. If the turn is still running, press Esc twice, or press Esc once during a retry wait."
+	assertErrorNotice(t, m, want)
 	if m.thread.state != stateRunning {
 		t.Fatalf("state after a failed interrupt = %q, want running", m.thread.state)
 	}
+	assertNotStopping(t, m)
 	assertShown(t, m, want)
+	m = firstEscArms(t, m, caller)
+	m, command = drive(t, m, press(tea.KeyEscape, 0, ""))
+	m = runCommand(t, m, command, "retrying the stop sent no request")
+	wantTurn := rpc.TurnInterruptParams{ThreadID: "t1", TurnID: "turn-1"}
+	assertInterruptParams(t, caller, wantTurn, wantTurn)
+	if m.thread.state != stateRunning {
+		t.Fatalf("state after the retried acknowledgement = %q, want running", m.thread.state)
+	}
+	assertStopping(t, m)
 }
 
 func TestFailedInterruptOfAnEarlierTurnShowsNothing(t *testing.T) {
 	t.Parallel()
-	m := liveTurnModel(t, new(fakeCaller))
-	m, _ = drive(t, m, resultMsg{op: "interrupt", turnID: "turn-old", err: errors.New("turn turn-old is not running")})
-	if m.notice != "" || m.thread.state != stateRunning {
-		t.Fatalf("notice %q, state %q after a failed interrupt of an earlier turn, want none and running", m.notice, m.thread.state)
+	caller := new(fakeCaller)
+	m := liveTurnModel(t, caller)
+	m, command := acceptedStop(t, m, caller)
+	m, _ = drive(t, m, resultMsg{op: "interrupt", text: "t1", turnID: "turn-old", err: errors.New("turn turn-old is not running")})
+	if m.notice != "" || m.noticeError || m.thread.state != stateRunning {
+		t.Fatalf("notice %q, error %t, state %q after a failed interrupt of an earlier turn, want none and running", m.notice, m.noticeError, m.thread.state)
 	}
+	assertStopping(t, m)
+	m = runCommand(t, m, command, "the second Esc sent no request")
+	if calls := interruptCalls(caller); len(calls) != 1 || calls[0].TurnID != "turn-1" {
+		t.Fatalf("interrupt calls = %+v, want one for turn-1", calls)
+	}
+	assertStopping(t, m)
 }
 
-func TestFailedInterruptSentBeforeTheTurnIdWasKnownShowsTheFailure(t *testing.T) {
+func TestUnboundInterruptFailureCannotClearPendingStop(t *testing.T) {
 	t.Parallel()
-	m := liveTurnModel(t, new(fakeCaller))
-	m, _ = drive(t, m, resultMsg{op: "interrupt", err: errors.New("missing turnId")})
-	want := "Interrupt failed: missing turnId. If the turn is still running, press Esc twice."
-	if m.notice != want || !m.noticeError {
-		t.Fatalf("notice = %q, error %t, want %q as an error", m.notice, m.noticeError, want)
+	caller := new(fakeCaller)
+	m := liveTurnModel(t, caller)
+	m, command := acceptedStop(t, m, caller)
+	entries := len(m.out.entries)
+	m, _ = drive(t, m, resultMsg{op: "interrupt", text: "t1", err: errors.New("interrupt outcome unknown")})
+	if m.notice != "" || m.noticeError || m.thread.state != stateRunning {
+		t.Fatalf("notice %q, error %t, state %q after an unbound interrupt failure, want none and running", m.notice, m.noticeError, m.thread.state)
+	}
+	assertStopping(t, m)
+	assertNoJournalGrowth(t, m, entries)
+	m = pressEscWhilePending(t, m)
+	assertStopping(t, m)
+	assertNoJournalGrowth(t, m, entries)
+	m = runCommand(t, m, command, "the second Esc sent no request")
+	wantTurn := rpc.TurnInterruptParams{ThreadID: "t1", TurnID: "turn-1"}
+	assertInterruptParams(t, caller, wantTurn)
+	assertQuietRunning(t, m)
+	assertStopping(t, m)
+	m, _ = drive(t, m, turnCompleted("interrupted"))
+	if m.thread.state != stateInterrupted {
+		t.Fatalf("state after the host settled it = %q, want %q", m.thread.state, stateInterrupted)
+	}
+	assertNotStopping(t, m)
+	assertContains(t, liveRowText(m), "Stopped")
+}
+
+func TestStaleInterruptRepliesCannotChangeASuccessorTurn(t *testing.T) {
+	t.Parallel()
+	caller := new(fakeCaller)
+	m := liveTurnModel(t, caller)
+	m, command := acceptedStop(t, m, caller)
+	m = runCommand(t, m, command, "the second Esc sent no request")
+	m, _ = drive(t, m, turnCompleted("interrupted"))
+	assertNotStopping(t, m)
+	m, _ = drive(t, m, newNotification("turn/started", []byte(`{"threadId":"t1","turn":{"id":"turn-2","items":[],"status":"inProgress"}}`)))
+	m, command = acceptedStop(t, m, caller)
+	m = runCommand(t, m, command, "the second Esc sent no request for the successor")
+	if calls := interruptCalls(caller); len(calls) != 2 || calls[1].TurnID != "turn-2" {
+		t.Fatalf("interrupt calls = %+v, want stops for turn-1 and turn-2", calls)
+	}
+	for _, stale := range []resultMsg{
+		{op: "interrupt", text: "t1", turnID: "turn-1"},
+		{op: "interrupt", text: "t2", turnID: "turn-2"},
+		{op: "interrupt", text: "t1", turnID: "turn-1", err: errors.New("turn turn-1 is not running")},
+		{op: "interrupt", text: "t2", turnID: "turn-2", err: errors.New("turn turn-2 is not running")},
+	} {
+		m, _ = drive(t, m, stale)
+		if m.notice != "" || m.noticeError || m.thread.state != stateRunning {
+			t.Fatalf("stale reply %+v changed the successor: notice %q, error %t, state %q", stale, m.notice, m.noticeError, m.thread.state)
+		}
+		assertStopping(t, m)
+	}
+	if calls := interruptCalls(caller); len(calls) != 2 {
+		t.Fatalf("stale replies sent %+v, want no new stop", calls)
+	}
+	m, _ = drive(t, m, newNotification("turn/completed", []byte(`{"threadId":"t1","turn":{"id":"turn-2","items":[],"status":"completed"}}`)))
+	if m.thread.state != stateIdle {
+		t.Fatalf("state after the successor completed = %q, want idle", m.thread.state)
+	}
+	assertNotStopping(t, m)
+	assertContains(t, liveRowText(m), "Done")
+}
+
+func TestDisconnectClearsPendingStop(t *testing.T) {
+	t.Parallel()
+	caller := new(fakeCaller)
+	m := liveTurnModel(t, caller)
+	m, command := acceptedStop(t, m, caller)
+	m = runCommand(t, m, command, "the second Esc sent no request")
+	assertStopping(t, m)
+	m = loseLink(t, m, errors.New("connection reset"))
+	if m.thread.state != stateDisconnected {
+		t.Fatalf("state after the disconnect = %q, want offline", m.thread.state)
+	}
+	assertNotStopping(t, m)
+	m, command = drive(t, m, press(tea.KeyEscape, 0, ""))
+	runResults(t, m, command)
+	if calls := interruptCalls(caller); len(calls) != 1 {
+		t.Fatalf("Esc after the disconnect sent %+v, want no new stop", calls)
 	}
 }

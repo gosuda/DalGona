@@ -68,6 +68,49 @@ func TestFoldRejectsIllegalTransitions(t *testing.T) {
 	}
 }
 
+func foldTodoHistory(t *testing.T, args jsontext.Value, blob *event.BlobRef) event.State {
+	t.Helper()
+	call := event.ToolCall{ID: "c", Name: "todo", Args: args, ArgsBlob: blob}
+	state, err := foldEvents(t,
+		event.TurnStarted{TurnID: "t"},
+		event.AssistantMessage{ItemID: "a", TurnID: "t", StopReason: "tool_calls", ToolCalls: []event.ToolCall{call}},
+		event.ToolStarted{CallID: "c", TurnID: "t", Tool: "todo", Class: "read", Args: args, ArgsBlob: blob},
+		completedCall("c", "none"),
+		event.TurnCompleted{TurnID: "t", Status: "completed"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(state.TodoBlob, blob) || (blob == nil && len(state.Todos) != 1) {
+		t.Fatalf("before clear: todos=%v blob=%v", state.Todos, state.TodoBlob)
+	}
+	return state
+}
+
+func TestFoldClearDropsTodos(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		args jsontext.Value
+		blob *event.BlobRef
+	}{
+		{name: "inline", args: jsontext.Value(`{"items":[{"text":"ship","status":"pending"}]}`)},
+		{name: "blob", blob: &event.BlobRef{Blob: digest, Bytes: 70000}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			state := foldTodoHistory(t, tc.args, tc.blob)
+			state, err := event.Fold(state, 6, event.Compaction{Method: event.CompactionClear, FirstKeptSeq: 6})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(state.Todos) != 0 || state.TodoBlob != nil {
+				t.Fatalf("after clear: todos=%v blob=%v", state.Todos, state.TodoBlob)
+			}
+		})
+	}
+}
+
 func TestFoldTracksRecoveryState(t *testing.T) {
 	t.Parallel()
 	meta := jsontext.Value(`{"ref":"r1","path":"a.go","blob":"` + digest + `","shown":[[1,3]],"revision":2,"epoch":4}`)

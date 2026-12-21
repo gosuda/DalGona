@@ -1,6 +1,7 @@
 package mcp_test
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -146,7 +147,7 @@ type oauthEnv struct {
 func newOAuthEnv(t *testing.T, mcpURL string) oauthEnv {
 	t.Helper()
 	home := t.TempDir()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatalf("load auth store: %v", err)
 	}
@@ -180,7 +181,11 @@ func (e oauthEnv) setCredential(t *testing.T, account, access string) {
 
 func (e oauthEnv) storedCredential(t *testing.T) auth.Credential {
 	t.Helper()
-	for _, entry := range e.store.Entries() {
+	entries, err := e.store.Entries(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
 		if entry.ID == mcp.CredentialKey("web") {
 			return entry.Credential
 		}
@@ -342,7 +347,7 @@ func bearerEnvRotates(t *testing.T, name string, options func(string) mcp.AuthOp
 	if len(headers) < 3 || headers[0] != "Bearer secret-1" || headers[len(headers)-1] != "Bearer secret-2" {
 		t.Fatalf("authorization sequence = %v, want secret-1 first and secret-2 last", headers)
 	}
-	if got := mcp.AuthStatus(options(server.URL)); got != "bearerToken" {
+	if got := checkedAuthStatus(t, options(server.URL)); got != "bearerToken" {
 		t.Fatalf("status = %q, want bearerToken", got)
 	}
 }
@@ -358,7 +363,7 @@ func bearerEnvUnset(t *testing.T, name string, options func(string) mcp.AuthOpti
 	if got := len(fixture.authorizations()); got != 0 {
 		t.Fatalf("server saw %d requests, want 0", got)
 	}
-	if got := mcp.AuthStatus(options(server.URL)); got != "notLoggedIn" {
+	if got := checkedAuthStatus(t, options(server.URL)); got != "notLoggedIn" {
 		t.Fatalf("status = %q, want notLoggedIn", got)
 	}
 }
@@ -383,6 +388,30 @@ func TestTokenBoundToResource(t *testing.T) {
 	t.Run("missing registration asks for login", func(t *testing.T) { checkMissingRegistration(t) })
 }
 
+func checkedAuthStatus(t *testing.T, opts mcp.AuthOptions) string {
+	t.Helper()
+	status, err := mcp.AuthStatus(t.Context(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return status
+}
+
+func TestAuthStatusHonorsCancellation(t *testing.T) {
+	env := newOAuthEnv(t, "https://example.test/mcp")
+	tokenServer, _ := newTokenEndpoint(t, http.StatusOK)
+	env.writeRegistration(t, env.resource, tokenServer.URL)
+	env.setCredential(t, env.resource, "stored-access")
+	if got := checkedAuthStatus(t, env.options); got != mcp.AuthOAuth {
+		t.Fatalf("status = %q, want oAuth", got)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got, err := mcp.AuthStatus(ctx, env.options); !errors.Is(err, context.Canceled) || got != "" {
+		t.Fatalf("canceled status = %q, %v; want cancellation", got, err)
+	}
+}
+
 func checkForeignAccount(t *testing.T) {
 	t.Helper()
 	server, fixture := newAuthServer(t, acceptOnly("stored-access"))
@@ -391,19 +420,19 @@ func checkForeignAccount(t *testing.T) {
 	env := newOAuthEnv(t, mcpURL)
 	env.writeRegistration(t, env.resource, tokenServer.URL)
 	env.setCredential(t, "http://other.example.test/mcp", "stored-access")
-	if got := mcp.AuthStatus(env.options); got != "notLoggedIn" {
+	if got := checkedAuthStatus(t, env.options); got != "notLoggedIn" {
 		t.Fatalf("status = %q, want notLoggedIn", got)
 	}
 	_, err := connectWith(t, mcpURL, env.options)
 	want := "mcp-web token was issued for http://other.example.test/mcp, not " + env.resource + "; run dalgona mcp login web"
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("error = %v, want it to contain %q", err, want)
+	if err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("error = %v, want suffix %q", err, want)
 	}
 	if requests, grants := len(fixture.authorizations()), endpoint.grants.Load(); requests != 0 || grants != 0 {
 		t.Fatalf("requests = %d, grants = %d, want none before the credential is bound", requests, grants)
 	}
 	env.setCredential(t, env.resource, "stored-access")
-	if got := mcp.AuthStatus(env.options); got != "oAuth" {
+	if got := checkedAuthStatus(t, env.options); got != "oAuth" {
 		t.Fatalf("status after a bound login = %q, want oAuth", got)
 	}
 	client, err := connectWith(t, mcpURL, env.options)
@@ -467,7 +496,7 @@ func checkMissingRegistration(t *testing.T) {
 	mcpURL := server.URL + "/mcp"
 	env := newOAuthEnv(t, mcpURL)
 	env.setCredential(t, env.resource, "stored-access")
-	if got := mcp.AuthStatus(env.options); got != "notLoggedIn" {
+	if got := checkedAuthStatus(t, env.options); got != "notLoggedIn" {
 		t.Fatalf("status = %q, want notLoggedIn", got)
 	}
 	_, err := connectWith(t, mcpURL, env.options)
@@ -572,6 +601,48 @@ func TestSessionHeadersStayOnTheirOrigin(t *testing.T) {
 			t.Fatalf("same-origin redirect headers = %+v, want %+v", got, want)
 		}
 	})
+}
+
+func TestTokenSourceRejectsCachedTokenAfterLogoutWithReadOnlyLock(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("requires enforced owner write permissions")
+	}
+	env := newOAuthEnv(t, "https://example.org/mcp")
+	env.writeRegistration(t, env.resource, "https://example.org")
+	home := env.options.Home
+	const access = "stored-access"
+	raw := fmt.Sprintf(`{"mcp-web":{"type":"oauth","account":%q,"access":%q,"expires":"2099-01-01T00:00:00Z"},"mcp-other":{"type":"api_key","key":%q}}`, env.resource, access, t.Name())
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := mcp.NewTokenSource(env.options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, tokenErr := source.Token(t.Context()); tokenErr != nil || token != access {
+		t.Fatal("could not load initial token", tokenErr)
+	}
+	logoutWithReadOnlyLock(t, home)
+	if token, tokenErr := source.Token(t.Context()); tokenErr == nil || token != "" {
+		t.Fatal("returned cached token after logout and failed reload")
+	}
+}
+
+func logoutWithReadOnlyLock(t *testing.T, home string) {
+	t.Helper()
+	other, err := auth.Load(t.Context(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = other.Logout(mcp.CredentialKey("web")); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"openai":{"type":"api_key","key":"replacement"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chmod(filepath.Join(home, "auth.lock"), 0o400); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestTokenSourceReloadsRegistration(t *testing.T) {

@@ -357,6 +357,7 @@ type deltaRecorder struct {
 }
 
 func TestSnapshotCutReconcilesActiveDeltasExactlyOnce(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	s, c := manualNativeServer(t, r)
 	threadID := c.startThread(r)

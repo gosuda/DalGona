@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -11,8 +13,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"sync"
-
-	json "encoding/json/v2"
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/config"
@@ -598,10 +598,11 @@ func (w *worker) maskStartedArgs(p *prepared) (jsontext.Value, error) {
 	if p.call.Name == "ask" {
 		return jsontext.Value("{}"), nil
 	}
-	if p.call.Name != "post" {
-		return p.args, nil
+	args, err := w.maskStoredArgs(p.args)
+	if p.call.Name == postToolName && (err != nil || p.args.Kind() != '{') {
+		return nil, errors.New("post: masking failed")
 	}
-	return maskPostText(p.args, w.t.host.mask)
+	return args, err
 }
 
 func (w *worker) startedFileChange(file tool.FileChange) (event.FileChange, error) {
@@ -623,22 +624,25 @@ func (w *worker) startedFileChange(file tool.FileChange) (event.FileChange, erro
 	return change, nil
 }
 
+func execFields(p *prepared, args jsontext.Value) (argFields, error) {
+	if p.class != tool.ClassExec {
+		return argFields{}, nil
+	}
+	fields, err := readArgFields(args)
+	if err != nil {
+		return argFields{}, fmt.Errorf("invalid arguments for %s: %w", p.call.Name, err)
+	}
+	return fields, nil
+}
+
 func (w *worker) started(p *prepared, files []tool.FileChange) (event.ToolStarted, error) {
 	args, err := w.maskStartedArgs(p)
 	if err != nil {
 		return event.ToolStarted{}, err
 	}
-	var fields argFields
-	if p.class == tool.ClassExec {
-		if fields, err = readArgFields(args); err != nil {
-			return event.ToolStarted{}, fmt.Errorf("invalid arguments for %s: %w", p.call.Name, err)
-		}
-		if fields.command, err = w.t.host.mask(fields.command); err != nil {
-			return event.ToolStarted{}, err
-		}
-		if fields.cwd, err = w.t.host.mask(fields.cwd); err != nil {
-			return event.ToolStarted{}, err
-		}
+	fields, err := execFields(p, args)
+	if err != nil {
+		return event.ToolStarted{}, err
 	}
 	args, blob, err := w.t.host.rawPayload(args)
 	if err != nil {
@@ -648,6 +652,10 @@ func (w *worker) started(p *prepared, files []tool.FileChange) (event.ToolStarte
 		CallID: p.call.ID, TurnID: w.turnID, Tool: p.call.Name, Args: args, ArgsBlob: blob,
 		Class: classString(p.class), Repairs: p.repairs,
 		Command: event.CutText(fields.command, event.MaxCommandBytes), Cwd: event.CutText(fields.cwd, event.MaxCommandBytes),
+	}
+	if p.evidence.Consumer == snapshot.ConsumerEvaluator {
+		sum := sha256.Sum256(p.args)
+		started.ArgsSHA = hex.EncodeToString(sum[:])
 	}
 	for _, file := range files {
 		change, err := w.startedFileChange(file)
@@ -711,35 +719,6 @@ func postArgsKind(raw jsontext.Value) (jsontext.Kind, bool) {
 		return 0, true
 	}
 	return tok.Kind(), false
-}
-
-func maskPostText(args jsontext.Value, mask func(string) (string, error)) (jsontext.Value, error) {
-	var fields map[string]jsontext.Value
-	if err := json.Unmarshal([]byte(args), &fields); err != nil {
-		return nil, errors.New("post: masking failed")
-	}
-	rawText, ok := fields["text"]
-	if !ok {
-		return args, nil
-	}
-	var text string
-	if err := json.Unmarshal([]byte(rawText), &text); err != nil {
-		return nil, errors.New("post: masking failed")
-	}
-	masked, err := mask(text)
-	if err != nil {
-		return nil, errors.New("post: masking failed")
-	}
-	encoded, err := json.Marshal(masked)
-	if err != nil {
-		return nil, errors.New("post: masking failed")
-	}
-	fields["text"] = jsontext.Value(encoded)
-	out, err := json.Marshal(fields)
-	if err != nil {
-		return nil, errors.New("post: masking failed")
-	}
-	return jsontext.Value(out), nil
 }
 
 func (w *worker) execute(ctx context.Context, p *prepared) (event.ToolCompleted, error) {

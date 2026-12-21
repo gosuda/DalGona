@@ -199,7 +199,7 @@ func Build(ctx context.Context, input Input, masker Masker) (Record, error) {
 		Stack:         normalizeFrames(input.Frames),
 		Args:          truncateUTF8(redactSecrets(scrubPrivacy(masked.args, input.Workspace, input.Product)), maxArgsBytes),
 		Output:        truncateUTF8(redactSecrets(scrubPrivacy(masked.output, input.Workspace, input.Product)), maxOutputBytes),
-		FailingStep:   maskFailingStep(input.FailingStep, masker),
+		FailingStep:   maskFailingStep(input.FailingStep, masker, input.Workspace, input.Product),
 	}
 	record.Fingerprint = Fingerprint(record)
 	record.Reportable = input.Product == "dalgona" && input.Origin == OriginMain
@@ -312,6 +312,7 @@ func Fingerprint(record Record) string {
 }
 
 func truncateUTF8(s string, limit int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) <= limit {
 		return s
 	}
@@ -705,7 +706,7 @@ const (
 	stdPrefix        = "std/"
 )
 
-var moduleDirs = [...]string{"internal/dal/", "internal/dalgona/", "llmstub/", "internal/commentgate/", "internal/driftgate/", "internal/pingate/", "internal/testdir/", "internal/uilanguage/", "cmd/", "assets/", "llm/"}
+var moduleDirs = [...]string{"internal/dal/", "internal/dalgona/", "llmstub/", "internal/commentgate/", "internal/driftgate/", "internal/pingate/", "internal/testdir/", "internal/uilanguage/", "cmd/", "assets/", "llm/", "testdata/"}
 
 var moduleRoot = buildModuleRoot()
 

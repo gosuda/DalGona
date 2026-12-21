@@ -92,6 +92,7 @@ type Job struct {
 	Usage      Usage
 	Threads    []JobThread
 	Push       *JobPush
+	runThreads int
 }
 
 type jobRecord struct {
@@ -194,6 +195,9 @@ func (s *serviceStore) applyJob(kind string, record jobRecord) {
 		if record.Usage != nil {
 			job.Usage = *record.Usage
 		}
+		if record.State == JobRunning {
+			job.runThreads = len(job.Threads)
+		}
 	case kindJobThread:
 		job.Threads = append(job.Threads, JobThread{Node: record.Node, Thread: record.Thread})
 	case kindJobPush:
@@ -285,7 +289,7 @@ func observationKind(obs Observation, since time.Time) JobKind {
 	switch {
 	case obs.Kind == "issue" && obs.State == "open" && triageable(obs.ActorType, obs.Title, obs.CreatedAt, since):
 		return JobTriage
-	case obs.Kind == "event" && obs.Action == "labeled" && slices.Contains(obs.Labels, daltokiLabel):
+	case obs.Kind == "event" && obs.Action == "labeled" && !obs.CreatedAt.Before(since) && slices.Contains(obs.Labels, daltokiLabel):
 		return JobFix
 	}
 	return ""

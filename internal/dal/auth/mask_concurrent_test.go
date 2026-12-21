@@ -12,7 +12,7 @@ import (
 
 func newPatternMaskStore(t *testing.T, home string) *auth.Store {
 	t.Helper()
-	store, err := auth.NewWithPatterns(home, []string{`token-[a-z0-9]{8,}`})
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}

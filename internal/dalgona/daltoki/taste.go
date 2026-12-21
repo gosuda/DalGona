@@ -66,8 +66,6 @@ type TasteReviewRequest struct {
 	Base        string
 	Head        string
 	HeadSHA     string
-	Draft       bool
-	Labels      []string
 }
 
 type TasteReceipt struct {
@@ -218,33 +216,16 @@ func (s *Service) createTasteComment(ctx context.Context, repo github.Repository
 }
 
 func (s *Service) findTasteComment(ctx context.Context, repo github.Repository, pr int64, marker string) (draftReceipt, bool, error) {
+	match, err := s.ownMarkedComment(ctx, marker)
+	if err != nil {
+		return draftReceipt{}, false, err
+	}
 	return scanPages(func(next string) ([]github.Comment, string, error) {
 		page, meta, err := s.deps.Client.Comments(ctx, github.CommentsRequest{
 			Repository: repo, Number: pr, NextURL: next,
 		})
 		return page.Items, meta.NextURL, err
-	}, func(comment github.Comment) (draftReceipt, bool) {
-		return draftReceipt{ID: comment.ID, URL: comment.HTMLURL}, strings.Contains(comment.Body, marker)
-	})
-}
-
-func (s *Service) ReviewPullRequestTaste(ctx context.Context, req TasteReviewRequest) (TasteReceipt, error) {
-	if err := s.checkWriteAllowed(req.Repository); err != nil {
-		return TasteReceipt{}, err
-	}
-	if req.PullRequest <= 0 {
-		return TasteReceipt{}, errors.New("daltoki: invalid pull request number")
-	}
-	if req.Draft && !slices.Contains(req.Labels, daltokiLabel) {
-		return TasteReceipt{}, errors.New("daltoki: unlabeled draft pull request is not eligible")
-	}
-	body, err := s.runTasteAudit(ctx, req)
-	if err != nil {
-		return TasteReceipt{}, err
-	}
-	return s.UpsertTasteComment(ctx, TasteCommentRequest{
-		Repository: req.Repository, PullRequest: req.PullRequest, Body: body,
-	})
+	}, match)
 }
 
 func (s *Service) hydrateTasteReview(ctx context.Context, req TasteReviewRequest) (TasteReviewRequest, error) {
@@ -281,30 +262,6 @@ func tasteReviewGraph(req TasteReviewRequest) scripthost.Graph {
 			Schema: jsontext.Value(tasteVerifySchema),
 		}},
 	}
-}
-
-func (s *Service) runTasteAudit(ctx context.Context, req TasteReviewRequest) (string, error) {
-	resolved, err := s.hydrateTasteReview(ctx, req)
-	if err != nil {
-		return "", err
-	}
-	jobID := fmt.Sprintf("taste-%d", resolved.PullRequest)
-	tree, err := s.deps.Worktrees.Prepare(ctx, tasteWorktreeRequest(jobID, resolved))
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = s.deps.Worktrees.Remove(context.WithoutCancel(ctx), resolved.Repository, jobID) }()
-	result, err := s.deps.Graphs.Run(ctx, GraphRun{
-		JobID: jobID, Graph: tasteReviewGraph(resolved),
-		Workspace: tree.Dir, Model: s.cfg.Model, Limit: s.budgetLimits().Job,
-		UntrustedWorkspace: true,
-		Thread:             func(context.Context, string, string) error { return nil },
-		Changes:            s.deps.Worktrees.Changes,
-	})
-	if err != nil {
-		return "", err
-	}
-	return formatTasteResult(resolved.PullRequest, result.Final)
 }
 
 func pullRequestBrief(req TasteReviewRequest) string {

@@ -125,7 +125,7 @@ func (m *machineModel) session(machine Machine) *machineSession {
 	opts := m.opts
 	if machine.ID != m.initial {
 		opts.ThreadID, opts.Latest = "", false
-		opts.Model, opts.Approval, opts.Sandbox = "", "", ""
+		opts.Model, opts.Approval, opts.Sandbox, opts.Gate = "", "", "", ""
 		opts.ExplicitCwd = false
 	}
 	if machine.Kind != "local" && !opts.ExplicitCwd {
@@ -171,7 +171,9 @@ func (m *machineModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case machineMsg:
 		command = m.applyMachineMsg(msg)
 	case machineAction:
-		command = m.machineAction(msg)
+		if m.active.model.help == nil {
+			command = m.machineAction(msg)
+		}
 	case machineActionResult:
 		command = m.machineActionDone(msg)
 	default:
@@ -320,6 +322,7 @@ func (m *machineModel) machineUnavailable(s *machineSession, cause error) {
 	view.conn.client = nil
 	view.conn.link.Generation = 0
 	view.conn.threadOpen = false
+	view.clearOtherInterrupt()
 	if m.management == nil && cause != nil {
 		if wasConnected {
 			view.loseConnection(cause)
@@ -374,6 +377,7 @@ func (s *machineSession) phaseMessage(cause error) recovery {
 func (m *model) expireMachineLink() {
 	m.abandonApprovals(errors.New("the machine connection has ended"))
 	m.clearActiveTimers()
+	m.clearOtherInterrupt()
 	m.resetPendingResume("")
 	m.closeList()
 	m.screen.ticking = false

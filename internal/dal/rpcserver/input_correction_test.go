@@ -41,6 +41,7 @@ func requireNoResolution(t *testing.T, c *wireClient, results <-chan askOutcome)
 }
 
 func TestServeQuestionAcceptsACorrectionUnderTheSameRequest(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	thread := startQuestionThread(t, r, c)

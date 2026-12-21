@@ -89,6 +89,8 @@ type terminalStream struct {
 
 func openDaemonTerminal(t *testing.T, script string) *daemonTerminal {
 	t.Helper()
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("LC_ALL", "C.UTF-8")
 	shell := filepath.Join(t.TempDir(), "shell.sh")
 	if err := os.WriteFile(shell, []byte("#!/bin/sh\n"+script), 0o700); err != nil {
 		t.Fatal(err)

@@ -29,6 +29,7 @@ type machineAction struct {
 
 type machineActionResult struct {
 	action machineAction
+	setup  *machinePanel
 	err    error
 }
 
@@ -96,7 +97,7 @@ func (m *machineModel) namedMachine(name string) (Machine, bool) {
 func (m *machineModel) targetMachine(action machineAction, find func(string) (Machine, bool)) tea.Cmd {
 	machine, ok := find(action.id)
 	if !ok {
-		m.active.model.errorf("Machine %q is not configured; use /machines to browse", sanitizeText(action.id))
+		m.active.model.showRecovery(recovery{detail: fmt.Sprintf("Machine %q is not configured; use /machines to browse", sanitizeText(action.id)), action: "/machines to browse"})
 		return m.refreshDock()
 	}
 	if action.verb == "select" {
@@ -132,14 +133,16 @@ func (m *machineModel) machineActionDone(result machineActionResult) tea.Cmd {
 func (m *machineModel) reportMachineActionError(result machineActionResult) {
 	machine, ok := m.machine(result.action.id)
 	if !ok {
+		detail := fmt.Sprintf("Could not %s %q: %s. Use /machines to %s.", result.action.verb, sanitizeText(result.action.id), sanitizeText(failureCause(result.err)), result.action.verb)
+		m.active.model.showRecovery(recovery{detail: detail, action: "/machines to " + result.action.verb})
 		return
 	}
-	detail := fmt.Sprintf("Could not %s %s: %s", result.action.verb, sanitizeText(machine.Label), sanitizeText(failureCause(result.err)))
+	detail := fmt.Sprintf("Could not %s %s: %s. Use /machines to %s.", result.action.verb, sanitizeText(machine.Label), sanitizeText(failureCause(result.err)), result.action.verb)
 	if m.panel != nil {
 		m.panel.err = detail
 	}
 	s := m.session(machine)
-	s.model.errorf("%s", detail)
+	s.model.showRecovery(recovery{detail: detail, action: "/machines to " + result.action.verb})
 	if s == m.active && !s.model.out.started {
 		s.model.commit("machine-open-error", []string{detail})
 	}
@@ -201,13 +204,41 @@ func (m *machineModel) updateMachineRows() {
 
 func (m *machineModel) machineControl(msg tea.Msg) (tea.Cmd, bool) {
 	if m.panel == nil {
-		key, pressed := msg.(tea.KeyPressMsg)
-		if pressed && key.String() == "ctrl+g" && m.management != nil && !m.active.model.quitting {
+		if m.machineOpenPressed(msg) {
 			return m.openMachinePanel(), true
 		}
 		return nil, false
 	}
+	if m.active.model.help != nil {
+		return m.machineHelpControl(msg)
+	}
+	if key, pressed := msg.(tea.KeyPressMsg); pressed && m.keysShortcutKey(key) {
+		return nil, false
+	}
 	return m.handleMachinePanel(msg)
+}
+
+func (m *machineModel) machineHelpControl(msg tea.Msg) (tea.Cmd, bool) {
+	switch msg := msg.(type) {
+	case tea.MouseWheelMsg:
+		return m.machineMouse(msg), true
+	case tea.MouseClickMsg, tea.PasteMsg, terminalPasteRefused:
+		return nil, true
+	case tea.KeyPressMsg:
+		if msg.String() == "/" {
+			m.closeMachinePanel()
+		}
+	}
+	return nil, false
+}
+
+func (m *machineModel) machineOpenPressed(msg tea.Msg) bool {
+	key, pressed := msg.(tea.KeyPressMsg)
+	return pressed && m.management != nil && m.active.model.screen.keys.match(keyMachines, key) && !m.active.model.quitting && m.active.model.help == nil
+}
+
+func (m *machineModel) keysShortcutKey(key tea.KeyPressMsg) bool {
+	return key.Code == tea.KeyF1 || (key.String() == "?" && (m.panel.form == nil || m.panel.working))
 }
 
 func (m *machineModel) handleMachinePanel(msg tea.Msg) (tea.Cmd, bool) {
@@ -241,13 +272,19 @@ func (m *machineModel) machineKey(msg tea.KeyPressMsg) tea.Cmd {
 	if p.working {
 		return m.setupKey(key)
 	}
-	switch key {
-	case "esc":
+	switch {
+	case key == "esc":
 		return m.cancelMachinePanel()
-	case "ctrl+c", "ctrl+g":
+	case key == "ctrl+c" || (m.management != nil && m.active.model.screen.keys.match(keyMachines, msg)):
 		m.closeMachinePanel()
 		return nil
 	}
+	return m.ordinaryMachineKey(msg)
+}
+
+func (m *machineModel) ordinaryMachineKey(msg tea.KeyPressMsg) tea.Cmd {
+	p := m.panel
+	key := msg.String()
 	if p.form != nil {
 		if key == "enter" && p.form.field.value() == "/exit" {
 			m.closeMachinePanel()
@@ -391,7 +428,7 @@ func (m *machineModel) acceptMachineField() tea.Cmd {
 }
 
 func (m *machineModel) addMachine(ctx context.Context, cancel context.CancelFunc, kind string, values [len(pairingFields)]string) tea.Cmd {
-	manage := m.management
+	manage, setup := m.management, m.panel
 	return func() tea.Msg {
 		defer cancel()
 		name := values[0]
@@ -405,27 +442,30 @@ func (m *machineModel) addMachine(ctx context.Context, cancel context.CancelFunc
 				err = fmt.Errorf("%s", strings.ReplaceAll(err.Error(), values[4], "[redacted]"))
 			}
 		}
-		return machineActionResult{action: machineAction{verb: "add", id: name}, err: err}
+		return machineActionResult{action: machineAction{verb: "add", id: name}, setup: setup, err: err}
 	}
 }
 
 func (m *machineModel) machineAdded(result machineActionResult) tea.Cmd {
-	p := m.panel
-	canceled := p != nil && p.working && p.stopSetup == nil
-	if p != nil {
-		p.working, p.stopSetup = false, nil
-	}
+	p := result.setup
+	detached := p != m.panel || p.stopSetup == nil
+	p.working, p.stopSetup = false, nil
 	if result.err != nil {
 		text := "Could not add machine: " + sanitizeText(failureCause(result.err))
-		if p == nil {
+		if p != m.panel {
 			m.active.model.errorf("%s", text)
 		} else {
 			p.form, p.err = nil, text
 		}
 		return m.refreshMachinePanel()
 	}
-	if canceled {
-		p.form, p.err = nil, "Setup stopped after the machine was saved. Connect it from Machines."
+	if detached {
+		const saved = "The machine was saved. Connect it from Machines."
+		if p != m.panel {
+			m.active.model.noticef("%s", saved)
+		} else {
+			p.form, p.err = nil, saved
+		}
 		return m.refreshMachinePanel()
 	}
 	machine, ok := m.machine(result.action.id)

@@ -8,16 +8,15 @@ import (
 
 func TestForkPrintsSeparatorForNewThread(t *testing.T) {
 	t.Parallel()
-	m := playTerminal(newModel(nil, Options{}, nil))
-	m.screen.width = 80
-	m, _ = drive(t, m, resultMsg{op: "resumed", value: &resumedThread{Thread: rpc.Thread{ID: "t1", Name: "Plan"}}})
-	m, _ = drive(t, m, resultMsg{op: "fork", value: &rpc.ThreadForkResponse{Thread: rpc.Thread{ID: "t2", Name: "Branch"}}})
-	m, _ = drive(t, m, resultMsg{op: "resumed", value: &resumedThread{Thread: rpc.Thread{ID: "t2", Name: "Branch"}}})
-	rows := entriesWithKey(m, "thread:t2:2")
-	if len(rows) != 1 {
-		t.Fatalf("separator rows for the forked thread = %d, want 1", len(rows))
+	m := forkModel(t, boundaryCaller{})
+	m, cmd := drive(t, m, resultMsg{op: "fork", value: &rpc.ThreadForkResponse{Thread: rpc.Thread{ID: "t2", Name: "Branch"}}})
+	if cmd == nil {
+		t.Fatal("fork sent no follow-up resume")
 	}
-	if rows[0].text != "── Branch ──" {
-		t.Fatalf("separator text = %q, want %q", rows[0].text, "── Branch ──")
+	m, _ = drive(t, m, cmd())
+	requireThreadBoundary(t, m, "t2", "── Forked · Branch ──")
+	assertNoEntry(t, m, "Resumed · Branch")
+	if m.thread.id != "t2" {
+		t.Fatalf("thread id after fork = %q, want t2", m.thread.id)
 	}
 }

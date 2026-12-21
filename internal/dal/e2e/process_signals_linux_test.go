@@ -106,6 +106,14 @@ func requireSignalExport(t *testing.T, raw []byte, prompt, status string) durabi
 	return turn
 }
 
+func commandSignalContext(t *testing.T) (context.Context, context.CancelFunc) {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok {
+		return context.WithTimeout(t.Context(), time.Until(deadline)/2)
+	}
+	return context.WithCancel(t.Context())
+}
+
 func checkCommandSignal(t *testing.T, bin string, sig syscall.Signal) {
 	t.Helper()
 	const script = `{"models":[{"id":"qwen-test","context_length":32000}],"turns":[
@@ -117,7 +125,7 @@ func checkCommandSignal(t *testing.T, bin string, sig syscall.Signal) {
 	stub := newStub(t, fixture, new(bytes.Buffer))
 	home := filepath.Join(t.TempDir(), "달 home")
 	writePTYConfig(t, home, stub.URL+"/v1")
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := commandSignalContext(t)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "--approval", "yolo", "--sandbox", "off", "-p", "start writer", "--json")
 	cmd.Dir = newPTYWorkspace(t)
@@ -129,23 +137,32 @@ func checkCommandSignal(t *testing.T, bin string, sig syscall.Signal) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	exited := make(chan struct{})
+	var waitErr error
+	go func() {
+		waitErr = cmd.Wait()
+		close(exited)
+	}()
 	defer func() {
-		if cmd.ProcessState == nil {
+		select {
+		case <-exited:
+		default:
 			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+			<-exited
 		}
 		if t.Failed() {
 			t.Logf("writer output: %s", &output)
 		}
 	}()
 	marker := filepath.Join(cmd.Dir, "marker")
-	pid := waitForWriter(t, ctx, marker)
+	pid := waitForWriter(t, marker, exited)
 	requireSessionRefusal(t, ctx, cmd, home)
 	if err := cmd.Process.Signal(sig); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Wait(); cmd.ProcessState.ExitCode() != 1 {
-		t.Fatalf("%s: want interrupted exit 1: %v: %s", sig, err, &output)
+	<-exited
+	if cmd.ProcessState.ExitCode() != 1 {
+		t.Fatalf("%s: want interrupted exit 1: %v: %s", sig, waitErr, &output)
 	}
 	checkWriterStopped(t, pid, marker)
 	if _, err := gate.WriteString("resume\n"); err != nil {
@@ -183,7 +200,7 @@ func requireSessionRefusal(t *testing.T, ctx context.Context, owner *exec.Cmd, h
 	}
 }
 
-func waitForWriter(t *testing.T, ctx context.Context, marker string) int {
+func waitForWriter(t *testing.T, marker string, exited <-chan struct{}) int {
 	t.Helper()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
@@ -197,8 +214,8 @@ func waitForWriter(t *testing.T, ctx context.Context, marker string) int {
 			return pid
 		}
 		select {
-		case <-ctx.Done():
-			t.Fatalf("writer did not start: %v", err)
+		case <-exited:
+			t.Fatalf("writer command exited before publishing its marker: %v", err)
 		case <-tick.C:
 		}
 	}

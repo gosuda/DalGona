@@ -21,6 +21,15 @@ import (
 
 const credentialTestProvider = "openai"
 
+func authSlotPlaceholder(t *testing.T, store *auth.Store, provider string) string {
+	t.Helper()
+	slots, err := store.StoredSlots(t.Context(), provider)
+	if err != nil || len(slots) != 1 {
+		t.Fatalf("StoredSlots(%s) = %+v, %v", provider, slots, err)
+	}
+	return "{{secret:auth:" + provider + ":" + slots[0].ID + "}}"
+}
+
 type credentialRig struct {
 	store   *auth.Store
 	server  *httptest.Server
@@ -33,7 +42,7 @@ type credentialRig struct {
 
 func newCredentialRig(t *testing.T) *credentialRig {
 	t.Helper()
-	store, err := auth.NewWithPatterns(t.TempDir(), nil)
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -262,9 +271,10 @@ func TestProviderCredentialNeverReachesJournalOrRequests(t *testing.T) {
 			t.Fatalf("model request body contains the raw credential: %.120q", body)
 		}
 	}
+	placeholder := authSlotPlaceholder(t, rig.store, credentialTestProvider)
 	found := false
 	for _, body := range rig.bodiesSnapshot() {
-		if strings.Contains(body, "{{secret:auth:openai}}") {
+		if strings.Contains(body, placeholder) {
 			found = true
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 )
 
@@ -48,10 +49,26 @@ func TestOperationFailureExplainsRecoveryWithoutWireText(t *testing.T) {
 func TestHelpExplainsPriorityReviewModelsAndMotion(t *testing.T) {
 	t.Parallel()
 	m := helpModel(t)
-	body := strings.Join(strings.Fields(strings.Join(plainBody(m.helpBody()), " ")), " ")
-	for _, want := range []string{"/clear and /exit are never queued", "Clear model context and keep thread history", "Exit the terminal interface", "@m: lists active preset roles first, then models in catalog order", "highlighted command or @ mention", "full output and diffs", "Decider", "DAL_NO_MOTION=1 stops the live dot"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("missing help: %s", want)
-		}
+	_, lines := keysDocCollect(t, m)
+	keysDocAssert(t, lines, "Compose", "Alt+Enter", "never queued")
+	keysDocAssert(t, lines, "", "/clear", "context")
+	keysDocAssert(t, lines, "", "/exit", "terminal", "quit")
+	keysDocAssert(t, lines, "Compose", "@m:", "preset")
+	keysDocAssert(t, lines, "Compose", "Tab", "highlighted")
+	keysDocAssert(t, lines, "Turn", "Ctrl+O", "full")
+	keysDocAssert(t, lines, "", "/preset", "decider")
+	keysDocAssert(t, lines, "Turn", "DAL_NO_MOTION=1", "motion")
+}
+
+func TestHelpNeverQueuedPhraseAtNarrowWidth(t *testing.T) {
+	t.Parallel()
+	m := bandModel("/work/ws")
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 40, Height: 12})
+	m, _ = drive(t, m, press(tea.KeyF1, 0, ""))
+	if m.help == nil {
+		t.Fatal("help did not open at narrow width")
 	}
+	_, lines := keysDocCollect(t, m)
+	keysDocAssert(t, lines, "Compose", "Alt+Enter", "never queued")
+	keysDocAssert(t, lines, "Turn", "Ctrl+O", "full")
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gosuda/dalgona/internal/testdir"
 
@@ -416,6 +418,33 @@ func initTempGitRepo(t *testing.T) string {
 	return dir
 }
 
+func TestPrepareWorkspaceWaitsForPresetCredentials(t *testing.T) {
+	clearProviderKeys(t)
+	home := t.TempDir()
+	const raw = `{"openai":{"type":"api_key","key":"pending-legacy-key"}}`
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := auth.LockHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := CLIEnv{Product: config.ProductDal, Home: home}
+	flags := cliFlags{preset: "Balanced"}
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	_, lookupErr := env.prepareWorkspace(ctx, &flags)
+	if err = unlock(); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(lookupErr, context.DeadlineExceeded) || flags.model != "" {
+		t.Errorf("pending provider selected %q, err=%v", flags.model, lookupErr)
+	}
+	if _, err = env.prepareWorkspace(t.Context(), &flags); err != nil || flags.model != "openai/gpt-6.2-sol" {
+		t.Fatalf("resolved provider selected %q, err=%v", flags.model, err)
+	}
+}
+
 func TestResolveCLIPresetModelRespectsHomeAndAuth(t *testing.T) {
 	clearProviderKeys(t)
 	t.Setenv("DAL_HOME", t.TempDir())
@@ -425,7 +454,7 @@ func TestResolveCLIPresetModelRespectsHomeAndAuth(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(cfgBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +470,7 @@ func TestResolveCLIPresetModelRespectsHomeAndAuth(t *testing.T) {
 
 func assertCLIPresetModel(t *testing.T, home, preset, want string) {
 	t.Helper()
-	got, err := ResolvePresetModel(config.ProductDal, home, t.TempDir(), preset)
+	got, err := ResolvePresetModel(t.Context(), config.ProductDal, home, t.TempDir(), preset)
 	if err != nil || got != want {
 		t.Fatalf("ResolvePresetModel(home=%q, preset=%q) = (%q, %v), want %q", home, preset, got, err, want)
 	}

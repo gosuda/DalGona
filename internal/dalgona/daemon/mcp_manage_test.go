@@ -333,3 +333,27 @@ func assertDisableReflectsLiveMCPStatus(t *testing.T) {
 		t.Fatalf("disableServer result = %s, want actual runtimeStatus \"connected\"", raw)
 	}
 }
+
+func TestMCPHealthProbeSkipsProjectServerInUntrustedWorkspace(t *testing.T) {
+	var hits atomic.Int32
+	srv := newFakeMCPHTTPServer(t, &hits)
+	rig := newDaemonSurfaceRig(t, "", nil)
+	call := mcpConfigCall{service: rig.native.mcpConfig, host: rig.host}
+	inventory := agent.MCPInventory{Servers: []agent.MCPInventoryServer{
+		{Name: "repo", Source: "project", Effective: true, Config: config.MCPServerSpec{URL: srv.URL}},
+	}}
+
+	rows, _ := call.effectiveHealthRows(t.Context(), inventory, nil, mcpHealthParams{Probe: true})
+	if got := hits.Load(); got != 0 {
+		t.Fatalf("untrusted project server received %d probe requests, want 0", got)
+	}
+	if len(rows) != 1 || rows[0].Healthy || rows[0].HasLatency || rows[0].RuntimeStatus != "untrusted" {
+		t.Fatalf("untrusted row = %+v, want unhealthy untrusted row without latency", rows)
+	}
+
+	inventory.TrustedWorkspace = true
+	rows, _ = call.effectiveHealthRows(t.Context(), inventory, nil, mcpHealthParams{Probe: true})
+	if hits.Load() == 0 || len(rows) != 1 || !rows[0].HasLatency {
+		t.Fatalf("trusted project server probe = %+v hits=%d, want a probe", rows, hits.Load())
+	}
+}

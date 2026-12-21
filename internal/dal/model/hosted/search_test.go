@@ -19,14 +19,16 @@ func localKey(context.Context) (string, error) { return "stub", nil }
 
 func endpoint(t *testing.T, media, reply string) string {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /search/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", media)
 		if _, err := io.WriteString(w, reply); err != nil {
 			t.Errorf("write search reply: %v", err)
 		}
-	}))
+	})
+	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	return srv.URL
+	return srv.URL + "/search"
 }
 
 func TestSearchFramesRequireOneCompleteValue(t *testing.T) {

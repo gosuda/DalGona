@@ -373,15 +373,24 @@ func TestCommandTailMarksMissingBytesWithoutReplacingFinalOutput(t *testing.T) {
 	}
 }
 
+func checkAskLiveRow(t *testing.T, m model) {
+	t.Helper()
+	live := stripANSI(m.liveRow())
+	if !strings.Contains(live, "Ask") {
+		t.Fatalf("generic live row did not contain Ask: %q", live)
+	}
+	if strings.Contains(live+m.liveEntry().text, "private-") {
+		t.Fatalf("generic live row disclosed private Ask content: %q", live)
+	}
+}
+
 func TestAskToolReviewUsesOnlyMatchingOfferFacts(t *testing.T) {
 	t.Parallel()
 	m := rowModel(t, 40)
 	const started = `{"type":"dynamicToolCall","id":"call-q","tool":"ask","arguments":{"prompt":"private-prompt"},"text":"private-text","status":"inProgress"}`
 	const done = `{"type":"dynamicToolCall","id":"call-q","tool":"ask","arguments":{"questions":["private-question"]},"status":"completed","aggregatedOutput":"private-answer","outputSpill":{"path":"private-spill","bytes":999,"sha256":"private-digest"}}`
 	m = notifyItem(t, m, "item/started", started)
-	if strings.Contains(m.activity()+m.liveEntry().text, "private-") {
-		t.Fatal("generic live activity or review disclosed private Ask content")
-	}
+	checkAskLiveRow(t, m)
 	m = rawUpdate(t, m, questionRequest(make(chan requestAnswer, 1), questionParamsJSON))
 	m = rawUpdate(t, m, requestResolved("t1", "req-1", "answered"))
 	m = notifyItem(t, holdPrints(m), "item/completed", done)

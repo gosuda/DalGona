@@ -43,6 +43,7 @@ type loopVerdict struct {
 
 type loopRingEntry struct {
 	key        string
+	prior      int
 	tool       string
 	valText    string
 	class      string
@@ -54,9 +55,10 @@ type loopRingEntry struct {
 }
 
 type loopHistory struct {
-	ring   []loopRingEntry
-	blocks int
-	wrapup bool
+	evicted map[string]int
+	ring    []loopRingEntry
+	blocks  int
+	wrapup  bool
 }
 
 type rawLoader func(jsontext.Value, *event.BlobRef) (jsontext.Value, error)
@@ -224,6 +226,15 @@ func (h *loopHistory) push(entry loopRingEntry) {
 		h.ring = append(h.ring, entry)
 		return
 	}
+	oldest := h.ring[0]
+	if h.evicted == nil {
+		h.evicted = make(map[string]int)
+	}
+	count := h.evicted[oldest.key] + 1
+	if oldest.ok && isProgressResetClass(oldest.class) {
+		clear(h.evicted)
+	}
+	h.evicted[oldest.key] = count
 	copy(h.ring, h.ring[1:])
 	h.ring[loopRingCap-1] = entry
 }
@@ -236,6 +247,7 @@ func (h loopHistory) evaluate(path []event.Seqd, name string, args jsontext.Valu
 		return loopVerdict{}
 	}
 	cand := makeLoopEntry(name, args, "", false)
+	cand.prior = h.evicted[cand.key]
 	verdict := strongestVerdict(
 		checkIdentical(h.ring, cand),
 		checkCycle(h.ring, cand),
@@ -278,9 +290,11 @@ func checkIdentical(ring []loopRingEntry, cand loopRingEntry) loopVerdict {
 			continue
 		}
 		if isProgressResetClass(entry.class) && entry.ok {
+			cand.prior = 0
 			break
 		}
 	}
+	count += cand.prior
 	if count >= loopGuardLimit {
 		return loopVerdict{stage: loopStageBlock, rule: "identical", reason: loopGuardMessage}
 	}

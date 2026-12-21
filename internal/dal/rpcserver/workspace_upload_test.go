@@ -152,6 +152,7 @@ func TestWorkspaceUploadAbortFreesItsSlot(t *testing.T) {
 }
 
 func TestWorkspaceUploadQuotas(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	w := openWorkspaceWindow(t, r)
 	workspaceID := w.open(startWorkspaceThread(t, r, r.cwd), "read", "write").WorkspaceID

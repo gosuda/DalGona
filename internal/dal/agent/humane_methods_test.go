@@ -254,7 +254,7 @@ func assertHandoffSettings(t *testing.T, thread *Thread, want Settings) {
 func TestGateCommandMasksSecretsInErrorsAndJournal(t *testing.T) {
 	t.Parallel()
 	const secret = "secret-gate9876"
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{`secret-[a-z0-9]{8}`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`secret-[a-z0-9]{8}`})
 	if err != nil {
 		t.Fatal(err)
 	}

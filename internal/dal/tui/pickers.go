@@ -252,7 +252,31 @@ func (m *model) resumeLine(item listItem, selected bool, titleCells int) string 
 	if item.detail != "" {
 		line += "  " + rowTheme.paint(roleDim, item.detail)
 	}
+	if shown, ok := m.resumeShownID(item, titleCells); ok {
+		line += "  " + rowTheme.paint(roleDim, shown)
+	}
 	return line
+}
+
+func (m *model) resumeShownID(item listItem, titleCells int) (string, bool) {
+	shown := sanitizeText(item.id)
+	if shown == "" {
+		return "", false
+	}
+	used := titleCells + 2 + resumeDateCells
+	if item.detail != "" {
+		used += 2 + m.screen.cells(item.detail)
+	}
+	room := panelBodyWidth(&m.screen) - used - 2
+	if m.screen.cells(shown) <= room {
+		return shown, true
+	}
+	if room >= 4 {
+		if fitted := m.screen.fitText(shown, room); fitted.kept > 0 {
+			return fitted.text, true
+		}
+	}
+	return "", false
 }
 
 func (m *model) resumeTitleCells(items []listItem) int {
@@ -531,7 +555,7 @@ func (m *model) openThreadList(response *rpc.ThreadListResponse) {
 		if detail == stateUnknown {
 			detail = stateWord(detail, "")
 		}
-		items = append(items, listItem{id: sanitizeText(item.ID), label: resumeText(cmp.Or(item.Name, item.Preview, item.ID)), keys: []string{resumeText(item.Preview), sanitizeText(item.ID)}, date: threadDate(item, now), detail: detail, active: item.ID == m.thread.id})
+		items = append(items, listItem{id: item.ID, label: threadTitle(item), keys: []string{resumeText(item.Preview), sanitizeText(item.ID)}, date: threadDate(item, now), detail: detail, active: item.ID == m.thread.id})
 	}
 	m.openList(&listPanel{kind: "resume", title: "Resume a thread", items: items, openedAt: now})
 }

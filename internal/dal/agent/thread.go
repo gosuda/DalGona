@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/agent/prompt"
@@ -237,6 +238,8 @@ func (t *Thread) prepare(ctx context.Context, loaded loadedSession, overrides Ov
 	return nil
 }
 
+var ErrIncompleteTools = errors.New("incomplete tool discovery")
+
 type toolset struct {
 	model      string
 	generation uint64
@@ -247,6 +250,7 @@ type toolset struct {
 	names      []string
 	duplicate  string
 	allowed    []string
+	incomplete bool
 }
 
 func (s *toolset) lookup(name string) (tool.Tool, bool) {
@@ -263,15 +267,21 @@ func (s *toolset) lookup(name string) (tool.Tool, bool) {
 }
 
 func (t *Thread) Settings() (Settings, error) {
-	v, err := t.view(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	v, err := t.view(ctx)
 	if err != nil {
 		return Settings{}, err
 	}
-	return t.SettingsAt(v.records), nil
+	return t.SettingsAt(ctx, v.records)
 }
 
-func (t *Thread) SettingsAt(records []event.Seqd) Settings {
-	return t.host.effectiveSettings(t.created, records, t.host.Config())
+func (t *Thread) SettingsAt(ctx context.Context, records []event.Seqd) (Settings, error) {
+	providers, err := t.host.authenticatedProviders(ctx)
+	if err != nil {
+		return Settings{}, err
+	}
+	return effectiveSettings(t.created, records, t.host.Config(), providers), nil
 }
 
 func (t *Thread) currentTools() *toolset {
@@ -289,29 +299,46 @@ func (t *Thread) toolNames() []string {
 }
 
 func (t *Thread) ensureTools(ctx context.Context) error {
-	if current := t.currentTools(); current != nil && current.generation == t.toolsGeneration() {
+	if current := t.currentTools(); current != nil && !current.incomplete && current.generation == t.toolsGeneration() {
 		return nil
 	}
 	v, err := t.view(ctx)
 	if err != nil {
 		return err
 	}
-	_, err = t.toolsFor(ctx, t.host.effectiveSettings(t.created, v.records, t.host.Config()).Model)
+	settings, err := t.SettingsAt(ctx, v.records)
+	if err != nil {
+		return err
+	}
+	_, err = t.toolsFor(ctx, settings.Model)
 	return err
 }
 
 func (t *Thread) toolsFor(ctx context.Context, modelID string) (*toolset, error) {
-	return t.toolsForStyle(ctx, modelID, t.host.Config().EditStyle.EditStyle(modelID))
+	previous := t.currentTools()
+	if previous != nil && !previous.incomplete {
+		previous = nil
+	}
+	return t.loadToolset(ctx, modelID, t.host.Config().EditStyle.EditStyle(modelID), previous)
 }
 
 func (t *Thread) toolsForStyle(ctx context.Context, modelID, style string) (*toolset, error) {
+	return t.loadToolset(ctx, modelID, style, nil)
+}
+
+func (t *Thread) toolStyle(style string) string {
 	if t.created.Profile != "" || t.fixedTools != nil {
-		style = t.created.Profile
+		return t.created.Profile
 	}
+	return style
+}
+
+func (t *Thread) loadToolset(ctx context.Context, modelID, style string, stale *toolset) (*toolset, error) {
+	style = t.toolStyle(style)
 	for {
 		current := t.currentTools()
 		generation := t.toolsGeneration()
-		if t.reuses(current, modelID, style, generation) {
+		if current != stale && t.reuses(current, modelID, style, generation) {
 			return current, nil
 		}
 		if err := ctx.Err(); err != nil {
@@ -331,11 +358,12 @@ func (t *Thread) toolsForStyle(ctx context.Context, modelID, style string) (*too
 }
 
 func (t *Thread) buildToolset(ctx context.Context, modelID, style string, generation uint64) (*toolset, error) {
-	tools, err := t.buildTools(ctx, modelID, style)
+	tools, incomplete, err := t.buildTools(ctx, modelID, style)
 	if err != nil {
 		return nil, err
 	}
 	built := t.newToolset(modelID, tools)
+	built.incomplete = incomplete
 	built.generation = generation
 	built.editStyle = style
 	if built.duplicate != "" {
@@ -356,7 +384,7 @@ func (t *Thread) publishToolset(built *toolset) *toolset {
 	if generation := t.toolsGeneration(); generation != built.generation {
 		return nil
 	}
-	if t.reuses(t.toolset, built.model, built.editStyle, built.generation) {
+	if t.reuses(t.toolset, built.model, built.editStyle, built.generation) && !t.toolset.incomplete {
 		return t.toolset
 	}
 	t.toolset = built
@@ -384,15 +412,18 @@ func (t *Thread) toolsGeneration() uint64 {
 	return t.host.cfg.ToolsGeneration()
 }
 
-func (t *Thread) buildTools(ctx context.Context, modelID, style string) ([]tool.Tool, error) {
+func (t *Thread) buildTools(ctx context.Context, modelID, style string) ([]tool.Tool, bool, error) {
 	if t.fixedTools != nil {
-		return t.confine(withProfile(t.fixedTools, style))
+		tools, err := t.confine(withProfile(t.fixedTools, style))
+		return tools, false, err
 	}
 	built, err := t.host.cfg.Tools(ContextWithThread(ctx, t), modelID, t.created.Cwd)
-	if err != nil {
-		return nil, fmt.Errorf("agent: build tools: %w", err)
+	incomplete := errors.Is(err, ErrIncompleteTools)
+	if err != nil && !incomplete {
+		return nil, false, fmt.Errorf("agent: build tools: %w", err)
 	}
-	return t.confine(t.ext.Tools(t.withThreadTools(withProfile(built, style))))
+	tools, err := t.confine(t.ext.Tools(t.withThreadTools(withProfile(built, style))))
+	return tools, incomplete, err
 }
 
 func withProfile(tools []tool.Tool, style string) []tool.Tool {

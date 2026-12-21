@@ -12,7 +12,7 @@ import (
 )
 
 func TestApprovalPendingExitClosesTransportWithoutConsent(t *testing.T) {
-	t.Parallel()
+	setTestTerminal(t)
 	warmSignalPackage()
 	synctest.Test(t, func(t *testing.T) {
 		output := newOutputBuffer()

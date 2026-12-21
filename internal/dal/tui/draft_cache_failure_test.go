@@ -31,7 +31,7 @@ func TestDraftSaveNoticeTracksFailureChanges(t *testing.T) {
 	t.Setenv("HOME", cache)
 	ws := t.TempDir()
 	m := humaneModel(t, new(humaneCaller), ws)
-	path, ok := workspaceDraftPath(ws)
+	path, ok := workspaceDraftPath("", ws)
 	if !ok {
 		t.Fatal("no draft path")
 	}

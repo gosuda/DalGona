@@ -42,7 +42,7 @@ type Client struct {
 	policy       string
 	credential   Credential
 	http         *http.Client
-	reqMu        sync.Mutex
+	reqMu        *sync.Mutex
 	mu           sync.Mutex
 	rate         rateState
 	sleeper      func(context.Context, time.Duration) error
@@ -109,11 +109,18 @@ func NewClient(cfg ClientConfig, credential Credential, transport *http.Client) 
 	if err != nil {
 		return nil, err
 	}
+	var reqMu *sync.Mutex
+	if installation, ok := credential.(*InstallationCredential); ok {
+		reqMu = &installation.reqMu
+	} else {
+		reqMu = new(sync.Mutex)
+	}
 	client := &Client{
 		baseURL:      parsed,
 		repositories: repositories,
 		policy:       cfg.Policy,
 		credential:   credential,
+		reqMu:        reqMu,
 		sleeper:      sleepContext,
 		now:          time.Now,
 		lastMutation: map[string]time.Time{},
@@ -299,7 +306,17 @@ func (c *Client) spaceMutation(ctx context.Context) error {
 }
 
 func (c *Client) acquireToken(ctx context.Context, repo Repository, workflow bool) (string, error) {
-	token, err := c.credential.Token(ctx, CredentialRequest{Repository: repo, Workflow: workflow})
+	request := CredentialRequest{Repository: repo, Workflow: workflow}
+	var token Token
+	var err error
+	if installation, ok := c.credential.(*InstallationCredential); ok {
+		if err = installation.validateTokenRequest(request); err != nil {
+			return "", err
+		}
+		token, err = installation.tokenLocked(ctx, repo)
+	} else {
+		token, err = c.credential.Token(ctx, request)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -385,7 +402,6 @@ func (c *Client) send(ctx context.Context, spec requestSpec, token string) (roun
 	if err != nil {
 		return roundResult{}, fmt.Errorf("github: read response: %w", err)
 	}
-	_, _ = io.Copy(io.Discard, resp.Body)
 	if int64(len(data)) > limit {
 		return roundResult{}, fmt.Errorf("github: response exceeds %d bytes", limit)
 	}

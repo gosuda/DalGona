@@ -280,7 +280,7 @@ func TestMotionASCIIChromePreservesAuthoredText(t *testing.T) {
 	m.thread.title, m.thread.id = authored, "t1"
 	m.thread.cwd = "/work"
 	assertContains(t, stripANSI(m.welcomeLines(authored)[0]), "1 : "+authored+" : /work")
-	assertContains(t, m.threadSeparator(), "-- "+authored+" --")
+	assertContains(t, m.threadBoundary(boundaryResumed), "-- Resumed : "+authored+" --")
 	assertContains(t, m.exitLine(), authored+" saved : resume with dal --resume t1")
 	m = focusSettingRow(t, openSettingsPanel(t, m, "auto"), sandboxRootsKey)
 	m, _ = drive(t, m, tea.PasteMsg{Content: authored + "\n/b"})

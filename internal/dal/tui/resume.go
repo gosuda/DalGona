@@ -29,9 +29,13 @@ func (m *model) applyResumed(value any) tea.Cmd {
 	if response.turnRevision != nil && m.thread.id == response.Thread.ID && *response.turnRevision != m.thread.turnRevision {
 		return nil
 	}
+	verb := boundaryResumed
+	if response.forked {
+		verb, response.forked = boundaryForked, false
+	}
 	items, turnStatus := snapshotItems(response.Thread.Turns)
 	m.adoptResumed(response, turnStatus)
-	cmd := m.replayResumed(response, held, items)
+	cmd := m.replayResumed(response, held, items, verb)
 	return tea.Batch(cmd, m.loadParentMeta(m.thread.parentID), m.refreshThreadMentions())
 }
 
@@ -83,9 +87,9 @@ func (m *model) adoptResumed(response *resumedThread, turnStatus string) {
 	m.restoreWorkspaceDraft()
 }
 
-func (m *model) replayResumed(response *resumedThread, held []notificationMsg, items []turnItem) tea.Cmd {
+func (m *model) replayResumed(response *resumedThread, held []notificationMsg, items []turnItem, verb string) tea.Cmd {
 	m.out.loads++
-	m.commit(threadKey(m.thread.id, m.out.loads), []string{m.threadSeparator()})
+	m.commit(threadKey(m.thread.id, m.out.loads), []string{m.threadBoundary(verb)})
 	if len(items) > maxSettledItems {
 		m.commit(fmt.Sprintf("earlier:%s:%d", m.thread.id, m.out.loads), []string{rowGutter + pluralText(len(items)-maxSettledItems, "earlier item") + " not shown; the replay keeps the newest " + strconv.Itoa(maxSettledItems)})
 		items = items[len(items)-maxSettledItems:]
@@ -151,6 +155,7 @@ func (m *model) restoreActiveTurn(response *resumedThread) {
 			continue
 		}
 		m.thread.turnID = turn.ID
+		m.promoteInterrupt(turn.ID)
 		m.thread.turnEffort = response.turnEffort
 		m.thread.turnEffortAuto = response.turnEffortAuto
 		m.live.caughtUp = turn.ID
@@ -201,7 +206,7 @@ func (m *model) applyNewThread(msg resultMsg) tea.Cmd {
 	m.live.byID = nil
 	m.setState(stateIdle)
 	m.out.loads++
-	m.commit(threadKey(m.thread.id, m.out.loads), []string{"started " + m.thread.title})
+	m.commit(threadKey(m.thread.id, m.out.loads), []string{m.threadBoundary(boundaryNew)})
 	m.restoreWorkspaceDraft()
 	return tea.Batch(m.loadParentMeta(m.thread.parentID), m.refreshThreadMentions())
 }
@@ -273,15 +278,6 @@ func (m *model) backToParent() tea.Cmd {
 	return m.resumeCommand(m.thread.parentID)
 }
 
-func threadKey(threadID string, load int) string {
-	return fmt.Sprintf("thread:%s:%d", threadID, load)
-}
-
-func (m *model) threadSeparator() string {
-	rule := strings.Repeat(m.iconSet().rule, 2)
-	return m.screen.fit(rule+" "+m.thread.title+" "+rule, terminalWidth(m.screen.width))
-}
-
 func serverSandbox(serverType, fallback string) string {
 	switch serverType {
 	case "dangerFullAccess":
@@ -301,5 +297,26 @@ func (m *model) applyForked(value any) tea.Cmd {
 		return m.unexpectedResult("forked thread")
 	}
 	m.noticeMoved(threadTitle(response.Thread))
-	return m.resumeThread(response.Thread.ID)
+	cmd := m.resumeThread(response.Thread.ID)
+	if cmd == nil {
+		return nil
+	}
+	threadID := response.Thread.ID
+	return func() tea.Msg {
+		msg := cmd()
+		body := msg
+		if scoped, ok := msg.(machineMsg); ok {
+			body = scoped.body
+		}
+		result, ok := body.(resultMsg)
+		if !ok {
+			return msg
+		}
+		resumed, ok := result.value.(*resumedThread)
+		if !ok || resumed.Thread.ID != threadID {
+			return msg
+		}
+		resumed.forked = true
+		return msg
+	}
 }

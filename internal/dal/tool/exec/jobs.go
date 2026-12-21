@@ -28,6 +28,7 @@ type bgJob struct {
 	ready    chan struct{}
 	started  bool
 	id       string
+	runID    string
 	command  string
 	run      runner.Runner
 	sandbox  runner.Sandbox
@@ -170,7 +171,7 @@ func claimJobStop(job *bgJob) (stopTarget, bool) {
 	job.done = true
 	return stopTarget{
 		run:    job.run,
-		id:     job.id,
+		id:     job.runID,
 		offset: job.offset,
 	}, true
 }
@@ -230,19 +231,20 @@ func killTargetAndAwait(killCtx context.Context, killWait time.Duration, target 
 	}
 }
 
-func (t *Tool) startBackground(ctx context.Context, run runner.Runner, spec runner.ProcessSpec, command string, lease time.Duration) (tool.Result, error) {
+func (t *Tool) startBackground(ctx context.Context, run runner.Runner, spec runner.ProcessSpec, args arguments) (tool.Result, error) {
 	table := t.ensureJobs()
-	lease = clampLease(lease)
+	lease := clampLease(args.lease)
 	spec.Lease = lease
 	job := &bgJob{
-		id:      spec.ID,
-		command: command,
+		id:      cmp.Or(strings.TrimSpace(args.jobID), spec.ID),
+		runID:   spec.ID,
+		command: args.command,
 		run:     run,
 		sandbox: spec.Sandbox,
 		lease:   lease,
 		ready:   make(chan struct{}),
 	}
-	if err := table.reserve(spec.ID, job); err != nil {
+	if err := table.reserve(job.id, job); err != nil {
 		return tool.Result{}, err
 	}
 	err := run.Start(ctx, spec)
@@ -295,11 +297,11 @@ func (t *Tool) expireJob(job *bgJob, gen uint64) {
 	}
 	job.expired = true
 	job.done = true
-	run, id, offset := job.run, job.id, job.offset
+	run, id, offset := job.run, job.runID, job.offset
 	job.mu.Unlock()
 	termErr := signalProcess(context.Background(), run, id, runner.SignalTerm)
 	_, waitErr := t.awaitExit(context.Background(), run, id, offset, termErr)
-	table.finishExpiry(id, result, errors.Join(termErr, waitErr))
+	table.finishExpiry(job.id, result, errors.Join(termErr, waitErr))
 }
 
 func (job *bgJob) launched() bool {
@@ -326,11 +328,11 @@ func (t *Tool) pollBackground(ctx context.Context, args arguments) (tool.Result,
 	}
 	out, err := runner.ReadProcessPage(ctx, target.run, target.id, target.offset, runner.MaxProcessPageBytes)
 	if err != nil {
-		return tool.Result{}, fmt.Errorf("exec: poll %s: %w", target.id, err)
+		return tool.Result{}, fmt.Errorf("exec: poll %s: %w", job.id, err)
 	}
 	result, shouldRemove := t.finishPoll(job, target.offset, out)
 	if shouldRemove {
-		table.remove(target.id)
+		table.remove(job.id)
 	}
 	return result, nil
 }
@@ -355,7 +357,7 @@ func (t *Tool) beginPoll(job *bgJob, lease time.Duration) pollTarget {
 	}
 	return pollTarget{
 		run:    job.run,
-		id:     job.id,
+		id:     job.runID,
 		offset: job.offset,
 		lease:  job.lease,
 		renew:  renew,
@@ -665,11 +667,4 @@ func setLease(result *arguments, value []byte) error {
 	}
 	result.lease = time.Duration(milliseconds) * time.Millisecond
 	return nil
-}
-
-func effectiveJobID(args arguments, callID string) string {
-	if !args.background {
-		return callID
-	}
-	return cmp.Or(strings.TrimSpace(args.jobID), callID)
 }

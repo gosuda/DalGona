@@ -70,7 +70,7 @@ func TestResumeRowsShowNameThenPreviewThenID(t *testing.T) {
 		{ID: "id-preview", Preview: "why does\n  the build fail"},
 		{ID: "id-bare"},
 	}}})
-	want := []string{"Fix the parser", "why does the build fail", "id-bare"}
+	want := []string{"Fix the parser", "why does the build fail", "Untitled thread"}
 	for i, item := range m.list.items {
 		if item.label != want[i] {
 			t.Errorf("row %d title = %q, want %q", i, item.label, want[i])
@@ -80,4 +80,5 @@ func TestResumeRowsShowNameThenPreviewThenID(t *testing.T) {
 		t.Fatalf("row ids = %q, want each row to keep its thread id", got)
 	}
 	assertContains(t, m.View().Content, want...)
+	assertContains(t, m.View().Content, "id-bare")
 }

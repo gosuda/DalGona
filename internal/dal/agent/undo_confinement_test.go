@@ -67,7 +67,7 @@ func requireUnsafeUndo(t *testing.T, thread *Thread, path string) {
 func TestUndoFilesRestoresEditUnderMaskedWritableGrant(t *testing.T) {
 	root := outsideUndoRoot(t)
 	component := filepath.Base(filepath.Dir(root))
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

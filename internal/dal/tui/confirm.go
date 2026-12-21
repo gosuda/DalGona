@@ -92,7 +92,7 @@ func (m *model) confirmPanel() panelView {
 		clear(actions)
 		actions[0] = "Please wait"
 		if len(actions) > 1 {
-			actions[len(actions)-1] = "Ctrl+O view"
+			actions[len(actions)-1] = m.screen.keys.label(keyReview) + " view"
 		}
 	}
 	return panelView{

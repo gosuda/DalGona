@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -126,20 +127,33 @@ func EnvAuthenticatedProviders() []string {
 	return envAuthenticatedProviders(os.Getenv)
 }
 
-func AuthenticatedProviders(store *Store) []string {
+func AuthenticatedProviders(ctx context.Context, store *Store) ([]string, error) {
 	if store == nil {
-		return EnvAuthenticatedProviders()
+		return EnvAuthenticatedProviders(), nil
 	}
-	seen := make(map[string]struct{})
-	for _, entry := range store.Entries() {
-		seen[entry.ID] = struct{}{}
+	seen, err := store.storedProviderIDs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read authenticated providers: %w", err)
 	}
 	for _, id := range Providers() {
 		if len(store.EnvCredentials(id, "")) > 0 {
 			seen[id] = struct{}{}
 		}
 	}
-	return slices.Sorted(maps.Keys(seen))
+	return slices.Sorted(maps.Keys(seen)), nil
+}
+
+func (s *Store) storedProviderIDs(ctx context.Context) (map[string]struct{}, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reloadAuthContext(ctx); err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{}, len(s.slots))
+	for id := range s.slots {
+		seen[id] = struct{}{}
+	}
+	return seen, nil
 }
 
 func envAuthenticatedProviders(lookup func(string) string) []string {

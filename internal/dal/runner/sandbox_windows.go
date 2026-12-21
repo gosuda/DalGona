@@ -126,13 +126,18 @@ func wrapWXCCommand(cmd *exec.Cmd, dir string, sandbox Sandbox) error {
 	if err != nil {
 		return err
 	}
+	if command, ok := splitWindowsShellCommand(cmd.Args); ok {
+		if cmd.SysProcAttr == nil {
+			cmd.SysProcAttr = &syscall.SysProcAttr{}
+		}
+		cmd.SysProcAttr.CmdLine = `"` + state.exePath + `" --policy "` + policyPath + `" -- cmd /S /C "` + command + `"`
+	} else if cmd.SysProcAttr != nil {
+		cmd.SysProcAttr.CmdLine = ""
+	}
 	args := []string{state.exePath, "--policy", policyPath, "--"}
 	args = append(args, cmd.Args...)
 	cmd.Path = state.exePath
 	cmd.Args = args
-	if cmd.SysProcAttr != nil {
-		cmd.SysProcAttr.CmdLine = ""
-	}
 	return nil
 }
 

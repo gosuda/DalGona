@@ -37,7 +37,7 @@ func collectInstructionPaths(home, wsRoot, resolvedCWD string) []string {
 	paths := make([]string, 0, 3)
 	homeFile := ""
 	if homeRoot, err := filepath.EvalSymlinks(filepath.Clean(home)); err == nil {
-		if resolved, ok := regularWorkspaceFile(homeRoot, filepath.Join(homeRoot, "AGENTS.md")); ok {
+		if resolved, ok := RegularWorkspaceFile(homeRoot, filepath.Join(homeRoot, "AGENTS.md")); ok {
 			paths = append(paths, resolved)
 			homeFile = resolved
 		}
@@ -74,7 +74,7 @@ func collectNestedInstructionFiles(root, relFile string) []string {
 	}
 	var kept []string
 	for _, candidate := range nestedInstructionPaths(root, relDir) {
-		if target, found := regularWorkspaceFile(root, candidate); found {
+		if target, found := RegularWorkspaceFile(root, candidate); found {
 			kept = append(kept, target)
 		}
 	}
@@ -125,7 +125,7 @@ func directoriesDown(root, cwd string) []string {
 
 func firstInstruction(root, dir string) (string, bool) {
 	for _, name := range []string{"AGENTS.md", "CLAUDE.md"} {
-		if resolved, ok := regularWorkspaceFile(root, filepath.Join(dir, name)); ok {
+		if resolved, ok := RegularWorkspaceFile(root, filepath.Join(dir, name)); ok {
 			return resolved, true
 		}
 	}
