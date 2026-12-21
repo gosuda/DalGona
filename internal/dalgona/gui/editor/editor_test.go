@@ -13,9 +13,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gioui.org/f32"
 	"gioui.org/font/gofont"
 	"gioui.org/io/input"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	"gioui.org/io/transfer"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -182,7 +184,7 @@ func (p *gioIME) replace(r key.Range, s string) {
 func (p *gioIME) replaceSnippet(r key.Range, runes []rune) {
 	s := p.state.Snippet
 	if r.End < s.Start || r.Start > s.End {
-		s = key.Snippet{Range: key.Range{Start: r.Start, End: r.Start}}
+		s = key.Snippet{Start: r.Start, End: r.Start}
 	}
 	old := []rune(s.Text)
 	var next []rune
@@ -528,7 +530,7 @@ func TestEditorAnswersSnippetRequestsWithTheShownText(t *testing.T) {
 	rig := newEditorRig(t, prompt(100), textinput.Draft{Text: "hello", Selection: caretAt(5)})
 	rig.router.Queue(key.SnippetEvent{Start: 1, End: 4})
 	rig.frame()
-	want := key.Snippet{Range: key.Range{Start: 1, End: 4}, Text: "ell"}
+	want := key.Snippet{Start: 1, End: 4, Text: "ell"}
 	if got := rig.router.EditorState().Snippet; got != want {
 		t.Fatalf("snippet %+v, want %+v", got, want)
 	}
@@ -536,7 +538,7 @@ func TestEditorAnswersSnippetRequestsWithTheShownText(t *testing.T) {
 	rig.frame()
 	rig.router.Queue(key.SnippetEvent{Start: 0, End: 9})
 	rig.frame()
-	want = key.Snippet{Range: key.Range{Start: 0, End: 6}, Text: "helloㅎ"}
+	want = key.Snippet{Start: 0, End: 6, Text: "helloㅎ"}
 	if got := rig.router.EditorState().Snippet; got != want {
 		t.Fatalf("snippet during composition %+v, want %+v", got, want)
 	}
@@ -999,5 +1001,72 @@ func TestEditorPlaceholderVisibilityAndTextCursor(t *testing.T) {
 	rig.frame()
 	if rig.editor.showsPlaceholder("Message the agent…") {
 		t.Fatal("non-empty editor must hide placeholder")
+	}
+}
+
+func editorRunePoint(t *testing.T, rig *editorRig, offset int) f32.Point {
+	t.Helper()
+	count := utf8.RuneCountInString(rig.editor.widget.Text())
+	if offset < 0 || offset > count || count == 0 {
+		t.Fatalf("rune offset %d outside 0..%d", offset, count)
+	}
+	glyph := offset
+	if offset == count {
+		glyph = count - 1
+	}
+	regs := rig.editor.widget.Regions(glyph, glyph+1, nil)
+	if len(regs) == 0 {
+		t.Fatalf("editor has no rune regions for offset %d", offset)
+	}
+	bounds := regs[0].Bounds
+	x := float32(bounds.Min.X)
+	if offset == count {
+		x = float32(bounds.Max.X - 1)
+	}
+	return f32.Pt(x, float32(bounds.Min.Y+bounds.Max.Y)/2)
+}
+
+func TestEditorPointerCutAfterClickSameFrameDoesNotCutStaleSelection(t *testing.T) {
+	rig := newEditorRig(t, textinput.Policy{Lines: textinput.MultiLine, Limit: textinput.Limit{Unit: textinput.Bytes, Max: 100}}, textinput.Draft{Text: "abcde", Selection: textinput.Range{Start: 1, End: 3}})
+	rig.editor.BreakOnReturn()
+	rig.frame()
+	rig.wantDraft(textinput.Draft{Text: "abcde", Selection: textinput.Range{Start: 1, End: 3}})
+	at := editorRunePoint(t, rig, 5)
+	rig.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, PointerID: 0, Buttons: pointer.ButtonPrimary, Position: at})
+	rig.router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, PointerID: 0, Position: at})
+	rig.press("X", key.ModShortcut)
+	rig.frame()
+	rig.wantDraft(textinput.Draft{Text: "abcde", Selection: caretAt(5)})
+	rig.wantShown("abcde")
+	if _, content, ok := rig.router.WriteClipboard(); ok {
+		t.Fatalf("Ctrl+X copied %q from a stale selection", content)
+	}
+}
+
+func TestEditorPointerDragContinuesAfterArrowKeyWhileHeld(t *testing.T) {
+	rig := newEditorRig(t, textinput.Policy{Lines: textinput.MultiLine, Limit: textinput.Limit{Unit: textinput.Bytes, Max: 100}}, textinput.Draft{Text: "abcde", Selection: caretAt(0)})
+	rig.editor.BreakOnReturn()
+	rig.frame()
+	rig.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, PointerID: 0, Buttons: pointer.ButtonPrimary, Position: editorRunePoint(t, rig, 1)})
+	rig.frame()
+	rig.wantDraft(textinput.Draft{Text: "abcde", Selection: caretAt(1)})
+	rig.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, PointerID: 0, Buttons: pointer.ButtonPrimary, Position: editorRunePoint(t, rig, 3)})
+	rig.frame()
+	rig.wantDraft(textinput.Draft{Text: "abcde", Selection: textinput.Range{Start: 1, End: 3}})
+	rig.press(key.NameLeftArrow, 0)
+	rig.frame()
+	if got := rig.editor.Draft(); got.Text != "abcde" {
+		t.Fatalf("arrow key during drag changed the text to %q, want %q", got.Text, "abcde")
+	}
+	end := editorRunePoint(t, rig, 5)
+	rig.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, PointerID: 0, Buttons: pointer.ButtonPrimary, Position: end})
+	rig.frame()
+	if got := rig.editor.Draft(); got.Text != "abcde" || got.Selection.End != 5 || got.Selection.Start >= got.Selection.End {
+		t.Fatalf("drag did not continue after arrow key while held: draft %+v, want text %q with a selection ending at 5 past its start", got, "abcde")
+	}
+	rig.router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, PointerID: 0, Position: end})
+	rig.frame()
+	if got := rig.editor.Draft(); got.Text != "abcde" || got.Selection.End != 5 || got.Selection.Start >= got.Selection.End {
+		t.Fatalf("drag did not continue after arrow key while held: draft %+v, want text %q with a selection ending at 5 past its start", got, "abcde")
 	}
 }

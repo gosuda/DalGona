@@ -5,6 +5,7 @@ package transcript
 import (
 	"bytes"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +16,158 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
+
+const suspendedPageBytes = 256 << 10
+
+func TestCompletedCopyFieldsAllowReviewDetour(t *testing.T) {
+	turn := func(d *daemon) []rpc.HistoryTurn {
+		return []rpc.HistoryTurn{frozenTurn("u", rpc.StatusCompleted,
+			d.header("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusCompleted},
+				fieldData{name: "command", data: "list files"},
+				fieldData{name: "aggregatedOutput", data: strings.Repeat("listed file\n", 24000)}),
+		)}
+	}
+	withTranscript(t, turn, func(t *testing.T, h *harness) {
+		r := openFullTextReview(t, h)
+		if !r.fields[0].complete() || r.fields[1].complete() {
+			t.Fatal("expected a loaded command and paged output")
+		}
+		p := r.pane
+		p.selectAll()
+		p.sel.Selection.Anchor.Offset++
+		p.sel.Selection.Focus.Offset--
+		h.keyPress("C", key.ModShortcut)
+		if h.tr.pendingCopy == nil {
+			t.Fatal("selection did not request the missing page")
+		}
+		h.settle()
+		if h.tr.pendingCopy != nil || !r.fields[1].complete() || h.tr.notice != "Copied the selection." {
+			t.Fatalf("selection copy did not finish: %q", h.tr.notice)
+		}
+		if !h.tr.SuspendReview() {
+			t.Fatal("completed selection copy still blocked review detour")
+		}
+	})
+}
+
+func TestFullTextSuspendedSourceBudget(t *testing.T) {
+	withTranscript(t, spilled, func(t *testing.T, h *harness) {
+		h.click("Details")
+		h.settleUntil("Showing the last 10 of 9600 lines.")
+		h.keyPress("O", key.ModShortcut)
+		h.settle()
+		h.keyPress("A", key.ModShortcut)
+		h.keyPress(key.NamePageDown, 0)
+		r := h.tr.review
+		f := r.fields[1]
+		selection, offset := r.pane.sel.Selection, r.pane.vp.Offset()
+		want := suspendFirstPage(t, h, r)
+		pressureSuspendedReview(t, h, r)
+		returnFromDetour(t, h)
+		if h.tr.review != r || !r.pane.sel.Selected || r.pane.sel.Selection != selection || r.pane.vp.Offset() != offset || f.next != suspendedPageBytes || !bytes.Equal(f.data, want[:suspendedPageBytes]) {
+			t.Fatalf("returned review=%t selected=%t range=%+v want %+v offset=%v want %v cursor=%d source=%t", h.tr.review == r, r.pane.sel.Selected, r.pane.sel.Selection, selection, r.pane.vp.Offset(), offset, f.next, bytes.Equal(f.data, want[:suspendedPageBytes]))
+		}
+		retrySuspendedPage(t, h, f, want)
+		discardDetour(t, h)
+		h.frame()
+		assertProjectedCharge(t, h, 0)
+		if release, ok := h.tr.loader.holdSource(new(byte), document.ResidentSourceBudget); !ok {
+			t.Fatal("forgotten review still reserves source bytes")
+		} else {
+			release()
+		}
+	})
+}
+
+func suspendFirstPage(t *testing.T, h *harness, r *reviewer) []byte {
+	t.Helper()
+	f := r.fields[1]
+	h.d.mu.Lock()
+	want := h.d.contents[f.ref.ContentID]
+	h.d.failing[readCall{content: f.ref.ContentID, offset: suspendedPageBytes}] = true
+	h.d.mu.Unlock()
+	if f.next != suspendedPageBytes || !bytes.Equal(f.data, want[:suspendedPageBytes]) || !r.pane.sel.Selected || r.pane.vp.Offset() <= 0 || !h.tr.SuspendReview() {
+		t.Fatal("did not suspend the selected first page")
+	}
+	return want
+}
+
+func pressureSuspendedReview(t *testing.T, h *harness, r *reviewer) {
+	t.Helper()
+	h.frame()
+	checkSuspendedBudget(t, h, r)
+	l := h.tr.loader
+	if release, ok := l.holdSource(new(byte), document.ResidentSourceBudget-suspendedPageBytes+1); ok {
+		release()
+		t.Error("new source lease displaced the suspended page")
+	}
+	b := l.wantRef(h.key, state.ItemKey{Turn: "other", Item: "other"}, rpc.ContentReference{ContentID: "other", Total: strconv.Itoa(document.ResidentSourceBudget)}, true)
+	l.consume(b, state.ContentPage{Data: make([]byte, document.ResidentSourceBudget), Next: document.ResidentSourceBudget, Total: document.ResidentSourceBudget})
+	h.frame()
+	checkSuspendedBudget(t, h, r)
+	if paneFootprint(r.pane) != 0 {
+		t.Error("suspended pane retained projected source under pressure")
+	}
+}
+
+func retrySuspendedPage(t *testing.T, h *harness, f *viewField, want []byte) {
+	t.Helper()
+	before := len(h.d.readsOf("c1.aggregatedOutput"))
+	h.keyPress(key.NameEnd, key.ModShortcut)
+	h.settle()
+	if f.err == nil || f.next != suspendedPageBytes || !bytes.Equal(f.data, want[:suspendedPageBytes]) {
+		t.Fatalf("failed continuation changed the first page: %s", f.state())
+	}
+	h.checkSuspendedRetry(t, f, want, before)
+}
+
+func (h *harness) checkSuspendedRetry(t *testing.T, f *viewField, want []byte, before int) {
+	t.Helper()
+	h.click("Retry")
+	h.settle()
+	if reads := h.d.readsOf("c1.aggregatedOutput")[before:]; len(reads) < 2 || reads[0] != suspendedPageBytes || reads[1] != suspendedPageBytes {
+		t.Fatalf("continuation and retry offsets = %v", reads)
+	}
+	if f.err != nil || f.next < 2*suspendedPageBytes || !bytes.Equal(f.data, want[:f.next]) {
+		t.Fatalf("retry did not continue the original page: %s", f.state())
+	}
+}
+
+func checkSuspendedBudget(t *testing.T, h *harness, r *reviewer) {
+	t.Helper()
+	n := sourceFootprint(h.tr) + paneFootprint(r.pane)
+	for _, f := range r.fields {
+		n += cap(f.data) + len(f.suffix)
+	}
+	l := h.tr.loader
+	if n > document.ResidentSourceBudget || l.resident+l.presented != n {
+		t.Errorf("suspended window owns %d bytes, charged %d, limit %d", n, l.resident+l.presented, document.ResidentSourceBudget)
+	}
+}
+
+func TestFullTextCloseReleasesSuspendedReview(t *testing.T) {
+	withTranscript(t, reviewTurn, func(t *testing.T, h *harness) {
+		h.keyPress("O", key.ModShortcut)
+		h.settle()
+		if !h.tr.SuspendReview() {
+			t.Fatal("review did not suspend")
+		}
+		saved := h.tr.review.suspended
+		h.frame()
+		h.keyPress("O", key.ModShortcut)
+		h.settle()
+		if !h.tr.ModalActive() {
+			t.Fatal("could not open the detour review")
+		}
+		checkSuspendedBudget(t, h, saved)
+		h.keyPress(key.NameEscape, 0)
+		h.tr.Close()
+		h.tr.ResumeReview(h.key)
+		if h.tr.ModalActive() || h.tr.loader.projectionRoom() != document.ResidentSourceBudget {
+			t.Fatal("closed window retained its suspended review")
+		}
+	})
+}
 
 func TestFullTextFindAfterWindowRelease(t *testing.T) {
 	const tail = "한글 fragment\nvisible needle and more text\n"
@@ -154,7 +307,7 @@ func TestMixedSpillCopyPagesTruncatedAndColdRows(t *testing.T) {
 	withTranscript(t, mixedCopyTurn, func(t *testing.T, h *harness) {
 		defer h.tr.Close()
 		for _, id := range []string{"first", "ordinary", "last"} {
-			h.tr.panes[h.key].rows[identity(h.key, "u1", id)].toggle.Click()
+			h.activateControl(&h.tr.panes[h.key].rows[identity(h.key, "u1", id)].toggle)
 		}
 		h.settle()
 		h.router.Source().Execute(key.FocusCmd{Tag: h.tr.FocusTag()})
@@ -254,7 +407,7 @@ func TestMultiRowSpillSelectionStreamsExactBytes(t *testing.T) {
 				defer h.tr.Close()
 				h.click("Details")
 				h.settleUntil("Showing the last 10 of 30000 lines.")
-				h.tap(h.textPoint("row 30000"), 0)
+				h.tap(h.textPoint("row 30000"))
 				p := h.tr.panes[h.key]
 				row := p.rows[identity(h.key, "u1", "c1")]
 				b := row.sheet.sources[0]
@@ -329,7 +482,7 @@ func checkSpillPageRelease(t *testing.T, h *harness, cancel bool) {
 	release := sync.OnceFunc(func() { close(gate) })
 	defer release()
 	pageKey := state.ContentKey{Item: b.key.item, ContentID: b.ref.ContentID, Offset: call.offset}
-	h.tap(h.textPoint("row 30000"), 0)
+	h.tap(h.textPoint("row 30000"))
 	h.keyPress("A", key.ModShortcut)
 	h.keyPress("C", key.ModShortcut)
 	checkCopyRequest(t, h, pageKey)

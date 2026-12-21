@@ -15,12 +15,14 @@ import (
 	"time"
 
 	"gioui.org/layout"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	guidocument "github.com/gosuda/dalgona/internal/dalgona/gui/document"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -68,11 +70,12 @@ type Deps struct {
 }
 
 type Hub struct {
-	deps       Deps
-	ctx        context.Context
-	mu         sync.Mutex
-	listeners  map[listenKey]func(jsontext.Value)
-	workspaces *workspaces
+	deps         Deps
+	ctx          context.Context
+	mu           sync.Mutex
+	listeners    map[listenKey]func(jsontext.Value)
+	workspaces   *workspaces
+	serverWrites map[client.EndpointID]*serverWrite
 }
 
 type listenKey struct {
@@ -87,6 +90,7 @@ func NewHub(ctx context.Context, deps Deps) *Hub {
 	}
 	h := &Hub{deps: deps, ctx: ctx, listeners: map[listenKey]func(jsontext.Value){}}
 	h.workspaces = newWorkspaces(h)
+	h.serverWrites = make(map[client.EndpointID]*serverWrite)
 	return h
 }
 
@@ -135,12 +139,9 @@ type tasks struct {
 }
 
 func (t *tasks) spawn(work func() func()) {
-	t.running.Add(1)
-	go func() {
-		defer t.running.Done()
-		apply := work()
-		t.post(apply)
-	}()
+	t.running.Go(func() {
+		t.post(work())
+	})
 }
 
 func (t *tasks) post(apply func()) {
@@ -190,10 +191,10 @@ func bind(env *state.View, id client.EndpointID) binding {
 
 func (b binding) gate(feature, operation string) string {
 	if !b.live {
-		return fmt.Sprintf("%s is %s; connect it to %s.", b.endpoint, state.PhaseName(b.phase), operation)
+		return messages.ManageConnectFor(string(b.endpoint), state.PhaseName(b.phase), operation)
 	}
 	if !b.capabilities.Offers(feature) {
-		return fmt.Sprintf("The daemon on %s does not offer %s (%s:1); upgrade that daemon to %s.", b.endpoint, operation, feature, operation)
+		return messages.ManageUpgradeFor(string(b.endpoint), operation, feature)
 	}
 	return ""
 }
@@ -233,6 +234,7 @@ type outcome uint8
 const (
 	outcomeIdle outcome = iota
 	outcomeRunning
+	outcomeDetached
 	outcomeDone
 	outcomeFailed
 	outcomeUnknown
@@ -244,18 +246,25 @@ type mutation struct {
 	endpoint  client.EndpointID
 	state     outcome
 	err       error
-	checking  bool
+	checking  *rpc.OperationParams
 	checkable bool
-	check     widget.Clickable
+	check     form.Control
 }
 
 func (m *mutation) begin(method string, b binding, native bool) string {
-	m.method, m.id, m.endpoint, m.state, m.err, m.checking = method, rpc.NewOperationID(), b.endpoint, outcomeRunning, nil, false
+	m.method, m.id, m.endpoint = method, rpc.NewOperationID(), b.endpoint
+	m.state, m.err, m.checking = outcomeRunning, nil, nil
 	m.checkable = b.capabilities.Offers(rpc.FeatureMutationReceipts) && (native || b.capabilities.Records(method))
 	return m.id
 }
 
-func (m *mutation) running() bool { return m.state == outcomeRunning || m.checking }
+func (m *mutation) running() bool {
+	return m.state == outcomeRunning || m.state == outcomeDetached || m.checking != nil
+}
+
+func (m *mutation) unresolved() bool { return m.running() || m.state == outcomeUnknown }
+
+func (m *mutation) reloadable() bool { return m.state == outcomeUnknown && !m.checkable }
 
 func (m *mutation) settle(err error) {
 	switch {
@@ -266,6 +275,25 @@ func (m *mutation) settle(err error) {
 	default:
 		m.state, m.err = outcomeFailed, err
 	}
+}
+
+func (m *mutation) orphan() {
+	m.checking = nil
+	if m.state == outcomeRunning {
+		m.state = outcomeDetached
+	}
+}
+
+func (m *mutation) finish(id string, err error) bool {
+	if m.id != id {
+		return false
+	}
+	if m.state == outcomeDetached {
+		m.state, m.err = outcomeUnknown, fmt.Errorf("the connection or panel changed while %s ran on %s", m.method, m.endpoint)
+		return false
+	}
+	m.settle(err)
+	return true
 }
 
 func uncertain(err error) bool {
@@ -292,7 +320,7 @@ func (h *Hub) readReceipt(b binding, id string) (rpc.OperationRecord, error) {
 }
 
 func (m *mutation) reconcile(r rpc.OperationRecord, err error) jsontext.Value {
-	m.checking = false
+	m.checking = nil
 	if err != nil {
 		m.err = fmt.Errorf("checking operation %s on %s failed: %w", m.id, m.endpoint, err)
 		return nil
@@ -315,15 +343,15 @@ func (m *mutation) reconcile(r rpc.OperationRecord, err error) jsontext.Value {
 
 func (m *mutation) status() (tone, string) {
 	switch m.state {
-	case outcomeRunning:
-		return toneDim, "Working on " + string(m.endpoint) + "…"
+	case outcomeRunning, outcomeDetached:
+		return toneDim, messages.ManageWorking(string(m.endpoint))
 	case outcomeFailed:
 		return toneFailed, explain(m.err)
 	case outcomeUnknown:
 		if !m.checkable {
-			return toneWarning, "Outcome unknown on " + string(m.endpoint) + ": " + explain(m.err) + " This daemon keeps no receipts; reload to see the current state before trying again."
+			return toneWarning, messages.ManageUnknownWithoutReceipts(string(m.endpoint), explain(m.err))
 		}
-		return toneWarning, "Outcome unknown on " + string(m.endpoint) + ": " + explain(m.err) + " Check the outcome before trying again."
+		return toneWarning, messages.ManageUnknownOutcome(string(m.endpoint), explain(m.err))
 	case outcomeIdle, outcomeDone:
 	}
 	return toneBody, ""
@@ -338,21 +366,21 @@ func (m *mutation) line(env scene) layout.Widget {
 		return sayer(env, t, text)
 	}
 	return func(gtx layout.Context) layout.Dimensions {
-		return stack(gtx, theme.Space2, sayer(env, t, text), buttons(env, action{click: &m.check, label: "Check outcome", variant: secondary, off: m.checking}))
+		return stack(gtx, theme.Space2, sayer(env, t, text), buttons(env, action{ctl: &m.check, label: "Check outcome", kind: chrome.ButtonSecondary, off: m.checking != nil}))
 	}
 }
 
 func (h *Hub) checkOutcome(gtx layout.Context, work *tasks, v *state.View, m *mutation, done func(jsontext.Value)) {
 	b := bind(v, m.endpoint)
-	if !clicked(gtx, &m.check, m.checking || m.state != outcomeUnknown || !m.checkable || !b.live) {
+	if !clicked(gtx, &m.check, m.checking != nil || m.state != outcomeUnknown || !m.checkable || !b.live) {
 		return
 	}
-	m.checking = true
-	id := m.id
+	check := &rpc.OperationParams{OperationID: m.id}
+	m.checking = check
 	work.spawn(func() func() {
-		r, err := h.readReceipt(b, id)
+		r, err := h.readReceipt(b, check.OperationID)
 		return func() {
-			if m.id != id {
+			if m.checking != check {
 				return
 			}
 			result := m.reconcile(r, err)
@@ -389,7 +417,7 @@ func explain(err error) string {
 			text = string(data.Kind)
 		}
 		if data.Stage != "" {
-			text += " (stage " + data.Stage + ")"
+			text = messages.ManageFailureStage(text, data.Stage)
 		}
 		return text + "."
 	}
@@ -409,7 +437,7 @@ func (h *Hub) export(name string, data []byte) error {
 	}
 	ctx, cancel := context.WithTimeout(h.ctx, decisionDeadline)
 	defer cancel()
-	res, err := h.deps.Choose(ctx, platform.DialogRequest{Kind: platform.DialogSaveFile, Title: "Export " + name, SuggestedName: name, Filters: exportFilters(name)})
+	res, err := h.deps.Choose(ctx, platform.DialogRequest{Kind: platform.DialogSaveFile, Title: messages.ManageExport(name), SuggestedName: name, Filters: exportFilters(name)})
 	switch {
 	case err != nil:
 		return err
@@ -429,7 +457,7 @@ func exportFilters(name string) []platform.FileFilter {
 	if ext == "" || strings.ContainsAny(ext, "/\\*\x00") {
 		return nil
 	}
-	return []platform.FileFilter{{Name: strings.ToUpper(ext) + " files", Extensions: []string{ext}}}
+	return []platform.FileFilter{{Name: messages.ManageFileFilter(strings.ToUpper(ext)), Extensions: []string{ext}}}
 }
 
 func exportResult(err error, saved string) (string, error) {

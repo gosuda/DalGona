@@ -13,6 +13,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/record"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
@@ -63,7 +64,7 @@ func checkBorderPixels(t *testing.T, name theme.Name, scale int) {
 	check := func(label string, x, y int, want color.NRGBA) {
 		for dx := range scale {
 			got := img.RGBAAt(x+dx, y)
-			if !borderColorMatches(got, want) {
+			if !record.BorderColorMatches(got, want) {
 				t.Errorf("theme %d %dx %s pixel %d,%d: %v want %v, outside %v, inside %v", name, scale, label, x+dx, y, got, want, img.RGBAAt(x-1, y), img.RGBAAt(x+scale, y))
 			}
 		}
@@ -71,11 +72,4 @@ func checkBorderPixels(t *testing.T, name theme.Name, scale int) {
 	check("field", 10*scale, 10*scale+field.Size.Y/2, p.Strong)
 	check("button", 10*scale, 210*scale, p.Strong)
 	check("card", 130*scale, 210*scale, p.Line)
-}
-
-func borderColorMatches(got color.RGBA, want color.NRGBA) bool {
-	dr := int(got.R) - int(want.R)
-	dg := int(got.G) - int(want.G)
-	db := int(got.B) - int(want.B)
-	return got.A == want.A && min(dr, dg, db) >= -2 && max(dr, dg, db) <= 2
 }

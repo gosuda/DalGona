@@ -4,13 +4,13 @@ package shell
 
 import (
 	"cmp"
-	"strconv"
 	"strings"
 
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
@@ -38,6 +38,7 @@ type closeFlow struct {
 	terminals []string
 	final     bool
 	confirmed bool
+	entry     overlayEntry
 }
 
 func (c closeFlow) asking() bool { return len(c.decisions)+len(c.unsent)+len(c.terminals) > 0 }
@@ -45,6 +46,12 @@ func (c closeFlow) asking() bool { return len(c.decisions)+len(c.unsent)+len(c.t
 func (s *Shell) exit() {
 	s.close = closeFlow{confirmed: true}
 	run(s.closeWindow)
+}
+
+func (s *Shell) requestCloseWindow(entry overlayEntry) {
+	s.close.entry = entry
+	run(s.closeWindow)
+	s.close.entry = entrySettled
 }
 
 func (s *Shell) readExit(gtx layout.Context) {
@@ -118,20 +125,15 @@ func (s *Shell) Closing(v *state.View, scope CloseScope) bool {
 	if s.close.confirmed {
 		return false
 	}
+	entry := s.close.entry
 	flow := closeFlow{decisions: affectedDecisions(v, scope.Elsewhere), unsent: s.lostContent(v, scope.Final), terminals: scope.Terminals, final: scope.Final}
 	if !flow.asking() {
 		return false
 	}
 	s.close = flow
 	s.focus.request(&s.keepOpen)
+	s.panel.motion.begin(closeOverlayID, entry)
 	return true
-}
-
-func decisionKind(method string) string {
-	if strings.HasSuffix(method, "requestUserInput") {
-		return "Question"
-	}
-	return "Approval"
 }
 
 func threadName(v *state.View, key state.ThreadKey) string {
@@ -151,7 +153,11 @@ func affectedDecisions(v *state.View, elsewhere func(state.ThreadKey) bool) []st
 		if d.Answered || elsewhere != nil && elsewhere(key) {
 			continue
 		}
-		byEndpoint[string(key.Endpoint)] = append(byEndpoint[string(key.Endpoint)], decisionKind(d.Method)+" in "+threadName(v, key))
+		decision := messages.WindowApproval
+		if strings.HasSuffix(d.Method, "requestUserInput") {
+			decision = messages.WindowQuestion
+		}
+		byEndpoint[string(key.Endpoint)] = append(byEndpoint[string(key.Endpoint)], decision(threadName(v, key)))
 	}
 	return endpointLines(v, byEndpoint)
 }
@@ -168,24 +174,11 @@ func (s *Shell) lostContent(v *state.View, final bool) []string {
 
 func unsentItem(v *state.View, key state.DraftKey, final bool) string {
 	d, queued := v.Draft(key), len(v.FollowUps(key))
-	var parts []string
-	if (d.Text != "" || len(d.Attachments) > 0) && (!final || v.Unsaved(key)) {
-		parts = append(parts, "unsent draft")
-	}
-	if queued > 0 {
-		parts = append(parts, followUpCount(queued))
-	}
-	if len(parts) == 0 {
+	draft := (d.Text != "" || len(d.Attachments) > 0) && (!final || v.Unsaved(key))
+	if !draft && queued == 0 {
 		return ""
 	}
-	return strings.Join(parts, " and ") + " in " + threadName(v, state.ThreadKey{Endpoint: key.Endpoint, Thread: key.Thread})
-}
-
-func followUpCount(n int) string {
-	if n == 1 {
-		return "1 queued follow-up"
-	}
-	return strconv.Itoa(n) + " queued follow-ups"
+	return messages.WindowUnsent(draft, queued, threadName(v, state.ThreadKey{Endpoint: key.Endpoint, Thread: key.Thread}))
 }
 
 func endpointLines(v *state.View, byEndpoint map[string][]string) []string {
@@ -195,7 +188,7 @@ func endpointLines(v *state.View, byEndpoint map[string][]string) []string {
 		if len(items) == 0 {
 			continue
 		}
-		lines = append(lines, "On "+cmp.Or(ep.Label, string(ep.ID))+": "+strings.Join(items, "; "))
+		lines = append(lines, messages.WindowEndpoint(cmp.Or(ep.Label, string(ep.ID)), items))
 	}
 	return lines
 }
@@ -237,7 +230,7 @@ func (c closeFlow) title() string {
 			return terminalsTitle
 		}
 	default:
-		return "Close with " + strings.Join(parts, ", ") + "?"
+		return messages.WindowCloseTitle(parts)
 	}
 }
 

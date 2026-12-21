@@ -135,10 +135,10 @@ type ProjectionPoint struct {
 func (d *Document) ProjectedText(from, to ProjectionPoint) string {
 	fi, ft, ti, tt := from.Block, from.Byte, to.Block, to.Byte
 	if fi == ti {
-		return d.blocks[fi].Projection.Text[ft:tt]
+		return d.copyText(d.blocks[fi].Projection, ft, tt)
 	}
-	left, right := d.textWindow(fi, fi, ft, ti, tt), d.textWindow(ti, fi, ft, ti, tt)
 	if fi+1 == ti {
+		left, right := d.textWindow(fi, fi, ft, ti, tt), d.textWindow(ti, fi, ft, ti, tt)
 		return left + d.separator(fi) + right
 	}
 	var out strings.Builder
@@ -152,15 +152,35 @@ func (d *Document) ProjectedText(from, to ProjectionPoint) string {
 }
 
 func (d *Document) textWindow(i, fi, ft, ti, tt int) string {
-	text := d.blocks[i].Projection.Text
-	start, end := 0, len(text)
+	projection := d.blocks[i].Projection
+	start, end := 0, len(projection.Text)
 	if i == fi {
 		start = ft
 	}
 	if i == ti {
 		end = tt
 	}
-	return text[start:end]
+	return d.copyText(projection, start, end)
+}
+
+func (d *Document) copyText(p Projection, start, end int) string {
+	var out strings.Builder
+	for _, run := range p.Runs[p.runAt(start):] {
+		if run.Text.End > end {
+			break
+		}
+		if run.Kind != Escaped || run.Text.Start < start {
+			continue
+		}
+		out.WriteString(p.Text[start:run.Text.Start])
+		out.WriteString(d.source[run.Source.Start:run.Source.End])
+		start = run.Text.End
+	}
+	if out.Len() == 0 {
+		return p.Text[start:end]
+	}
+	out.WriteString(p.Text[start:end])
+	return out.String()
 }
 
 func (d *Document) separator(i int) string {

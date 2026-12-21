@@ -129,6 +129,8 @@ func checkRun(t *testing.T, source string, text string, run Run) {
 		checkGeneratedRun(t, got, from)
 	case Formula:
 		checkFormulaRun(t, got, from)
+	case Escaped:
+		checkEscapedRun(t, got, from)
 	default:
 		t.Fatalf("run kind %d", run.Kind)
 	}
@@ -138,6 +140,14 @@ func checkVerbatimRun(t *testing.T, got, from string) {
 	t.Helper()
 	if got != from {
 		t.Fatalf("verbatim run %q maps to source %q", got, from)
+	}
+}
+
+func checkEscapedRun(t *testing.T, got, from string) {
+	t.Helper()
+	r, size := utf8.DecodeRuneInString(from)
+	if size != len(from) || got != textinput.Visible(r) {
+		t.Fatalf("escaped run %q maps to source %q", got, from)
 	}
 }
 

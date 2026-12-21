@@ -5,12 +5,14 @@ package panel
 import (
 	"gioui.org/layout"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
 type endpointPicker struct {
-	options []Choice
+	options []form.Control
 }
 
 func (e *endpointPicker) update(gtx layout.Context, eps []state.EndpointView, current client.EndpointID) (client.EndpointID, bool) {
@@ -32,12 +34,14 @@ func (e *endpointPicker) rows(s *scene, legend string, current client.EndpointID
 func (e *endpointPicker) choices(s *scene, legend string, current client.EndpointID) []layout.Widget {
 	eps := s.env.View.Endpoints()
 	for len(e.options) < len(eps) {
-		e.options = append(e.options, Choice{})
+		e.options = append(e.options, form.Control{})
 	}
 	out := []layout.Widget{s.legend(legend)}
 	for i, ep := range eps {
-		o := Option{Label: endpointLabel(ep), Marker: state.PhaseName(ep.Phase), Selected: ep.ID == current}
-		out = append(out, func(gtx layout.Context) layout.Dimensions { return e.options[i].Layout(gtx, s.frame, s.env, o) })
+		o := form.Option{Label: endpointLabel(ep), Marker: state.PhaseName(ep.Phase), Selected: ep.ID == current}
+		out = append(out, func(gtx layout.Context) layout.Dimensions {
+			return e.options[i].Radio(gtx, s.frame.Focusable, s.env, o)
+		})
 	}
 	return out
 }

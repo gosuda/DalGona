@@ -53,6 +53,32 @@ func TestAccessibilityHeadingsSitTwoLevelsBelowTheirSourceLevel(t *testing.T) {
 	})
 }
 
+func TestFractionalScrollKeepsTranscriptRowsAdjacent(t *testing.T) {
+	for _, metric := range scaleMatrix {
+		withTranscript(t, manyTurns, func(t *testing.T, h *harness) {
+			h.ax = accesstest.New()
+			h.metric = metric
+			h.settle()
+			h.scroll(-417.25)
+			h.checkAdjacentRows()
+		})
+	}
+}
+
+func (h *harness) checkAdjacentRows() {
+	h.t.Helper()
+	rows := h.tr.panes[h.key].placed
+	if len(rows) < 2 || rows[0].y >= 0 || rows[len(rows)-1].y <= 0 {
+		h.t.Fatalf("metric %+v: scroll did not straddle the viewport edge", h.metric)
+	}
+	for i := 1; i < len(rows); i++ {
+		prev, current := rows[i-1], rows[i]
+		if bottom := prev.y + prev.height; bottom != current.y {
+			h.t.Fatalf("metric %+v: row %d ends at %d, row %d begins at %d", h.metric, prev.index, bottom, current.index, current.y)
+		}
+	}
+}
+
 func TestAccessibilityTranscriptRetainsScrolledOffIdentity(t *testing.T) {
 	text := "## First row\n\n" + strings.Repeat("another paragraph\n\n", 80)
 	withTranscript(t, assistantTurn(text), func(t *testing.T, h *harness) {

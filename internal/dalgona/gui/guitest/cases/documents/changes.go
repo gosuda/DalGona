@@ -5,9 +5,13 @@ package documents
 import (
 	"image"
 	"slices"
+	"strings"
 	"testing"
 
+	"gioui.org/f32"
+	"gioui.org/io/input"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
@@ -55,15 +59,13 @@ func patches(changes ...string) func(*guitest.Fixture) error {
 }
 
 func inlineDiff(t *testing.T, r *guitest.Rig) {
-	restore := roomForControls(t, r)
 	require(t, r.Wait("layout.go", "1 file · +1 −1", "Details"))
 	if r.Access.Find(t, "Details", platform.RoleButton).Expanded || r.HasLabel("-narrow") || r.HasLabel("+wide") {
 		t.Fatal("file change exposed the diff before Details")
 	}
+	visibleInTranscript(t, r, r.Access.Find(t, "Details", platform.RoleButton))
 	require(t, r.Click("Details"))
 	require(t, r.Wait("@@ -14 +14 @@", "-narrow", "+wide", "Old line 14", "New line 14"))
-	restore()
-	checkDiffHeader(t, r)
 	roles := map[string]string{"-narrow": "removed line", "+wide": "added line"}
 	for _, n := range r.Nodes {
 		if role, ok := roles[n.Desc.Label]; ok && n.Desc.Description == role {
@@ -73,6 +75,7 @@ func inlineDiff(t *testing.T, r *guitest.Rig) {
 	if len(roles) != 0 || r.Shell.DrawerOpen() {
 		t.Fatalf("missing inline diff distinctions %v, drawer open: %t", roles, r.Shell.DrawerOpen())
 	}
+	checkDiffHeader(t, r)
 }
 
 func checkDiffHeader(t *testing.T, r *guitest.Rig) {
@@ -80,25 +83,47 @@ func checkDiffHeader(t *testing.T, r *guitest.Rig) {
 	const header = "diff layout.go · Changed · +1 −1\n"
 	want := []string{header, "@@ -14 +14 @@\n", "-narrow\n", "+wide"}
 	rows := make([]string, 0, len(want))
-	var headerBounds image.Rectangle
+	var heading platform.SemanticNode
 	for _, n := range r.Access.Nodes {
 		if n.Role != platform.RoleCode {
 			continue
 		}
 		if n.Value == header {
-			headerBounds = n.Bounds
+			heading = n
 		}
 		rows = append(rows, n.Value)
 	}
 	if !slices.Equal(rows, want) {
 		t.Fatalf("accessible unified diff = %q, want %q", rows, want)
 	}
-	if r.Size.X == 320 && r.Metric.PxPerSp == 2 && !headerBounds.Empty() {
-		t.Fatalf("expected clipped diff header at minimum size, got %v", headerBounds)
-	}
+	revealDiffHeader(t, r, heading)
 	if r.Size.X >= 900 {
 		require(t, r.Wait("Collapse file"))
 	}
+}
+
+func revealDiffHeader(t *testing.T, r *guitest.Rig, heading platform.SemanticNode) {
+	t.Helper()
+	viewport := r.Access.Find(t, "Transcript", platform.RoleDocument).Bounds
+	id := heading.ID
+	for range 16 {
+		if !heading.Bounds.Empty() && heading.Bounds.Min.Y > viewport.Min.Y {
+			break
+		}
+		step := viewport.Dy() / 2
+		if !heading.Bounds.Empty() {
+			step = viewport.Dy() / 4
+		}
+		wheelChanges(t, r, viewport, -step)
+		heading = platform.SemanticNode{}
+		for _, n := range r.Access.Nodes {
+			if n.ID == id {
+				heading = n
+				break
+			}
+		}
+	}
+	visibleInTranscript(t, r, heading)
 }
 
 func drawerReady(t *testing.T, r *guitest.Rig, labels ...string) {
@@ -120,12 +145,23 @@ func unified(t *testing.T, r *guitest.Rig) {
 }
 
 func split(t *testing.T, r *guitest.Rig) {
-	restore := roomForControls(t, r)
 	unified(t, r)
+	focusChange(t, r, "Next")
 	require(t, r.Click("Next"))
-	require(t, r.Wait("2/2", "cold", "warm"))
-	require(t, r.Click("Split"))
+	drawerReady(t, r, "2/2")
+	area := changeBody(t, r, "Next", platform.RoleButton)
+	scrollEvidence(t, r, area, "warm", 1)
 	drawerReady(t, r, "cold", "warm")
+	scrollEvidence(t, r, area, "Split", -1)
+	focusChange(t, r, "Split")
+	require(t, r.Click("Split"))
+	require(t, r.Advance(0))
+	area = changeBody(t, r, "Split", platform.RoleButton)
+	scrollEvidence(t, r, area, "warm", 1)
+	drawerReady(t, r, "cold", "warm")
+	if !r.Access.Find(t, "tokens.go", platform.RoleButton).Selected {
+		t.Fatal("Split lost the selected tokens.go file")
+	}
 	var left, right image.Rectangle
 	for _, n := range r.Nodes {
 		switch n.Desc.Label {
@@ -135,22 +171,72 @@ func split(t *testing.T, r *guitest.Rig) {
 			right = n.Desc.Bounds
 		}
 	}
-	restore()
-	if !r.Access.Find(t, "tokens.go", platform.RoleButton).Selected || left.Empty() || right.Empty() || left.Min.Y != right.Min.Y || left.Max.X > right.Min.X {
+	if !left.Overlaps(area) || !right.Overlaps(area) || left.Min.Y != right.Min.Y || left.Max.X > right.Min.X {
 		t.Fatalf("expected removed and added lines side by side for tokens.go: %v, %v", left, right)
 	}
 }
 
 func filtered(t *testing.T, r *guitest.Rig) {
-	restore := roomForControls(t, r)
 	unified(t, r)
 	filter := r.Access.Find(t, "Filter changed files", platform.RoleTextField)
 	r.Access.Request(t, filter, platform.ActionFocus)
 	require(t, r.Until("focused file filter", func() bool { return r.Access.Tree.Snapshot().Focus() == filter.ID }))
 	require(t, r.Input(key.EditEvent{Text: "missing.go"}))
-	drawerReady(t, r, "Clear the filter", "0/0")
-	restore()
+	drawerReady(t, r, "0/0")
 	if r.Access.Find(t, "Filter changed files", platform.RoleTextField).Value != "missing.go" {
 		t.Fatal("changes filter did not retain the unmatched filename")
 	}
+	area := changeBody(t, r, "Filter changed files", platform.RoleTextField)
+	scrollEvidence(t, r, area, "Clear the filter", 1)
+	drawerReady(t, r, "Clear the filter")
+}
+
+func focusChange(t *testing.T, r *guitest.Rig, name string) {
+	t.Helper()
+	n := r.Access.Find(t, name, platform.RoleButton)
+	r.Access.Request(t, n, platform.ActionFocus)
+	if err := r.Until("visible focused change control", func() bool {
+		b := r.Access.Find(t, name, platform.RoleButton).Bounds
+		raw, ok := r.Button(name)
+		return ok && r.Access.Tree.Snapshot().Focus() == n.ID && !b.Empty() && b == raw.Desc.Bounds
+	}); err != nil {
+		t.Fatalf("focus on %q: %v", name, err)
+	}
+}
+
+func changeBody(t *testing.T, r *guitest.Rig, name string, role platform.Role) image.Rectangle {
+	t.Helper()
+	b := r.Access.Find(t, name, role).Bounds
+	if b.Empty() {
+		t.Fatalf("hidden %q", name)
+	}
+	area := image.Rectangle{Max: r.Size}
+	for _, n := range r.Nodes {
+		if n.Desc.Gestures&input.ScrollGesture != 0 && b.In(n.Desc.Bounds) && n.Desc.Bounds.In(area) {
+			area = n.Desc.Bounds
+		}
+	}
+	if area.Size() == r.Size {
+		t.Fatalf("no body around %q %v", name, b)
+	}
+	return area
+}
+
+func scrollEvidence(t *testing.T, r *guitest.Rig, area image.Rectangle, label string, direction int) {
+	t.Helper()
+	for range 16 {
+		for _, n := range r.Nodes {
+			if strings.Contains(n.Desc.Label, label) && n.Desc.Bounds.Overlaps(area) {
+				return
+			}
+		}
+		wheelChanges(t, r, area, area.Dy()/2*direction)
+	}
+	t.Fatalf("no visible %q in %v", label, area)
+}
+
+func wheelChanges(t *testing.T, r *guitest.Rig, b image.Rectangle, delta int) {
+	t.Helper()
+	require(t, r.Input(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: f32.Pt(float32(b.Min.X+b.Max.X)/2, float32(b.Min.Y+b.Max.Y)/2), Scroll: f32.Pt(0, float32(delta))}))
+	require(t, r.Advance(0))
 }

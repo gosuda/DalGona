@@ -4,7 +4,6 @@ package transcript
 
 import (
 	"cmp"
-	"fmt"
 	"path"
 	"sort"
 	"strconv"
@@ -15,6 +14,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
 	gmath "github.com/gosuda/dalgona/internal/dalgona/gui/figure/math"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 )
 
@@ -24,7 +24,7 @@ func (t *Transcript) registerSpecial(gtx layout.Context, b document.Block, n pla
 		return
 	}
 	s := t.figures[b.Key]
-	n.Name = b.Language + " figure"
+	n.Name = messages.ReaderFigure(b.Language)
 	caption := strings.TrimSpace(b.Projection.Text[:b.Body.Start])
 	if s != nil && s.canvas != nil {
 		n.Name = cmp.Or(s.canvas.List.Title, n.Name)
@@ -43,7 +43,7 @@ func (t *Transcript) registerSpecial(gtx layout.Context, b document.Block, n pla
 		name = "Show figure"
 	}
 	button := platform.SemanticNode{ID: n.ID + "/source-toggle", Role: platform.RoleButton, Name: name, Action: "press"}
-	access.Offscreen(gtx, button, access.Within(n.ID, access.Actions{Tag: &s.toggle, Scroll: a.Scroll, Activate: func() { s.source = !s.source }}))
+	access.Offscreen(gtx, button, access.Within(n.ID, access.Actions{Tag: s.toggle.Tag(), Scroll: a.Scroll, Activate: func() { s.source = !s.source }}))
 }
 
 func (t *Transcript) registerFormula(gtx layout.Context, b document.Block, n platform.SemanticNode, a access.Actions) {
@@ -120,7 +120,7 @@ func (meta attachment) name() string {
 	if base == "." || base == "/" {
 		base = ""
 	}
-	return cmp.Or(meta.Name, base, "Image "+strconv.Itoa(meta.Index+1))
+	return cmp.Or(meta.Name, base, messages.ReaderImage(meta.Index+1))
 }
 
 func (t *Transcript) registerImages(gtx layout.Context, p *pane, index int, r *row) {
@@ -134,10 +134,10 @@ func (t *Transcript) registerImages(gtx layout.Context, p *pane, index int, r *r
 		scroll := func() { p.scrolled = p.vp.RowTop(index) - p.vp.Offset() }
 		access.Offscreen(gtx, n, access.Actions{Scroll: scroll})
 		preview := platform.SemanticNode{ID: id + "/preview", Role: platform.RoleButton, Name: previewAction(meta, img.hidden), Action: "press", Disabled: t.deps.Figures == nil}
-		a := access.Actions{Tag: &img.toggle, Scroll: scroll, Activate: func() { img.hidden = !img.hidden; scroll() }}
+		a := access.Actions{Tag: img.toggle.Tag(), Scroll: scroll, Activate: func() { img.hidden = !img.hidden; scroll() }}
 		access.Offscreen(gtx, preview, access.Within(id, a))
 		if img.err != nil {
-			notice := platform.SemanticNode{ID: id + "/error", Role: platform.RoleError, Name: fmt.Sprintf("The preview for %s could not load: %v", n.Name, img.err), Target: access.ID(gtx, string(preview.ID))}
+			notice := platform.SemanticNode{ID: id + "/error", Role: platform.RoleError, Name: messages.ReaderPreviewFailed(n.Name, img.err.Error()), Target: access.ID(gtx, string(preview.ID))}
 			access.Offscreen(gtx, notice, access.Within(id, access.Actions{}))
 		}
 	}

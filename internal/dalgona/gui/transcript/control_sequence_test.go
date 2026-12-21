@@ -39,7 +39,7 @@ func TestRecordedOutputShowsControlSequencesAsTextAndExecutesNone(t *testing.T) 
 	withTranscriptDeps(t, "high", deps, controlRows, func(t *testing.T, h *harness) {
 		p := h.tr.panes[h.key]
 		for _, id := range []string{"c1", "d1"} {
-			p.rows[identity(h.key, "u1", id)].toggle.Click()
+			h.activateControl(&p.rows[identity(h.key, "u1", id)].toggle)
 		}
 		h.settle()
 		h.expect(sgrLine, clipboardLine, linkLine, markupLine, toolLine)

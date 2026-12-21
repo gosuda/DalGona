@@ -8,6 +8,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
@@ -113,7 +114,7 @@ func (s *shellState) settleField(d *Dock, env frame) {
 		return
 	}
 	if r.Phase == state.ShellFailed {
-		d.notice.fail(shellFailure(r))
+		d.notice.fail(messages.ComposerShellFailure(r.Err))
 		return
 	}
 	if d.draft.textGen == s.textGen {
@@ -138,11 +139,4 @@ func (s *shellState) chip(d *Dock, env frame, r state.ShellRun) {
 		Text: shellText(r.Command, *r.ExitCode, output, r.Truncated),
 	})
 	d.push(env)
-}
-
-func shellFailure(r state.ShellRun) string {
-	if r.Err == nil {
-		return "The shell command failed before it ran."
-	}
-	return "The shell command failed: " + r.Err.Error()
 }

@@ -194,10 +194,9 @@ func TestHeldOperationSurvivesResetsUntilResolved(t *testing.T) {
 	ctx := context.Background()
 	h := NewHub(ctx, Deps{})
 	f := &Files{hub: h}
-	m := &mutation{}
-	m.id, m.method, m.endpoint = "op-1", rpc.MethodWorkspaceMkdir, client.EndpointID("builder")
-	f.settleOwned(lease{}, m, &rpc.UnknownOutcomeError{Method: m.method, OperationID: "op-1"})
-	if len(f.held) != 1 || f.held[0].id != "op-1" || f.held[0].endpoint != m.endpoint {
+	l := lease{key: workspaceKey{endpoint: client.EndpointID("builder")}}
+	f.settleOwned(l, "op-1", &rpc.UnknownOutcomeError{Method: rpc.MethodWorkspaceMkdir, OperationID: "op-1"})
+	if len(f.held) != 1 || f.held[0].id != "op-1" || f.held[0].lease.key != l.key {
 		t.Fatalf("uncertain mutation not held by operation id: %+v", f.held)
 	}
 	f.op = mutation{}

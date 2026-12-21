@@ -5,6 +5,7 @@ package terminal
 import (
 	"image"
 	"image/color"
+	"math"
 	"strings"
 	"unicode/utf8"
 	"weak"
@@ -214,9 +215,9 @@ func emitRowMacro(gtx layout.Context, p *Painter, row rowInput, m cellMetrics) (
 	var glyphBuf [32]glyphRun
 	var ulBuf, stBuf [32]decorRun
 	bgs := appendBackgroundRuns(bgBuf[:0], &p.Palette, row.line, row.selection)
-	glyphs := appendGlyphRuns(glyphBuf[:0], &p.Palette, row.line, row.cursor)
-	underlines := appendUnderlineRuns(ulBuf[:0], &p.Palette, row.line, row.cursor)
-	strikes := appendStrikeRuns(stBuf[:0], &p.Palette, row.line, row.cursor)
+	glyphs := appendGlyphRuns(glyphBuf[:0], &p.Palette, row)
+	underlines := appendUnderlineRuns(ulBuf[:0], &p.Palette, row)
+	strikes := appendStrikeRuns(stBuf[:0], &p.Palette, row)
 	hasBoundary := row.boundary && row.columns > 0
 	if len(bgs) == 0 && !row.cursor.visible && len(glyphs) == 0 && len(underlines) == 0 && len(strikes) == 0 && !hasBoundary {
 		return op.CallOp{}, paintStats{}
@@ -226,7 +227,7 @@ func emitRowMacro(gtx layout.Context, p *Painter, row rowInput, m cellMetrics) (
 	em := rowEmitter{ops: macroOps, gtx: gtx, p: p, m: m}
 	var stats paintStats
 	stats.bgRects = emitBackgrounds(macroOps, bgs, m)
-	stats.cursorRects = emitCursor(macroOps, gtx, &p.Palette, row.cursor, m)
+	stats.cursorRects = emitCursor(macroOps, gtx, &p.Palette, row, m)
 	stats.glyphRuns = em.emitGlyphRuns(row.line, glyphs)
 	stats.decorRects = emitDecorations(macroOps, gtx, underlines, strikes, m)
 	if hasBoundary {
@@ -246,25 +247,11 @@ func rowSelectionFor(v *View, line Line) rowSelection {
 	if !v.HasSelection || len(line.Cells) == 0 || line.ID < v.Selection.Start.Line || line.ID > v.Selection.End.Line {
 		return rowSelection{}
 	}
-	start, end := selectionColumns(v.Selection, line.ID, len(line.Cells))
+	start, end := selectionColumns(v.Selection, line.ID, line.Cells)
 	if start > end {
 		return rowSelection{}
 	}
 	return rowSelection{active: true, start: start, end: end}
-}
-
-func selectionColumns(e Extent, lineID int64, cols int) (start, end int) {
-	if e.Rectangle {
-		return max(0, e.Start.Column), min(cols-1, e.End.Column)
-	}
-	if lineID == e.Start.Line {
-		start = max(0, e.Start.Column)
-	}
-	end = cols - 1
-	if lineID == e.End.Line {
-		end = min(cols-1, e.End.Column)
-	}
-	return start, end
 }
 
 func appendBackgroundRuns(dst []bgRun, p *Palette, line Line, sel rowSelection) []bgRun {
@@ -283,11 +270,7 @@ func appendBackgroundRuns(dst []bgRun, p *Palette, line Line, sel rowSelection) 
 }
 
 func cellBackground(p *Palette, line Line, sel rowSelection, x int) color.NRGBA {
-	if sel.covers(x) {
-		return p.Selection
-	}
-	style := line.Cells[baseCellIndex(line, x)].Style
-	_, bg := p.colors(style)
+	_, bg := cellColors(p, rowInput{line: line, selection: sel}, x)
 	return bg
 }
 
@@ -299,7 +282,16 @@ func emitBackgrounds(ops *op.Ops, runs []bgRun, m cellMetrics) int {
 	return len(runs)
 }
 
-func emitCursor(ops *op.Ops, gtx layout.Context, p *Palette, cursor rowCursor, m cellMetrics) int {
+func blockBounds(line Line, col, width int) (int, int) {
+	if col < 0 || col >= len(line.Cells) {
+		return col * width, (col + 1) * width
+	}
+	start := baseCellIndex(line, col)
+	return start * width, (start + max(1, int(line.Cells[start].Width))) * width
+}
+
+func emitCursor(ops *op.Ops, gtx layout.Context, p *Palette, row rowInput, m cellMetrics) int {
+	cursor := row.cursor
 	if !cursor.visible {
 		return 0
 	}
@@ -311,6 +303,7 @@ func emitCursor(ops *op.Ops, gtx layout.Context, p *Palette, cursor rowCursor, m
 	case vtstate.CursorBar:
 		cell.Max.X = cell.Min.X + thickness
 	case vtstate.CursorBlock:
+		cell.Min.X, cell.Max.X = blockBounds(row.line, cursor.column, m.size.X)
 	}
 	paint.FillShape(ops, p.Cursor, clip.Rect(cell).Op())
 	return 1
@@ -321,50 +314,100 @@ func isBlankCell(c vtstate.Cell) bool {
 }
 
 func baseCellIndex(line Line, x int) int {
-	if line.Cells[x].Continuation() && x > 0 {
-		return x - 1
-	}
-	return x
+	return glyphStart(line.Cells, x)
 }
 
-func cellForeground(p *Palette, line Line, cursor rowCursor, x int) color.NRGBA {
-	fg, bg := p.colors(line.Cells[x].Style)
-	if cursor.visible && cursor.shape == vtstate.CursorBlock && x == cursor.column {
-		return bg
+var linearChannel = func() [256]float64 {
+	var table [256]float64
+	for i := range table {
+		v := float64(i) / 255
+		if v <= 0.04045 {
+			table[i] = v / 12.92
+		} else {
+			table[i] = math.Pow((v+0.055)/1.055, 2.4)
+		}
 	}
-	return fg
+	return table
+}()
+
+func luminanceOffset(c color.NRGBA) float64 {
+	return 0.2126*linearChannel[c.R] + 0.7152*linearChannel[c.G] + 0.0722*linearChannel[c.B] + 0.05
 }
 
-func cellGlyphStyle(p *Palette, line Line, cursor rowCursor, x int) glyphStyle {
-	attr := line.Cells[x].Style.Attributes
+func contrasts(ink color.NRGBA, ground float64) bool {
+	l := luminanceOffset(ink)
+	return max(l, ground) >= 4.5*min(l, ground)
+}
+
+var fallbackDay = theme.Day.Palette()
+
+const (
+	cubeBlack uint8 = 16
+	cubeWhite uint8 = 231
+)
+
+func (p *Palette) readable(fg, bg color.NRGBA) color.NRGBA {
+	ground := luminanceOffset(bg)
+	for _, ink := range [...]color.NRGBA{fg, p.Foreground, p.Background, fallbackDay.Text, fallbackDay.Canvas, p.indexed(cubeBlack)} {
+		if contrasts(ink, ground) {
+			return ink
+		}
+	}
+	return p.indexed(cubeWhite)
+}
+
+func cellColors(p *Palette, row rowInput, x int) (color.NRGBA, color.NRGBA) {
+	style := row.line.Cells[baseCellIndex(row.line, x)].Style
+	fg, bg := p.colors(style)
+	if row.selection.covers(x) {
+		bg = p.Selection
+	}
+	if row.cursor.visible && row.cursor.shape == vtstate.CursorBlock {
+		start, end := blockBounds(row.line, row.cursor.column, 1)
+		if x >= start && x < end {
+			fg, bg = bg, p.Cursor
+		}
+	}
+	if style.Attributes&vtstate.AttrConceal != 0 {
+		return bg, bg
+	}
+	return p.readable(fg, bg), bg
+}
+
+func cellGlyphStyle(p *Palette, row rowInput, x int) glyphStyle {
+	attr := row.line.Cells[x].Style.Attributes
+	fg, _ := cellColors(p, row, x)
 	return glyphStyle{
-		fg:     cellForeground(p, line, cursor, x),
+		fg:     fg,
 		bold:   attr&vtstate.AttrBold != 0,
 		italic: attr&vtstate.AttrItalic != 0,
 	}
 }
 
-func appendGlyphRuns(dst []glyphRun, p *Palette, line Line, cursor rowCursor) []glyphRun {
-	for x := 0; x < len(line.Cells); {
-		if isBlankCell(line.Cells[x]) {
+func appendGlyphRuns(dst []glyphRun, p *Palette, row rowInput) []glyphRun {
+	for x := 0; x < len(row.line.Cells); {
+		if isBlankCell(row.line.Cells[x]) || row.line.Cells[x].Style.Attributes&vtstate.AttrConceal != 0 {
 			x++
 			continue
 		}
-		style := cellGlyphStyle(p, line, cursor, x)
-		end := scanGlyphRunEnd(p, line, cursor, x, style)
+		style := cellGlyphStyle(p, row, x)
+		end := scanGlyphRunEnd(p, row, x, style)
 		dst = append(dst, glyphRun{start: x, end: end, style: style})
 		x = end
 	}
 	return dst
 }
 
-func scanGlyphRunEnd(p *Palette, line Line, cursor rowCursor, start int, style glyphStyle) int {
+func scanGlyphRunEnd(p *Palette, row rowInput, start int, style glyphStyle) int {
 	end := start + 1
-	for x := start + 1; x < len(line.Cells); x++ {
-		if isBlankCell(line.Cells[x]) {
+	for x := start + 1; x < len(row.line.Cells); x++ {
+		if row.line.Cells[x].Style.Attributes&vtstate.AttrConceal != 0 {
+			break
+		}
+		if isBlankCell(row.line.Cells[x]) {
 			continue
 		}
-		if cellGlyphStyle(p, line, cursor, x) != style {
+		if cellGlyphStyle(p, row, x) != style {
 			break
 		}
 		end = x + 1
@@ -551,35 +594,39 @@ func paintShapedGlyphs(ops *op.Ops, shaper *text.Shaper, fg color.NRGBA, glyphs 
 	return true
 }
 
-func cellUnderline(p *Palette, line Line, cursor rowCursor, x int) (underlineKind, color.NRGBA) {
-	bx := baseCellIndex(line, x)
-	c := line.Cells[bx]
-	if c.Style.Underline == vtstate.UnderlineNone && c.Link == nil {
+func cellUnderline(p *Palette, row rowInput, x int) (underlineKind, color.NRGBA) {
+	bx := baseCellIndex(row.line, x)
+	c := row.line.Cells[bx]
+	if c.Style.Attributes&vtstate.AttrConceal != 0 || (c.Style.Underline == vtstate.UnderlineNone && c.Link == nil) {
 		return underlineNone, color.NRGBA{}
 	}
-	fg := cellForeground(p, line, cursor, bx)
+	fg, bg := cellColors(p, row, bx)
 	ink := p.resolve(c.Style.UnderlineColor, fg)
+	if !contrasts(ink, luminanceOffset(bg)) {
+		ink = fg
+	}
 	if c.Style.Underline == vtstate.UnderlineDouble {
 		return underlineDouble, ink
 	}
 	return underlineSingle, ink
 }
 
-func cellStrike(p *Palette, line Line, cursor rowCursor, x int) (color.NRGBA, bool) {
-	bx := baseCellIndex(line, x)
-	c := line.Cells[bx]
-	if c.Style.Attributes&vtstate.AttrStrikethrough == 0 {
+func cellStrike(p *Palette, row rowInput, x int) (color.NRGBA, bool) {
+	bx := baseCellIndex(row.line, x)
+	c := row.line.Cells[bx]
+	if c.Style.Attributes&(vtstate.AttrStrikethrough|vtstate.AttrConceal) != vtstate.AttrStrikethrough {
 		return color.NRGBA{}, false
 	}
-	return cellForeground(p, line, cursor, bx), true
+	fg, _ := cellColors(p, row, bx)
+	return fg, true
 }
 
-func appendUnderlineRuns(dst []decorRun, p *Palette, line Line, cursor rowCursor) []decorRun {
-	for x := 0; x < len(line.Cells); {
-		kind, ink := cellUnderline(p, line, cursor, x)
+func appendUnderlineRuns(dst []decorRun, p *Palette, row rowInput) []decorRun {
+	for x := 0; x < len(row.line.Cells); {
+		kind, ink := cellUnderline(p, row, x)
 		end := x + 1
-		for end < len(line.Cells) {
-			nextKind, nextInk := cellUnderline(p, line, cursor, end)
+		for end < len(row.line.Cells) {
+			nextKind, nextInk := cellUnderline(p, row, end)
 			if nextKind != kind || nextInk != ink {
 				break
 			}
@@ -593,12 +640,12 @@ func appendUnderlineRuns(dst []decorRun, p *Palette, line Line, cursor rowCursor
 	return dst
 }
 
-func appendStrikeRuns(dst []decorRun, p *Palette, line Line, cursor rowCursor) []decorRun {
-	for x := 0; x < len(line.Cells); {
-		ink, ok := cellStrike(p, line, cursor, x)
+func appendStrikeRuns(dst []decorRun, p *Palette, row rowInput) []decorRun {
+	for x := 0; x < len(row.line.Cells); {
+		ink, ok := cellStrike(p, row, x)
 		end := x + 1
-		for end < len(line.Cells) {
-			nextInk, nextOK := cellStrike(p, line, cursor, end)
+		for end < len(row.line.Cells) {
+			nextInk, nextOK := cellStrike(p, row, end)
 			if nextOK != ok || nextInk != ink {
 				break
 			}

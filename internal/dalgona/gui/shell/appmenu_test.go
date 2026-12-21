@@ -10,6 +10,8 @@ import (
 	"gioui.org/io/key"
 
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
@@ -67,8 +69,14 @@ func menuView(key0 state.ThreadKey, activeTurn string) *state.View {
 	return snap.View()
 }
 
+func menuItem(h *harness, label string) platform.SemanticNode {
+	h.t.Helper()
+	return h.ax.Find(h.t, label, platform.RoleMenuItem)
+}
+
 func TestApplicationMenuOpensEveryPaletteDestinationForTheOpenThread(t *testing.T) {
 	h := newHarness(t)
+	h.ax = accesstest.New()
 	h.size = image.Pt(1280, 1600)
 	key0 := state.ThreadKey{Endpoint: local, Thread: "thread-0"}
 	v := menuView(key0, "")
@@ -76,7 +84,8 @@ func TestApplicationMenuOpensEveryPaletteDestinationForTheOpenThread(t *testing.
 	h.click(v, "Thread 0")
 	for _, d := range paletteDestinations {
 		h.click(v, appMenuLabel)
-		h.click(v, d.label)
+		h.clickAt(menuItem(h, d.label).Bounds)
+		h.frame(v)
 		if d.panel == sandboxRoute {
 			if !h.shell.panel.showing(sandboxRoute) {
 				t.Fatalf("%q did not open built-in sandbox panel", d.label)
@@ -94,6 +103,7 @@ func TestApplicationMenuOpensEveryPaletteDestinationForTheOpenThread(t *testing.
 
 func TestApplicationMenuStatesTheMissingThreadAndOpensNothing(t *testing.T) {
 	h := newHarness(t)
+	h.ax = accesstest.New()
 	h.size = image.Pt(1280, 1600)
 	v := connectedView().View()
 	h.settle(v)
@@ -125,8 +135,8 @@ func TestApplicationMenuStatesTheMissingThreadAndOpensNothing(t *testing.T) {
 		}
 	}
 	for _, label := range []string{"Model", "Settings", "Log in", "Earlier threads", "New thread", "Keyboard shortcuts", "Endpoints", "MCP servers", "Diagnostics", "Failures", "Preset", "Usage", "Report a bug", "Keywords", "Sandbox", newWindowEntry, closeWindowEntry} {
-		if n, ok := h.button(label); !ok || n.Desc.Disabled {
-			t.Fatalf("%q without a thread: found %v, disabled %v, want an enabled entry", label, ok, n.Desc.Disabled)
+		if menuItem(h, label).Disabled {
+			t.Fatalf("%q is disabled without a thread", label)
 		}
 	}
 }
@@ -199,7 +209,7 @@ func TestEveryStartThreadButtonTargetsItsEndpointEvenWhileATurnRuns(t *testing.T
 		h.click(v, "Thread 0")
 		clickStart(h, v, c.button)
 		if got := h.panels["new"].opened; len(got) != 1 || got[0] != (Route{Panel: "new", Thread: c.want}) {
-			t.Errorf("%s: Start thread opened %+v, want one new-thread route for %v", c.name, got, c.want)
+			t.Errorf("%s: New thread opened %+v, want one new-thread route for %v", c.name, got, c.want)
 		}
 	}
 }
@@ -213,6 +223,7 @@ func TestApplicationMenuStaysInsideASmallWindowAndTabReachesEveryEntry(t *testin
 func menuFitsAndTabReachesEveryEntry(t *testing.T, size image.Point) {
 	t.Helper()
 	h := newHarness(t)
+	h.ax = accesstest.New()
 	h.size = size
 	v := connectedView().View()
 	h.settle(v)
@@ -241,10 +252,10 @@ func menuFitsAndTabReachesEveryEntry(t *testing.T, size image.Point) {
 		if h.shell.focus.focusedLast != &h.shell.apps.items[i] {
 			t.Fatalf("after %d Tab presses the focus is not on %q", i, label)
 		}
-		n, ok := h.button(label)
+		bounds := menuItem(h, label).Bounds
 		inside := image.Rect(16, 0, size.X-16, size.Y-16)
-		if !ok || !n.Desc.Bounds.In(inside) || n.Desc.Bounds.Dy() != 36 {
-			t.Fatalf("%q is focused at %v, found %v, want a whole 36 px row inside %v of a %v window", label, n.Desc.Bounds, ok, inside, size)
+		if !bounds.In(inside) || bounds.Dy() != 36 {
+			t.Fatalf("%q is focused at %v, want a whole 36 px row inside %v of a %v window", label, bounds, inside, size)
 		}
 	}
 }

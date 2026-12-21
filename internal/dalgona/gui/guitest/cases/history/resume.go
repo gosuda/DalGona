@@ -300,12 +300,24 @@ func exerciseSearch(t *testing.T, r *guitest.Rig, phase string) {
 
 func openHit(t *testing.T, r *guitest.Rig) {
 	t.Helper()
-	activate(t, r, control(t, r, hitTitle, platform.RoleButton))
 	want := state.ThreadKey{Endpoint: guitest.EndpointID, Thread: hitID}
+	latest := r.Fixture.Turns[0]
+	question := latest.Items[0]
+	release := r.HoldContent(state.ReadContent{Thread: want, Item: state.ItemKey{Turn: latest.TurnID, Item: question.ID}, ContentID: question.Contents[0].ContentID})
+	activate(t, r, control(t, r, hitTitle, platform.RoleButton))
 	require(t, r.Until("selected match open", func() bool {
 		v, ok := r.View.Thread(want)
 		return ok && v.Live && v.HistoryComplete && r.Shell.Open() == want && !modal(r)
 	}))
+	require(t, r.Until("earlier prompt in the selected transcript", func() bool {
+		for _, node := range r.Access.Nodes {
+			if node.Role == platform.RoleDocument && node.Value == earlierPrompt {
+				return true
+			}
+		}
+		return false
+	}))
+	release()
 	readyQuestions(t, r, want)
 	checkDraft(t, r)
 }

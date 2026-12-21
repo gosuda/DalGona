@@ -14,13 +14,16 @@ import (
 	"gioui.org/io/pointer"
 	"gioui.org/io/semantic"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
+	"gioui.org/unit"
 	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -29,8 +32,7 @@ import (
 
 const (
 	navigationLabel = "Thread navigation"
-	threadListLabel = "Conversation threads"
-	startLabel      = "Start thread"
+	startLabel      = "New thread"
 	loadMoreLabel   = "Load more threads"
 	loadLabel       = "Load threads"
 	retryLabel      = "Retry"
@@ -58,13 +60,13 @@ type lane struct {
 	rows     []laneRow
 }
 
-func endpointOf(v *state.View, id client.EndpointID) (state.EndpointView, bool) {
+func endpointOf(v *state.View, id client.EndpointID) state.EndpointView {
 	ep, ok := v.Endpoint(id)
 	if !ok {
 		ep.ID = id
 	}
 	ep.Label = textinput.Escaped(cmp.Or(ep.Label, string(id)))
-	return ep, ok
+	return ep
 }
 
 func projectLanes(v *state.View) []lane {
@@ -103,7 +105,7 @@ func rowOf(v *state.View, key state.ThreadKey, t state.ThreadSummary, phase clie
 	}
 	if reason := v.ChildWait(key); reason != state.NoWait {
 		row.attention = true
-		row.childWait = "Subagent waiting · " + waitText(reason)
+		row.childWait = messages.WindowSubagentWaiting(waitText(reason))
 	}
 	return row
 }
@@ -125,17 +127,20 @@ type laneControls struct {
 }
 
 type navigator struct {
-	source   *state.View
-	prepared []lane
-	list     layout.List
-	bar      chrome.Scrollbar
-	rows     map[state.ThreadKey]*widget.Clickable
-	lanes    map[client.EndpointID]*laneControls
-	wsHovers map[string]*gesture.Click
-	wsTips   map[string]*chrome.Tooltip
-	start    widget.Clickable
-	loaded   map[client.EndpointID]bool
-	entries  []layout.Widget
+	source                    *state.View
+	prepared                  []lane
+	list                      layout.List
+	bar                       chrome.Scrollbar
+	rows                      map[state.ThreadKey]*widget.Clickable
+	lanes                     map[client.EndpointID]*laneControls
+	wsHovers                  map[string]*gesture.Click
+	wsTips                    map[string]*chrome.Tooltip
+	start                     widget.Clickable
+	loaded                    map[client.EndpointID]bool
+	entries                   []layout.Widget
+	compact                   bool
+	revealIndex, revealOffset int
+	revealEnd                 int
 }
 
 func newNavigator() navigator {
@@ -189,9 +194,10 @@ func (s *Shell) updateLanes(gtx layout.Context, lanes []lane) {
 	for _, l := range lanes {
 		s.updateLane(gtx, l)
 		for _, r := range l.rows {
-			if n.row(r.key).Clicked(gtx) {
+			click := n.row(r.key)
+			if click.Clicked(gtx) {
 				s.sidebar.drawerOpen = false
-				s.navigate(r.key, false)
+				s.showEntry(r.key, originEntry(click, gtx.Now))
 			}
 		}
 	}
@@ -244,21 +250,26 @@ func (n *navigator) prune() {
 	maps.DeleteFunc(n.wsTips, func(cwd string, _ *chrome.Tooltip) bool { return !cwds[cwd] })
 }
 
-func (s *Shell) navigation(gtx layout.Context, f frame, listCap int) layout.Dimensions {
+func (s *Shell) navigation(gtx layout.Context, f frame, listCap int) {
 	n := platform.SemanticNode{ID: "navigation", Role: platform.RoleList, Name: navigationLabel}
-	return access.Group(gtx, n, access.Actions{}, func(gtx layout.Context) layout.Dimensions {
+	access.Group(gtx, n, access.Actions{}, func(gtx layout.Context) layout.Dimensions {
 		return s.navigationList(gtx, f, listCap)
 	})
 }
 
 func (s *Shell) navigationList(gtx layout.Context, f frame, listCap int) layout.Dimensions {
 	p := f.palette
-	return landmark(gtx, navigationLabel, p.Tone, func(gtx layout.Context) layout.Dimensions {
+	return landmark(gtx, navigationLabel, p.Canvas, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		gtx.Constraints.Max.Y = min(gtx.Constraints.Max.Y, listCap)
+		s.nav.compact = gtx.Constraints.Max.Y <= max(chrome.Dp(gtx, theme.WindowMinHeight), gtx.Sp(unit.Sp(theme.PanelCompactTextHeight)))
+		top, bottom, gap := theme.Space4, theme.Space3, theme.Space2
+		if s.nav.compact {
+			top, bottom, gap = theme.Space1, theme.Space1, theme.Space1
+		}
 		dims := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				inset := layout.Inset{Top: logical(theme.Space4), Bottom: logical(theme.Space3), Left: logical(navInline), Right: logical(navInline)}
+				inset := layout.Inset{Top: logical(top), Bottom: logical(bottom), Left: logical(navInline), Right: logical(navInline)}
 				d := inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return s.sidebarHeader(gtx, f)
 				})
@@ -266,13 +277,9 @@ func (s *Shell) navigationList(gtx layout.Context, f frame, listCap int) layout.
 				return d
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-				inset := layout.Inset{Top: logical(theme.Space2), Bottom: logical(theme.Space4), Left: logical(navInline), Right: logical(navInline)}
+				inset := layout.Inset{Top: logical(gap), Bottom: logical(top), Left: logical(navInline), Right: logical(navInline)}
 				return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					entries := s.sidebarEntries(f)
-					return s.nav.bar.LayoutList(gtx, p, &s.nav.list, len(entries), func(gtx layout.Context, i int) layout.Dimensions {
-						gtx.Constraints.Min.X = gtx.Constraints.Max.X
-						return access.Scrollable(gtx, &s.nav.list, i, entries[i])
-					})
+					return s.layoutLaneList(gtx, f)
 				})
 			}),
 		)
@@ -280,6 +287,29 @@ func (s *Shell) navigationList(gtx layout.Context, f frame, listCap int) layout.
 		chrome.FillRect(gtx, p.Line, image.Rect(dims.Size.X-chrome.Dp(gtx, theme.BorderWidth), 0, dims.Size.X, dims.Size.Y))
 		return dims
 	})
+}
+
+func (s *Shell) layoutLaneList(gtx layout.Context, f frame) layout.Dimensions {
+	n := &s.nav
+	entries := s.sidebarEntries(f)
+	n.revealIndex = -1
+	d := n.bar.LayoutList(gtx, f.palette, &n.list, len(entries), func(gtx layout.Context, i int) layout.Dimensions {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		return layout.UniformInset(logical(theme.FocusWidth+theme.FocusOffset)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return access.Scrollable(gtx, &n.list, i, entries[i])
+		})
+	})
+	access.Place(gtx, image.Rectangle{Max: d.Size}, &n.list)
+	pos := n.list.Position
+	if n.revealIndex == pos.First && n.revealOffset >= pos.Offset && n.revealEnd <= pos.Offset+d.Size.Y {
+		return d
+	}
+	if n.revealIndex >= 0 {
+		n.list.ScrollTo(n.revealIndex)
+		n.list.Position.Offset = n.revealOffset
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	return d
 }
 
 func (s *Shell) sidebarEntries(f frame) []layout.Widget {
@@ -316,11 +346,20 @@ func (s *Shell) laneHeader(f frame, l lane) layout.Widget {
 		phase := chrome.TextStyle{Face: platform.ProseFace, Weight: theme.WeightText, Size: theme.SizeSmall, Leading: theme.LeadingCode, Tracking: theme.TrackingBody, Color: phaseColor(p, l.endpoint.Phase), MaxLines: 1}
 		name := l.endpoint.Label
 		word := state.PhaseName(l.endpoint.Phase)
+		nameWidget := func(gtx layout.Context) layout.Dimensions { return chrome.PaintText(gtx, s.shaper, label, name) }
+		phaseWidget := func(gtx layout.Context) layout.Dimensions { return chrome.PaintText(gtx, s.shaper, phase, word) }
 		dims := labelled(gtx, name+", "+word, func(gtx layout.Context) layout.Dimensions {
-			return layout.Inset{Top: logical(theme.Space4), Bottom: logical(theme.Space1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Top: logical(theme.Space2), Bottom: logical(theme.Space1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				if gtx.Constraints.Max.X < gtx.Sp(unit.Sp(theme.RailMin)) {
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(nameWidget),
+						layout.Rigid(phaseWidget),
+					)
+				}
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Baseline}.Layout(gtx,
-					layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return chrome.PaintText(gtx, s.shaper, label, name) }),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions { return chrome.PaintText(gtx, s.shaper, phase, word) }),
+					layout.Flexed(1, nameWidget),
+					layout.Rigid(layout.Spacer{Width: logical(theme.Space2)}.Layout),
+					layout.Rigid(phaseWidget),
 				)
 			})
 		})
@@ -335,7 +374,7 @@ func (s *Shell) laneBody(entries []layout.Widget, f frame, l lane, query string)
 	}
 	kept := s.filteredRows(l, query)
 	if len(kept) > 0 {
-		entries = append(entries, s.groupedRowsBlock(f, l, kept))
+		entries = append(entries, s.groupedRowsBlock(f, l, kept, len(entries)))
 	}
 	if w := s.laneFooter(f, l); w != nil {
 		entries = append(entries, w)
@@ -432,7 +471,7 @@ func (s *Shell) laneUnavailable(f frame, l lane) layout.Widget {
 		}}
 		if reconnectable(l.endpoint.Phase) {
 			items = append(items, func(gtx layout.Context) layout.Dimensions {
-				return s.control(gtx, p, button{click: &c.connect, label: connectLabel, note: "Connect to " + l.endpoint.Label})
+				return s.control(gtx, p, button{click: &c.connect, label: connectLabel, note: messages.WindowConnect(l.endpoint.Label)})
 			})
 		}
 		return wrapRow(gtx, theme.Space2, items...)
@@ -470,7 +509,7 @@ func laneBusy(l lane) bool {
 func (s *Shell) laneFooterContent(f frame, l lane, c *laneControls) layout.Widget {
 	switch {
 	case l.list.Err != nil:
-		return s.laneMessage(f, "Could not load threads: "+l.list.Err.Error(), button{click: &c.load, label: retryLabel, busy: l.list.Loading})
+		return s.laneMessage(f, messages.WindowThreadLoadFailed(l.list.Err.Error()), button{click: &c.load, label: retryLabel, busy: l.list.Loading})
 	case l.list.More:
 		return s.laneMessage(f, "", button{click: &c.more, label: loadMoreLabel, busy: laneBusy(l), note: busyNote(l.list.Loading)})
 	case len(l.rows) != 0:
@@ -478,7 +517,7 @@ func (s *Shell) laneFooterContent(f frame, l lane, c *laneControls) layout.Widge
 	case l.list.Loading:
 		return s.laneMessage(f, "Loading threads…", button{})
 	case l.list.Loaded && l.endpoint.Phase == client.PhaseConnected:
-		return s.laneMessage(f, "No threads yet", button{click: &c.start, label: startLabel, note: "on " + l.endpoint.Label})
+		return s.laneMessage(f, "No threads yet", button{click: &c.start, label: startLabel, note: messages.WindowStartEndpoint(l.endpoint.Label)})
 	case !l.list.Loaded && l.endpoint.Phase == client.PhaseIdle:
 		return s.laneMessage(f, "", button{click: &c.load, label: loadLabel})
 	}
@@ -509,21 +548,35 @@ func (s *Shell) laneMessage(f frame, message string, action button) layout.Widge
 	}
 }
 
-func (s *Shell) groupedRowsBlock(f frame, l lane, rows []laneRow) layout.Widget {
+func (s *Shell) groupedRowsBlock(f frame, l lane, rows []laneRow, index int) layout.Widget {
 	groups, hasCwd := groupByWorkspace(rows)
 	return func(gtx layout.Context) layout.Dimensions {
-		return landmark(gtx, threadListLabel+" on "+l.endpoint.Label, color.NRGBA{}, func(gtx layout.Context) layout.Dimensions {
-			children := make([]layout.FlexChild, 0, len(rows)+len(groups))
+		return landmark(gtx, messages.WindowThreadList(l.endpoint.Label), color.NRGBA{}, func(gtx layout.Context) layout.Dimensions {
+			var at image.Point
+			inset := chrome.Dp(gtx, theme.FocusWidth+theme.FocusOffset)
+			add := func(w layout.Widget) { call, d := chrome.Record(gtx, w); chrome.Place(gtx, at, call); at.Y += d.Size.Y }
 			for _, g := range groups {
 				if hasCwd {
-					children = append(children, layout.Rigid(s.workspaceHeading(f, g.cwd)))
+					add(s.workspaceHeading(f, g.cwd))
 				}
 				for _, r := range g.rows {
-					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions { return s.threadRow(gtx, f, r) }))
+					start := at.Y
+					row := func(gtx layout.Context) layout.Dimensions { return s.threadRow(gtx, f, r) }
+					add(func(gtx layout.Context) layout.Dimensions {
+						return layout.Inset{Top: logical(theme.Space1), Bottom: logical(theme.Space1)}.Layout(gtx, row)
+					})
+					s.revealNewlyFocusedThread(gtx, r.key, index, start+inset, at.Y+inset)
 				}
 			}
-			return layout.Flex{Axis: layout.Vertical}.Layout(gtx, children...)
+			return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, at.Y)}
 		})
+	}
+}
+
+func (s *Shell) revealNewlyFocusedThread(gtx layout.Context, key state.ThreadKey, index, start, end int) {
+	click := s.nav.row(key)
+	if gtx.Focused(click) && s.focus.focusedLast != click {
+		s.nav.revealIndex, s.nav.revealOffset, s.nav.revealEnd = index, start, end
 	}
 }
 
@@ -539,13 +592,16 @@ func (s *Shell) threadRow(gtx layout.Context, f frame, r laneRow) layout.Dimensi
 		semantic.DescriptionOp(rowDescription(r)).Add(gtx.Ops)
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		call, dims := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.UniformInset(logical(theme.Space3)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.UniformInset(logical(theme.Space1)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return s.rowContent(gtx, f, r, selected)
 			})
 		})
 		chrome.Cursor(gtx, image.Rectangle{Max: dims.Size}, pointer.CursorPointer)
+		if selected {
+			chrome.FillRRect(gtx, p.Tone, image.Rectangle{Max: dims.Size}, chrome.Dp(gtx, theme.RadiusControl))
+		}
 		if click.Hovered() {
-			chrome.RowHover(gtx, p, image.Rectangle{Max: dims.Size}, chrome.Dp(gtx, theme.RadiusTag), true)
+			chrome.RowHover(gtx, p, image.Rectangle{Max: dims.Size}, chrome.Dp(gtx, theme.RadiusControl), selected)
 		}
 		call.Add(gtx.Ops)
 		if selected {
@@ -574,18 +630,21 @@ func rowMeta(r laneRow) string {
 
 func (s *Shell) rowContent(gtx layout.Context, f frame, r laneRow, selected bool) layout.Dimensions {
 	p := f.palette
-	title := chrome.TextStyle{Face: platform.TitleFace, Weight: theme.WeightControl, Size: theme.SizeSmall, Leading: theme.LeadingCode, Tracking: theme.TrackingBody, Color: p.Text, MaxLines: 2}
+	title := chrome.TextStyle{Face: platform.TitleFace, Weight: theme.WeightControl, Size: theme.SizeBody, Leading: theme.LeadingCode, Tracking: theme.TrackingBody, Color: p.Text, MaxLines: 2}
 	if selected {
 		title.Weight = theme.WeightStrong
 	}
 	preview := chrome.TextStyle{Face: platform.ProseFace, Weight: theme.WeightText, Size: theme.SizeSmall, Leading: theme.LeadingCode, Tracking: theme.TrackingBody, Color: p.Dim, MaxLines: 2}
 	meta := chrome.TextStyle{Face: platform.ProseFace, Weight: theme.WeightText, Size: theme.SizeCaption, Leading: theme.LeadingLabel, Tracking: theme.TrackingCaption, Color: p.Dim, MaxLines: 1}
+	if s.nav.compact {
+		title.MaxLines, preview.MaxLines = 1, 1
+	}
 	children := []layout.FlexChild{
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return hueDot(gtx, f.theme, r.key.Thread) }),
-				layout.Rigid(layout.Spacer{Width: logical(theme.Space2)}.Layout),
 				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return chrome.PaintText(gtx, s.shaper, title, r.title) }),
+				layout.Rigid(layout.Spacer{Width: logical(theme.Space2)}.Layout),
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions { return hueDot(gtx, f.theme, r.key.Thread) }),
 			)
 		}),
 	}
@@ -593,12 +652,13 @@ func (s *Shell) rowContent(gtx layout.Context, f frame, r laneRow, selected bool
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions { return chrome.PaintText(gtx, s.shaper, preview, r.preview) }))
 	}
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return row(gtx, theme.Space2,
-			func(gtx layout.Context) layout.Dimensions {
-				return drawTag(gtx, tagDraw{shaper: s.shaper, name: f.theme, hue: theme.Hue{}, tag: r.tag, still: f.still, inactive: f.inactive})
-			},
-			func(gtx layout.Context) layout.Dimensions { return chrome.PaintText(gtx, s.shaper, meta, rowMeta(r)) },
-		)
+		tag := func(gtx layout.Context) layout.Dimensions {
+			return drawTag(gtx, tagDraw{shaper: s.shaper, name: f.theme, hue: theme.Hue{}, tag: r.tag, still: f.still, inactive: f.inactive})
+		}
+		detail := func(gtx layout.Context) layout.Dimensions {
+			return chrome.PaintText(gtx, s.shaper, meta, rowMeta(r))
+		}
+		return wrapRow(gtx, theme.Space2, tag, detail)
 	}))
 	if r.childWait != "" {
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {

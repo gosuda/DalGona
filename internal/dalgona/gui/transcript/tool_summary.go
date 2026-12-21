@@ -10,6 +10,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 func summaryText(text string) string {
@@ -46,7 +47,7 @@ func toolTarget(e Entry, args fieldText) string {
 		if fields.Code == "" {
 			return ""
 		}
-		return countLabel(lineCount(fields.Code), "line", "lines") + " of code"
+		return messages.ReaderCodeLines(lineCount(fields.Code))
 	}
 	return summaryText(fields.Path)
 }
@@ -76,19 +77,25 @@ func firstDiagnostic(text string) string {
 func (s *sheet) outputSummary(e Entry, out fieldText) {
 	s.failed = cmp.Or(s.failed, out.failed)
 	switch {
+	case out.counted && out.capped:
+		s.progress = messages.ReaderCappedOutputLines(out.lines)
 	case out.counted:
-		s.progress = countWord(out) + " lines"
+		s.progress = messages.ReaderOutputLines(out.lines)
 	case out.large:
 		s.progress = byteSize(out.total)
 	case out.ready && out.text != "":
 		s.progress = countLabel(strings.Count(strings.TrimSuffix(out.text, "\n"), "\n")+1, "line", "lines")
 	}
 	if e.Failed() || e.status() == rpc.StatusDeclined {
-		s.diagnostic = out.diagnostic
-		if s.diagnostic == "" && completeField(out) {
-			s.diagnostic = firstDiagnostic(out.text)
-		}
+		s.diagnostic = toolOutputDiagnostic(out)
 	}
+}
+
+func toolOutputDiagnostic(out fieldText) string {
+	if out.diagnostic != "" || !completeField(out) {
+		return out.diagnostic
+	}
+	return firstDiagnostic(out.text)
 }
 
 func outputTail(tail []byte) []byte {

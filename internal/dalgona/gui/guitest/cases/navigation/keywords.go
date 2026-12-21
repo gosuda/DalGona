@@ -7,6 +7,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"image"
 	"slices"
 	"testing"
 	"time"
@@ -96,30 +97,25 @@ func previewMiss(t *testing.T, r *guitest.Rig) {
 }
 
 func matchedDraft(t *testing.T, r *guitest.Rig) {
-	if draft := r.View.Draft(messageKey); draft.Text != prompt {
-		t.Fatalf("wrong draft: %q", draft.Text)
-	}
-	hidden := hiddenDock(t, r)
-	if hidden {
-		if r.HasLabel("Keywords: verify") {
-			t.Fatal("hidden dock showed a draft keyword line before matching")
-		}
-		r.Owner.Submit(state.MatchKeywords{Key: messageKey, Text: prompt})
-	} else {
-		require(t, r.Advance(time.Second))
-		if visible(t, r, "Message", platform.RoleTextField).Value != prompt {
-			t.Fatal("composer lost the keyword draft")
-		}
-	}
+	typeDraft(t, r, prompt)
+	require(t, r.Advance(time.Second))
 	require(t, r.Until("keyword result for the draft", func() bool {
 		return matchesPrompt(r.View.DraftKeywords(messageKey))
 	}))
-	if hidden && r.HasLabel("Keywords: verify") {
-		t.Fatal("matched result escaped the clipped composer")
+	if visible(t, r, "Message", platform.RoleTextField).Value != prompt || r.View.Draft(messageKey).Text != prompt {
+		t.Fatal("composer lost the keyword draft")
 	}
-	if r.Size.X > 320 && !r.HasLabel("Keywords: verify") {
-		t.Fatal("matched draft did not list verify")
+	require(t, r.Wait("Keywords: verify"))
+	for _, n := range r.Nodes {
+		if n.Desc.Label != "Keywords: verify" {
+			continue
+		}
+		if n.Desc.Bounds.Empty() || !n.Desc.Bounds.In(image.Rectangle{Max: r.Size}) {
+			t.Fatalf("draft keyword line outside window: %v in %v", n.Desc.Bounds, r.Size)
+		}
+		return
 	}
+	t.Fatal("missing draft keyword line")
 }
 
 func matchesPrompt(kw state.DraftKeywords) bool {

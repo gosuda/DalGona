@@ -77,6 +77,7 @@ func TestClipboardRendererStreamsOriginalPNGAndSmallDIB(t *testing.T) {
 }
 
 func TestPrepareClipboardImageConvertsLargeDIBInProcess(t *testing.T) {
+	t.Parallel()
 	size := image.Pt(4096, 2304)
 	stored := encodeClipboardFixtureImage(t, size)
 	kind := clipboardPNGDIB

@@ -4,12 +4,19 @@ package panel
 
 import (
 	"fmt"
+	"image"
+	"strings"
 	"testing"
 	"time"
 
 	"gioui.org/io/semantic"
+	"gioui.org/op"
+	"gioui.org/unit"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -140,12 +147,71 @@ func TestAgentsPanelCompilesTopologyD2WithZeroIdleFrames(t *testing.T) {
 	}
 }
 
-func TestBtwPanelAsksWithoutJournalAndQuotesAnswer(t *testing.T) {
+func TestInspectionRefreshFailureRetainsErrorAndRecovers(t *testing.T) {
+	for _, tc := range []struct {
+		route                      shell.Route
+		method, busy, failure      string
+		target, initial, recovered any
+		oldLabel, newLabel         string
+	}{
+		{
+			shell.Route{Panel: "flow", Thread: threadA, Context: "internal/a.go"},
+			rpc.MethodFlowQuery, "Checking", "Could not inspect callers: index unavailable",
+			rpc.FlowQueryParams{ThreadID: threadA.Thread, Path: "internal/a.go"},
+			rpc.FlowQueryResult{Untouched: []rpc.FlowCaller{{Path: "internal/c.go", Line: 42, Symbol: "Parse"}}},
+			rpc.FlowQueryResult{Untouched: []rpc.FlowCaller{{Path: "internal/d.go", Line: 7, Symbol: "Parse"}}},
+			"internal/c.go:42", "internal/d.go:7",
+		},
+		{
+			shell.Route{Panel: "agents", Thread: threadA},
+			rpc.MethodTopologyRead, "Refreshing", "Could not load agent topology: index unavailable",
+			rpc.TopologyReadParams{ThreadID: threadA.Thread},
+			rpc.TopologyReadResult{Nodes: []rpc.TopologyNode{{ID: "plan", Label: "Planner", State: "done"}}},
+			rpc.TopologyReadResult{Nodes: []rpc.TopologyNode{{ID: "check", Label: "Checker", State: "done"}}},
+			"Planner", "Checker",
+		},
+	} {
+		for _, delay := range []string{"immediate", "held"} {
+			t.Run(tc.route.Panel+"/"+delay, func(t *testing.T) {
+				h := newHarness(t)
+				h.snap.Threads = []*state.ThreadView{idleThread(threadA, "Main")}
+				h.thread = threadA
+				h.open(tc.route)
+				first := inspectionRead(t, h, tc.method, tc.target)
+				h.answer(first, tc.initial)
+				h.want(tc.oldLabel)
+				h.click("Refresh")
+				refresh := inspectionRead(t, h, tc.method, tc.target)
+				if delay == "held" {
+					h.running(refresh)
+					h.settle()
+					wantRefresh(t, h, tc.busy)
+					h.click("Refresh")
+				}
+				h.fail(refresh, "index unavailable")
+				wantRefresh(t, h, "")
+				wantSingleLabel(t, h, tc.failure)
+				h.reject(tc.oldLabel, tc.newLabel)
+				h.click("Refresh")
+				retry := inspectionRead(t, h, tc.method, tc.target)
+				if retry.ID == refresh.ID || refresh.ID == first.ID {
+					t.Fatal("a new request reused the previous read identity")
+				}
+				h.answer(retry, tc.recovered)
+				wantRefresh(t, h, "")
+				wantSingleLabel(t, h, tc.newLabel)
+				h.reject(tc.failure, tc.oldLabel)
+			})
+		}
+	}
+}
+
+func TestBtwPanelKeepsAnswersOutOfThreadHistoryAndQuotesAnswer(t *testing.T) {
 	h := newHarness(t)
 	h.snap.Threads = []*state.ThreadView{idleThread(threadA, "Main")}
 	h.thread = threadA
 	h.open(shell.Route{Panel: "btw", Thread: threadA})
-	h.want("Answers stay outside the thread journal.")
+	h.want("Answers stay out of the thread history.")
 	h.typeInto(&h.panels.btw.question, "What does this flag do?")
 	h.take()
 	h.click("Ask")
@@ -174,7 +240,7 @@ func TestUndoFilesPanelPreviewsDryRunThenRestoresExplicitly(t *testing.T) {
 		TurnID: "turn-9",
 		Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "abcdef1234567890"}},
 	})
-	h.want("Turn turn-9 · 1 files ready to restore", "main.go · abcdef123456")
+	h.want("Turn turn-9 · 1 file ready to restore", "main.go · abcdef123456")
 	h.take()
 	h.click("Restore files")
 	applyCall := h.call(rpc.MethodUndoFiles)
@@ -185,7 +251,7 @@ func TestUndoFilesPanelPreviewsDryRunThenRestoresExplicitly(t *testing.T) {
 		TurnID: "turn-9",
 		Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "abcdef1234567890"}},
 	})
-	h.want("Turn turn-9 · Restored 1 files")
+	h.want("Turn turn-9 · Restored 1 file")
 }
 
 func TestBugPanelTwoTierLocalBundleAndConsentedSubmit(t *testing.T) {
@@ -305,4 +371,96 @@ func TestChangesPanelForwardsLiveASTSummaryAndSignatureLabel(t *testing.T) {
 	h.thread = threadA
 	h.open(shell.Route{Panel: "changes", Thread: threadA})
 	h.want("internal/a.go", "AST · go · signature changed Parse · 1 call")
+}
+
+func inspectionRead(t *testing.T, h *harness, method string, target any) state.Call {
+	t.Helper()
+	c := h.call(method)
+	if c.Endpoint != threadA.Endpoint || c.Params != target || len(h.methods()) != 1 {
+		t.Fatalf("expected one read of %+v on %s, got %v", target, threadA.Endpoint, h.intents)
+	}
+	h.take()
+	return c
+}
+
+func wantRefresh(t *testing.T, h *harness, busy string) {
+	t.Helper()
+	n, ok := h.button("Refresh")
+	if !ok || n.Desc.Disabled != (busy != "") || n.Desc.Description != busy {
+		t.Fatalf("Refresh disabled=%v progress=%q, want progress %q and no other activation while busy", n.Desc.Disabled, n.Desc.Description, busy)
+	}
+}
+
+func wantSingleLabel(t *testing.T, h *harness, text string) {
+	t.Helper()
+	matches := 0
+	for _, label := range h.labels() {
+		if strings.Contains(label, text) {
+			matches++
+		}
+	}
+	if matches != 1 {
+		t.Fatalf("expected %q once, got %q", text, h.labels())
+	}
+}
+
+func focusedFlowBounds(t *testing.T, h *harness, id platform.NodeID) image.Rectangle {
+	t.Helper()
+	field := h.ax.Find(t, "Symbol filter", platform.RoleTextField)
+	if focus := h.ax.Tree.Snapshot().Focus(); focus != id || field.ID != id {
+		t.Fatalf("focus %q and filter %q, want %q", focus, field.ID, id)
+	}
+	editor, found := h.node(semantic.Editor, "Symbol filter")
+	title, named := h.nodeLabel("Callers")
+	if !found || !named {
+		t.Fatalf("incomplete Callers panel: %q", h.labels())
+	}
+	view := rowsViewport(t, h)
+	box := editor.Desc.Bounds
+	gtx := h.gtx(new(op.Ops))
+	ring := box.Inset(-chrome.FocusOutset(gtx))
+	if box.Empty() || !ring.In(view) || ring.Overlaps(title.Desc.Bounds) {
+		t.Errorf("Symbol filter %v with ring %v not fully within %v below title %v", box, ring, view, title.Desc.Bounds)
+	}
+	if gap := ring.Min.Y - view.Min.Y; gap < gtx.Sp(unit.Sp(theme.SizeLabel)) {
+		t.Errorf("only %d pixels above the field for its label at %v", gap, h.size)
+	}
+	return box
+}
+
+func TestFlowFilterResizeKeepsFocusedFieldInViewport(t *testing.T) {
+	payload := rpc.FlowQueryResult{
+		Symbols:   []string{"barSheenY"},
+		Updated:   []rpc.FlowCaller{{Path: "internal/dalgona/gui/chrome/surface.go", Line: 92, Symbol: "barSheenY", Updated: true, Snippet: "y := barSheenY(style.Edge, border)"}},
+		Untouched: []rpc.FlowCaller{{Path: "internal/dalgona/gui/shell/shell.go", Line: 451, Symbol: "FrostedBar", Snippet: "chrome.FrostedBar(gtx, style, fn)"}},
+	}
+	var bounds [2]image.Rectangle
+	for i, delivery := range []string{"before expansion", "after expansion"} {
+		t.Run(delivery, func(t *testing.T) {
+			h := newHarness(t)
+			h.size, h.textScale = image.Pt(320, 320), 2
+			h.snap.Threads = []*state.ThreadView{idleThread(threadA, "Polish desktop chrome surfaces")}
+			h.ax = accesstest.New()
+			h.thread = threadA
+			h.open(shell.Route{Panel: "flow", Thread: threadA})
+			h.wait(theme.MotionEnter)
+			field := h.ax.Find(t, "Symbol filter", platform.RoleTextField)
+			call := h.call(rpc.MethodFlowQuery)
+			if i == 0 {
+				h.answer(call, payload)
+			}
+			h.size.Y = 1600
+			h.settle()
+			if i == 1 {
+				h.answer(call, payload)
+			}
+			focusedFlowBounds(t, h, field.ID)
+			h.size.Y = 320
+			h.settle()
+			bounds[i] = focusedFlowBounds(t, h, field.ID)
+		})
+	}
+	if bounds[0] != bounds[1] {
+		t.Errorf("reply order changed filter bounds: %v versus %v", bounds[0], bounds[1])
+	}
 }

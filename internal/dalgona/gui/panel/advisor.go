@@ -4,8 +4,11 @@ package panel
 
 import (
 	"errors"
-	"fmt"
-	"strconv"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 
 	"gioui.org/layout"
 
@@ -32,7 +35,7 @@ type advisorPanel struct {
 	phase    advisorPhase
 	advisors []rpc.AdvisorState
 	readErr  string
-	retry    Button
+	retry    form.Control
 	toggle   operation
 	reset    operation
 }
@@ -130,7 +133,7 @@ func (a *advisorPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	n, row := rows(content)
 	return s.show(gtx, Content{
 		Title: titles["advisor"], Context: ThreadContext(s.env.View, a.thread), Rows: n, Row: row,
-		Actions: []layout.Widget{a.toggle.button(s, label, "Changing", Point), a.reset.button(s, "Reset advisor", "Resetting", Secondary)},
+		Actions: []layout.Widget{a.toggle.button(s, label, "Changing", chrome.ButtonPoint), a.reset.button(s, "Reset advisor", "Resetting", chrome.ButtonSecondary)},
 	})
 }
 
@@ -139,12 +142,12 @@ func (a *advisorPanel) state(s *scene) []layout.Widget {
 	case advisorLoading:
 		return []layout.Widget{s.note("Reading advisor status.")}
 	case advisorUnavailable:
-		return []layout.Widget{s.para(fmt.Sprintf("The advisor is unavailable on %s. Enable [advisor] in config.toml and restart the daemon.", endpointName(s.env.View, a.thread.Endpoint)))}
+		return []layout.Widget{s.para(messages.PanelAdvisorUnavailable(endpointName(s.env.View, a.thread.Endpoint)))}
 	case advisorUnreadable:
 		return []layout.Widget{
-			s.alert("The advisor status could not be read: " + a.readErr),
+			s.alert(messages.PanelAdvisorReadFailed(a.readErr)),
 			func(gtx layout.Context) layout.Dimensions {
-				return a.retry.Layout(gtx, s.frame, s.env, "Try again", Secondary)
+				return a.retry.Button(gtx, s.frame.Focusable, s.env, "Try again", chrome.ButtonSecondary)
 			},
 		}
 	case advisorLoaded:
@@ -154,7 +157,7 @@ func (a *advisorPanel) state(s *scene) []layout.Widget {
 	}
 	out := make([]layout.Widget, 0, 2*len(a.advisors))
 	for _, adv := range a.advisors {
-		out = append(out, s.legend(adv.Name+" · "+adv.Model), s.note(advisorWord(adv.Status)+" · "+countNotes(adv.Notes)))
+		out = append(out, s.legend(adv.Name+" · "+adv.Model), s.note(advisorWord(adv.Status)+" · "+messages.PanelNotes(adv.Notes)))
 	}
 	return out
 }
@@ -164,11 +167,4 @@ func advisorWord(status string) string {
 		return word
 	}
 	return status
-}
-
-func countNotes(n int) string {
-	if n == 1 {
-		return "1 note"
-	}
-	return strconv.Itoa(n) + " notes"
 }

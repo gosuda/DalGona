@@ -95,7 +95,7 @@ func checkVariantNav(t *testing.T, h *harness) {
 
 func checkVariantDetails(t *testing.T, h *harness, v *state.View, size image.Point) {
 	t.Helper()
-	h.click(v, "Approval ask")
+	h.click(v, "Status Ready")
 	h.settle(v)
 	done, ok := h.button(closeLabel)
 	if !ok || !done.Desc.Bounds.In(image.Rectangle{Max: size}) {
@@ -103,6 +103,11 @@ func checkVariantDetails(t *testing.T, h *harness, v *state.View, size image.Poi
 	}
 	if !slices.Contains(h.labels(), "Status") {
 		t.Errorf("the details card lost its title: %v", h.labels())
+	}
+	for _, want := range []string{"approval Ask", "sandbox Off", "context 50% used"} {
+		if !h.has(want) {
+			t.Errorf("the details card lacks %q: %v", want, h.labels())
+		}
 	}
 }
 
@@ -118,7 +123,7 @@ func checkVariantChrome(t *testing.T, h *harness, size image.Point, withNav bool
 			t.Errorf("no %q: %v", want, labels)
 		}
 	}
-	for _, want := range []string{"gpt-test", "Approval ask", "Sandbox off", "Context 50% used", menuLabel, "Dismiss"} {
+	for _, want := range []string{"gpt-test", "Status Ready", menuLabel, "Dismiss"} {
 		n, ok := h.button(want)
 		if !ok {
 			t.Errorf("no %q control: %v", want, labels)

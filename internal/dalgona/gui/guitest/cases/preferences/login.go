@@ -19,7 +19,7 @@ func loginCases() []cases.Case {
 	return []cases.Case{
 		{Component: 26, Route: "login", State: "providers", Step: "open", Scene: list, Exercise: func(t *testing.T, r *guitest.Rig) {
 			dialog(t, r, "Log in")
-			if reveal(t, r, "Anthropic Signed in", platform.RoleRadioButton).Checked || has(r, "Log out", platform.RoleButton) {
+			if reveal(t, r, "Anthropic Logged in", platform.RoleRadioButton).Checked || has(r, "Log out", platform.RoleButton) {
 				t.Fatal("opening the provider list selected an account")
 			}
 		}},
@@ -27,7 +27,7 @@ func loginCases() []cases.Case {
 		{Component: 26, Route: "login", State: "filtered-empty", Step: "query", Scene: list, Exercise: filterProvider("nonexistent")},
 		{Component: 26, Route: "login", State: "selected", Step: "show-key-field", Scene: list, Exercise: func(t *testing.T, r *guitest.Rig) {
 			dialog(t, r, "Log in")
-			choose(t, r, "OpenAI Signed in")
+			choose(t, r, "OpenAI Logged in")
 			field := reveal(t, r, "API key", platform.RoleSecureField)
 			if field.Value != "" {
 				t.Fatal("provider selection prefilled a credential")
@@ -38,7 +38,7 @@ func loginCases() []cases.Case {
 		{Component: 26, Route: "login", State: "unavailable", Step: "select-provider", Scene: guitest.Scene{Panel: "login", Label: "Filter providers", Setup: reply(rpc.MethodAuthProviders, rpc.AuthProvidersResponse{Targets: []rpc.AuthDescriptor{{
 			Target: rpc.AuthTarget{Kind: rpc.AuthKindProvider, ID: "review"}, DisplayName: "Review", UnavailableReason: "Disabled on this endpoint",
 		}}}, nil)}, Exercise: unavailableProvider},
-		{Component: 26, Route: "login", State: "empty", Step: "open", Scene: guitest.Scene{Panel: "login", Label: "no sign-in providers", Setup: reply(rpc.MethodAuthProviders, rpc.AuthProvidersResponse{}, nil)}, Exercise: func(t *testing.T, r *guitest.Rig) {
+		{Component: 26, Route: "login", State: "empty", Step: "open", Scene: guitest.Scene{Panel: "login", Label: "no login providers", Setup: reply(rpc.MethodAuthProviders, rpc.AuthProvidersResponse{}, nil)}, Exercise: func(t *testing.T, r *guitest.Rig) {
 			dialog(t, r, "Log in")
 			if has(r, "Filter providers", platform.RoleTextField) || has(r, "Continue", platform.RoleButton) {
 				t.Fatal("empty provider list offered authentication")
@@ -60,10 +60,10 @@ func filterProvider(query string) func(*testing.T, *guitest.Rig) {
 		require(t, r.Input(key.EditEvent{Text: query}))
 		require(t, r.Until("provider filter updated", func() bool {
 			n, ok := r.Access.Tree.Snapshot().Node(field.ID)
-			return ok && n.Value == query && !has(r, "Anthropic Signed in", platform.RoleRadioButton)
+			return ok && n.Value == query && !has(r, "Anthropic Logged in", platform.RoleRadioButton)
 		}))
 		if query == "codex" {
-			reveal(t, r, "OpenAI Signed in", platform.RoleRadioButton)
+			reveal(t, r, "OpenAI Logged in", platform.RoleRadioButton)
 		} else {
 			require(t, r.Wait("No providers or runners match this filter"))
 		}
@@ -79,23 +79,23 @@ func hybrid(f *guitest.Fixture) error {
 
 func lockedMethods(t *testing.T, r *guitest.Rig) {
 	dialog(t, r, "Log in")
-	choose(t, r, "Review Not signed in")
+	choose(t, r, "Review Not logged in")
 	start := reveal(t, r, "Continue", platform.RoleButton)
 	r.Access.Request(t, start, platform.ActionActivate)
-	require(t, r.Wait("Stop sign-in"))
+	require(t, r.Wait("Stop login"))
 	wheel(t, r, -90)
-	for _, method := range []string{"Sign in", "API key"} {
+	for _, method := range []string{"Account", "API key"} {
 		if !r.Access.Find(t, method, platform.RoleButton).Disabled {
-			t.Fatalf("%q allowed switching methods during sign-in", method)
+			t.Fatalf("%q allowed switching methods during login", method)
 		}
 	}
 }
 
 func unavailableProvider(t *testing.T, r *guitest.Rig) {
 	dialog(t, r, "Log in")
-	choose(t, r, "Review Not signed in")
-	scrollToText(t, r, "Sign-in is unavailable:")
+	choose(t, r, "Review Not logged in")
+	showPanelText(t, r, "Login is unavailable: Disabled on this endpoint")
 	if has(r, "Continue", platform.RoleButton) || has(r, "API key", platform.RoleSecureField) {
-		t.Fatal("unavailable provider offered sign-in")
+		t.Fatal("unavailable provider offered login")
 	}
 }

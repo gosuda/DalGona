@@ -7,9 +7,10 @@ import (
 	"slices"
 
 	"gioui.org/op"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 var foldWords = map[document.FoldKind]string{document.FoldCode: "code", document.FoldDiff: "file", document.FoldQuote: "quotation"}
@@ -17,7 +18,7 @@ var foldWords = map[document.FoldKind]string{document.FoldCode: "code", document
 type foldCache struct {
 	doc    *document.Document
 	folds  []document.Fold
-	clicks map[document.Key]*widget.Clickable
+	clicks map[document.Key]*form.Control
 }
 
 func (c *foldCache) list(doc *document.Document) []document.Fold {
@@ -25,49 +26,73 @@ func (c *foldCache) list(doc *document.Document) []document.Fold {
 		return c.folds
 	}
 	c.doc, c.folds = doc, doc.Folds()
-	maps.DeleteFunc(c.clicks, func(key document.Key, _ *widget.Clickable) bool {
+	maps.DeleteFunc(c.clicks, func(key document.Key, _ *form.Control) bool {
 		return !slices.ContainsFunc(c.folds, func(f document.Fold) bool { return f.Key == key })
 	})
 	return c.folds
 }
 
-func (c *foldCache) click(key document.Key) *widget.Clickable {
+func (c *foldCache) click(key document.Key) *form.Control {
 	if c.clicks == nil {
-		c.clicks = map[document.Key]*widget.Clickable{}
+		c.clicks = map[document.Key]*form.Control{}
 	}
 	click, ok := c.clicks[key]
 	if !ok {
-		click = new(widget.Clickable)
+		click = new(form.Control)
 		c.clicks[key] = click
 	}
 	return click
 }
 
-func (r *row) foldFor(ref document.RowRef, scope *document.Scope) (document.Fold, bool) {
-	if ref.Row != 0 || ref.Block < 0 {
-		return document.Fold{}, false
-	}
-	for _, f := range r.folds.list(r.doc) {
-		if f.Blocks.Start == ref.Block && (ref.Hidden == 0 || scope.Folded(f.Key)) {
-			return f, true
-		}
-	}
-	return document.Fold{}, false
-}
-
 func (r *row) foldAction(ref document.RowRef, scope *document.Scope) (rowAction, bool) {
-	fold, ok := r.foldFor(ref, scope)
-	if !ok {
+	if ref.Row != 0 || ref.Block < 0 {
 		return rowAction{}, false
 	}
-	verb := "Collapse "
-	if ref.Hidden > 0 {
-		verb = "Expand "
+	var quote document.Fold
+	for _, fold := range r.folds.list(r.doc) {
+		if fold.Blocks.Start != ref.Block {
+			continue
+		}
+		if fold.Kind != document.FoldQuote || scope.Folded(fold.Key) {
+			return r.actionForFold(fold, scope), true
+		}
+		quote = fold
 	}
-	return rowAction{click: r.folds.click(fold.Key), name: verb + foldWords[fold.Kind], act: func(f *frame) {
+	if quote.Kind == document.FoldQuote {
+		return r.actionForFold(quote, scope), true
+	}
+	return rowAction{}, false
+}
+
+func (r *row) codeFolds(ref document.RowRef, scope *document.Scope) (quote, code rowAction) {
+	for _, fold := range r.folds.list(r.doc) {
+		if fold.Blocks.Start != ref.Block {
+			continue
+		}
+		switch fold.Kind {
+		case document.FoldDiff:
+			continue
+		case document.FoldQuote:
+			quote = r.actionForFold(fold, scope)
+			if scope.Folded(fold.Key) {
+				return quote, rowAction{}
+			}
+		case document.FoldCode:
+			code = r.actionForFold(fold, scope)
+		}
+	}
+	return quote, code
+}
+
+func (r *row) actionForFold(fold document.Fold, scope *document.Scope) rowAction {
+	hidden := 0
+	if scope.Folded(fold.Key) {
+		hidden = fold.Rows - 1
+	}
+	return rowAction{click: r.folds.click(fold.Key), name: messages.ReaderFold(foldWords[fold.Kind], hidden), act: func(f *frame) {
 		f.pane.folding = append(f.pane.folding, fold)
 		f.gtx.Execute(op.InvalidateCmd{})
-	}}, true
+	}}
 }
 
 func (p *pane) applyFolds() bool {

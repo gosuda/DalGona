@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"testing"
 
+	"gioui.org/f32"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
@@ -56,7 +58,7 @@ func stopTurn(f *guitest.Fixture) error {
 		n.Turn.Status, n.Turn.CompletedAt, n.Turn.DurationMs = "interrupted", guitest.BaseUnix, 4000
 		return struct{}{}, f.Notify("turn/completed", n)
 	}
-	return conversation(f)
+	return sendTurn(f)
 }
 
 func running(t *testing.T, r *guitest.Rig) {
@@ -72,6 +74,12 @@ func running(t *testing.T, r *guitest.Rig) {
 func send(t *testing.T, r *guitest.Rig) {
 	typeDraft(t, r)
 	check(t, r.Key(key.NameReturn, 0))
+	running(t, r)
+}
+
+func activateSend(t *testing.T, r *guitest.Rig) {
+	typeDraft(t, r)
+	r.Access.Request(t, button(t, r, "Send"), platform.ActionActivate)
 	running(t, r)
 }
 
@@ -94,6 +102,11 @@ func steer(t *testing.T, r *guitest.Rig) {
 
 func arm(t *testing.T, r *guitest.Rig) {
 	beginTurn(t, r)
+	armInterrupt(t, r)
+}
+
+func armInterrupt(t *testing.T, r *guitest.Rig) {
+	t.Helper()
 	check(t, r.Key(key.NameEscape, 0))
 	field := r.Access.Find(t, "Message", platform.RoleTextField)
 	v, ok := r.View.Thread(thread)
@@ -103,7 +116,9 @@ func arm(t *testing.T, r *guitest.Rig) {
 }
 
 func interrupt(t *testing.T, r *guitest.Rig) {
-	arm(t, r)
+	activateSend(t, r)
+	focus(t, r)
+	armInterrupt(t, r)
 	check(t, r.Key(key.NameEscape, 0))
 	check(t, r.Until("interrupted turn", func() bool {
 		v, ok := r.View.Thread(thread)
@@ -131,10 +146,45 @@ func queued(t *testing.T, r *guitest.Rig) {
 		t.Fatalf("lost queue order or dispatched a queued item: %+v", q)
 	}
 	for _, label := range []string{"Edit", "Remove", "Steer now"} {
-		if n := button(t, r, label); n.Description != first {
+		if n := queueAction(t, r, label); n.Description != first {
 			t.Fatalf("%q not attached to the first follow-up: %+v", label, n)
 		}
 	}
+}
+
+func queueAction(t *testing.T, r *guitest.Rig, label string) platform.SemanticNode {
+	t.Helper()
+	action, ok := r.Button(label)
+	if !ok {
+		t.Fatalf("missing queue action %q", label)
+	}
+	dock := dockBounds(t, r)
+	for _, n := range r.Nodes {
+		if n.Desc.Label != "Queued follow-ups" {
+			continue
+		}
+		viewport := n.Desc.Bounds.Intersect(dock)
+		if viewport.Empty() {
+			t.Fatalf("queue outside dock: %v, %v", n.Desc.Bounds, dock)
+		}
+		b := action.Desc.Bounds
+		if !b.In(viewport) {
+			delta := b.Max.Y - viewport.Max.Y
+			if b.Min.Y < viewport.Min.Y {
+				delta = b.Min.Y - viewport.Min.Y
+			}
+			point := viewport.Min.Add(viewport.Size().Div(2))
+			check(t, r.Input(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: f32.Pt(float32(point.X), float32(point.Y)), Scroll: f32.Pt(0, float32(delta))}))
+			check(t, r.Advance(0))
+		}
+		break
+	}
+	node := button(t, r, label)
+	shown, _ := r.Button(label)
+	if node.Bounds.Empty() || node.Bounds != shown.Desc.Bounds {
+		t.Fatalf("%q must be fully visible: native %v, Gio %v", label, node.Bounds, shown.Desc.Bounds)
+	}
+	return node
 }
 
 func held(t *testing.T, r *guitest.Rig) {
@@ -158,16 +208,22 @@ func editLatest(t *testing.T, r *guitest.Rig) {
 		return len(q) == 1 && q[0].Text == first && r.View.Draft(draft).Text == latest
 	}))
 	editor(t, r, latest, textinput.Range{Start: len(latest), End: len(latest)})
+	field := r.Access.Find(t, "Message", platform.RoleTextField)
+	dock := dockBounds(t, r)
+	t.Log("recalled Message", field.Bounds, "dock", dock)
+	if field.ID != r.Access.Tree.Snapshot().Focus() || field.Bounds.Empty() || !field.Bounds.In(dock) {
+		t.Fatalf("recalled Message must be focused and visible: field %v, dock %v, focus %q", field.Bounds, dock, r.Access.Tree.Snapshot().Focus())
+	}
 }
 
 func removeFirst(t *testing.T, r *guitest.Rig) {
 	queued(t, r)
-	r.Access.Request(t, button(t, r, "Remove"), platform.ActionActivate)
+	r.Access.Request(t, queueAction(t, r, "Remove"), platform.ActionActivate)
 	check(t, r.Until("only second follow-up retained", func() bool {
 		q := r.View.FollowUps(draft)
 		return len(q) == 1 && q[0].Text == latest && r.View.Draft(draft).Text == ""
 	}))
-	if button(t, r, "Remove").Description != "Compare the labels" {
+	if queueAction(t, r, "Remove").Description != "Compare the labels" {
 		t.Fatal("the remaining action must describe the first line of the second follow-up")
 	}
 }

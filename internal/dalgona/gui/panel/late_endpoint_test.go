@@ -15,7 +15,7 @@ func TestHostileServerLateStartCancelsOnlyOnClosedEndpoint(t *testing.T) {
 	h := newHarness(t, endpointOf(local, "local", client.PhaseConnected), endpointOf("remote", "remote", client.PhaseConnected))
 	h.open(shell.Route{Panel: "login", Thread: state.ThreadKey{Endpoint: "remote"}})
 	h.answer(h.call(rpc.MethodAuthProviders), providers())
-	h.choose("ChatGPT Signed in")
+	h.choose("ChatGPT Logged in")
 	h.click("Continue")
 	start := h.call(rpc.MethodAuthStart)
 	if start.Endpoint != "remote" {
@@ -40,7 +40,7 @@ func TestHostileServerLateStartCancelsOnlyOnClosedEndpoint(t *testing.T) {
 			selected[node.Desc.Label] = true
 		}
 	}
-	if !selected["local Connected"] || !selected["OpenAI Not signed in"] || selected["ChatGPT Signed in"] {
+	if !selected["local Connected"] || !selected["OpenAI Not logged in"] || selected["ChatGPT Logged in"] {
 		t.Fatalf("late reply changed local endpoint or provider: %v", selected)
 	}
 }

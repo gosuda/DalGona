@@ -8,15 +8,15 @@ import (
 	"errors"
 	"image"
 	"image/color"
-	"strconv"
 	"strings"
 
 	"gioui.org/layout"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -47,11 +47,11 @@ type userImage struct {
 	preview     figure.PreviewKey
 	picture     *figure.ImagePaint
 	source      image.Point
-	retry       widget.Clickable
-	toggle      widget.Clickable
-	view        widget.Clickable
-	save        widget.Clickable
-	copy        widget.Clickable
+	retry       form.Control
+	toggle      form.Control
+	view        form.Control
+	save        form.Control
+	copy        form.Control
 	hidden      bool
 	full        bool
 	fullJob     uint64
@@ -351,7 +351,7 @@ func (t *Transcript) loadedImageActions(out []layout.FlexChild, r *row, img *use
 	}
 	if img.err == nil && img.full {
 		out = append(out, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return t.zoomControls(gtx, &img.zoom, " image "+strconv.Itoa(img.index+1), img.zoomsFurther(gtx.Constraints.Max.X))
+			return t.zoomControls(gtx, &img.zoom, messages.ReaderImageTarget(img.index+1), img.zoomsFurther(gtx.Constraints.Max.X))
 		}))
 	}
 	if t.deps.Save != nil {
@@ -368,17 +368,17 @@ func (t *Transcript) previewToggle(meta attachment, img *userImage) layout.Widge
 		if img.toggle.Clicked(gtx) {
 			img.hidden = !img.hidden
 		}
-		dims := t.ctrl.button(access.Hide(gtx), &img.toggle, previewAction(meta, img.hidden), false)
-		access.Place(gtx, image.Rectangle{Max: dims.Size}, &img.toggle)
+		dims := t.ctrl.formButton(access.Hide(gtx), &img.toggle, previewAction(meta, img.hidden), false)
+		access.Place(gtx, image.Rectangle{Max: dims.Size}, img.toggle.Tag())
 		return dims
 	}
 }
 
 func previewAction(meta attachment, hidden bool) string {
 	if hidden {
-		return "Show preview for " + meta.name()
+		return messages.ReaderShowPreview(meta.name())
 	}
-	return "Hide preview for " + meta.name()
+	return messages.ReaderHidePreview(meta.name())
 }
 
 func (t *Transcript) imageRetry(img *userImage) layout.Widget {
@@ -391,7 +391,7 @@ func (t *Transcript) imageRetry(img *userImage) layout.Widget {
 			t.deps.Figures.Supervisor.ReleaseImage(img.fullJob)
 			img.reset()
 		}
-		return t.ctrl.button(gtx, &img.retry, "Retry image "+strconv.Itoa(img.index+1), false)
+		return t.ctrl.formButton(gtx, &img.retry, messages.ReaderRetryImage(img.index+1), false)
 	}
 }
 
@@ -400,11 +400,11 @@ func (t *Transcript) fullToggle(meta attachment, img *userImage) layout.Widget {
 		if img.view.Clicked(gtx) {
 			img.full = !img.full
 		}
-		name := "View full size for " + meta.name()
+		name := messages.ReaderFullSize(meta.name())
 		if img.full {
-			name = "Show thumbnail for " + meta.name()
+			name = messages.ReaderThumbnail(meta.name())
 		}
-		return t.ctrl.button(gtx, &img.view, name, false)
+		return t.ctrl.formButton(gtx, &img.view, name, false)
 	}
 }
 
@@ -413,12 +413,12 @@ func (t *Transcript) imageSave(meta attachment, img *userImage) layout.Widget {
 		if img.save.Clicked(gtx) && len(img.data) > 0 {
 			release, ok := t.leaseImageSource(img.data)
 			if ok {
-				t.startImageSave("image "+strconv.Itoa(img.index+1), meta.name(), img.data, release)
+				t.startImageSave(messages.ReaderImageTitle(img.index+1), meta.name(), img.data, release)
 			} else {
-				t.notice = "Save image failed: " + errImageSourceBudget.Error()
+				t.notice = messages.ReaderImageSaveFailed(errImageSourceBudget.Error())
 			}
 		}
-		return t.ctrl.button(gtx, &img.save, "Save image "+strconv.Itoa(img.index+1), false)
+		return t.ctrl.formButton(gtx, &img.save, messages.ReaderSaveImage(img.index+1), false)
 	}
 }
 
@@ -427,27 +427,27 @@ func (t *Transcript) imageCopy(r *row, meta attachment, img *userImage) layout.W
 		if img.copy.Clicked(gtx) && t.pendingImageCopy == nil {
 			t.startImageCopy(r, meta, img)
 		}
-		return t.ctrl.button(gtx, &img.copy, "Copy image "+strconv.Itoa(img.index+1), t.pendingImageCopy != nil)
+		return t.ctrl.formButton(gtx, &img.copy, messages.ReaderCopyImage(img.index+1), t.pendingImageCopy != nil)
 	}
 }
 
 func (t *Transcript) startImageCopy(r *row, meta attachment, img *userImage) {
 	release, ok := t.leaseImageSource(img.data)
 	if !ok {
-		t.notice = "Copy image failed: " + errImageSourceBudget.Error()
+		t.notice = messages.ReaderImageCopyFailed(errImageSourceBudget.Error())
 		return
 	}
 	offer, err := t.deps.CopyImage()
 	if err != nil {
 		release()
-		t.notice = "Copy image failed: " + err.Error()
+		t.notice = messages.ReaderImageCopyFailed(err.Error())
 		return
 	}
 	job, err := t.deps.Figures.Supervisor.ExportClipboardImage(img.format, img.data, offer, release)
 	if err != nil {
 		release()
 		offer.Close()
-		t.notice = "Copy image failed: " + err.Error()
+		t.notice = messages.ReaderImageCopyFailed(err.Error())
 		return
 	}
 	t.pendingImageCopy = &pendingImageCopy{row: r, image: img, meta: meta, job: job}
@@ -457,7 +457,7 @@ func (t *Transcript) startImageCopy(r *row, meta attachment, img *userImage) {
 func (t *Transcript) startFigureCopy(s *figureState, scale float32) {
 	faces := t.deps.FigureText
 	if faces == nil {
-		t.notice = "Copy image failed: " + errNoFaces.Error()
+		t.notice = messages.ReaderImageCopyFailed(errNoFaces.Error())
 		return
 	}
 	list, wake := s.canvas.List, t.deps.Wake
@@ -487,7 +487,7 @@ func (t *Transcript) submitFigureCopy(pending *pendingImageCopy) bool {
 	}
 	if err != nil {
 		t.pendingImageCopy = nil
-		t.notice = "Copy image failed: " + err.Error()
+		t.notice = messages.ReaderImageCopyFailed(err.Error())
 		return false
 	}
 	return true
@@ -537,17 +537,17 @@ func (t *Transcript) finishImageCopy(p *pane) {
 		err = offer.Publish()
 	}
 	if err != nil {
-		t.notice = "Copy image failed: " + err.Error()
+		t.notice = messages.ReaderImageCopyFailed(err.Error())
 		return
 	}
-	t.notice = "Copied " + pending.name() + "."
+	t.notice = messages.ReaderImageCopied(pending.name())
 }
 
 func (c *pendingImageCopy) name() string {
 	if c.figure != nil {
 		return "the figure image"
 	}
-	return "image " + strconv.Itoa(c.image.index+1)
+	return messages.ReaderImageTitle(c.image.index + 1)
 }
 
 func (c *pendingImageCopy) matches(p *pane) bool {
@@ -567,10 +567,10 @@ func imageCaption(meta attachment, img *userImage) string {
 		parts = append(parts, byteSize(uint64(meta.Bytes)))
 	}
 	if img.source.X > 0 {
-		parts = append(parts, strconv.Itoa(img.source.X)+" × "+strconv.Itoa(img.source.Y)+" pixels")
+		parts = append(parts, messages.ReaderPixels(img.source.X, img.source.Y))
 	}
 	if img.err != nil {
-		parts = append(parts, "the image could not be shown: "+img.err.Error())
+		parts = append(parts, messages.ReaderImageFailed(img.err.Error()))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -592,7 +592,7 @@ func (t *Transcript) thumbnail(gtx layout.Context, img *userImage) layout.Dimens
 		}
 		limit := image.Pt(gtx.Constraints.Max.X, 3*chrome.Dp(gtx, theme.ThumbnailHeight)).Mul(img.zoom.factor())
 		dims := img.zoom.clipped(gtx, gtx.Constraints.Max.X, func(gtx layout.Context) layout.Dimensions {
-			return img.fullPicture.Layout(gtx, limit, "Image "+strconv.Itoa(img.index+1)+" full size")
+			return img.fullPicture.Layout(gtx, limit, messages.ReaderFullImage(img.index+1))
 		})
 		dims.Size.Y += chrome.Dp(gtx, theme.Space1)
 		return dims
@@ -601,7 +601,7 @@ func (t *Transcript) thumbnail(gtx layout.Context, img *userImage) layout.Dimens
 		return layout.Dimensions{}
 	}
 	limit := image.Pt(gtx.Constraints.Max.X, chrome.Dp(gtx, theme.ThumbnailHeight))
-	dims := img.picture.Layout(gtx, limit, "Image "+strconv.Itoa(img.index+1))
+	dims := img.picture.Layout(gtx, limit, messages.ReaderImage(img.index+1))
 	dims.Size.Y += chrome.Dp(gtx, theme.Space1)
 	return dims
 }

@@ -46,6 +46,7 @@ func TestUIAControlTypesUseMicrosoftLearnIdentifiers(t *testing.T) {
 		RoleMenu:         50009,
 		RoleStatus:       50017,
 		RoleSeparator:    50038,
+		RoleAlert:        50020,
 		RoleError:        50020,
 	}
 	for r := RoleButton; r <= RoleError; r++ {

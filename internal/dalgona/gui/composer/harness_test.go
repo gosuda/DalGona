@@ -106,17 +106,23 @@ func (h *harness) withClipboard(content platform.ClipboardContent) *harness {
 }
 
 type harness struct {
-	t       *testing.T
-	dock    *Dock
-	router  *input.Router
-	view    *fakeView
-	env     frame
-	now     time.Time
-	intents []state.Intent
-	routes  []shell.Route
-	nodes   []input.SemanticNode
-	ax      *accesstest.Frame
-	woke    chan struct{}
+	t         *testing.T
+	dock      *Dock
+	router    *input.Router
+	view      *fakeView
+	env       frame
+	now       time.Time
+	width     int
+	height    int
+	density   float32
+	textScale float32
+	top       int
+	size      image.Point
+	intents   []state.Intent
+	routes    []shell.Route
+	nodes     []input.SemanticNode
+	ax        *accesstest.Frame
+	woke      chan struct{}
 }
 
 func newHarness(t *testing.T, host Host) *harness {
@@ -125,19 +131,17 @@ func newHarness(t *testing.T, host Host) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, router: new(input.Router), view: newFakeView(), now: time.Unix(1_800_000_000, 0), woke: make(chan struct{}, 16)}
+	h := &harness{t: t, router: new(input.Router), view: newFakeView(), now: time.Unix(1_800_000_000, 0), width: 900, height: 2000, density: 1, textScale: 1, top: 600, woke: make(chan struct{}, 16)}
 	host.Wake = func() { h.woke <- struct{}{} }
 	h.dock, err = New(host)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.env = frame{
-		Env: shell.Env{
-			Theme: theme.Night, Shaper: shaper, Window: testWindow, Thread: testThreadKey,
-			Submit: func(i state.Intent) { h.intents = append(h.intents, i) },
-			Open:   func(r shell.Route) { h.routes = append(h.routes, r) },
-		},
-		view: h.view,
+		Theme: theme.Night, Shaper: shaper, Window: testWindow, Thread: testThreadKey,
+		Submit: func(i state.Intent) { h.intents = append(h.intents, i) },
+		Open:   func(r shell.Route) { h.routes = append(h.routes, r) },
+		view:   h.view,
 	}
 	return h
 }
@@ -149,17 +153,34 @@ func (h *harness) frame() {
 	gtx := layout.Context{
 		Ops:         ops,
 		Now:         h.now,
-		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
-		Constraints: layout.Constraints{Max: image.Pt(900, 2000)},
+		Metric:      unit.Metric{PxPerDp: h.density, PxPerSp: h.density * h.textScale},
+		Constraints: layout.Constraints{Max: image.Pt(h.width, h.height)},
 		Source:      h.router.Source(),
 	}
 	gtx = h.ax.Begin(gtx)
-	stack := op.Offset(image.Pt(0, 600)).Push(gtx.Ops)
-	h.dock.render(gtx, h.env)
+	stack := op.Offset(image.Pt(0, h.top)).Push(gtx.Ops)
+	h.size = h.dock.render(gtx, h.env).Size
 	stack.Pop()
 	h.router.Frame(ops)
 	h.ax.End(h.t, gtx)
 	h.nodes = h.router.AppendSemantics(h.nodes[:0])
+}
+
+func (h *harness) minimumWindow() {
+	h.width = 320
+	h.height = 320
+	h.density = 1
+	h.textScale = 2
+	h.env.ComposerHeight = int(theme.SmallZoomDockHeight - theme.Space3 - theme.Space4)
+	h.env.CompletionHeight = 320 - int(theme.SmallZoomDockHeight)
+	h.top = h.env.CompletionHeight
+}
+
+func (h *harness) requireInWindow(label string, b image.Rectangle) {
+	h.t.Helper()
+	if b.Empty() || !b.In(image.Rect(0, 0, h.width, h.height)) {
+		h.t.Fatalf("node %q bounds %v are empty or outside window %dx%d", label, b, h.width, h.height)
+	}
 }
 
 func (h *harness) focus() {

@@ -58,48 +58,6 @@ func dockBounds(t *testing.T, r *guitest.Rig) image.Rectangle {
 	return image.Rectangle{}
 }
 
-func collapsed(t *testing.T, r *guitest.Rig) bool {
-	t.Helper()
-	dock := dockBounds(t, r)
-	if !dock.Empty() {
-		return false
-	}
-	if dock != image.Rect(0, r.Size.Y, r.Size.X, r.Size.Y) || r.Metric.PxPerSp <= r.Metric.PxPerDp {
-		t.Fatalf("unexpected composer collapse: %v", dock)
-	}
-	for _, n := range r.Access.Nodes {
-		if n.Role == platform.RoleTextField && n.Name == "Message" {
-			t.Fatalf("zero-height dock exposed an editor: %+v", n)
-		}
-	}
-	return true
-}
-
-func inputBeforeTextResize(exercise func(*testing.T, *guitest.Rig)) func(*testing.T, *guitest.Rig) {
-	return func(t *testing.T, r *guitest.Rig) {
-		ready(t, r)
-		if !collapsed(t, r) {
-			exercise(t, r)
-			return
-		}
-		scale := r.Metric.PxPerSp
-		r.Metric.PxPerSp = r.Metric.PxPerDp
-		check(t, r.Advance(0))
-		exercise(t, r)
-		before := r.View.Draft(draft)
-		queue := r.View.FollowUps(draft)
-		r.Metric.PxPerSp = scale
-		check(t, r.Until("retained composer state after text scaling", func() bool {
-			after := r.View.Draft(draft)
-			return before.Text == after.Text && slices.Equal(before.Attachments, after.Attachments) &&
-				slices.EqualFunc(queue, r.View.FollowUps(draft), func(a, b state.FollowUp) bool { return a.ID == b.ID && a.Text == b.Text })
-		}))
-		if !collapsed(t, r) {
-			r.Access.Find(t, "Message", platform.RoleTextField)
-		}
-	}
-}
-
 func ready(t *testing.T, r *guitest.Rig) {
 	t.Helper()
 	item := r.Fixture.Turns[0].Items[0]
@@ -113,6 +71,7 @@ func ready(t *testing.T, r *guitest.Rig) {
 
 func focus(t *testing.T, r *guitest.Rig) {
 	t.Helper()
+	ready(t, r)
 	r.Router.Source().Execute(key.FocusCmd{Tag: r.Composer.FocusTag()})
 	check(t, r.Advance(0))
 	field := r.Access.Find(t, "Message", platform.RoleTextField)
@@ -156,13 +115,11 @@ func firstPaint(want string) func(*testing.T, *guitest.Rig) {
 		if d := r.View.Draft(draft); d.Text != want || len(d.Attachments) != 0 {
 			t.Fatalf("unexpected initial draft: %+v", d)
 		}
-		if !collapsed(t, r) {
-			editor(t, r, want, textinput.Range{Start: len(want), End: len(want)})
-			button(t, r, "Send")
-			field := r.Access.Find(t, "Message", platform.RoleTextField)
-			if field.Placeholder != "Message the agent…" || field.Bounds.Empty() {
-				t.Fatalf("first-paint message field: %+v", field)
-			}
+		editor(t, r, want, textinput.Range{Start: len(want), End: len(want)})
+		button(t, r, "Send")
+		field := r.Access.Find(t, "Message", platform.RoleTextField)
+		if field.Placeholder != "Message the agent…" || field.Bounds.Empty() {
+			t.Fatalf("first-paint message field: %+v", field)
 		}
 	}
 }
@@ -202,6 +159,10 @@ func preedit(t *testing.T, r *guitest.Rig) {
 	))
 	check(t, r.Key(key.NameReturn, 0))
 	ime := r.Router.EditorState()
+	field := r.Access.Find(t, "Message", platform.RoleTextField)
+	if r.Access.Tree.Snapshot().Focus() != field.ID {
+		t.Fatalf("preedit lost Message focus: %+v", field)
+	}
 	if ime.Snippet.Text != "Check 한" || ime.Selection.CompositionBounds.Empty() || r.View.Draft(draft).Text != "Check " || len(r.View.Mutations()) != 0 {
 		t.Fatalf("preedit entered the draft or lost its range: IME %+v, draft %+v", ime, r.View.Draft(draft))
 	}
@@ -262,6 +223,6 @@ func choice(t *testing.T, r *guitest.Rig, name string) {
 	field := r.Access.Find(t, "Message", platform.RoleTextField)
 	if !ok || !option.Desc.Selected || option.Desc.Bounds.Empty() || n.Disabled || !n.Selected || !n.Selectable ||
 		option.Desc.Bounds.Max.Y > field.Bounds.Min.Y || r.Access.Tree.Snapshot().Focus() != field.ID {
-		t.Fatalf("expected selected suggestion %q, got %+v", name, n)
+		t.Fatalf("expected selected suggestion %q, got %+v; Gio %v, Message %v, dock %v", name, n, option.Desc.Bounds, field.Bounds, dockBounds(t, r))
 	}
 }

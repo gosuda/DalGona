@@ -288,7 +288,7 @@ func TestCodeScrollSurvivesOffscreenWideLineAndClampsOnResize(t *testing.T) {
 }
 
 func TestHeadingScaleNeverShrinksBelowBodyOrGrowsWithDepth(t *testing.T) {
-	style := typography(1)
+	style := typography()
 	previous := style.Headings[0]
 	for level, size := range style.Headings {
 		if size < style.Size || size > previous {

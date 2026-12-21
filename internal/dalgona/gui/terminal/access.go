@@ -10,6 +10,7 @@ import (
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 )
 
@@ -39,7 +40,7 @@ type OutputRegion struct {
 }
 
 func (o ReadableOutput) Register(gtx layout.Context, r OutputRegion) {
-	n := platform.SemanticNode{ID: platform.NodeID(access.Path("terminal", r.ID)), Role: platform.RoleTerminal, Name: "Terminal " + r.ID}
+	n := platform.SemanticNode{ID: platform.NodeID(access.Path("terminal", r.ID)), Role: platform.RoleTerminal, Name: messages.ManageTerminal(r.ID)}
 	access.Group(gtx, n, access.Actions{Tag: r.Tag}, func(gtx layout.Context) layout.Dimensions {
 		registerTerminalText(gtx, r, platform.SemanticNode{ID: "screen", Name: "Current screen"}, o.Screen, o.ScreenTop)
 		registerTerminalText(gtx, r, platform.SemanticNode{ID: "scrollback", Name: "Retained scrollback"}, o.Scrollback, o.First)

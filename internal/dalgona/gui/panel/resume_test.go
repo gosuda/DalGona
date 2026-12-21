@@ -69,7 +69,7 @@ func TestFilterMatchesTitlePreviewIdentifierAndEndpointAtOnce(t *testing.T) {
 	if got := h.items(); !slices.Equal(got, []string{"fix the lexer @ local"}) {
 		t.Fatalf("filter LEXER kept %q", got)
 	}
-	h.panels.resume.filter.clear()
+	h.panels.resume.filter.Clear()
 	h.typeInto(&h.panels.resume.filter, "box")
 	if got := h.items(); !slices.Equal(got, []string{"Infra @ box", "Deploy @ box"}) {
 		t.Fatalf("filter by endpoint kept %q", got)
@@ -233,7 +233,7 @@ func TestOpeningKeepsThePanelUntilTheThreadOpens(t *testing.T) {
 	h.click("Parser")
 	h.want("local · Opening thread")
 	if n, ok := h.button("fix the lexer"); !ok || !n.Desc.Disabled {
-		t.Fatal("choices stay enabled while opening")
+		t.Fatalf("thread choice while opening: present=%v disabled=%v, want present and disabled; labels: %q", ok, n.Desc.Disabled, h.labels())
 	}
 	if h.closed != 0 {
 		t.Fatal("the panel closed before the thread opened")
@@ -254,7 +254,7 @@ func TestOpeningFailureKeepsFilterAndResults(t *testing.T) {
 	h.snap.Threads = []*state.ThreadView{failed}
 	h.settle()
 	h.want("Unable to open the thread on local: the thread no longer exists")
-	if h.panels.resume.filter.text() != "par" || !slices.Contains(h.items(), "Parser @ local") {
+	if h.panels.resume.filter.Text() != "par" || !slices.Contains(h.items(), "Parser @ local") {
 		t.Fatal("failure lost the filter or results")
 	}
 }

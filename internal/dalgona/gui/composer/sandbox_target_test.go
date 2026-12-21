@@ -11,6 +11,16 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
+func TestSlashRunQuotesLiteralTargetWithoutExpandingUsageSlot(t *testing.T) {
+	h := idleHarness(t, Host{})
+	const typed = "/run bad\"{usage} prompt"
+	const want = "Unknown recipe \"bad\\\"{usage}\". Usage: /run <boost|teamwork|swarm|path.star> [prompt]"
+	assertSlashRunRefused(t, h, typed, want)
+	if h.dock.notice.text != want {
+		t.Fatalf("recipe refusal = %q, want %q", h.dock.notice.text, want)
+	}
+}
+
 func TestSandboxCommandRefusesAmbiguousDraftEndpoint(t *testing.T) {
 	h := quickSelectorHarness(t)
 	h.env.Thread = state.ThreadKey{}

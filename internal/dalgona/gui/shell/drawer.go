@@ -19,6 +19,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -41,26 +42,25 @@ var drawerTabs = [...]struct{ route, label string }{
 }
 
 type drawerState struct {
-	width       int
-	open        bool
-	wide        bool
-	sized       bool
-	lastTab     string
-	route       Route
-	panel       Panel
-	opener      event.Tag
-	slide       chrome.Transition
-	resize      gesture.Drag
-	resizing    bool
-	resizeBase  int
-	resizeStart float32
-	maxW        int
-	toggle      widget.Clickable
-	toggleTip   chrome.Tooltip
-	hide        widget.Clickable
-	hideTip     chrome.Tooltip
-	tabs        [len(drawerTabs)]widget.Clickable
-	onChange    func(width int)
+	width          int
+	open           bool
+	wide           bool
+	sized          bool
+	lastTab        string
+	route          Route
+	panel          Panel
+	opener         event.Tag
+	entry          overlayEntry
+	pointerDismiss bool
+	slide          chrome.Transition
+	resize         gesture.Drag
+	drag           dividerDrag
+	toggle         widget.Clickable
+	toggleTip      chrome.Tooltip
+	hide           widget.Clickable
+	hideTip        chrome.Tooltip
+	tabs           [len(drawerTabs)]widget.Clickable
+	onChange       func(width int)
 }
 
 func isDrawerRoute(name string) bool {
@@ -78,7 +78,6 @@ func newDrawerState(width int, onChange func(int)) drawerState {
 	st := drawerState{
 		width:    clampDrawerWidth(width),
 		lastTab:  changesRoute,
-		maxW:     int(theme.DrawerMaxWidth),
 		onChange: onChange,
 	}
 	st.slide.Jump(0)
@@ -104,8 +103,19 @@ func (s *Shell) drawerDocked() bool {
 	return s.drawer.open && s.drawer.wide
 }
 
+func (s *Shell) drawerCovered() bool {
+	return s.drawer.open && s.distinctModal()
+}
+
+func (s *Shell) drawerTarget() float32 {
+	if s.drawerDocked() {
+		return 1
+	}
+	return 0
+}
+
 func (s *Shell) drawerModal() bool {
-	return s.drawer.open && !s.drawer.wide
+	return s.drawer.open && !s.drawer.wide && !s.transcriptModal()
 }
 
 func (s *Shell) syncDrawerViewport(gtx layout.Context) {
@@ -121,7 +131,15 @@ func (s *Shell) syncDrawerViewport(gtx layout.Context) {
 	s.drawer.wide = wideNow
 	if s.drawer.open {
 		s.snapDrawerSlide()
+		s.settleDrawerMotion()
 	}
+}
+
+func (s *Shell) settleDrawerMotion() {
+	if s.panel.motion.exiting || s.palette.open || s.panel.open || s.distinctModal() || s.transcriptModal() {
+		return
+	}
+	s.panel.motion.begin(s.drawer.route.Panel, entrySettled)
 }
 
 func (s *Shell) snapDrawerSlide() {
@@ -133,7 +151,7 @@ func (s *Shell) snapDrawerSlide() {
 }
 
 func (s *Shell) ToggleDrawer() {
-	s.toggleDrawer(nil)
+	s.toggleDrawer(nil, entrySettled)
 }
 
 func (s *Shell) OpenDrawer(tab string) {
@@ -143,25 +161,57 @@ func (s *Shell) OpenDrawer(tab string) {
 	s.openDrawerRoute(Route{Panel: tab, Thread: s.open}, nil)
 }
 
-func (s *Shell) openDrawerRoute(r Route, opener event.Tag) {
-	p, ok := s.parts.Panels[r.Panel]
-	if !ok {
-		s.notices.local("The "+r.Panel+" panel is not part of this build; update dalgona to use it", state.NoticeError)
-		return
+func (s *Shell) drawerRouteCurrent(p Panel, r Route) bool {
+	if !s.drawer.open || s.drawer.panel != p {
+		return false
 	}
-	if s.drawer.open && s.drawer.route.Panel != r.Panel && s.guardDrawerLeave(r) {
-		return
+	if s.drawer.route == r {
+		return true
 	}
+	if r.Turn != "" || r.Context != "" {
+		return false
+	}
+	return s.drawer.route.Panel == r.Panel && s.drawer.route.Thread == r.Thread
+}
+
+func (s *Shell) dismissCompetingOverlays() {
 	s.menu.open, s.apps.open, s.palette.open, s.band.folderOpen = false, false, false, false
 	s.focus.cancelRestore()
 	if s.panel.open {
 		s.panel.open, s.panel.panel = false, nil
 	}
+}
+
+func (s *Shell) openDrawerRoute(r Route, opener event.Tag) {
+	s.openDrawerEntry(r, opener, originEntry(opener, s.now))
+}
+
+func (s *Shell) openDrawerEntry(r Route, opener event.Tag, activation overlayEntry) {
+	p, ok := s.parts.Panels[r.Panel]
+	if !ok {
+		s.notices.localError(messages.StatusPanelUnavailable(r.Panel))
+		return
+	}
+	if s.drawerRouteCurrent(p, r) {
+		s.dismissCompetingOverlays()
+		if opener != nil {
+			s.drawer.opener = opener
+		}
+		return
+	}
+	if s.drawer.open && s.drawer.route.Panel != r.Panel && s.guardDrawerLeave(r) {
+		return
+	}
+	alreadyOpen := s.drawer.open
+	s.dismissCompetingOverlays()
 	s.drawer.open = true
 	s.drawer.lastTab = r.Panel
 	s.drawer.route = r
 	s.drawer.panel = p
-	s.drawer.opener = opener
+	s.drawer.entry = activation
+	if opener != nil || !alreadyOpen {
+		s.drawer.opener = opener
+	}
 	p.Opened(r)
 }
 
@@ -201,6 +251,14 @@ func (s *Shell) closeDrawerImmediate() {
 	s.focus.restore(opener)
 }
 
+func (s *Shell) finishExternalDrawer() {
+	pointerDismiss := s.drawer.pointerDismiss
+	s.drawer.pointerDismiss = false
+	if pointerDismiss && !s.drawer.open && (s.drawer.route.Panel != terminalRoute || !s.terminalActive()) {
+		s.panel.motion.beginExit(s.panel.motion.id)
+	}
+}
+
 func (s *Shell) terminalActive() bool {
 	p, ok := s.parts.Panels[terminalRoute]
 	if !ok {
@@ -211,8 +269,17 @@ func (s *Shell) terminalActive() bool {
 }
 
 func (s *Shell) updateDrawer(gtx layout.Context) {
+	if s.drawerCovered() {
+		s.drawer.toggle.Clicked(gtx)
+		s.drawer.hide.Clicked(gtx)
+		for i := range s.drawer.tabs {
+			s.drawer.tabs[i].Clicked(gtx)
+		}
+		s.updateDrawerResize(gtx)
+		return
+	}
 	if s.drawer.toggle.Clicked(gtx) {
-		s.toggleDrawer(&s.drawer.toggle)
+		s.toggleDrawer(&s.drawer.toggle, originEntry(&s.drawer.toggle, gtx.Now))
 		gtx.Execute(op.InvalidateCmd{})
 	}
 	if s.drawer.hide.Clicked(gtx) {
@@ -223,7 +290,7 @@ func (s *Shell) updateDrawer(gtx layout.Context) {
 	s.updateDrawerResize(gtx)
 }
 
-func (s *Shell) toggleDrawer(opener event.Tag) {
+func (s *Shell) toggleDrawer(opener event.Tag, activation overlayEntry) {
 	if s.drawer.open {
 		s.requestCloseDrawer()
 		return
@@ -233,7 +300,7 @@ func (s *Shell) toggleDrawer(opener event.Tag) {
 		return
 	}
 	tab := cmp.Or(s.drawer.lastTab, changesRoute)
-	s.openDrawerRoute(Route{Panel: tab, Thread: s.open}, opener)
+	s.openDrawerEntry(Route{Panel: tab, Thread: s.open}, opener, activation)
 }
 
 func (s *Shell) updateDrawerTabs(gtx layout.Context) {
@@ -250,55 +317,31 @@ func (s *Shell) updateDrawerTabs(gtx layout.Context) {
 }
 
 func (s *Shell) updateDrawerResize(gtx layout.Context) {
-	if s.drawerDocked() && s.drawer.maxW > 0 {
-		current := s.clampDrawerForLayout(s.drawer.width)
-		limits := dividerRange{int(theme.DrawerMinWidth), s.drawer.maxW, -1}
-		next := limits.width(gtx, &s.drawer.resize, current)
-		if next != current {
-			s.setDrawerWidth(gtx, next)
+	if s.drawerCovered() {
+		s.drawer.drag = dividerDrag{}
+		for {
+			if _, ok := s.drawer.resize.Update(gtx.Metric, gtx.Source, gesture.Horizontal); !ok {
+				break
+			}
 		}
+		return
 	}
-	pxPerDp := max(gtx.Metric.PxPerDp, 0.01)
-	for {
-		ev, ok := s.drawer.resize.Update(gtx.Metric, gtx.Source, gesture.Horizontal)
-		if !ok {
-			return
-		}
-		s.applyDrawerDrag(gtx, ev, pxPerDp)
+	geo := s.liveDividerLimits(gtx)
+	if !geo.drawerDocked || geo.modal || geo.drawerActive || s.sidebar.drawerOpen {
+		s.drawer.drag = dividerDrag{}
+		return
 	}
-}
-
-func (s *Shell) applyDrawerDrag(gtx layout.Context, ev pointer.Event, pxPerDp float32) {
-	switch ev.Kind {
-	case pointer.Press:
-		s.drawer.resizing = true
-		s.drawer.resizeBase = s.drawer.width
-		s.drawer.resizeStart = ev.Position.X
-	case pointer.Drag:
-		if !s.drawer.resizing {
-			s.drawer.resizing = true
-			s.drawer.resizeBase = s.drawer.width
-			s.drawer.resizeStart = ev.Position.X
-		}
-		deltaDp := int(math.Round(float64((ev.Position.X - s.drawer.resizeStart) / pxPerDp)))
-		s.setDrawerWidth(gtx, s.drawer.resizeBase-deltaDp)
-	case pointer.Release, pointer.Cancel:
-		s.drawer.resizing = false
-	case pointer.Move, pointer.Enter, pointer.Leave, pointer.Scroll:
+	limits := dividerRange{int(theme.DrawerMinWidth), geo.drawerMaximum, -1}
+	current := min(s.drawer.width, limits.upper)
+	if next := limits.resize(gtx, &s.drawer.resize, &s.drawer.drag, s.drawer.width, current); next != current {
+		s.setDrawerWidth(gtx, next)
 	}
 }
 
 func (s *Shell) setDrawerWidth(gtx layout.Context, width int) {
-	if next := s.clampDrawerForLayout(width); next != s.drawer.width {
-		s.drawer.width = next
-		s.notifyDrawer()
-		gtx.Execute(op.InvalidateCmd{})
-	}
-}
-
-func (s *Shell) clampDrawerForLayout(w int) int {
-	upper := min(int(theme.DrawerMaxWidth), max(int(theme.DrawerMinWidth), s.drawer.maxW))
-	return min(max(w, int(theme.DrawerMinWidth)), upper)
+	s.drawer.width = width
+	s.notifyDrawer()
+	gtx.Execute(op.InvalidateCmd{})
 }
 
 func (s *Shell) notifyDrawer() {
@@ -314,47 +357,23 @@ type columnWidths struct {
 	drawerShown  int
 }
 
-func (s *Shell) drawerLayoutWidths(gtx layout.Context, totalX, sidebarFullW int, sidebarProgress float32, still bool) columnWidths {
-	target := float32(0)
-	if s.drawerDocked() {
-		target = 1
-	}
-	s.drawer.slide.Set(target, still)
-	progress := s.drawer.slide.Value(gtx, still)
-	if progress <= 0 || !s.drawer.wide {
-		return columnWidths{
-			sidebarFull:  sidebarFullW,
-			sidebarShown: int(math.Round(float64(sidebarFullW) * float64(sidebarProgress))),
-		}
-	}
-	minWork := chrome.Dp(gtx, theme.WorkspaceMinWidth)
-	minDraw := chrome.Dp(gtx, theme.DrawerMinWidth)
-	adjSidebarFullW := min(sidebarFullW, max(0, totalX-minWork-minDraw))
-	shownSidebarW := int(math.Round(float64(adjSidebarFullW) * float64(sidebarProgress)))
-	pxPerDp := max(gtx.Metric.PxPerDp, 0.01)
-	roomDp := int(float32(max(0, totalX-shownSidebarW-minWork)) / pxPerDp)
-	s.drawer.maxW = min(int(theme.DrawerMaxWidth), max(int(theme.DrawerMinWidth), roomDp))
-	clampedDp := s.clampDrawerForLayout(s.drawer.width)
-	fullDrawerW := min(chrome.Dp(gtx, theme.Dp(clampedDp)), max(0, totalX-shownSidebarW-minWork))
-	if fullDrawerW < minDraw && totalX-shownSidebarW >= minDraw {
-		fullDrawerW = minDraw
-	}
-	shownDrawerW := int(math.Round(float64(fullDrawerW) * float64(progress)))
-	return columnWidths{
-		sidebarFull:  adjSidebarFullW,
-		sidebarShown: shownSidebarW,
-		drawerFull:   fullDrawerW,
-		drawerShown:  shownDrawerW,
-	}
+func (s *Shell) drawerLayoutWidths(gtx layout.Context, sidebarProgress float32) columnWidths {
+	s.drawer.slide.Set(s.drawerTarget(), s.still)
+	progress := s.drawer.slide.Value(gtx, s.still)
+	geo := s.columnGeometry(gtx, sidebarProgress)
+	return columnWidths{sidebarFull: geo.sidebarFull, sidebarShown: geo.sidebarShown, drawerFull: geo.drawerFull, drawerShown: int(math.Round(float64(geo.drawerFull) * float64(progress)))}
 }
 
 func (s *Shell) paintDrawerResizeEdge(gtx layout.Context, p theme.Palette, leftX, height int) {
+	if s.drawerCovered() {
+		return
+	}
 	edgeW := chrome.Dp(gtx, theme.ResizeEdgeWidth)
 	left := max(0, leftX-edgeW/2)
 	rect := image.Rect(left, 0, left+edgeW, height)
 	s.divider(gtx, p, rect, &s.drawer.resize, "Inspection drawer width")
 	defer clip.Rect(rect).Push(gtx.Ops).Pop()
-	if s.drawer.resizing {
+	if s.drawer.drag.active {
 		border := chrome.Dp(gtx, theme.BorderWidth)
 		chrome.FillRect(gtx, p.Strong, image.Rect(leftX-border, 0, leftX+border, height))
 	}
@@ -366,12 +385,15 @@ func (s *Shell) drawerEnv(base Env, docked bool) Env {
 	if docked {
 		env.Modal = base.Modal || s.transcriptModal()
 	}
-	env.Close = s.closeDrawerImmediate
+	env.Close = s.requestCloseDrawer
 	env.Quote = s.quoteToComposer
 	return env
 }
 
 func (s *Shell) drawerColumn(gtx layout.Context, f frame, fullW, shownW, height int) layout.Dimensions {
+	if s.drawerCovered() {
+		return layout.Dimensions{}
+	}
 	if shownW <= 0 {
 		return layout.Dimensions{}
 	}
@@ -523,7 +545,7 @@ func (s *Shell) paintDrawerTab(gtx layout.Context, p theme.Palette, click *widge
 }
 
 func (s *Shell) drawerHideButton(gtx layout.Context, p theme.Palette) layout.Dimensions {
-	tip := drawerHideLabel + " (" + shortcutText("Mod+Shift+D") + ")"
+	tip := messages.StatusHideDrawer(shortcutText("Mod+Shift+D"))
 	return s.drawer.hideTip.Layout(gtx, chrome.TooltipSpec{
 		Shaper: s.shaper, Palette: p, Text: tip, Hovered: s.drawer.hide.Hovered(), Focused: gtx.Focused(&s.drawer.hide), AlignRight: true,
 	}, func(gtx layout.Context) layout.Dimensions {
@@ -538,12 +560,9 @@ func (s *Shell) drawerHideButton(gtx layout.Context, p theme.Palette) layout.Dim
 
 func (s *Shell) drawerToggleButton(gtx layout.Context, p theme.Palette) layout.Dimensions {
 	activePTY := s.terminalActive()
-	tip := "Show inspection drawer (" + shortcutText("Mod+Shift+D") + ")"
+	tip := messages.StatusShowInspectionDrawer(shortcutText("Mod+Shift+D"), activePTY)
 	if s.drawer.open {
-		tip = "Hide inspection drawer (" + shortcutText("Mod+Shift+D") + ")"
-	}
-	if activePTY {
-		tip += " · Terminal session active"
+		tip = messages.StatusHideInspectionDrawer(shortcutText("Mod+Shift+D"), activePTY)
 	}
 	return s.drawer.toggleTip.Layout(gtx, chrome.TooltipSpec{
 		Shaper: s.shaper, Palette: p, Text: tip, Hovered: s.drawer.toggle.Hovered(), Focused: gtx.Focused(&s.drawer.toggle), AlignRight: true,
@@ -627,6 +646,9 @@ func (s *Shell) drawerEscape(gtx layout.Context) {
 }
 
 func (s *Shell) pollDrawerToggle(gtx layout.Context) bool {
+	if s.drawerCovered() {
+		return false
+	}
 	for {
 		ev, ok := gtx.Event(key.Filter{Name: "D", Required: key.ModShortcut | key.ModShift})
 		if !ok {

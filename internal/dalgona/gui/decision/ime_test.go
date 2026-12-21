@@ -59,7 +59,8 @@ func (m *inputMethod) composition(preedit string) {
 	m.caret(end)
 }
 
-func (m *inputMethod) result(committed string) {
+func (m *inputMethod) commitHangul() {
+	const committed = "한"
 	r := m.target()
 	end := r.Start + utf8.RuneCountInString(committed)
 	m.replace(r, committed)

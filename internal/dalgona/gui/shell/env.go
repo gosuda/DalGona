@@ -3,6 +3,9 @@
 package shell
 
 import (
+	"image"
+
+	"gioui.org/io/event"
 	"gioui.org/layout"
 	"gioui.org/text"
 
@@ -31,13 +34,52 @@ type Env struct {
 	Inactive         bool
 	Modal            bool
 	Docked           bool
+	EnterProgress    *float32
+	CaptureEnter     func(card, scrim image.Rectangle)
+	PointerDismiss   func()
+	InspectionWidth  int
+	NextRequest      func(layout.Context) (layout.Dimensions, event.Tag)
 	Deciding         bool
 	TextInputFocused bool
+	ComposerHeight   int
+	CompletionHeight int
 	FindRequested    bool
+}
+
+func (env Env) FormPalette() theme.Palette {
+	return env.Theme.Palette()
+}
+
+func (env Env) FormHue() theme.Hue {
+	return env.Theme.Point(env.Thread.Thread)
+}
+
+func (env Env) FormShaper() *text.Shaper {
+	return env.Shaper
+}
+
+func (env Env) FormClipboard() func() platform.ClipboardReader {
+	return env.Clipboard
+}
+
+func (env Env) FormWake() func() {
+	return env.Wake
+}
+
+func (env Env) FormStill() bool {
+	return env.Still
+}
+
+func (env Env) FormDocked() bool {
+	return env.Docked
 }
 
 type FindOpener interface {
 	OpenFind()
+}
+
+type ReaderControls interface {
+	ReaderInset(gtx layout.Context) int
 }
 
 type TextInputOwner interface {

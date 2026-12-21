@@ -3,7 +3,6 @@
 package shell
 
 import (
-	"fmt"
 	"image"
 	"math"
 	"slices"
@@ -12,7 +11,6 @@ import (
 	"gioui.org/gesture"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
-	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -25,6 +23,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/editor"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -45,14 +44,13 @@ const (
 type sidebarState struct {
 	width       int
 	collapsed   bool
+	firstThread bool
 	drawerOpen  bool
 	narrow      bool
 	wideSlide   chrome.Transition
 	drawerSlide chrome.Transition
 	resize      gesture.Drag
-	resizing    bool
-	resizeBase  int
-	resizeStart float32
+	drag        dividerDrag
 	scrim       gesture.Click
 	guard       int
 	toggle      widget.Clickable
@@ -69,9 +67,10 @@ type sidebarState struct {
 func newSidebarState(width int, collapsed bool, onChange func(int, bool)) sidebarState {
 	w := clampSidebarWidth(width)
 	st := sidebarState{
-		width:     w,
-		collapsed: collapsed,
-		onChange:  onChange,
+		width:       w,
+		firstThread: width == 0 && !collapsed,
+		collapsed:   collapsed,
+		onChange:    onChange,
 	}
 	if collapsed {
 		st.wideSlide.Jump(0)
@@ -129,6 +128,7 @@ func (s *Shell) ToggleSidebar() {
 }
 
 func (s *Shell) notifySidebar() {
+	s.sidebar.firstThread = false
 	if s.sidebar.onChange != nil {
 		s.sidebar.onChange(s.sidebar.width, s.sidebar.collapsed)
 	}
@@ -186,43 +186,16 @@ func (s *Shell) updateDrawerScrim(gtx layout.Context) {
 	}
 }
 
-func (s *Shell) sidebarLimit(gtx layout.Context) int {
-	if !s.drawerDocked() {
-		return int(theme.RailMax)
-	}
-	room := gtx.Constraints.Max.X - chrome.Dp(gtx, theme.WorkspaceMinWidth) - chrome.Dp(gtx, theme.DrawerMinWidth)
-	return min(int(theme.RailMax), int(float32(room)/max(gtx.Metric.PxPerDp, 0.01)))
-}
-
 func (s *Shell) updateSidebarResize(gtx layout.Context) {
-	limits := dividerRange{int(theme.RailMin), s.sidebarLimit(gtx), 1}
-	current := min(s.sidebar.width, limits.upper)
-	if next := limits.width(gtx, &s.sidebar.resize, current); next != current {
-		s.setSidebarWidth(gtx, next)
+	geo := s.liveDividerLimits(gtx)
+	if s.sidebar.collapsed || geo.sidebarActive || geo.modal || geo.sidebarMaximum == 0 {
+		s.sidebar.drag = dividerDrag{}
+		return
 	}
-	pxPerDp := max(gtx.Metric.PxPerDp, 0.01)
-	for {
-		ev, ok := s.sidebar.resize.Update(gtx.Metric, gtx.Source, gesture.Horizontal)
-		if !ok {
-			return
-		}
-		switch ev.Kind {
-		case pointer.Press:
-			s.sidebar.resizing = true
-			s.sidebar.resizeBase = current
-			s.sidebar.resizeStart = ev.Position.X
-		case pointer.Drag:
-			if !s.sidebar.resizing {
-				s.sidebar.resizing = true
-				s.sidebar.resizeBase = current
-				s.sidebar.resizeStart = ev.Position.X
-			}
-			deltaDp := int(math.Round(float64((ev.Position.X - s.sidebar.resizeStart) / pxPerDp)))
-			s.setSidebarWidth(gtx, min(limits.upper, s.sidebar.resizeBase+deltaDp))
-		case pointer.Release, pointer.Cancel:
-			s.sidebar.resizing = false
-		case pointer.Move, pointer.Enter, pointer.Leave, pointer.Scroll:
-		}
+	limits := dividerRange{int(theme.RailMin), geo.sidebarMaximum, 1}
+	current := min(s.sidebar.width, limits.upper)
+	if next := limits.resize(gtx, &s.sidebar.resize, &s.sidebar.drag, s.sidebar.width, current); next != current {
+		s.setSidebarWidth(gtx, next)
 	}
 }
 
@@ -240,7 +213,7 @@ func (s *Shell) paintResizeEdge(gtx layout.Context, p theme.Palette, x, height i
 	rect := image.Rect(left, 0, left+edgeW, height)
 	s.divider(gtx, p, rect, &s.sidebar.resize, "Sidebar width")
 	defer clip.Rect(rect).Push(gtx.Ops).Pop()
-	if s.sidebar.resizing {
+	if s.sidebar.drag.active {
 		chrome.FillRect(gtx, p.Strong, image.Rect(x-chrome.Dp(gtx, theme.BorderWidth), 0, x+chrome.Dp(gtx, theme.BorderWidth), height))
 	}
 }
@@ -251,64 +224,81 @@ func (s *Shell) sidebarHeader(gtx layout.Context, f frame) layout.Dimensions {
 		Face: platform.TitleFace, Weight: theme.WeightTitle, Size: theme.SizeHeading,
 		Leading: theme.LeadingTight, Tracking: theme.TrackingTitle, Color: p.Text, MaxLines: 1,
 	}
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return s.sidebarTopRow(gtx, f, title)
-		}),
-		layout.Rigid(layout.Spacer{Height: logical(theme.Space2)}.Layout),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return s.sidebarStartRow(gtx, p)
-		}),
-		layout.Rigid(layout.Spacer{Height: logical(theme.Space2)}.Layout),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return s.sidebarTriageRow(gtx, f)
-		}),
-	)
-}
-
-func (s *Shell) sidebarTopRow(gtx layout.Context, f frame, title chrome.TextStyle) layout.Dimensions {
-	p := f.palette
-	trailing := 0
-	dims := layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+	gap := theme.Space2
+	if s.nav.compact {
+		gap = theme.Space1
+	}
+	space := layout.Rigid(layout.Spacer{Height: logical(gap)}.Layout)
+	sep := layout.Rigid(layout.Spacer{Width: logical(theme.Space1)}.Layout)
+	brand := layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+		return layout.Inset{Left: logical(theme.Space2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return chrome.DrawText(gtx, s.shaper, title, "dalgona")
-		}),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			d := s.appMenuButton(gtx, f)
-			trailing += d.Size.X
+		})
+	})
+	collapse := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return s.collapseButton(gtx, p)
+	})
+	palette := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return s.paletteTriggerButton(gtx, p)
+	})
+	start := func(gtx layout.Context) layout.Dimensions {
+		return s.control(gtx, p, button{
+			click:   &s.nav.start,
+			label:   startLabel,
+			display: "+ " + startLabel,
+			variant: secondary,
+			wide:    gtx.Constraints.Max.X,
+		})
+	}
+	filter := func(gtx layout.Context) layout.Dimensions {
+		return s.filterField(gtx, p)
+	}
+	waiting := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return s.waitingPill(gtx, p, f.view.KnownRequests())
+	})
+	row := layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}
+	column := layout.Flex{Axis: layout.Vertical}
+	trailing := 0
+	menu := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		d := s.appMenuButton(gtx, f)
+		trailing = d.Size.X
+		return d
+	})
+	if gtx.Constraints.Max.X < gtx.Sp(unit.Sp(theme.RailDefault-2*navInline)) {
+		identity := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return row.Layout(gtx, brand, collapse)
+		})
+		tools := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx, palette, menu)
+		})
+		top := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			d := column.Layout(gtx, identity, space, tools)
+			s.anchorAppMenu(gtx, d.Size, trailing)
 			return d
-		}),
-		layout.Rigid(layout.Spacer{Width: logical(theme.Space1)}.Layout),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			d := s.collapseButton(gtx, p)
-			trailing += d.Size.X + chrome.Dp(gtx, theme.Space1)
-			return d
-		}),
-	)
-	s.anchorAppMenu(gtx, dims.Size, trailing)
-	return dims
-}
-
-func (s *Shell) sidebarStartRow(gtx layout.Context, p theme.Palette) layout.Dimensions {
-	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return s.control(gtx, p, button{
-				click:   &s.nav.start,
-				label:   startLabel,
-				display: "+ " + startLabel,
-				variant: secondary,
-				wide:    gtx.Constraints.Max.X,
-			})
-		}),
-		layout.Rigid(layout.Spacer{Width: logical(theme.Space1)}.Layout),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return s.paletteTriggerButton(gtx, p)
-		}),
-	)
+		})
+		return column.Layout(gtx, top, space, layout.Rigid(start), space, layout.Rigid(filter), space, waiting)
+	}
+	tools := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		d := row.Layout(gtx, menu, sep, collapse)
+		trailing = d.Size.X
+		return d
+	})
+	top := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		d := row.Layout(gtx, brand, tools)
+		s.anchorAppMenu(gtx, d.Size, trailing)
+		return d
+	})
+	create := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return row.Layout(gtx, layout.Flexed(1, start), sep, palette)
+	})
+	triage := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+		return row.Layout(gtx, layout.Flexed(1, filter), layout.Rigid(layout.Spacer{Width: logical(theme.Space2)}.Layout), waiting)
+	})
+	return column.Layout(gtx, top, space, create, space, triage)
 }
 
 func (s *Shell) collapseButton(gtx layout.Context, p theme.Palette) layout.Dimensions {
-	tip := sidebarCollapseLabel + " (" + shortcutText("Mod+B") + ")"
+	tip := messages.StatusHideSidebar(shortcutText("Mod+B"))
 	return s.sidebar.collapseTip.Layout(gtx, chrome.TooltipSpec{
 		Shaper: s.shaper, Palette: p, Text: tip, Hovered: s.sidebar.collapse.Hovered(), Focused: gtx.Focused(&s.sidebar.collapse), AlignRight: true,
 	}, func(gtx layout.Context) layout.Dimensions {
@@ -322,7 +312,7 @@ func (s *Shell) collapseButton(gtx layout.Context, p theme.Palette) layout.Dimen
 }
 
 func (s *Shell) sidebarToggleButton(gtx layout.Context, p theme.Palette) layout.Dimensions {
-	tip := sidebarToggleLabel + " (" + shortcutText("Mod+B") + ")"
+	tip := messages.StatusShowSidebar(shortcutText("Mod+B"))
 	return s.sidebar.toggleTip.Layout(gtx, chrome.TooltipSpec{
 		Shaper: s.shaper, Palette: p, Text: tip, Hovered: s.sidebar.toggle.Hovered(), Focused: gtx.Focused(&s.sidebar.toggle),
 	}, func(gtx layout.Context) layout.Dimensions {
@@ -333,20 +323,6 @@ func (s *Shell) sidebarToggleButton(gtx layout.Context, p theme.Palette) layout.
 			variant: quiet,
 		})
 	})
-}
-
-func (s *Shell) sidebarTriageRow(gtx layout.Context, f frame) layout.Dimensions {
-	p := f.palette
-	waitingCount := f.view.KnownRequests()
-	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			return s.filterField(gtx, p)
-		}),
-		layout.Rigid(layout.Spacer{Width: logical(theme.Space2)}.Layout),
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return s.waitingPill(gtx, p, waitingCount)
-		}),
-	)
 }
 
 func (s *Shell) filterField(gtx layout.Context, p theme.Palette) layout.Dimensions {
@@ -392,7 +368,7 @@ func (s *Shell) filterField(gtx layout.Context, p theme.Palette) layout.Dimensio
 func (s *Shell) waitingPill(gtx layout.Context, p theme.Palette, count int) layout.Dimensions {
 	display := waitingFilterLabel
 	if count > 0 {
-		display = fmt.Sprintf("%s %d", waitingFilterLabel, count)
+		display = messages.StatusWaitingCount(count)
 	}
 	v := quiet
 	if s.sidebar.waitingOnly {
@@ -403,19 +379,8 @@ func (s *Shell) waitingPill(gtx layout.Context, p theme.Palette, count int) layo
 		label:   waitingFilterLabel,
 		display: display,
 		variant: v,
-		note:    waitingPillNote(s.sidebar.waitingOnly, count),
+		note:    messages.StatusWaitingFilter(s.sidebar.waitingOnly, count),
 	})
-}
-
-func waitingPillNote(active bool, count int) string {
-	stateWord := "off"
-	if active {
-		stateWord = "active"
-	}
-	if count == 0 {
-		return "Filter waiting threads (" + stateWord + ")"
-	}
-	return fmt.Sprintf("Filter waiting threads (%s, %d waiting)", stateWord, count)
 }
 
 type waitingTarget struct {
@@ -430,16 +395,8 @@ func nextWaiting(v *state.View, current state.ThreadKey) (waitingTarget, string)
 	open := v.Family(current)
 	start := 1 + slices.IndexFunc(waiting, func(w state.WaitingFamily) bool { return w.Root == open })
 	for i := range waiting {
-		next := waiting[(start+i)%len(waiting)]
-		if next.Head == nil {
-			ep, _ := v.Endpoint(next.Target.Endpoint)
-			return waitingTarget{thread: next.Target, generation: ep.Link.Generation}, ""
-		}
-		if !next.Head.Answered {
-			return waitingTarget{
-				thread: next.Target, generation: next.Head.Link.Generation,
-				request: next.Head.Key, arrival: next.Head.Arrival,
-			}, ""
+		if next := targetFor(v, waiting[(start+i)%len(waiting)]); next.thread.Thread != "" {
+			return next, ""
 		}
 	}
 	if len(waiting) > 0 {
@@ -452,11 +409,33 @@ func nextWaiting(v *state.View, current state.ThreadKey) (waitingTarget, string)
 }
 
 func (s *Shell) jumpNextWaiting(next waitingTarget, reason string) {
+	s.jumpNextWaitingEntry(next, reason, entrySettled)
+}
+
+func (s *Shell) jumpNextWaitingEntry(next waitingTarget, reason string, entry overlayEntry) {
 	if reason != "" {
 		s.notices.transient(reason, s.now)
 		return
 	}
-	s.navigate(next.thread, false)
+	if s.switching.pending != nil || s.composing() {
+		return
+	}
+	if !next.current(s.view) {
+		s.notices.transient(waitingMovedText, s.now)
+		return
+	}
+	if next.thread == s.open {
+		if s.transcriptModal() {
+			at, ok := s.depart(switchPlan{to: next.thread, request: next, origin: s.location()})
+			if !ok {
+				return
+			}
+			s.back = at
+		}
+		s.focusDecision(next)
+		return
+	}
+	s.beginSwitch(switchPlan{to: next.thread, request: next, entry: entry})
 }
 
 func (s *Shell) layoutNarrowDrawer(gtx layout.Context, f frame) {
@@ -517,13 +496,19 @@ func (s *Shell) filterRowMatches(l lane, r laneRow, query string) bool {
 }
 
 func (s *Shell) emptyTopBar(gtx layout.Context, f frame) layout.Dimensions {
-	if !s.needsSidebarToggle() {
+	if !s.needsSidebarToggle() && s.nextRequest.click == nil {
 		return layout.Dimensions{}
 	}
 	return layout.Inset{Top: logical(theme.Space3), Left: logical(theme.Space4), Right: logical(theme.Space4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return s.sidebarToggleButton(gtx, f.palette)
+				if s.needsSidebarToggle() {
+					return s.sidebarToggleButton(gtx, f.palette)
+				}
+				return layout.Dimensions{}
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return s.nextRequestButton(gtx, f)
 			}),
 		)
 	})
@@ -544,12 +529,22 @@ func (s *Shell) sidebarEscape(gtx layout.Context) bool {
 	return false
 }
 
+func (s *Shell) globalShortcutsBlocked(gtx layout.Context) bool {
+	if s.composing() || s.drawer.open && s.drawer.route.Panel == terminalRoute && textInputOwnerFocused(gtx, s.drawer.panel) {
+		return true
+	}
+	return s.close.asking() || s.switching.asking() || s.panel.active()
+}
+
 func (s *Shell) updateGlobalShortcuts(gtx layout.Context, f frame) bool {
-	if s.close.asking() || s.switching.asking() || s.panel.active() || s.transcriptModal() {
+	if f.inactive || s.globalShortcutsBlocked(gtx) {
 		return false
 	}
 	if s.drawerModal() {
 		return s.pollDrawerToggle(gtx)
+	}
+	if s.transcriptModal() {
+		return s.pollWindowShortcuts(gtx, f)
 	}
 	if s.pollPaletteToggle(gtx) {
 		return true
@@ -577,16 +572,24 @@ func (s *Shell) pollPaletteToggle(gtx layout.Context) bool {
 	}
 }
 
+func (s *Shell) windowOwnsTranscriptFind(gtx layout.Context) bool {
+	return s.open.Thread != "" && s.parts.Transcript != nil && !gtx.Focused(s.parts.Transcript.FocusTag())
+}
+
 func (s *Shell) pollWindowShortcuts(gtx layout.Context, f frame) bool {
 	filters := []event.Filter{
-		key.Filter{Name: "N", Required: key.ModShortcut},
-		key.Filter{Name: ",", Required: key.ModShortcut},
-		key.Filter{Name: "B", Required: key.ModShortcut},
-		key.Filter{Name: "D", Required: key.ModShortcut | key.ModShift},
 		key.Filter{Name: "A", Required: key.ModShortcut | key.ModShift},
 	}
-	if s.open.Thread != "" && s.parts.Transcript != nil && !gtx.Focused(s.parts.Transcript.FocusTag()) {
-		filters = append(filters, key.Filter{Name: "F", Required: key.ModShortcut})
+	if !s.transcriptModal() {
+		filters = append(filters,
+			key.Filter{Name: "N", Required: key.ModShortcut},
+			key.Filter{Name: ",", Required: key.ModShortcut},
+			key.Filter{Name: "B", Required: key.ModShortcut},
+			key.Filter{Name: "D", Required: key.ModShortcut | key.ModShift},
+		)
+		if s.windowOwnsTranscriptFind(gtx) {
+			filters = append(filters, key.Filter{Name: "F", Required: key.ModShortcut})
+		}
 	}
 	for {
 		ev, ok := gtx.Event(filters...)
@@ -643,7 +646,10 @@ func attentionBadge(gtx layout.Context, shaper *text.Shaper, p theme.Palette, te
 		Face: platform.TitleFace, Weight: theme.WeightControl, Size: theme.SizeCaption,
 		Leading: theme.LeadingTight, Tracking: theme.TrackingCaption, Color: p.WarningText, MaxLines: 1,
 	}
-	call, dims := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
+	inner := gtx
+	inner.Constraints.Max.X = max(0, gtx.Constraints.Max.X-2*padX)
+	inner.Constraints.Min.X = 0
+	call, dims := chrome.Record(inner, func(gtx layout.Context) layout.Dimensions {
 		return chrome.PaintText(gtx, shaper, st, text)
 	})
 	size := dims.Size.Add(image.Pt(2*padX, 2*padY))

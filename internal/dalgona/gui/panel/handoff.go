@@ -5,6 +5,11 @@ package panel
 import (
 	"strings"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -15,21 +20,21 @@ import (
 
 type handoffPanel struct {
 	thread    state.ThreadKey
-	goal      field
+	goal      form.Field
 	call      pending
 	done      bool
 	result    rpc.HandoffResult
 	errText   string
 	copied    bool
-	createBtn Button
-	openBtn   Button
-	copyBtn   Button
+	createBtn form.Control
+	openBtn   form.Control
+	copyBtn   form.Control
 }
 
 func (h *handoffPanel) open(r shell.Route) {
 	*h = handoffPanel{
 		thread: r.Thread,
-		goal:   newField("Next thread goal (optional)", linePolicy),
+		goal:   form.Field{Label: "Next thread goal (optional)", Policy: linePolicy},
 	}
 }
 
@@ -38,7 +43,7 @@ func (h *handoffPanel) release(out *[]state.Intent) {
 }
 
 func (h *handoffPanel) textInputFocused(gtx layout.Context) bool {
-	return h.goal.focused(gtx)
+	return h.goal.Focused(gtx)
 }
 
 func (h *handoffPanel) create(s *scene) {
@@ -46,7 +51,7 @@ func (h *handoffPanel) create(s *scene) {
 	h.call.startCall(s, func(id state.CallID) state.Call {
 		return state.HandoffCall(id, h.thread.Endpoint, rpc.HandoffParams{
 			ThreadID: h.thread.Thread,
-			Goal:     strings.TrimSpace(h.goal.text()),
+			Goal:     strings.TrimSpace(h.goal.Text()),
 		})
 	})
 }
@@ -64,12 +69,12 @@ func (h *handoffPanel) settle(s *scene) {
 	}
 	h.done, h.result = true, res
 	s.env.Submit(state.LoadThreads{Endpoint: h.thread.Endpoint})
-	s.announce(platform.AnnounceCompletion, "Created handoff thread "+res.NewThreadID)
+	s.announce(platform.AnnounceCompletion, messages.PanelHandoffCreated(res.NewThreadID))
 }
 
 func (h *handoffPanel) handleClicks(gtx layout.Context, s *scene) {
-	ev := h.goal.update(gtx, s.frame)
-	if (ev.submit || h.createBtn.Clicked(gtx)) && !h.call.running() {
+	ev := h.goal.Update(gtx, s.frame.RequestDismiss)
+	if (ev.Submit || h.createBtn.Clicked(gtx)) && !h.call.running() {
 		h.create(s)
 	}
 	h.handleResultClicks(gtx, s)
@@ -103,16 +108,16 @@ func (h *handoffPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	}
 	actions := []layout.Widget{
 		func(gtx layout.Context) layout.Dimensions {
-			return h.createBtn.Layout(gtx, s.frame, s.env, "Create handoff thread", Point)
+			return h.createBtn.Button(gtx, s.frame.Focusable, s.env, "Create handoff thread", chrome.ButtonPoint)
 		},
 	}
 	if h.done {
 		actions = append(actions,
 			func(gtx layout.Context) layout.Dimensions {
-				return h.openBtn.Layout(gtx, s.frame, s.env, "Open new thread", Secondary)
+				return h.openBtn.Button(gtx, s.frame.Focusable, s.env, "Open new thread", chrome.ButtonSecondary)
 			},
 			func(gtx layout.Context) layout.Dimensions {
-				return h.copyBtn.Layout(gtx, s.frame, s.env, "Copy brief", Quiet)
+				return h.copyBtn.Button(gtx, s.frame.Focusable, s.env, "Copy brief", chrome.ButtonQuiet)
 			},
 		)
 	}
@@ -129,14 +134,14 @@ func (h *handoffPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 func (h *handoffPanel) body(s *scene) []layout.Widget {
 	out := []layout.Widget{
 		s.note("Creates a fresh thread seeded with a compact brief from the current thread."),
-		func(gtx layout.Context) layout.Dimensions { return h.goal.layout(gtx, s) },
+		func(gtx layout.Context) layout.Dimensions { return h.goal.Layout(gtx, s.frame.Focusable, s.env) },
 	}
 	if h.errText != "" {
 		out = append(out, s.alert(h.errText))
 	}
 	if h.done {
 		out = append(out,
-			s.legend("New thread: "+h.result.NewThreadID),
+			s.legend(messages.PanelHandoffThread(h.result.NewThreadID)),
 			s.para(h.result.Brief),
 		)
 		if h.copied {

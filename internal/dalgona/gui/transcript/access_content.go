@@ -4,7 +4,6 @@ package transcript
 
 import (
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
@@ -69,7 +69,7 @@ func (t *Transcript) registerSource(gtx layout.Context, p *pane, index int, r *r
 	for (b.total-1)/width >= accessSourceFanout {
 		width *= accessSourceFanout
 	}
-	n := platform.SemanticNode{ID: id, Role: platform.RoleDocument, Name: "Full source: " + b.ref.Field, TextContainer: width == accessPageBytes}
+	n := platform.SemanticNode{ID: id, Role: platform.RoleDocument, Name: messages.ReaderFullSource(b.ref.Field), TextContainer: width == accessPageBytes}
 	access.Offscreen(gtx, n, access.Actions{})
 	t.registerSourceChildren(gtx, target, base, width)
 }
@@ -94,7 +94,7 @@ func (t *Transcript) registerSourceGroup(gtx layout.Context, target sourceTarget
 	id := target.id + "/group/" + platform.NodeID(strconv.FormatUint(k.start, 10))
 	p := target.pane
 	open := k.contains(p.accessGroup)
-	n := platform.SemanticNode{ID: id, Role: platform.RoleButton, Name: fmt.Sprintf("Source ranges from byte %d to %d", k.start+1, k.end), Expandable: true, Expanded: open, Action: "press"}
+	n := platform.SemanticNode{ID: id, Role: platform.RoleButton, Name: messages.ReaderSourceRanges(k.start+1, k.end), Expandable: true, Expanded: open, Action: "press"}
 	n.TextContainer = open && width/accessSourceFanout == accessPageBytes
 	access.Offscreen(gtx, n, access.Within(target.id, access.Actions{Activate: func() {
 		if open {
@@ -128,7 +128,7 @@ type sourceTarget struct {
 func (t *Transcript) registerSourceRange(gtx layout.Context, target sourceTarget, k accessRange) {
 	p := target.pane
 	id := target.id + "/" + platform.NodeID(strconv.FormatUint(k.start, 10))
-	n := platform.SemanticNode{ID: id, Role: platform.RoleDocument, Name: fmt.Sprintf("Source bytes %d to %d", k.start+1, k.end), TextState: platform.TextUncached, TextRevision: target.revision, Focusable: true}
+	n := platform.SemanticNode{ID: id, Role: platform.RoleDocument, Name: messages.ReaderSourceBytes(k.start+1, k.end), TextState: platform.TextUncached, TextRevision: target.revision, Focusable: true}
 	n.TextGroup = access.ID(gtx, string(target.id))
 	if page := p.accessPages[k]; page != nil {
 		if page.textState() == platform.TextLoading {
@@ -169,7 +169,7 @@ func registerSourceError(gtx layout.Context, p *pane, id platform.NodeID, k acce
 	retry := platform.SemanticNode{ID: id + "/retry", Role: platform.RoleButton, TextRevision: k.revision, Name: "Retry loading text", Action: "press"}
 	a := access.Actions{Activate: func() { p.accessPages[k] = &accessPage{} }}
 	access.Offscreen(gtx, retry, access.Within(id, a))
-	notice := platform.SemanticNode{ID: id + "/error", Role: platform.RoleError, Name: "Text could not load: " + p.accessPages[k].err.Error(), Target: access.ID(gtx, string(retry.ID))}
+	notice := platform.SemanticNode{ID: id + "/error", Role: platform.RoleError, Name: messages.ReaderTextLoadFailed(p.accessPages[k].err.Error()), Target: access.ID(gtx, string(retry.ID))}
 	access.Offscreen(gtx, notice, access.Within(id, access.Actions{}))
 }
 
@@ -372,6 +372,9 @@ func (t *Transcript) trimSources(active *pane) {
 	l.presented = t.presentedSourceBytes()
 	reviewPane := t.review.sourcePane()
 	t.trimInactiveSources(active)
+	if t.review != nil && t.review.suspended != nil {
+		l.trimPane(t.review.suspended.pane, nil)
+	}
 	l.trimPane(active, active.visibleSources())
 	l.trimPane(reviewPane, reviewPane.visibleSources())
 	l.evict()
@@ -394,6 +397,7 @@ func (t *Transcript) releaseWindowSources() {
 	clear(l.bodies)
 	l.wanted, l.resident = nil, 0
 	if r := t.review; r != nil {
+		r.suspended = nil
 		r.opened = false
 		r.fields, r.pane, r.spill = nil, nil, nil
 		r.find, r.findInput = nil, nil
@@ -402,6 +406,7 @@ func (t *Transcript) releaseWindowSources() {
 	l.holdMu.Lock()
 	l.presented = l.heldSourceBytes()
 	l.cachedSource = 0
+	l.suspendedBytes = 0
 	l.holdMu.Unlock()
 }
 
@@ -433,9 +438,13 @@ func (t *Transcript) presentedSourceBytes() int {
 	for _, p := range t.panes {
 		n += p.sourceBytes(t.loader)
 	}
-	if p := t.review.sourcePane(); p != nil {
+	for review := t.review; review != nil; review = review.suspended {
+		p := review.pane
+		if p == nil {
+			continue
+		}
 		n += p.sourceBytes(t.loader)
-		for _, f := range t.review.fields {
+		for _, f := range review.fields {
 			n += cap(f.data)
 			if t.loader.holds[stringBacking(f.suffix)].owners == 0 {
 				n += len(f.suffix)

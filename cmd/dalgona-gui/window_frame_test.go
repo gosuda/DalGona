@@ -8,6 +8,10 @@ import (
 	"testing"
 
 	"gioui.org/app"
+	"gioui.org/io/input"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/manage"
@@ -174,6 +178,127 @@ func TestWindowFramePersistsAndRestoresAcrossSessions(t *testing.T) {
 	}
 	if restoredWin.windowFrame != saved {
 		t.Fatalf("restored window frame = %+v, want %+v", restoredWin.windowFrame, saved)
+	}
+}
+
+func sidebarWindow(t *testing.T, l *lifecycleApp, id state.WindowID, frame state.WindowFrame) *window {
+	t.Helper()
+	win, err := newWindowWithFrame(l.application, id, frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(win.cancel)
+	t.Cleanup(win.closeSessions)
+	t.Cleanup(win.composer.Close)
+	t.Cleanup(win.transcript.Close)
+	return win
+}
+
+func checkSidebarFrame(t *testing.T, win *window, size image.Point, width int, collapsed bool) {
+	t.Helper()
+	var router input.Router
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops: &ops, Source: router.Source(), Constraints: layout.Exact(size),
+		Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+	}
+	win.frame.Layout(gtx, win.shellFrame(win.app.view(), look{still: true}))
+	router.Frame(&ops)
+	if w, c := win.frame.SidebarState(); w != width || c != collapsed {
+		t.Errorf("%s at %v, thread %v: sidebar (%d, %t), want (%d, %t)", win.id, size, win.frame.Open(), w, c, width, collapsed)
+	}
+}
+
+func TestSidebarPreferenceFirstEntry(t *testing.T) {
+	l, stop, stopped := startStateOwner(t, t.TempDir())
+	defer func() {
+		stop()
+		<-stopped
+	}()
+	wide := image.Pt(1280, 800)
+	win := sidebarWindow(t, l, "fresh", state.WindowFrame{})
+	checkSidebarFrame(t, win, wide, int(theme.RailDefault), false)
+	win.frame.Show(labThread("first"))
+	l.settled(t)
+	checkSidebarFrame(t, win, wide, int(theme.RailDefault), true)
+	if win.windowFrame.SidebarWidth != 0 || win.windowFrame.SidebarCollapsed {
+		t.Fatalf("first entry wrote an explicit preference: %+v", win.windowFrame)
+	}
+	win.frame.ToggleSidebar()
+	win.frame.Show(labThread("second"))
+	l.settled(t)
+	checkSidebarFrame(t, win, wide, int(theme.RailDefault), false)
+	if win.windowFrame.SidebarWidth != int(theme.RailDefault) || win.windowFrame.SidebarCollapsed {
+		t.Fatalf("explicit expansion was not recorded: %+v", win.windowFrame)
+	}
+}
+
+func saveSidebarPreferences(t *testing.T, dir string, want map[state.WindowID]state.WindowFrame) {
+	t.Helper()
+	l, stop, stopped := startStateOwner(t, dir)
+	defer func() {
+		stop()
+		<-stopped
+	}()
+	l.owner.Submit(state.OpenView{Window: "reused", Thread: labThread("old")})
+	l.owner.Submit(state.PlaceWindow{Window: "reused", Frame: want["expanded"]})
+	l.owner.Submit(state.CloseWindow{Window: "reused"})
+	l.owner.Submit(state.OpenView{Window: "reused", Thread: labThread("reused")})
+	l.settled(t)
+	for _, saved := range l.view().Windows() {
+		if saved.ID == "reused" && saved.Frame.SidebarWidth != 0 {
+			t.Fatalf("new window inherited closed window preference: %+v", saved.Frame)
+		}
+	}
+	for id, frame := range want {
+		win := sidebarWindow(t, l, id, state.WindowFrame{})
+		win.frame.Show(labThread(string(id)))
+		win.persistSidebar(frame.SidebarWidth, frame.SidebarCollapsed)
+		win.persistFrame(app.Config{Size: image.Pt(320, 600)})
+		win.persistFrame(app.Config{Size: image.Pt(frame.Width, frame.Height)})
+	}
+	l.settled(t)
+}
+
+func TestSidebarPreferenceRestoresPerWindow(t *testing.T) {
+	dir := t.TempDir()
+	want := map[state.WindowID]state.WindowFrame{
+		"expanded":  {Width: 1280, Height: 800, SidebarWidth: 360},
+		"collapsed": {Width: 1280, Height: 800, SidebarWidth: 240, SidebarCollapsed: true},
+		"reused":    {Width: 1280, Height: 800},
+	}
+	saveSidebarPreferences(t, dir, want)
+
+	l, stop, stopped := startStateOwner(t, dir)
+	defer func() {
+		stop()
+		<-stopped
+	}()
+	l.settled(t)
+	for _, saved := range l.view().Windows() {
+		frame, ok := want[saved.ID]
+		if !ok {
+			continue
+		}
+		delete(want, saved.ID)
+		if saved.Frame != frame {
+			t.Errorf("%s restored %+v, want %+v", saved.ID, saved.Frame, frame)
+		}
+		win := sidebarWindow(t, l, saved.ID, saved.Frame)
+		win.frame.Adopt(l.adopt(saved))
+		width := frame.SidebarWidth
+		if width == 0 {
+			width = int(theme.RailDefault)
+		}
+		for _, w := range []int{1280, 320, 1280} {
+			checkSidebarFrame(t, win, image.Pt(w, 800), width, saved.ID != "expanded")
+		}
+		if win.windowFrame != frame {
+			t.Errorf("%s resize changed preference: %+v", saved.ID, win.windowFrame)
+		}
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing restored windows: %v", want)
 	}
 }
 

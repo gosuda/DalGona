@@ -10,7 +10,7 @@ import (
 	"gioui.org/op"
 )
 
-func admitPaintPreview(t *testing.T, ledger *PixelLedger) (*PixelCache, *ImagePaint, PreviewKey) {
+func admitPaintPreview(t *testing.T, ledger *PixelLedger) *ImagePaint {
 	t.Helper()
 	c := NewPixelCache(ledger)
 	key := PreviewKey{Image: ImageDigest([]byte("paint-ledger")), Side: 256}
@@ -21,12 +21,12 @@ func admitPaintPreview(t *testing.T, ledger *PixelLedger) (*PixelCache, *ImagePa
 	if !ok {
 		t.Fatal("Paint of an admitted preview failed")
 	}
-	return c, d, key
+	return d
 }
 
 func TestCacheOwnedPaintReportsItsBytes(t *testing.T) {
 	ledger := NewPixelLedger(1 << 20)
-	_, d, _ := admitPaintPreview(t, ledger)
+	d := admitPaintPreview(t, ledger)
 	if used := ledger.Used(); used <= 256*256*4 {
 		t.Fatalf("ledger used = %d after Paint, want the tile bytes plus the paint charge", used)
 	}
@@ -43,7 +43,7 @@ func TestCacheOwnedPaintReportsItsBytes(t *testing.T) {
 
 func TestCacheOwnedPaintEvictsWithLedger(t *testing.T) {
 	ledger := NewPixelLedger(1 << 20)
-	_, d, _ := admitPaintPreview(t, ledger)
+	d := admitPaintPreview(t, ledger)
 	if err := ledger.Charge("junk", ledger.Limit(), func() {}); err != nil {
 		t.Fatal(err)
 	}

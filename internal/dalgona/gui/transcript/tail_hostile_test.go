@@ -9,6 +9,7 @@ import (
 )
 
 func TestCommandTailDoesNotExposeDiscardedHostilePrefix(t *testing.T) {
+	t.Parallel()
 	for _, prefix := range []string{strings.Repeat("x", 1<<20), strings.Repeat("[", 8192), "\xff\xe2\x82", "\x00\x1b[2J\u202e", strings.Repeat("\u0301\u200b", 4096)} {
 		t.Run(fmt.Sprintf("bytes-%d", len(prefix)), func(t *testing.T) {
 			t.Parallel()

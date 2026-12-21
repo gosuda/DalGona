@@ -67,7 +67,7 @@ func TestEndpointsAddRemoteKeepsFieldsUntilTheLifecycleAccepts(t *testing.T) {
 	r.click(p, "Save remote")
 	r.settle(p, &p.work)
 	r.mustShow("Not saved: " + refusal.Error())
-	if p.form.url.text() != "ftp://edge.example" || !p.form.open {
+	if p.form.url.Text() != "ftp://edge.example" || !p.form.open {
 		t.Fatal("a refused save must keep the form and its fields")
 	}
 	r.typeInto(p, "Daemon URL (https or wss)", "wss://edge.example")
@@ -102,7 +102,7 @@ func TestCloudUpLeavesCredentialsUncopiedAndOffersLogin(t *testing.T) {
 		t.Fatalf("CloudUp request %+v; want boxy, the chosen folder, no copied credentials, an operation id", up)
 	}
 	r.mustShow("Box box-9 on e2b is ready for boxy.")
-	r.click(p, "Sign in on boxy")
+	r.click(p, "Log in to boxy")
 	want := shell.Route{Panel: "login", Thread: state.ThreadKey{Endpoint: boxEndpoint}}
 	if !slices.Contains(r.opened, want) {
 		t.Fatalf("login route %v, want %v", r.opened, want)

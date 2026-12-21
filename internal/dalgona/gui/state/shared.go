@@ -88,7 +88,7 @@ func (m *machine) readModels(ep *endpointState, c sharedCall, raw jsontext.Value
 		return err
 	}
 	if c.pages == 0 {
-		ep.shared.models = nil
+		ep.shared.models = []rpc.Model{}
 	}
 	ep.shared.models = append(slices.Clip(ep.shared.models), page.Data...)
 	if page.NextCursor != "" && c.pages+1 < modelPageLimit {

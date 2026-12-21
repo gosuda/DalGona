@@ -3,15 +3,14 @@
 package composer
 
 import (
-	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -43,7 +42,7 @@ const (
 )
 
 func unknownCommand(query string) string {
-	return fmt.Sprintf("No command named /%s. Start with // to send a message that begins with /.", query)
+	return messages.ComposerUnknownCommand(query)
 }
 
 func whitespaceOnly(s string) bool {
@@ -56,13 +55,13 @@ func sendBlock(env frame) string {
 	case env.Thread == (state.ThreadKey{}):
 		return noticeNoThread
 	case !ok:
-		return fmt.Sprintf("The thread is still opening on %s; wait for it to load.", env.Thread.Endpoint)
+		return messages.ComposerThreadOpening(string(env.Thread.Endpoint))
 	case tv.Missing:
-		return fmt.Sprintf("This thread no longer exists on %s; open another thread.", env.Thread.Endpoint)
+		return messages.ComposerThreadMissing(string(env.Thread.Endpoint))
 	}
 	switch tv.Phase {
 	case client.PhaseOffline, client.PhaseIncompatible, client.PhaseFailed:
-		return fmt.Sprintf("%s is %s; reconnect before sending", env.Thread.Endpoint, tv.Phase)
+		return messages.EndpointSendRefused(string(env.Thread.Endpoint), tv.Phase.String())
 	case client.PhaseIdle, client.PhaseConnecting, client.PhaseConnected, client.PhaseReconnecting:
 	}
 	return ""
@@ -134,7 +133,11 @@ func queueFull(queue []state.FollowUp, typed string) bool {
 
 func (d *Dock) commit(env frame, kind submitKind, typed string) {
 	current := d.editor.Draft()
-	d.push(env)
+	if kind == submitQueue {
+		d.draft.revision++
+	} else {
+		d.push(env)
+	}
 	payload := state.Draft{Text: typed, Attachments: slices.Clone(d.carried(kind)), Revision: d.draft.revision}
 	switch kind {
 	case submitSend:
@@ -145,7 +148,7 @@ func (d *Dock) commit(env frame, kind submitKind, typed string) {
 		env.Submit(state.Enqueue{Key: d.key, Draft: payload})
 	}
 	if kind != submitQueue && typed != "" {
-		d.sent[env.Thread] = append(d.sent[env.Thread], typed)
+		d.sent[d.key] = append(d.sent[d.key], typed)
 	}
 	d.pending = pendingSubmit{revision: d.draft.revision, draft: current, chips: slices.Clone(d.draft.chips)}
 	if kind == submitSend {
@@ -199,10 +202,10 @@ func (d *Dock) runSandboxCommand(env frame, arg string) {
 		d.notice.clear()
 		env.Submit(state.SetThreadSandbox{Thread: target, Mode: arg})
 		if env.Announce != nil {
-			env.Announce(platform.Announcement{Kind: platform.AnnounceCompletion, Text: "Sandbox set to " + arg + " for this thread"})
+			env.Announce(platform.Announcement{Kind: platform.AnnounceCompletion, Text: messages.ComposerSandboxSet(arg)})
 		}
 	default:
-		d.notice.fail("Unknown sandbox mode " + arg + "; use read-only, workspace-write, or off")
+		d.notice.fail(messages.ComposerUnknownSandbox(arg))
 	}
 }
 
@@ -258,7 +261,7 @@ func (d *Dock) submitRecipeRun(env frame, c command, args string) {
 		return
 	}
 	if !validRunTarget(target) {
-		d.notice.fail(fmt.Sprintf("Unknown recipe %q. %s", target, noticeRunUsage))
+		d.notice.fail(messages.ComposerUnknownRecipe(target, noticeRunUsage))
 		return
 	}
 	cwd := ""
@@ -268,7 +271,7 @@ func (d *Dock) submitRecipeRun(env frame, c command, args string) {
 	if d.recipeCall != "" {
 		env.Submit(state.CancelCall{ID: d.recipeCall})
 	}
-	id := state.CallID("composer-recipe-" + strconv.FormatUint(d.nextTicket(), 10))
+	id := completionID("recipe", draftKey(env), d.nextTicket())
 	d.recipeCall = id
 	env.Submit(state.RecipeRunCall(id, env.Thread.Endpoint, rpc.RecipeRunParams{
 		ThreadID: env.Thread.Thread,
@@ -326,7 +329,7 @@ func (d *Dock) finishRecipeCall(env frame, cv state.CallView) {
 		return
 	}
 	if env.Announce != nil {
-		env.Announce(platform.Announcement{Kind: platform.AnnounceCompletion, Text: "Started recipe " + res.Target})
+		env.Announce(platform.Announcement{Kind: platform.AnnounceCompletion, Text: messages.ComposerRecipeStarted(res.Target)})
 	}
 }
 

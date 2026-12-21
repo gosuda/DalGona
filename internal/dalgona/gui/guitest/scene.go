@@ -16,6 +16,7 @@ import (
 	"gioui.org/io/input"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
+	"gioui.org/io/semantic"
 	"gioui.org/text"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
@@ -87,6 +88,7 @@ type Scene struct {
 type Rig struct {
 	*record.Recorder
 	t           testing.TB
+	scene       Scene
 	Access      *accesstest.Frame
 	Panels      *panel.Panels
 	Owner       *state.Owner
@@ -100,12 +102,15 @@ type Rig struct {
 	wake        chan struct{}
 	clock       atomic.Int64
 	released    map[state.ReadContent]bool
+	held        *state.ReadContent
 }
+
+func (r *Rig) Remount(assets Assets) (*Rig, error) { return New(r.t, assets, r.scene) }
 
 func New(t testing.TB, assets Assets, sc Scene) (*Rig, error) {
 	t.Helper()
 	r := &Rig{
-		t: t, Access: accesstest.New(),
+		t: t, scene: sc, Access: accesstest.New(),
 		wake:     make(chan struct{}, 1),
 		released: make(map[state.ReadContent]bool),
 		frame:    shell.Frame{Theme: sc.Theme, Still: !sc.Moving, Opaque: sc.Opaque, Inactive: sc.Inactive},
@@ -118,7 +123,8 @@ func New(t testing.TB, assets Assets, sc Scene) (*Rig, error) {
 	r.Recorder = record.New(t, sc.Size, sc.Density, sc.TextScale)
 	r.Now = time.Unix(BaseUnix, 0).UTC()
 	r.clock.Store(r.Now.UnixNano())
-	r.Owner = state.New(r.signal, t.TempDir())
+	now := func() time.Time { return time.Unix(0, r.clock.Load()).UTC() }
+	r.Owner = state.NewReplay(r.signal, t.TempDir(), now)
 	fixture.owner = r.Owner
 	r.Composer, err = composer.New(composer.Host{Wake: r.signal})
 	if err != nil {
@@ -133,7 +139,7 @@ func New(t testing.TB, assets Assets, sc Scene) (*Rig, error) {
 	r.Transcript = transcript.New(deps)
 	fixture.hub = manage.NewHub(t.Context(), manage.Deps{
 		Session: fixture, Lifecycle: fixture, Invalidate: r.signal, Choose: fixture.Choose,
-		Now: func() time.Time { return time.Unix(0, r.clock.Load()).UTC() },
+		Now: now,
 	})
 	managed := manage.New(fixture.hub)
 	r.Panels = panel.New(fixture.Notifications, fixture.Dialogs)
@@ -210,7 +216,13 @@ func (r *Rig) emptyWindowReady() bool {
 }
 
 func localSettingsReady(ep state.EndpointView) bool {
-	return ep.ID == EndpointID && ep.Live && ep.Config.Model != "" && len(ep.Models) > 0 && ep.Settings != nil && ep.SettingsErr == nil
+	if ep.ID != EndpointID || !ep.Live || ep.Config.Model == "" {
+		return false
+	}
+	if ep.SettingsErr != nil {
+		return ep.Models != nil || ep.Settings != nil
+	}
+	return ep.Models != nil && ep.Settings != nil
 }
 
 func (r *Rig) openPanel(sc Scene, thread state.ThreadKey, routes map[string]shell.Panel) error {
@@ -225,6 +237,7 @@ func (r *Rig) openPanel(sc Scene, thread state.ThreadKey, routes map[string]shel
 }
 
 func (r *Rig) openThread(thread state.ThreadKey, draft string) error {
+	release := r.HoldLatestReply(thread)
 	r.Shell.Adopt(thread)
 	r.Owner.Submit(state.Connect{Endpoint: EndpointID})
 	r.Owner.Submit(state.LoadThreads{Endpoint: EndpointID})
@@ -244,17 +257,30 @@ func (r *Rig) openThread(thread state.ThreadKey, draft string) error {
 	if err := r.Fixture.emitAnnotations(); err != nil {
 		return err
 	}
+	if release != nil {
+		if err := release(); err != nil {
+			return err
+		}
+	}
 	return r.Until("thread usage, sandbox and transcript pages", func() bool { return r.initialFrameReady(thread) })
 }
 
 func (r *Rig) initialFrameReady(thread state.ThreadKey) bool {
 	tv, ok := r.View.Thread(thread)
-	return ok && tv.Usage != nil && tv.Applied >= 2 && r.ContentReadsSettled(tv)
+	if !ok {
+		return false
+	}
+	ep, ok := r.View.Endpoint(thread.Endpoint)
+	return ok && localSettingsReady(ep) && tv.Usage != nil && tv.Applied >= 2 && r.ContentReadsSettled(tv)
 }
 
 func (r *Rig) ContentReadsSettled(tv *state.ThreadView) bool {
+	return r.pagesReady(tv, nil)
+}
+
+func (r *Rig) pagesReady(tv *state.ThreadView, held *state.ReadContent) bool {
 	for read, released := range r.released {
-		if released || read.Thread != tv.Key {
+		if released || read.Thread != tv.Key || held != nil && read == *held {
 			continue
 		}
 		key := state.ContentKey{Item: read.Item, ContentID: read.ContentID, Offset: read.Offset}
@@ -266,6 +292,18 @@ func (r *Rig) ContentReadsSettled(tv *state.ThreadView) bool {
 	return true
 }
 
+func (r *Rig) HoldContent(read state.ReadContent) func() {
+	r.held = &read
+	return func() {
+		r.t.Helper()
+		if released, requested := r.released[read]; !requested || released {
+			r.t.Fatalf("no outstanding read for %v", read.Item)
+		}
+		r.held = nil
+		r.Owner.Submit(read)
+	}
+}
+
 func (r *Rig) submit(intent state.Intent) {
 	switch i := intent.(type) {
 	case state.Call:
@@ -274,6 +312,9 @@ func (r *Rig) submit(intent state.Intent) {
 		}
 	case state.ReadContent:
 		r.released[i] = false
+		if r.held != nil && i == *r.held {
+			return
+		}
 	case state.ReleaseContentPage:
 		read := state.ReadContent{Thread: i.Thread, Item: i.Key.Item, ContentID: i.Key.ContentID, Offset: i.Key.Offset}
 		r.released[read] = true
@@ -300,29 +341,51 @@ func (r *Rig) Advance(elapsed time.Duration) error {
 	return r.Fixture.failure()
 }
 
+func (r *Rig) waitForPages(deadline <-chan time.Time) bool {
+	for r.held != nil {
+		tv, ok := r.Owner.View().Thread(r.held.Thread)
+		if !ok || r.pagesReady(tv, r.held) {
+			break
+		}
+		select {
+		case <-r.wake:
+		case <-deadline:
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Rig) waitForWake(deadline <-chan time.Time) bool {
+	at, wake := r.Router.WakeupTime()
+	if wake && !at.After(r.Now) {
+		return true
+	}
+	select {
+	case <-r.wake:
+		return true
+	case <-deadline:
+		return false
+	}
+}
+
 func (r *Rig) Until(description string, ready func() bool) error {
 	deadline := time.After(3 * time.Second)
 	stable := false
 	r.signal()
 	for range 80 {
+		if !r.waitForPages(deadline) {
+			return fmt.Errorf("timed out waiting for content pages for %s", description)
+		}
 		if err := r.Advance(0); err != nil {
 			return err
 		}
-		if ready() {
-			if stable {
-				return nil
-			}
-			stable = true
-			continue
+		current := ready()
+		if stable && current {
+			return nil
 		}
-		stable = false
-		at, wake := r.Router.WakeupTime()
-		if wake && !at.After(r.Now) {
-			continue
-		}
-		select {
-		case <-r.wake:
-		case <-deadline:
+		stable = current
+		if !stable && !r.waitForWake(deadline) {
 			return fmt.Errorf("timed out waiting for %s", description)
 		}
 	}
@@ -355,6 +418,27 @@ func (r *Rig) readAfterRelease(read state.ReadContent) bool {
 	}
 	r.Owner.Submit(read)
 	return true
+}
+
+func (r *Rig) WaitBusy(action, progress string) error {
+	return r.Until(progress, func() bool {
+		return slices.ContainsFunc(r.Access.Nodes, func(n platform.SemanticNode) bool {
+			if n.Role != platform.RoleButton || n.Name != action || !n.Disabled || n.Description != progress {
+				return false
+			}
+			if n.Bounds.Empty() || !n.Bounds.In(image.Rectangle{Max: r.Size}) {
+				return false
+			}
+			return r.busyRawCoverage(n, action, progress)
+		})
+	})
+}
+
+func (r *Rig) busyRawCoverage(n platform.SemanticNode, action, progress string) bool {
+	return slices.ContainsFunc(r.Nodes, func(raw input.SemanticNode) bool {
+		return raw.Desc.Class == semantic.Button && raw.Desc.Label == action && raw.Desc.Disabled &&
+			raw.Desc.Description == progress && !n.Bounds.Empty() && n.Bounds.In(raw.Desc.Bounds)
+	})
 }
 
 func (r *Rig) Wait(labels ...string) error {

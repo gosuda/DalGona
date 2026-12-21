@@ -230,16 +230,17 @@ func (t *Terminal) PendingCell() (PlacedCell, bool) {
 
 func (s *screen) provisional(width int, autoWrap bool) (x, y int) {
 	x, y = s.cursor.x, s.cursor.y
-	if !autoWrap || (!s.cursor.wrapPending && x+width <= s.columns()) {
+	left, right := s.lineBounds()
+	if !autoWrap || (!s.cursor.wrapPending && x+width <= right) {
 		return x, y
 	}
 	if y == s.scroll.bottom-1 && x >= s.scroll.left && x < s.scroll.right {
-		return 0, y
+		return left, y
 	}
 	if y+1 >= s.height() {
-		return 0, y
+		return left, y
 	}
-	return 0, y + 1
+	return left, y + 1
 }
 
 func (t *Terminal) ScrollbackPushed() uint64 {
@@ -315,20 +316,23 @@ func (t *Terminal) cellFor(content string, width int) Cell {
 
 func (t *Terminal) place(c Cell) {
 	s := t.screen()
-	columns, width := s.columns(), int(c.Width)
+	width := int(c.Width)
+	left, right := s.lineBounds()
 	autoWrap := t.modes.has(modeAutoWrap)
-	if autoWrap && (s.cursor.wrapPending || s.cursor.x+width > columns) {
-		s.rows[s.cursor.y].wrapped = true
+	if autoWrap && (s.cursor.wrapPending || s.cursor.x+width > right) {
+		if left == 0 && right == s.columns() {
+			s.rows[s.cursor.y].wrapped = true
+		}
 		t.index()
-		s.cursor = cursor{y: s.cursor.y}
+		s.cursor = cursor{x: left, y: s.cursor.y}
 	}
 	x, y := s.cursor.x, s.cursor.y
 	s.rows[y].set(x, c)
-	if autoWrap && x+width >= columns {
-		s.cursor = cursor{x: columns - 1, y: y, wrapPending: true}
+	if autoWrap && x+width >= right {
+		s.cursor = cursor{x: right - 1, y: y, wrapPending: true}
 		return
 	}
-	s.cursor = cursor{x: min(x+width, columns-1), y: y}
+	s.cursor = cursor{x: min(x+width, right-1), y: y}
 }
 
 func (t *Terminal) ignoreDcs(ansi.Cmd, ansi.Params, []byte) {

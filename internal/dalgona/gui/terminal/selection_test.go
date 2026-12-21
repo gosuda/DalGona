@@ -11,6 +11,65 @@ const selectionFixture = "first line\r\n" +
 	"path /usr/lib/foo-bar.txt end\r\n" +
 	"한글 단어 test\r\n"
 
+const concealedLine = "left\x1b[8mx界!\x1b[28mright"
+
+func TestSelectionConcealedCells(t *testing.T) {
+	r := replicaOf(t, 8, 5, concealedLine+"\r\ne\u0301界")
+	for _, tc := range []struct {
+		mode       SelectionMode
+		start, end Point
+		want       string
+	}{
+		{SelectCharacters, Point{0, 0}, Point{2, 2}, "left    right\ne\u0301界"},
+		{SelectRectangle, Point{0, 2}, Point{1, 7}, "ft\nght"},
+		{SelectWords, Point{0, 3}, Point{0, 3}, "left"},
+		{SelectWords, Point{1, 0}, Point{1, 0}, "right"},
+	} {
+		s := Selection{Anchor: tc.start, Head: tc.end, Mode: tc.mode}
+		if got := r.Text(r.Extent(s)); got != tc.want {
+			t.Errorf("%+v: copied %q, want %q", s, got, tc.want)
+		}
+	}
+	p := Point{0, 6}
+	if got := r.Extent(Selection{Anchor: p, Head: p, Mode: SelectWords}); got.Start != (Point{0, 4}) || got.End != (Point{0, 7}) {
+		t.Errorf("concealed word extent = %+v, want blank columns 4..7", got)
+	}
+}
+
+func TestSearchConcealedCells(t *testing.T) {
+	r := replicaOf(t, 16, 5, concealedLine+"\r\na\r\nb\r\nc\r\nd\r\n"+concealedLine)
+	for _, query := range []string{"X", "界", "!", "leftright"} {
+		if got := r.Search(query, false); len(got.Matches) != 0 {
+			t.Errorf("%q matched %+v", query, got.Matches)
+		}
+	}
+	for _, tc := range []struct {
+		query      string
+		start, end int
+	}{
+		{"left    right", 0, 12},
+		{"left  ", 0, 5},
+		{"  right", 6, 12},
+	} {
+		got := r.Search(tc.query, true)
+		if len(got.Matches) != 2 || got.Matches[0] != (Match{Point{0, tc.start}, Point{0, tc.end}}) || got.Matches[1] != (Match{Point{5, tc.start}, Point{5, tc.end}}) {
+			t.Errorf("%q: matches %+v, want columns %d..%d on lines 0 and 5", tc.query, got.Matches, tc.start, tc.end)
+		}
+	}
+}
+
+func TestSelectionConcealedContinuation(t *testing.T) {
+	r := replicaOf(t, 16, 5, concealedLine+"\r\na\r\nb\r\nc\r\nd\r\n"+concealedLine)
+	s := Selection{Anchor: Point{0, 6}, Head: Point{0, 9}, Mode: SelectRectangle}
+	if got := r.Text(r.Extent(s)); got != "  ri" {
+		t.Errorf("rectangle starting on continuation = %q", got)
+	}
+	cells, _, _ := r.AppendLine(nil, 0)
+	if cells[4].Text != "x" || cells[5].Text != "界" || cells[7].Text != "!" {
+		t.Error("reading visible text changed retained cells")
+	}
+}
+
 func TestSelectionCopiesVisibleTextAcrossScrollbackAndWraps(t *testing.T) {
 	replica := replicaOf(t, 20, 5, selectionFixture)
 	if first, end := replica.Lines(); first != 0 || end != 7 {
@@ -27,6 +86,7 @@ func TestSelectionCopiesVisibleTextAcrossScrollbackAndWraps(t *testing.T) {
 		{"word from a wide continuation", Selection{Anchor: Point{5, 1}, Head: Point{5, 1}, Mode: SelectWords}, "한글"},
 		{"line takes the whole logical line", Selection{Anchor: Point{4, 2}, Head: Point{4, 2}, Mode: SelectLines}, "path /usr/lib/foo-bar.txt end"},
 		{"rectangle keeps columns", Selection{Anchor: Point{1, 2}, Head: Point{3, 5}, Mode: SelectRectangle}, "cdef\nwxyz\nth /"},
+		{"rectangle includes a wide continuation", Selection{Anchor: Point{4, 1}, Head: Point{5, 2}, Mode: SelectRectangle}, ".t\n한글"},
 		{"wide cell is never split", Selection{Anchor: Point{5, 3}, Head: Point{5, 5}}, "글 단"},
 	}
 	for _, c := range cases {

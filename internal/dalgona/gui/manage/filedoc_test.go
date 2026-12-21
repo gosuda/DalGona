@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 )
 
 func openStored(t *testing.T, data string) (*rig, *Files, *workspaceServer) {
@@ -28,7 +29,7 @@ func mustLackEditor(t *testing.T, r *rig, p *Files) {
 			t.Fatalf("a file that is not editable text shows %q among %s", label, r.labels())
 		}
 	}
-	if got := p.doc.text.text(); got != "" || p.doc.dirty() {
+	if got := p.doc.text.Text(); got != "" || p.doc.dirty() {
 		t.Fatalf("the editor buffer holds %q (dirty=%v) for a file that is not editable text", got, p.doc.dirty())
 	}
 }
@@ -38,13 +39,13 @@ func TestFilesShowOnePointedActionWhileAPromptOffersItsOwn(t *testing.T) {
 	r.click(p, "File a.txt")
 	r.settle(p, &p.work)
 	r.typeInto(p, "File text", "mine\n")
-	if got := p.saveVariant(); got != pointed {
+	if got := p.saveVariant(); got != chrome.ButtonPoint {
 		t.Fatalf("Save of a dirty file with no prompt has variant %d, want the pointed fill", got)
 	}
 	r.click(p, "File c.txt")
 	r.mustShow("a.txt has unsaved changes.")
 	r.button("Save changes")
-	if got := p.saveVariant(); got != secondary {
+	if got := p.saveVariant(); got != chrome.ButtonSecondary {
 		t.Fatalf("Save beside the pointed Save changes prompt has variant %d, want secondary", got)
 	}
 	r.click(p, "Keep editing")
@@ -54,7 +55,7 @@ func TestFilesShowOnePointedActionWhileAPromptOffersItsOwn(t *testing.T) {
 	r.settle(p, &p.work)
 	r.mustShow("The file changed since you loaded it. Choose which version to keep")
 	r.button("Keep my version")
-	if got := p.saveVariant(); got != secondary {
+	if got := p.saveVariant(); got != chrome.ButtonSecondary {
 		t.Fatalf("Save beside the pointed Keep my version prompt has variant %d, want secondary", got)
 	}
 }

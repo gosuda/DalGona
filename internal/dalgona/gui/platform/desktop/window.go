@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"sync/atomic"
 
 	"gioui.org/app"
 	"gioui.org/io/event"
@@ -40,7 +39,8 @@ type Window struct {
 	mu         sync.Mutex
 	generation platform.Generation
 	pending    context.Context
-	dialogOpen atomic.Bool
+	dialogDone <-chan struct{}
+	attached   bool
 	outcomes   chan DialogOutcome
 	drops      chan Drop
 }
@@ -60,9 +60,15 @@ func (d *Window) HandleEvent(ctx context.Context, e event.Event) error {
 		}
 		generation, pending := d.lifetime.Begin(ctx)
 		d.mu.Lock()
-		d.generation, d.pending = generation, pending
+		d.generation, d.pending, d.dialogDone, d.attached = generation, pending, nil, false
 		d.mu.Unlock()
-		return d.native.attach(&d.lifetime, generation, e)
+		err := d.native.attach(&d.lifetime, generation, e)
+		d.mu.Lock()
+		if d.generation == generation && d.lifetime.Current(generation) {
+			d.attached = true
+		}
+		d.mu.Unlock()
+		return err
 	case app.DestroyEvent:
 		d.lifetime.End()
 	}
@@ -108,25 +114,41 @@ func (d *Window) dropped(g platform.Generation, files []string, err error) {
 	}
 }
 
+func (d *Window) dialogOpenLocked() bool {
+	select {
+	case <-d.dialogDone:
+		return false
+	default:
+		return d.dialogDone != nil
+	}
+}
+
 func (d *Window) ShowDialog(req platform.DialogRequest) error {
 	if err := req.Check(); err != nil {
 		return err
 	}
-	g, ctx := d.snapshot()
-	if !d.lifetime.Current(g) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	g, ctx := d.generation, d.pending
+	if !d.attached || !d.lifetime.Current(g) {
 		return ErrNoView
 	}
-	if !d.dialogOpen.CompareAndSwap(false, true) {
+	if d.dialogOpenLocked() {
 		return ErrDialogOpen
 	}
+	done := make(chan struct{})
+	d.dialogDone = done
 	go func() {
-		defer d.dialogOpen.Store(false)
+		defer close(done)
 		result, err := d.native.dialog(ctx, req)
 		if !d.lifetime.Current(g) {
 			return
 		}
-		d.outcomes <- DialogOutcome{Window: g, Request: req, Result: result, Err: err}
-		d.window.Invalidate()
+		select {
+		case d.outcomes <- DialogOutcome{Window: g, Request: req, Result: result, Err: err}:
+			d.window.Invalidate()
+		case <-ctx.Done():
+		}
 	}()
 	return nil
 }

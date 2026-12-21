@@ -7,16 +7,20 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"image"
 	"slices"
+	"strings"
 	"testing"
 
 	"gioui.org/f32"
 	"gioui.org/io/pointer"
+	"gioui.org/unit"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/cases"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
 type permission platform.NotificationPermission
@@ -63,16 +67,73 @@ func revealNotifications(t *testing.T, r *guitest.Rig) {
 	}
 }
 
-func checkNotificationAction(t *testing.T, r *guitest.Rig, action string) {
+func checkNotificationAction(t *testing.T, r *guitest.Rig, action string, body image.Rectangle) {
 	t.Helper()
 	if action != "" {
 		n := r.Access.Find(t, action, platform.RoleButton)
-		if n.Disabled || n.Bounds.Empty() || n.Bounds.Max.Y > r.Access.Find(t, "Close", platform.RoleButton).Bounds.Min.Y {
+		if n.Disabled || n.Bounds.Empty() || !n.Bounds.In(body) || n.Bounds.Max.X > notificationGutterLimit(t, r) {
 			t.Fatalf("inaccessible notification action: %+v", n)
 		}
 	} else if r.HasLabel("Turn on") || r.HasLabel("Allow desktop notifications") || r.HasLabel("Open settings") {
 		t.Fatal("unavailable notifications offered an unsupported action")
 	}
+}
+
+func notificationBody(t *testing.T, r *guitest.Rig) image.Rectangle {
+	t.Helper()
+	top := 0
+	for _, n := range r.Nodes {
+		if (strings.HasPrefix(n.Desc.Label, "Thread: ") || strings.HasPrefix(n.Desc.Label, "Endpoint: ")) && n.Desc.Bounds.Max.Y > top {
+			top = n.Desc.Bounds.Max.Y
+		}
+	}
+	if top == 0 {
+		t.Fatal("no thread or endpoint label above notifications")
+	}
+	return image.Rect(0, top, r.Size.X, r.Access.Find(t, "Close", platform.RoleButton).Bounds.Min.Y)
+}
+
+func notificationGutterLimit(t *testing.T, r *guitest.Rig) int {
+	t.Helper()
+	return r.Access.Find(t, "Close", platform.RoleButton).Bounds.Max.X - r.Metric.Dp(unit.Dp(theme.ScrollTrackWidth))
+}
+
+func checkNotificationFocus(t *testing.T, r *guitest.Rig, body image.Rectangle) {
+	t.Helper()
+	snapshot := r.Access.Tree.Snapshot()
+	focused, ok := snapshot.Node(snapshot.Focus())
+	if !ok || focused.Bounds.Empty() {
+		t.Fatalf("no usable focus in notification settings: %v", snapshot.Focus())
+	}
+	outset := r.Metric.Dp(unit.Dp(theme.FocusOffset)) + r.Metric.Dp(unit.Dp(theme.FocusWidth))
+	ring := focused.Bounds.Inset(-outset)
+	if focused.Bounds.In(body) {
+		if focused.Bounds.Max.X > notificationGutterLimit(t, r) {
+			t.Fatalf("focused notification node exceeds gutter limit: %+v", focused)
+		}
+		if !ring.In(body) {
+			t.Fatalf("focus ring outside notification body: %+v", ring)
+		}
+		return
+	}
+	footer := image.Rect(0, body.Max.Y-outset, r.Size.X, r.Size.Y)
+	if !ring.In(footer) {
+		t.Fatalf("focus ring outside notification footer: %+v", ring)
+	}
+}
+
+func checkNotificationMessage(t *testing.T, r *guitest.Rig, message string, body image.Rectangle) {
+	t.Helper()
+	for _, n := range r.Nodes {
+		if n.Desc.Label != message {
+			continue
+		}
+		if n.Desc.Bounds.Empty() || !n.Desc.Bounds.In(body) || n.Desc.Bounds.Max.X > notificationGutterLimit(t, r) {
+			t.Fatalf("notification message %q crosses body or track: %v", message, n.Desc.Bounds)
+		}
+		return
+	}
+	t.Fatalf("notification message not found: %q", message)
 }
 
 func notifications() []cases.Case {
@@ -107,11 +168,15 @@ func notifications() []cases.Case {
 					r.Access.Request(t, r.Access.Find(t, "Turn on", platform.RoleButton), platform.ActionActivate)
 					saved = []bool{true}
 				}
-				require(t, r.Wait("Desktop notifications are "+tc.text))
+				message := "Desktop notifications are " + tc.text
+				require(t, r.Wait(message))
+				body := notificationBody(t, r)
+				checkNotificationFocus(t, r, body)
+				checkNotificationMessage(t, r, message, body)
 				if got := r.Fixture.Notifications.(*preference).saved; !slices.Equal(got, saved) {
 					t.Fatalf("saved desktop opt-in: %v, want %v", got, saved)
 				}
-				checkNotificationAction(t, r, tc.action)
+				checkNotificationAction(t, r, tc.action, body)
 				settings := r.View.Endpoints()[0].Settings
 				if len(settings) != 1 || settings[0].Key != "notifications" || settings[0].Value != true {
 					t.Fatalf("desktop preference changed endpoint settings: %+v", settings)

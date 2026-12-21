@@ -14,7 +14,7 @@ import (
 
 func TestDismissedStartPreservesResultForState(t *testing.T) {
 	h := newThreadHarness(t, threadB)
-	h.click("Start thread")
+	h.click("New thread")
 	checkDismissedStart(t, h, h.call("thread/start"))
 }
 

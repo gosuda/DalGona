@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/godbus/dbus/v5"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const (
@@ -227,7 +229,7 @@ func (o *atspiObject) supports(iface string) error {
 	if slices.Contains(o.interfaces(), iface) {
 		return nil
 	}
-	return dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownInterface", Body: []any{fmt.Sprintf("the object does not implement %s; ask GetInterfaces first", iface)}}
+	return dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownInterface", Body: []any{messages.PlatformMissingInterface(iface)}}
 }
 
 func (o *atspiObject) property(iface, name string) (any, error) {
@@ -236,7 +238,7 @@ func (o *atspiObject) property(iface, name string) (any, error) {
 	}
 	getter, ok := atspiInterfaces[iface].properties[name]
 	if !ok {
-		return nil, dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownProperty", Body: []any{fmt.Sprintf("%s has no property %s; follow the AT-SPI interface XML", iface, name)}}
+		return nil, dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownProperty", Body: []any{messages.PlatformNoProperty(iface, name)}}
 	}
 	return getter(o)
 }
@@ -262,8 +264,11 @@ func atspiSet(o *atspiObject, args []any) ([]any, error) {
 	if _, err := o.property(iface, name); err != nil {
 		return nil, err
 	}
+	if iface == atspiValue && name == "CurrentValue" {
+		return nil, o.setCurrentValueProperty(value)
+	}
 	if iface != atspiApplication || name != "Id" {
-		return nil, dbus.Error{Name: "org.freedesktop.DBus.Error.PropertyReadOnly", Body: []any{fmt.Sprintf("%s.%s is read-only; only the registry sets org.a11y.atspi.Application.Id", iface, name)}}
+		return nil, dbus.Error{Name: "org.freedesktop.DBus.Error.PropertyReadOnly", Body: []any{"This property is read-only. Set Application.Id or the CurrentValue of an adjustable divider."}}
 	}
 	id, ok := value.Value().(int32)
 	if !ok {

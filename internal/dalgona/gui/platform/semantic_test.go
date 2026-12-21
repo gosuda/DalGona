@@ -127,6 +127,9 @@ func TestAnnouncerCoalescesProgressToOnePerSecond(t *testing.T) {
 	if n, ok := a.Announce(t0, progress("token 1")); !ok || n.Text != "token 1" {
 		t.Fatalf("first progress: %+v %v", n, ok)
 	}
+	if due := a.Due(); !due.IsZero() {
+		t.Errorf("delivered progress scheduled an idle frame at %v", due)
+	}
 	for i, text := range []string{"token 2", "token 3", "token 4"} {
 		if n, ok := a.Announce(t0.Add(time.Duration(i+1)*200*time.Millisecond), progress(text)); ok {
 			t.Fatalf("progress %q announced %+v within one second", text, n)
@@ -145,6 +148,9 @@ func checkProgressFlush(t *testing.T, a *Announcer, t0 time.Time) {
 	}
 	if n, ok := a.Flush(t0.Add(time.Second)); !ok || n.Text != "token 4" {
 		t.Fatalf("flush after one second: %+v %v, want the latest progress", n, ok)
+	}
+	if due := a.Due(); !due.IsZero() {
+		t.Errorf("flushed progress scheduled an idle frame at %v", due)
 	}
 	if _, ok := a.Flush(t0.Add(3 * time.Second)); ok {
 		t.Fatal("one progress update was announced twice")
@@ -167,6 +173,9 @@ func TestAnnouncerKeepsDecisionsAndOutcomesTimelyAndDistinct(t *testing.T) {
 		if !ok || got != n {
 			t.Fatalf("urgent announcement %d: %+v %v, want %+v immediately", i, got, ok, n)
 		}
+	}
+	if due := a.Due(); !due.IsZero() {
+		t.Errorf("superseded progress scheduled an idle frame at %v", due)
 	}
 	if n, ok := a.Flush(t0.Add(5 * time.Second)); ok {
 		t.Fatalf("superseded progress %+v was announced after the outcome", n)

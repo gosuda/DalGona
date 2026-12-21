@@ -126,9 +126,38 @@ func openLink(t *testing.T, r *guitest.Rig) {
 	if heading.Level != 4 || cell.Value != "240" {
 		t.Fatalf("rich document lost its structure: heading level %d, cell %q", heading.Level, cell.Value)
 	}
-	link := guideLink(t, r)
+	copyLinkParagraph(t, r, guideLink(t, r).Parent)
+	r.Access.Request(t, guideLink(t, r), platform.ActionScrollIntoView)
+	require(t, r.Advance(0))
+	link := visibleInTranscript(t, r, guideLink(t, r))
 	r.Access.Request(t, link, platform.ActionActivate)
 	require(t, r.Wait("Opened "+guideURL))
+}
+
+func copyLinkParagraph(t *testing.T, r *guitest.Rig, parent platform.NodeID) {
+	t.Helper()
+	const want = "Read the guide and local notes."
+	focusTranscript(t, r)
+	tree := r.Access.Tree
+	snap := tree.Snapshot()
+	var id platform.NodeID
+	for _, node := range r.Access.Nodes {
+		if node.Parent == parent && node.Role == platform.RoleDocument && node.Value == want {
+			id = node.ID
+			break
+		}
+	}
+	if id == "" {
+		t.Fatalf("missing link paragraph %q", want)
+	}
+	span := platform.TextRange{Start: platform.TextPoint{Node: id}, End: platform.TextPoint{Node: id, Byte: len(want)}}
+	require(t, tree.SelectTextRange(snap, span))
+	require(t, r.Advance(0))
+	require(t, r.Key("C", key.ModShortcut))
+	mime, content, ok := r.Router.WriteClipboard()
+	if !ok || mime != "application/text" || string(content) != want {
+		t.Fatalf("link selection produced %q %q", mime, content)
+	}
 }
 
 func guideLink(t *testing.T, r *guitest.Rig) platform.SemanticNode {
@@ -225,7 +254,7 @@ func rendered(t *testing.T, r *guitest.Rig) {
 func source(t *testing.T, r *guitest.Rig) {
 	rendered(t, r)
 	toggle := r.Access.Find(t, "Show source", platform.RoleButton)
-	r.Access.Request(t, toggle, platform.ActionActivate)
+	r.Access.Request(t, visibleInTranscript(t, r, toggle), platform.ActionActivate)
 	require(t, r.Wait("Show figure", "A[Input] --> B[Output]"))
 	if r.Access.Find(t, "Show figure", platform.RoleButton).ID != toggle.ID {
 		t.Fatal("switching to source replaced the figure control")

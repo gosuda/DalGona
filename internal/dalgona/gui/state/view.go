@@ -9,6 +9,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 type View struct {
@@ -31,6 +32,7 @@ type View struct {
 }
 
 type Snapshot struct {
+	Windows   []WindowView
 	Endpoints []EndpointView
 	Lanes     map[client.EndpointID]LaneView
 	Threads   []*ThreadView
@@ -74,10 +76,16 @@ type WindowFrame struct {
 	DrawerWidth      int  `json:"drawerWidth,omitzero"`
 }
 
+type OpenRefusal struct {
+	ID     uint64
+	Thread ThreadKey
+}
+
 type WindowView struct {
 	ID      WindowID
 	Threads []ThreadKey
 	Frame   WindowFrame
+	Refusal OpenRefusal
 }
 
 func (f WindowFrame) valid() bool {
@@ -156,7 +164,7 @@ func (e *TurnEffort) Display(configured string) (label, level string) {
 	case e.Level == "":
 		return "auto", ""
 	default:
-		return "auto · " + e.Level, e.Level
+		return messages.EndpointAutomaticEffort(e.Level), e.Level
 	}
 }
 
@@ -224,7 +232,7 @@ type cachedThread struct {
 
 func (s Snapshot) View() *View {
 	v := &View{
-		endpoints: s.Endpoints, lanes: s.Lanes, threads: map[ThreadKey]*ThreadView{}, drafts: s.Drafts,
+		windows: s.Windows, endpoints: s.Endpoints, lanes: s.Lanes, threads: map[ThreadKey]*ThreadView{}, drafts: s.Drafts,
 		followUps: s.FollowUps, mutations: s.Mutations, notices: s.Notices, calls: map[CallID]CallView{},
 	}
 	for _, c := range s.Calls {
@@ -363,7 +371,7 @@ func (m *machine) view() *View {
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(m.windows)) {
-		v.windows = append(v.windows, WindowView{ID: id, Threads: slices.Clone(m.windows[id]), Frame: m.frames[id]})
+		v.windows = append(v.windows, WindowView{ID: id, Threads: slices.Clone(m.windows[id]), Frame: m.frames[id], Refusal: m.refusals[id]})
 	}
 	for _, mu := range m.mutations {
 		v.mutations = append(v.mutations, MutationView{

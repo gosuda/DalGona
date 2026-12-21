@@ -22,10 +22,7 @@ const (
 	uiaRootObject  uintptr = 0xFFFFFFE7
 )
 
-const (
-	uiaChildrenInvalidatedChange uintptr = 2
-	uiaNoticeQueue               int     = 32
-)
+const uiaChildrenInvalidatedChange uintptr = 2
 
 var (
 	uiaBridges     sync.Map
@@ -40,7 +37,7 @@ type uiaBridge struct {
 	hooked   atomic.Bool
 	detached atomic.Bool
 	changed  chan struct{}
-	notices  chan Announcement
+	notices  uiaNoticeQueue
 	done     chan struct{}
 	stop     func()
 	once     sync.Once
@@ -67,7 +64,6 @@ func AttachUIA(hwnd uintptr, tree *AccessibilityTree) (detach func(), err error)
 		hwnd:     hwnd,
 		id:       uiaSubclassIDs.Add(1),
 		changed:  make(chan struct{}, 1),
-		notices:  make(chan Announcement, uiaNoticeQueue),
 		done:     make(chan struct{}),
 		elements: make(map[NodeID]*uiaElement),
 	}
@@ -87,6 +83,10 @@ func AttachUIA(hwnd uintptr, tree *AccessibilityTree) (detach func(), err error)
 }
 
 func (b *uiaBridge) SnapshotChanged(_, _ *SemanticSnapshot) {
+	b.wake()
+}
+
+func (b *uiaBridge) wake() {
 	select {
 	case b.changed <- struct{}{}:
 	default:
@@ -94,10 +94,16 @@ func (b *uiaBridge) SnapshotChanged(_, _ *SemanticSnapshot) {
 }
 
 func (b *uiaBridge) Announced(n Announcement) {
-	select {
-	case b.notices <- n:
-	default:
-	}
+	b.mu.Lock()
+	b.notices.push(n)
+	b.mu.Unlock()
+	b.wake()
+}
+
+func (b *uiaBridge) drainNotices() []Announcement {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.notices.drain()
 }
 
 func (b *uiaBridge) detach() {
@@ -173,8 +179,9 @@ func (b *uiaBridge) serve(last *SemanticSnapshot) {
 			return
 		case <-b.changed:
 			last = b.publish(last)
-		case n := <-b.notices:
-			b.announce(n)
+			for _, n := range b.drainNotices() {
+				b.announce(n)
+			}
 		}
 	}
 }

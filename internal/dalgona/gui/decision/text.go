@@ -4,8 +4,8 @@ package decision
 
 import (
 	"slices"
-	"strconv"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
@@ -36,44 +36,14 @@ func rightsNotes(rights []string) []string {
 	return notes
 }
 
-type outcome struct {
-	here, elsewhere string
-}
-
-var questionOutcomes = map[string]outcome{
-	"answered":    {here: "Question resolved as answered", elsewhere: "Question answered in another window"},
-	"cancelled":   {here: "Question resolved as dismissed", elsewhere: "Question dismissed in another window"},
-	"interrupted": {here: "Question closed: the turn was interrupted", elsewhere: "Question closed: the turn was interrupted"},
-	"declined":    {here: "Question closed: the agent continues without an answer", elsewhere: "Question closed: the agent continues without an answer"},
-	"timedOut":    {here: "Question timed out", elsewhere: "Question timed out"},
-}
-
-var approvalOutcomes = map[string]outcome{
-	"answered":    {here: "Request resolved as accepted", elsewhere: "Request accepted in another window"},
-	"declined":    {here: "Request resolved as declined", elsewhere: "Request declined"},
-	"cancelled":   {here: "Request resolved as cancelled", elsewhere: "Request cancelled in another window"},
-	"interrupted": {here: "Request closed: the turn was interrupted", elsewhere: "Request closed: the turn was interrupted"},
-	"timedOut":    {here: "Request timed out", elsewhere: "Request timed out"},
-}
-
 func resolutionText(r state.ResolvedRequest, endpoint string) string {
-	table, subject := approvalOutcomes, "Request"
+	result := messages.DecisionResolution{Resolution: r.Resolution, Endpoint: endpoint, AnsweredHere: r.AnsweredHere}
 	if r.Method == methodQuestion {
-		table, subject = questionOutcomes, "Question"
+		return result.Question()
 	}
-	o, ok := table[r.Resolution]
-	if !ok {
-		return subject + " resolved: " + r.Resolution + " on " + endpoint
-	}
-	if r.AnsweredHere {
-		return o.here + " on " + endpoint
-	}
-	return o.elsewhere + " on " + endpoint
+	return result.Approval()
 }
 
 func kickerLine(kicker string, total int, endpoint string) string {
-	if total > 1 {
-		kicker += " · 1 of " + strconv.Itoa(total)
-	}
-	return kicker + " · on " + endpoint
+	return messages.DecisionKicker(kicker, total, endpoint)
 }

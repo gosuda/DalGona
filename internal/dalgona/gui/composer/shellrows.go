@@ -3,36 +3,31 @@
 package composer
 
 import (
-	"fmt"
-
 	"gioui.org/layout"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
-const (
-	shellRowsLabel  = "Shell commands"
-	shellTransient  = "Not saved to history"
-	shellTimeoutCap = "120 s"
-)
+const shellRowsLabel = "Shell commands"
 
 type shellRows struct {
-	toggle map[uint64]*widget.Clickable
-	stop   map[uint64]*widget.Clickable
-	check  map[uint64]*widget.Clickable
+	toggle map[uint64]*form.Control
+	stop   map[uint64]*form.Control
+	check  map[uint64]*form.Control
 }
 
-func shellClick(m *map[uint64]*widget.Clickable, ticket uint64) *widget.Clickable {
+func shellClick(m *map[uint64]*form.Control, ticket uint64) *form.Control {
 	if *m == nil {
-		*m = map[uint64]*widget.Clickable{}
+		*m = map[uint64]*form.Control{}
 	}
 	c := (*m)[ticket]
 	if c == nil {
-		c = new(widget.Clickable)
+		c = new(form.Control)
 		(*m)[ticket] = c
 	}
 	return c
@@ -45,15 +40,15 @@ func shellStatus(r state.ShellRun) string {
 	case state.ShellDeclined:
 		return "Terminal permission declined; the command did not run"
 	case state.ShellRunning:
-		return "Running in " + r.Root
+		return messages.ComposerShellRunning(r.Root)
 	case state.ShellExited:
 		return exitStatus(r)
 	case state.ShellTimedOut:
-		return "Timed out after " + shellTimeoutCap + truncatedNote(r)
+		return messages.ComposerShellTimeout(r.Truncated)
 	case state.ShellCancelled:
-		return "Stopped before it finished" + truncatedNote(r)
+		return messages.ComposerShellStopped(r.Truncated)
 	case state.ShellFailed:
-		return shellFailure(r)
+		return messages.ComposerShellFailure(r.Err)
 	case state.ShellUnknown:
 		return "Outcome unknown; check it before running the command again"
 	}
@@ -62,17 +57,10 @@ func shellStatus(r state.ShellRun) string {
 
 func exitStatus(r state.ShellRun) string {
 	if r.ExitCode == nil {
-		return "Exited without an exit code" + truncatedNote(r)
+		return messages.ComposerShellNoExitCode(r.Truncated)
 	}
 	_, lines := shellOutput(r.Output)
-	return fmt.Sprintf("exit %d, %d lines%s", *r.ExitCode, lines, truncatedNote(r))
-}
-
-func truncatedNote(r state.ShellRun) string {
-	if !r.Truncated {
-		return ""
-	}
-	return " · output truncated at " + shellOutputCap
+	return messages.ComposerShellExit(*r.ExitCode, lines, r.Truncated)
 }
 
 func hasOutput(r state.ShellRun) bool {
@@ -86,13 +74,19 @@ func hasOutput(r state.ShellRun) bool {
 
 func (s *shellState) update(gtx layout.Context, d *Dock, env frame) {
 	for _, r := range env.view.ShellRuns(d.key) {
-		if shellClick(&s.rows.toggle, r.Ticket).Clicked(gtx) {
+		toggle := shellClick(&s.rows.toggle, r.Ticket)
+		toggle.Disabled = !hasOutput(r)
+		if toggle.Clicked(gtx) {
 			s.shown[r.Ticket] = !s.shown[r.Ticket]
 		}
-		if shellClick(&s.rows.stop, r.Ticket).Clicked(gtx) && r.Phase == state.ShellRunning {
+		stop := shellClick(&s.rows.stop, r.Ticket)
+		stop.Disabled = r.Phase != state.ShellRunning
+		if stop.Clicked(gtx) {
 			env.Submit(state.StopShell{Key: d.key, Ticket: r.Ticket})
 		}
-		if shellClick(&s.rows.check, r.Ticket).Clicked(gtx) && r.Phase == state.ShellUnknown {
+		check := shellClick(&s.rows.check, r.Ticket)
+		check.Disabled = r.Phase != state.ShellUnknown
+		if check.Clicked(gtx) {
 			env.Submit(state.Check{OperationID: r.OperationID})
 		}
 	}
@@ -113,8 +107,8 @@ func (s *shellState) layout(gtx layout.Context, d *Dock, env frame, look dockLoo
 }
 
 func (s *shellState) row(gtx layout.Context, env frame, look dockLook, r state.ShellRun) layout.Dimensions {
-	title := fmt.Sprintf("Shell #%d · %s", r.N, firstLine(r.Command))
-	status := shellStatus(r) + " · " + shellTransient
+	title := messages.ComposerShellTitle(r.N, firstLine(r.Command))
+	status := messages.ComposerShellTransient(shellStatus(r))
 	head := func(gtx layout.Context) layout.Dimensions {
 		return flow(gtx, theme.Space2, s.rowParts(env, look, r, title, status)...)
 	}
@@ -156,13 +150,13 @@ func (s *shellState) rowParts(env frame, look dockLook, r state.ShellRun, title,
 func (s *shellState) action(r state.ShellRun, title string) (control, bool) {
 	switch {
 	case r.Phase == state.ShellRunning:
-		return control{click: shellClick(&s.rows.stop, r.Ticket), label: "Stop", describe: title, variant: variantDestructive}, true
+		return control{ctl: shellClick(&s.rows.stop, r.Ticket), label: "Stop", describe: title, variant: variantDestructive}, true
 	case r.Phase == state.ShellUnknown:
-		return control{click: shellClick(&s.rows.check, r.Ticket), label: "Check outcome", describe: title, variant: variantSecondary}, true
+		return control{ctl: shellClick(&s.rows.check, r.Ticket), label: "Check outcome", describe: title, variant: variantSecondary}, true
 	case hasOutput(r) && s.shown[r.Ticket]:
-		return control{click: shellClick(&s.rows.toggle, r.Ticket), label: "Hide output", describe: title, variant: variantQuiet}, true
+		return control{ctl: shellClick(&s.rows.toggle, r.Ticket), label: "Hide output", describe: title, variant: variantQuiet}, true
 	case hasOutput(r):
-		return control{click: shellClick(&s.rows.toggle, r.Ticket), label: "Show output", describe: title, variant: variantQuiet}, true
+		return control{ctl: shellClick(&s.rows.toggle, r.Ticket), label: "Show output", describe: title, variant: variantQuiet}, true
 	}
 	return control{}, false
 }

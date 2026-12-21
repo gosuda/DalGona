@@ -73,22 +73,19 @@ func (s source) rawControl(n ast.Node) bool {
 	return false
 }
 
-func (s source) category(n ast.Node, parents []ast.Node) string {
+func (s source) category(n ast.Node, parents []ast.Node) (string, int) {
 	if path.Dir(s.path) != "theme" {
 		switch {
 		case s.geometry(n, parents):
-			return "geometry"
+			return "geometry", 1
 		case s.rawInk(n, parents):
-			return "color"
+			return "color", 1
 		}
 	}
 	if s.rawControl(n) {
-		return "clickable"
+		return "clickable", 1
 	}
-	if s.assembled(n, parents) {
-		return "message"
-	}
-	return ""
+	return "message", s.assembled(n, parents)
 }
 
 func topLevelName(n ast.Node, parents []ast.Node) string {
@@ -181,13 +178,15 @@ func (s *source) scan(rows []string) ([]string, error) {
 				s.bindRange(loop)
 			}
 		}
-		category := s.category(n, parents)
-		if category == "" || err != nil {
+		category, count := s.category(n, parents)
+		if count == 0 || err != nil {
 			return err == nil
 		}
 		var row string
 		row, err = s.row(category, n, parents)
-		rows = append(rows, row)
+		for range count {
+			rows = append(rows, row)
+		}
 		return err == nil
 	})
 	return rows, err

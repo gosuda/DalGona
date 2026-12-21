@@ -62,7 +62,7 @@ func TestDeciderChangedResolutionCannotClaimReadyOrSignIn(t *testing.T) {
 		h.answer(h.call(rpc.MethodDeciderList), list)
 		h.answer(check, reply)
 		h.want("Automatic · Luna")
-		h.reject("Ready", "Sign in with /login openrouter")
+		h.reject("Ready", "Log in with /login openrouter")
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"gioui.org/io/pointer"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 type linkResult struct {
@@ -96,7 +97,7 @@ func (t *Transcript) openLink(l document.Link) {
 		err = errNoOpener
 	}
 	if err != nil {
-		t.notice = "The link did not open: " + err.Error()
+		t.notice = messages.ReaderLinkFailed(err.Error())
 		return
 	}
 	t.linkMu.Lock()
@@ -127,8 +128,8 @@ func (t *Transcript) drainLinks() {
 		return
 	}
 	if pending.err != nil {
-		t.notice = "The link did not open: " + pending.err.Error()
+		t.notice = messages.ReaderLinkFailed(pending.err.Error())
 		return
 	}
-	t.notice = "Opened " + pending.target
+	t.notice = messages.ReaderOpened(pending.target)
 }

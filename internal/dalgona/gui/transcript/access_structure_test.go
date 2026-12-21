@@ -103,6 +103,44 @@ func checkSemanticTable(t *testing.T, f *accesstest.Frame) {
 	}
 }
 
+func TestAccessibleTableClipsEachColumnWithoutLosingText(t *testing.T) {
+	left := strings.Repeat("W", 87)
+	right := strings.Repeat("e\u0301", 229)
+	source := "| First | Second |\n| :--- | ---: |\n| [" + left + "](https://example.org/guide) | " + right + " |"
+	withTranscript(t, assistantTurn(source), func(t *testing.T, h *harness) {
+		h.ax = accesstest.New()
+		for _, metric := range scaleMatrix {
+			h.metric = metric
+			h.settle()
+			first := h.ax.Find(t, left, platform.RoleCell)
+			second := h.ax.Find(t, right, platform.RoleCell)
+			link := h.ax.Find(t, left, platform.RoleLink)
+			if first.Bounds.Max.X > second.Bounds.Min.X || link.Bounds.Empty() || !link.Bounds.In(first.Bounds) {
+				t.Fatalf("overlapping columns or misplaced link at %v: %v, %v, %v", metric, first.Bounds, second.Bounds, link.Bounds)
+			}
+			checkClippedCell(t, first, 87)
+			checkClippedCell(t, second, 229)
+			span := nativeRange(first, 0, second, len(second.Value))
+			got, err := h.ax.Tree.QueryTextRange(h.ax.Tree.Snapshot(), span)
+			if err != nil || got != left+"\t"+right {
+				t.Fatalf("clipped table selection at %v: %q, %v", metric, got, err)
+			}
+		}
+	})
+}
+
+func checkClippedCell(t *testing.T, cell platform.SemanticNode, graphemes int) {
+	t.Helper()
+	if cell.Bounds.Empty() || len(cell.Lines) != 1 || len(cell.Lines[0].Clusters) != graphemes {
+		t.Fatalf("missing cell or grapheme geometry: bounds %v, lines %d", cell.Bounds, len(cell.Lines))
+	}
+	line := cell.Lines[0]
+	first, last := line.Clusters[0], line.Clusters[graphemes-1]
+	if line.Bounds.Min.X < cell.Bounds.Min.X || line.Bounds.Max.X > cell.Bounds.Max.X || first.Left >= first.Right || last.Left != last.Right || last.Right != cell.Bounds.Max.X {
+		t.Fatalf("cell %v: line %v, first %v, clipped tail %v", cell.Bounds, line.Bounds, first, last)
+	}
+}
+
 func checkSemanticFigure(t *testing.T, h *harness) {
 	t.Helper()
 	f := h.ax

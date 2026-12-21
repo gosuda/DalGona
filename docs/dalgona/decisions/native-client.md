@@ -98,6 +98,7 @@ Worker limits contain failures and resource use. They are not an operating-syste
 
 The implementation must update `.golangci.yml` in the same change that introduces each new import boundary.
 The `editor-input` and `native-input` rules separate widget layout from native input transactions.
+The `native-form` rule keeps shared fields and controls independent of panel routes, management operations, RPC, and endpoint lifetimes.
 The desktop check also rejects indirect imports of `platform` by `editor`.
 It rejects dependencies from `platform` to `editor`, Gio layout, and Gio widgets, including indirect imports.
 The `lifecycle-client` rule keeps `client` free of the agent core, journal, tools, server handlers, the daemon runtime, and thread runner binding.

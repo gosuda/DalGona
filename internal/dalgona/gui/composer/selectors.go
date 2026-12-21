@@ -5,19 +5,20 @@ package composer
 import (
 	"cmp"
 	"image"
+	"math"
 	"slices"
 	"strconv"
 
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
-	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -55,14 +56,15 @@ type selectorOption struct {
 type selectorTarget struct {
 	thread state.ThreadKey
 	kind   selectorKind
+	draft  state.DraftKey
 }
 
 type quickSelectors struct {
 	open     selectorKind
-	pills    [4]widget.Clickable
-	opts     []widget.Clickable
-	list     layout.List
-	bar      chrome.Scrollbar
+	pills    [4]form.Control
+	opts     []form.Control
+	shown    []selectorOption
+	popup    popupList
 	pending  map[selectorTarget]*state.SelectorWrite
 	failures map[state.DraftKey]string
 }
@@ -79,7 +81,7 @@ type selectorState struct {
 	models   []rpc.Model
 }
 
-func (q *quickSelectors) close() { q.open = selectorNone }
+func (q *quickSelectors) close() { q.open, q.shown, q.opts = selectorNone, nil, nil }
 
 func (q *quickSelectors) isOpen() bool { return q.open != selectorNone }
 
@@ -119,16 +121,14 @@ func (q *quickSelectors) settle(d *Dock) {
 
 func (q *quickSelectors) update(gtx layout.Context, d *Dock, env frame) {
 	q.settle(d)
+	var st selectorState
 	if env.Modal {
 		q.close()
-		return
+		gtx = gtx.Disabled()
+	} else {
+		st = readSelectorState(env)
 	}
-	st := readSelectorState(env)
-	if !st.hasEp {
-		q.close()
-		return
-	}
-	q.pollPills(gtx)
+	q.pollPills(gtx, d, st)
 	if q.open == selectorNone {
 		return
 	}
@@ -137,7 +137,11 @@ func (q *quickSelectors) update(gtx layout.Context, d *Dock, env frame) {
 		return
 	}
 	options := selectorOptions(q.open, st)
-	for i := range min(len(q.opts), len(options)) {
+	if !slices.Equal(q.shown, options) {
+		q.replaceOptions(gtx, d, options)
+		return
+	}
+	for i := range q.opts {
 		if q.opts[i].Clicked(gtx) {
 			q.applyOption(d, env, st, options[i])
 			return
@@ -145,18 +149,67 @@ func (q *quickSelectors) update(gtx layout.Context, d *Dock, env frame) {
 	}
 }
 
-func (q *quickSelectors) pollPills(gtx layout.Context) {
+func (q *quickSelectors) pollPills(gtx layout.Context, d *Dock, st selectorState) {
 	kinds := [4]selectorKind{selectorModel, selectorEffort, selectorApproval, selectorSandbox}
+	shown := [4]bool{
+		st.model != "" || len(st.models) > 0,
+		len(st.efforts) >= 2,
+		st.approval != "",
+		st.sandbox != "",
+	}
 	for i, kind := range kinds {
-		if !q.pills[i].Clicked(gtx) {
+		pill := &q.pills[i]
+		pill.Disabled = !shown[i]
+		if pill.Disabled {
+			q.hidePill(gtx, d, kind, pill)
+		}
+		if !pill.Clicked(gtx) {
 			continue
 		}
-		if q.open == kind {
-			q.close()
-		} else {
+		previous := q.open
+		q.close()
+		if previous != kind {
+			q.popup.list.Position = layout.Position{}
 			q.open = kind
 		}
 	}
+}
+
+func (q *quickSelectors) hidePill(gtx layout.Context, d *Dock, kind selectorKind, pill *form.Control) {
+	focused := gtx.Focused(pill.Tag())
+	if q.open == kind {
+		for i := range q.opts {
+			focused = focused || gtx.Focused(q.opts[i].Tag())
+		}
+		q.close()
+	}
+	if gtx.Enabled() && focused {
+		gtx.Execute(focusEditor(d))
+	}
+}
+
+func (q *quickSelectors) replaceOptions(gtx layout.Context, d *Dock, options []selectorOption) {
+	var focused *selectorOption
+	for i := range q.opts {
+		if gtx.Focused(q.opts[i].Tag()) {
+			focused = &q.shown[i]
+			break
+		}
+	}
+	q.shown = options
+	q.opts = make([]form.Control, len(options))
+	if focused == nil || !gtx.Enabled() {
+		return
+	}
+	for i, option := range options {
+		if option.openModelPanel == focused.openModelPanel && cmp.Or(option.value, option.label) == cmp.Or(focused.value, focused.label) {
+			q.popup.bar.RevealListItem(&q.popup.list, i, len(options))
+			gtx.Execute(key.FocusCmd{Tag: q.opts[i].Tag()})
+			return
+		}
+	}
+	q.close()
+	gtx.Execute(focusEditor(d))
 }
 
 func (q *quickSelectors) applyOption(d *Dock, env frame, st selectorState, opt selectorOption) {
@@ -179,7 +232,7 @@ func (q *quickSelectors) applyOption(d *Dock, env frame, st selectorState, opt s
 
 func (q *quickSelectors) submitSetting(d *Dock, env frame, st selectorState, kind selectorKind, value string) {
 	id := state.CallID("composer-setting-" + string(env.Window) + "-" + strconv.FormatUint(d.nextTicket(), 10))
-	target := selectorTarget{thread: state.ThreadKey{Endpoint: st.ep.ID}, kind: kind}
+	target := selectorTarget{thread: state.ThreadKey{Endpoint: st.ep.ID}, kind: kind, draft: draftKey(env)}
 	write := &state.SelectorWrite{Draft: draftKey(env), Done: make(chan error, 1)}
 	var call state.Call
 	if kind == selectorEffort && env.Thread.Thread != "" {
@@ -208,7 +261,7 @@ func (q *quickSelectors) cycleMode(d *Dock, env frame) bool {
 		next := st.efforts[(idx+1)%len(st.efforts)].ReasoningEffort
 		q.submitSetting(d, env, st, selectorEffort, next)
 		if env.Announce != nil {
-			env.Announce(platform.Announcement{Kind: platform.AnnounceCompletion, Text: "Thinking effort set to " + next})
+			env.Announce(platform.Announcement{Kind: platform.AnnounceCompletion, Text: messages.ComposerThinkingEffortSet(next)})
 		}
 		return true
 	}
@@ -217,7 +270,7 @@ func (q *quickSelectors) cycleMode(d *Dock, env frame) bool {
 	next := modes[(idx+1)%len(modes)]
 	q.submitSetting(d, env, st, selectorApproval, next)
 	if env.Announce != nil {
-		env.Announce(platform.Announcement{Kind: platform.AnnounceCompletion, Text: "Approval mode set to " + next})
+		env.Announce(platform.Announcement{Kind: platform.AnnounceCompletion, Text: messages.ComposerApprovalModeSet(messages.Approval(next))})
 	}
 	return true
 }
@@ -335,17 +388,6 @@ func normalizeSandbox(v string) string {
 	return v
 }
 
-func sandboxDisplay(v string) string {
-	switch normalizeSandbox(v) {
-	case "workspace-write":
-		return "workspace"
-	case "read-only":
-		return "read-only"
-	default:
-		return "sandbox off"
-	}
-}
-
 func selectorOptions(kind selectorKind, st selectorState) []selectorOption {
 	switch kind {
 	case selectorModel:
@@ -394,17 +436,17 @@ func effortSelectorOptions(st selectorState) []selectorOption {
 
 func approvalSelectorOptions(current string) []selectorOption {
 	return []selectorOption{
-		{label: "ask", detail: "Prompt before commands and edits", value: "ask", active: current == "ask"},
-		{label: "auto", detail: "Approve safe workspace actions", value: "auto", active: current == "auto"},
-		{label: "yolo", detail: "Run without approval prompts", value: "yolo", active: current == "yolo"},
+		{label: messages.Approval("ask"), detail: "Prompt before commands and edits", value: "ask", active: current == "ask"},
+		{label: messages.Approval("auto"), detail: "Approve safe workspace actions", value: "auto", active: current == "auto"},
+		{label: messages.Approval("yolo"), detail: "Run without approval prompts", value: "yolo", active: current == "yolo"},
 	}
 }
 
 func sandboxSelectorOptions(current string) []selectorOption {
 	return []selectorOption{
-		{label: "read-only", detail: "Allow reads only; block writes", value: "read-only", active: current == "read-only"},
-		{label: "workspace-write", detail: "Restrict writes to workspace", value: "workspace-write", active: current == "workspace-write"},
-		{label: "off", detail: "Run without harness sandbox", value: "off", active: current == "off"},
+		{label: messages.Sandbox("read-only"), detail: "Allow reads only; block writes", value: "read-only", active: current == "read-only"},
+		{label: messages.Sandbox("workspace-write"), detail: "Restrict writes to workspace", value: "workspace-write", active: current == "workspace-write"},
+		{label: messages.Sandbox("off"), detail: "Turn off the local sandbox", value: "off", active: current == "off"},
 	}
 }
 
@@ -432,25 +474,26 @@ func (q *quickSelectors) selectorPills(st selectorState, modal bool, look dockLo
 	var out []layout.Widget
 	if st.model != "" || len(st.models) > 0 {
 		label := cmp.Or(st.model, "Model")
-		out = append(out, q.pillWidget(pillSpec{selectorModel, 0, label, "Model: " + label, ""}, modal, st, look))
+		out = append(out, q.pillWidget(pillSpec{selectorModel, 0, label, messages.ComposerSelectorModel(label), ""}, modal, look))
 	}
 	if len(st.efforts) >= 2 {
 		shown, level := st.turn.Display(st.effort)
-		spec := pillSpec{kind: selectorEffort, idx: 1, shown: shown, semanticName: "Effort: " + shown}
+		spec := pillSpec{kind: selectorEffort, idx: 1, shown: shown, semanticName: messages.ComposerSelectorEffort(shown)}
 		if shown == "" {
 			spec.shown, spec.semanticName = "Effort", "Effort"
 		}
 		if shown != level {
 			spec.reserve = "auto · medium"
 		}
-		out = append(out, q.pillWidget(spec, modal, st, look))
+		out = append(out, q.pillWidget(spec, modal, look))
 	}
 	if st.approval != "" {
-		out = append(out, q.pillWidget(pillSpec{selectorApproval, 2, st.approval, "Approval: " + st.approval, ""}, modal, st, look))
+		shown := messages.Approval(st.approval)
+		out = append(out, q.pillWidget(pillSpec{selectorApproval, 2, shown, messages.ComposerSelectorApproval(shown), ""}, modal, look))
 	}
 	if st.sandbox != "" {
-		shown := sandboxDisplay(st.sandbox)
-		out = append(out, q.pillWidget(pillSpec{selectorSandbox, 3, shown, "Sandbox: " + shown, ""}, modal, st, look))
+		shown := messages.Sandbox(st.sandbox)
+		out = append(out, q.pillWidget(pillSpec{selectorSandbox, 3, shown, messages.ComposerSelectorSandbox(shown), ""}, modal, look))
 	}
 	return out
 }
@@ -472,40 +515,46 @@ func outerSandboxIndicator(reason string, look dockLook) layout.Widget {
 	}
 }
 
-func (q *quickSelectors) pillWidget(spec pillSpec, modal bool, st selectorState, look dockLook) layout.Widget {
+func (q *quickSelectors) pillWidget(spec pillSpec, modal bool, look dockLook) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		open := !modal && q.open == spec.kind
-		dims := q.drawPill(gtx, &q.pills[spec.idx], spec, open, look)
-		if open {
-			q.deferPopover(gtx, spec.kind, st, look)
-		}
-		return dims
+		q.pills[spec.idx].Disabled = modal
+		return q.drawPill(gtx, &q.pills[spec.idx], spec, open, look)
 	}
 }
 
-func (q *quickSelectors) drawPill(gtx layout.Context, click *widget.Clickable, spec pillSpec, open bool, look dockLook) layout.Dimensions {
+func (spec pillSpec) recordLabel(gtx layout.Context, look dockLook, st chrome.TextStyle, suffix string) (op.CallOp, layout.Dimensions) {
+	call, dims := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
+		return chrome.PaintText(gtx, look.shaper, st, spec.shown+suffix)
+	})
+	if spec.reserve != "" {
+		_, reserve := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
+			return chrome.PaintText(gtx, look.shaper, st, spec.reserve+suffix)
+		})
+		dims.Size.X = max(dims.Size.X, reserve.Size.X)
+	}
+	return call, dims
+}
+
+func (q *quickSelectors) drawPill(gtx layout.Context, click *form.Control, spec pillSpec, open bool, look dockLook) layout.Dimensions {
 	p := look.palette
 	radius := chrome.Dp(gtx, theme.RadiusControl)
-	return chrome.Clickable(gtx, click, p.Text, radius, func(gtx layout.Context) layout.Dimensions {
-		n := platform.SemanticNode{Role: platform.RoleButton, Name: spec.semanticName, Expandable: true, Expanded: open, Action: "activate"}
-		n.Add(gtx.Ops)
+	return click.Custom(gtx, form.CustomFace{Ring: p.Text, Radius: radius, Node: platform.SemanticNode{Role: platform.RoleButton, Name: spec.semanticName, Expandable: true, Expanded: open, Action: "activate"}}, func(gtx layout.Context, hovered bool) layout.Dimensions {
 		padX := chrome.Dp(gtx, theme.Space2)
 		padY := chrome.Dp(gtx, theme.Space1)
 		ink := p.Dim
-		if open || click.Hovered() {
+		if open || hovered {
 			ink = p.Text
 		}
 		st := caption(ink)
 		st.Weight = theme.WeightControl
 		st.MaxLines = 1
-		call, txt := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
-			return chrome.PaintText(gtx, look.shaper, st, spec.shown+" ▾")
-		})
-		if spec.reserve != "" {
-			_, budget := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
-				return chrome.PaintText(gtx, look.shaper, st, spec.reserve+" ▾")
-			})
-			txt.Size.X = max(txt.Size.X, budget.Size.X)
+		gtx.Constraints.Max.X = max(0, gtx.Constraints.Max.X-2*padX)
+		measure := gtx
+		measure.Constraints.Max.X = math.MaxInt
+		call, txt := spec.recordLabel(measure, look, st, " ▾")
+		if txt.Size.X > gtx.Constraints.Max.X {
+			call, txt = spec.recordLabel(gtx, look, st, "")
 		}
 		size := image.Pt(txt.Size.X+2*padX, max(chrome.Dp(gtx, theme.TagHeight), txt.Size.Y+2*padY))
 		box := image.Rectangle{Max: size}
@@ -513,89 +562,50 @@ func (q *quickSelectors) drawPill(gtx layout.Context, click *widget.Clickable, s
 		case open:
 			chrome.FillRRect(gtx, p.Tone, box, radius)
 			chrome.StrokeRRect(gtx, p.Strong, box, radius, chrome.Dp(gtx, theme.BorderWidth))
-		case click.Hovered():
+		case hovered:
 			chrome.RowHover(gtx, p, box, radius, false)
 		}
 		chrome.Cursor(gtx, box, pointer.CursorPointer)
 		chrome.Place(gtx, image.Pt(padX, (size.Y-txt.Size.Y)/2), call)
-		access.Add(gtx, box, n, access.Actions{Click: click})
 		return layout.Dimensions{Size: size}
 	})
 }
 
-func (q *quickSelectors) deferPopover(gtx layout.Context, kind selectorKind, st selectorState, look dockLook) {
-	options := selectorOptions(kind, st)
+func (q *quickSelectors) popover(gtx layout.Context, env frame, look dockLook) layout.Dimensions {
+	options := q.shown
 	if len(options) == 0 {
-		return
+		return layout.Dimensions{}
 	}
-	if len(q.opts) != len(options) {
-		q.opts = make([]widget.Clickable, len(options))
-	}
-	q.list.Axis = layout.Vertical
-	popGtx := gtx
-	popGtx.Constraints = layout.Constraints{
-		Min: image.Pt(chrome.Dp(gtx, theme.SelectorWidth), 0),
-		Max: image.Pt(chrome.Dp(gtx, theme.SelectorWidth), chrome.Dp(gtx, theme.SelectorMaxHeight)),
-	}
-	cardCall, cardDims := chrome.Record(popGtx, func(gtx layout.Context) layout.Dimensions {
-		return chrome.Card(gtx, look.theme, theme.RadiusCard, func(gtx layout.Context) layout.Dimensions {
-			return q.bar.LayoutList(gtx, look.palette, &q.list, len(options), func(gtx layout.Context, i int) layout.Dimensions {
-				return q.optionRow(gtx, i, options[i], look)
+	gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, chrome.Dp(gtx, theme.SelectorWidth))
+	gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	gtx.Constraints.Max.Y = min(gtx.Constraints.Max.Y, chrome.Dp(gtx, theme.SelectorMaxHeight))
+	return chrome.Card(gtx, look.theme, theme.RadiusCard, func(gtx layout.Context) layout.Dimensions {
+		return q.popup.layout(gtx, look, len(options), func(gtx layout.Context, i int) layout.Dimensions {
+			opt := options[i]
+			return q.opts[i].MenuItem(gtx, env.Env, form.Option{
+				ID:    platform.NodeID(access.Path("quick-option", cmp.Or(opt.value, opt.label))),
+				Label: opt.label, Description: opt.detail, Selected: opt.active,
+				Content: func(gtx layout.Context) layout.Dimensions { return optionText(gtx, opt, look) },
 			})
 		})
 	})
-	gap := chrome.Dp(gtx, theme.Space2)
-	rec := op.Record(gtx.Ops)
-	chrome.Place(gtx, image.Pt(0, -cardDims.Size.Y-gap), cardCall)
-	op.Defer(gtx.Ops, rec.Stop())
 }
 
-func (q *quickSelectors) optionRow(gtx layout.Context, i int, opt selectorOption, look dockLook) layout.Dimensions {
-	p := look.palette
-	click := &q.opts[i]
-	return click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		semantic.Button.Add(gtx.Ops)
-		semantic.LabelOp(opt.label).Add(gtx.Ops)
-		semantic.DescriptionOp(opt.detail).Add(gtx.Ops)
-		semantic.SelectedOp(opt.active).Add(gtx.Ops)
-		padX, padY := chrome.Dp(gtx, theme.Space3), chrome.Dp(gtx, theme.Space2)
-		inner := gtx
-		inner.Constraints.Min = image.Point{}
-		inner.Constraints.Max.X = max(0, gtx.Constraints.Max.X-2*padX)
-		call, dims := chrome.Record(inner, func(gtx layout.Context) layout.Dimensions {
-			lbl := small(p.Text)
-			if opt.active {
-				lbl.Weight = theme.WeightStrong
+func optionText(gtx layout.Context, opt selectorOption, look dockLook) layout.Dimensions {
+	lbl := small(look.palette.Text)
+	if opt.active {
+		lbl.Weight = theme.WeightStrong
+	}
+	lbl.MaxLines = 1
+	det := caption(look.palette.Dim)
+	det.MaxLines = 1
+	return column(gtx, 0,
+		func(gtx layout.Context) layout.Dimensions { return chrome.PaintText(gtx, look.shaper, lbl, opt.label) },
+		func(gtx layout.Context) layout.Dimensions {
+			if opt.detail == "" {
+				return layout.Dimensions{}
 			}
-			lbl.MaxLines = 1
-			det := caption(p.Dim)
-			det.MaxLines = 1
-			return column(gtx, 0,
-				func(gtx layout.Context) layout.Dimensions { return chrome.PaintText(gtx, look.shaper, lbl, opt.label) },
-				func(gtx layout.Context) layout.Dimensions {
-					if opt.detail == "" {
-						return layout.Dimensions{}
-					}
-					return chrome.PaintText(gtx, look.shaper, det, opt.detail)
-				},
-			)
-		})
-		size := image.Pt(gtx.Constraints.Max.X, dims.Size.Y+2*padY)
-		box := image.Rectangle{Max: size}
-		switch {
-		case opt.active:
-			chrome.FillRect(gtx, p.Tone, box)
-			chrome.FillRect(gtx, p.Text, image.Rectangle{Max: image.Pt(chrome.Dp(gtx, theme.SelectionBarWidth), size.Y)})
-		case click.Hovered():
-			chrome.RowHover(gtx, p, box, 0, false)
-		}
-		chrome.Cursor(gtx, box, pointer.CursorPointer)
-		chrome.Place(gtx, image.Pt(padX, padY), call)
-		n := platform.SemanticNode{
-			ID: platform.NodeID(access.Path("quick-option", opt.label)), Role: platform.RoleMenuItem,
-			Name: opt.label, Description: opt.detail, Selectable: true, Selected: opt.active, Action: "select",
-		}
-		access.Add(gtx, box, n, access.Actions{Click: click})
-		return layout.Dimensions{Size: size}
-	})
+			return chrome.PaintText(gtx, look.shaper, det, opt.detail)
+		},
+	)
 }

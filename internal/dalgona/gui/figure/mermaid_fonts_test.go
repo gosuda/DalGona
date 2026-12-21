@@ -26,12 +26,14 @@ var mermaidHangulFixtures = []struct {
 }
 
 func TestMermaidHangulLabelsFitTheirMeasuredBoxes(t *testing.T) {
+	t.Parallel()
+	mermaidOutputs.Lock()
+	defer mermaidOutputs.Unlock()
 	faces := testFaces(t)
-	vm, err := newMermaidVM(faces)
+	vm, err := loadedMermaid(t).script(KindMermaid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer vm.Close()
 	for _, fixture := range mermaidHangulFixtures {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		svg, err := renderMermaid(ctx, vm, fixture.source, testTheme)

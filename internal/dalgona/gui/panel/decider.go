@@ -6,6 +6,10 @@ import (
 	"cmp"
 	"image"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -21,10 +25,10 @@ type deciderPicker struct {
 	check      pending
 	saving     bool
 	data       rpc.DeciderListResponse
-	choices    []Choice
-	row        Choice
-	change     Button
-	retry      Button
+	choices    []form.Control
+	row        form.Control
+	change     form.Control
+	retry      form.Control
 	expanded   bool
 	outcome    string
 	checkError string
@@ -80,7 +84,7 @@ func (p *presetPanel) applyDeciderList(s *scene, v state.CallView) {
 	}
 	d.data = data
 	if count := len(data.Candidates) + 1; len(d.choices) != count {
-		d.choices = make([]Choice, count)
+		d.choices = make([]form.Control, count)
 	}
 	if wasSave {
 		p.checkDecider(s)
@@ -177,13 +181,13 @@ func (d *deciderPicker) status(c rpc.DeciderCandidate) string {
 	}
 	label := c.Label
 	if d.data.Selected == "" {
-		label = "Automatic · " + label
+		label = messages.PanelAutomaticDecider(label)
 	}
 	switch {
 	case d.check.running():
-		return label + " · Checking"
+		return messages.PanelCheckingDecider(label)
 	case !c.Authenticated && c.Provider != "":
-		return label + " · Sign in with /login " + c.Provider
+		return messages.PanelDeciderSignIn(label, c.Provider)
 	default:
 		return label + " · " + cmp.Or(d.outcome, "Not checked")
 	}
@@ -196,9 +200,9 @@ func (d *deciderPicker) rows(s *scene) []layout.Widget {
 		}
 		return []layout.Widget{
 			s.note("Decider · Unavailable"),
-			s.alert("Could not load decider: " + d.message),
+			s.alert(messages.PanelDeciderFailed(d.message)),
 			func(gtx layout.Context) layout.Dimensions {
-				return d.retry.Layout(gtx, s.frame, s.env, "Retry decider", Secondary)
+				return d.retry.Button(gtx, s.frame.Focusable, s.env, "Retry decider", chrome.ButtonSecondary)
 			},
 		}
 	}
@@ -209,7 +213,7 @@ func (d *deciderPicker) rows(s *scene) []layout.Widget {
 	if d.expanded {
 		for i := range d.choices {
 			out = append(out, func(gtx layout.Context) layout.Dimensions {
-				return d.choices[i].Layout(gtx, s.frame, s.env, d.option(i))
+				return d.choices[i].Radio(gtx, s.frame.Focusable, s.env, d.option(i))
 			})
 		}
 	}
@@ -222,9 +226,9 @@ func (d *deciderPicker) summary(gtx layout.Context, s *scene) layout.Dimensions 
 		label = "Hide choices"
 	}
 	c := d.current()
-	o := Option{Label: "Decider · " + d.status(c), Description: "Check the model for all threads on this endpoint.", Disabled: d.saving}
+	o := form.Option{Label: messages.PanelDecider(d.status(c)), Description: "Check the model for all threads on this endpoint.", Disabled: d.saving}
 	if !c.Authenticated && c.Provider != "" {
-		o.Description = "Sign in to use this model on this endpoint."
+		o.Description = "Log in to use this model on this endpoint."
 	} else if d.checkError != "" && !o.Disabled {
 		o.Description = d.checkError
 	}
@@ -232,7 +236,7 @@ func (d *deciderPicker) summary(gtx layout.Context, s *scene) layout.Dimensions 
 	child := gtx
 	child.Constraints.Min = image.Point{}
 	button, size := recordSize(child, func(gtx layout.Context) layout.Dimensions {
-		return d.change.Layout(gtx, s.frame, s.env, label, Quiet)
+		return d.change.Button(gtx, s.frame.Focusable, s.env, label, chrome.ButtonQuiet)
 	})
 	split := len(s.frame.ring)
 	gap := chrome.Dp(gtx, theme.Space2)
@@ -242,7 +246,7 @@ func (d *deciderPicker) summary(gtx layout.Context, s *scene) layout.Dimensions 
 		child.Constraints.Max.X = remaining
 	}
 	row, status := recordSize(child, func(gtx layout.Context) layout.Dimensions {
-		return d.row.Item(gtx, s.frame, s.env, o)
+		return d.row.Item(gtx, s.frame.Focusable, s.env, o)
 	})
 	s.frame.footerLast(start, split)
 	if remaining < width/2 {
@@ -256,14 +260,14 @@ func (d *deciderPicker) summary(gtx layout.Context, s *scene) layout.Dimensions 
 	return layout.Dimensions{Size: image.Pt(width, height)}
 }
 
-func (d *deciderPicker) option(i int) Option {
+func (d *deciderPicker) option(i int) form.Option {
 	c := d.candidate(i)
-	o := Option{Label: c.Label, Description: cmp.Or(c.Spec, "Use the default for this endpoint."), Selected: c.Spec == d.data.Selected, Disabled: d.saving}
+	o := form.Option{Label: c.Label, Description: cmp.Or(c.Spec, "Use the default for this endpoint."), Selected: c.Spec == d.data.Selected, Disabled: d.saving}
 	if !c.Authenticated && c.Provider != "" {
-		o.Label += " · Sign in with /login " + c.Provider
+		o.Label = messages.PanelDeciderSignIn(o.Label, c.Provider)
 	}
 	if o.Selected {
-		o.Description = "Selected · " + o.Description
+		o.Description = messages.PanelSelectedDecider(o.Description)
 	}
 	return o
 }

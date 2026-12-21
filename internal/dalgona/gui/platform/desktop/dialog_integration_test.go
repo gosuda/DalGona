@@ -101,13 +101,13 @@ func TestOwnedDialogEndsWithItsWindow(t *testing.T) {
 
 func awaitDialogEnd(t *testing.T, d *Window) {
 	t.Helper()
-	deadline := time.After(10 * time.Second)
-	for d.dialogOpen.Load() {
-		select {
-		case <-deadline:
-			t.Fatal("the dialog kept running after its window closed")
-		case <-time.After(10 * time.Millisecond):
-		}
+	d.mu.Lock()
+	done := d.dialogDone
+	d.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the dialog kept running after its window closed")
 	}
 	select {
 	case got := <-d.DialogOutcomes():

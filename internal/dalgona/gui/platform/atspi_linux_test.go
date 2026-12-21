@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/godbus/dbus/v5"
+
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 )
 
@@ -380,7 +381,7 @@ func TestATSPIMapsEveryRoleToTheATSPIEnumeration(t *testing.T) {
 		RoleDocument: {82, "document frame"}, RoleHeading: {83, "heading"}, RoleList: {31, "list"}, RoleListItem: {32, "list item"},
 		RoleTable: {55, "table"}, RoleRow: {90, "table row"}, RoleColumnHeader: {10, "column header"}, RoleRowHeader: {47, "row header"}, RoleCell: {56, "table cell"},
 		RoleCode: {116, "static"}, RoleMath: {113, "math"}, RoleFigure: {39, "panel"}, RoleImage: {27, "image"},
-		RoleTerminal: {60, "terminal"}, RoleDialog: {16, "dialog"}, RoleMenu: {33, "menu"}, RoleStatus: {54, "status bar"}, RoleSeparator: {50, "separator"}, RoleError: {2, "alert"},
+		RoleTerminal: {60, "terminal"}, RoleDialog: {16, "dialog"}, RoleMenu: {33, "menu"}, RoleStatus: {54, "status bar"}, RoleSeparator: {50, "separator"}, RoleAlert: {2, "alert"}, RoleError: {2, "alert"},
 	}
 	nodes := []SemanticNode{{ID: "root", Role: RoleDocument, Name: "Root"}}
 	for r := RoleButton; r <= RoleError; r++ {
@@ -393,6 +394,7 @@ func TestATSPIMapsEveryRoleToTheATSPIEnumeration(t *testing.T) {
 	}
 	f.want(atspiNodePath(NodeID(fmt.Sprint("role-", RoleCode))), "org.a11y.atspi.Accessible.GetAttributes", nil, map[string]string{"xml-roles": "code"})
 	f.want(atspiNodePath(NodeID(fmt.Sprint("role-", RoleStatus))), "org.a11y.atspi.Accessible.GetAttributes", nil, map[string]string{"live": "polite", "container-live": "polite", "container-live-role": "status"})
+	f.want(atspiNodePath(NodeID(fmt.Sprint("role-", RoleAlert))), "org.a11y.atspi.Accessible.GetAttributes", nil, map[string]string{"live": "assertive", "container-live": "assertive", "container-live-role": "alert"})
 }
 
 func TestATSPIStatesAndRelationsFollowTheNodes(t *testing.T) {
@@ -542,6 +544,47 @@ func TestATSPIActionsAndEditsBecomeIntents(t *testing.T) {
 	f.wantError(wrap, "org.a11y.atspi.Action.DoAction", "org.freedesktop.DBus.Error.LimitsExceeded", int32(0))
 }
 
+func disabledActionBody(t *testing.T, f *atspiFixture) string {
+	t.Helper()
+	call := f.call(atspiNodePath("send"), "org.a11y.atspi.Action.DoAction", int32(0))
+	var dbusErr dbus.Error
+	if !errors.As(call.Err, &dbusErr) || dbusErr.Name != atspiTestDenied {
+		t.Fatalf("disabled action on send answered %v, want the D-Bus error %s", call.Err, atspiTestDenied)
+	}
+	if len(dbusErr.Body) != 1 {
+		t.Fatalf("disabled action on send error body is %v, want a single string body", dbusErr.Body)
+	}
+	body, ok := dbusErr.Body[0].(string)
+	if !ok {
+		t.Fatalf("disabled action on send error body is %v, want a single string body", dbusErr.Body)
+	}
+	return body
+}
+
+func TestATSPIDisabledActionExplainsBlankAndNamedReasons(t *testing.T) {
+	nodes := atspiTestTree()
+	nodes[5].Reason = " \t "
+	f := newATSPIFixture(t, 1, atspiSnapshot(t, 1, "", nodes))
+	blank := disabledActionBody(t, f)
+	if strings.Contains(blank, "(") {
+		t.Errorf("blank-reason disabled action body %q contains %q, want no parenthesised reason", blank, "(")
+	}
+	for _, want := range []string{`"Send"`, "enable it in the application before acting on it"} {
+		if !strings.Contains(blank, want) {
+			t.Errorf("blank-reason disabled action body %q does not contain %q", blank, want)
+		}
+	}
+	nodes[5].Reason = "Connect to a daemon first"
+	f.tree.Publish(atspiSnapshot(t, 2, "", nodes))
+	named := disabledActionBody(t, f)
+	for _, want := range []string{`"Send"`, "(Connect to a daemon first)", "enable it in the application before acting on it"} {
+		if !strings.Contains(named, want) {
+			t.Errorf("named-reason disabled action body %q does not contain %q", named, want)
+		}
+	}
+	f.wantNoIntent()
+}
+
 func TestATSPIStalePathsAnswerUnknownObject(t *testing.T) {
 	f := newATSPIFixture(t, 4, atspiSnapshot(t, 1, "", atspiTestTree()))
 	plan := atspiNodePath("plan")
@@ -688,6 +731,35 @@ func TestATSPIEmitsChangeAndAnnouncementSignals(t *testing.T) {
 		{path: send, member: "Object.StateChanged", detail: "focused", value: "0"},
 		{path: atspiTestFrame, member: "Window.Deactivate", value: "Transcript"},
 		{path: atspiTestFrame, member: "Object.StateChanged", detail: "active", value: "0"},
+	})
+}
+
+func TestATSPIAnnouncesEqualMessagesOncePerDelivery(t *testing.T) {
+	f := newATSPIFixture(t, 4, atspiSnapshot(t, 1, "composer/main", atspiTestTree()))
+	signals := f.listen()
+	composer := atspiNodePath("composer/main")
+	alert := atspiTestSignal{path: composer, member: "Object.Announcement", detail1: 2, value: "Send failed"}
+	for range 2 {
+		f.tree.Announce(Announcement{Kind: AnnounceFailure, Text: "Send failed"})
+	}
+	f.expectSignals(signals, []atspiTestSignal{alert, alert})
+	f.tree.Publish(atspiSnapshot(t, 2, "composer/main", atspiTestTree()))
+	f.tree.Publish(atspiSnapshot(t, 3, "", atspiTestTree()))
+	f.expectSignals(signals, []atspiTestSignal{
+		{path: composer, member: "Object.StateChanged", detail: "focused", value: "0"},
+		{path: atspiTestFrame, member: "Window.Deactivate", value: "Transcript"},
+		{path: atspiTestFrame, member: "Object.StateChanged", detail: "active", value: "0"},
+	})
+
+	status := atspiTestSignal{path: atspiNodePath("transcript"), member: "Object.Announcement", detail1: 1, value: "Done"}
+	for range 2 {
+		f.tree.Announce(Announcement{Kind: AnnounceCompletion, Text: "Done"})
+	}
+	f.tree.Publish(atspiSnapshot(t, 4, "", atspiTestTree()))
+	f.tree.Announce(Announcement{Kind: AnnounceFailure, Text: "Send failed"})
+	f.expectSignals(signals, []atspiTestSignal{
+		status, status,
+		{path: atspiNodePath("transcript"), member: "Object.Announcement", detail1: 2, value: "Send failed"},
 	})
 }
 

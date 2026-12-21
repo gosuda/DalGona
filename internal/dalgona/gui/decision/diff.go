@@ -15,6 +15,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document/code"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -95,8 +96,8 @@ func (d *Dock) diffItems(ps paints, fd *fileDiff) []layout.Widget {
 	case fd.change.Diff == "":
 		return append(items, d.note(ps, "No line changes reported."))
 	case fd.err != nil:
-		n := platform.SemanticNode{ID: platform.NodeID(access.Path("diff", fd.change.Path)), Name: "Diff for " + fd.change.Path, Value: fd.change.Diff, Role: platform.RoleCode}
-		return append(items, d.note(ps, fmt.Sprintf("This diff could not be parsed (%v), so it is shown exactly as sent.", fd.err)), codeText(ps, n, theme.SizeCaption))
+		n := platform.SemanticNode{ID: platform.NodeID(access.Path("diff", fd.change.Path)), Name: messages.DecisionDiffName(fd.change.Path), Value: fd.change.Diff, Role: platform.RoleCode}
+		return append(items, d.note(ps, messages.DecisionDiffUnparsed(fd.err)), codeText(ps, n, theme.SizeCaption))
 	}
 	for _, h := range fd.file.Hunks {
 		items = append(items, d.hunkHeader(ps, h))

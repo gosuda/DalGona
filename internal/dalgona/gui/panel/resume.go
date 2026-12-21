@@ -3,9 +3,13 @@
 package panel
 
 import (
-	"fmt"
 	"strings"
 	"time"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -31,17 +35,17 @@ type laneSearch struct {
 	hits  []rpc.ThreadSearchRow
 	err   string
 	done  bool
-	retry Button
-	items []Choice
+	retry form.Control
+	items []form.Control
 }
 
 type resumePanel struct {
-	filter   field
+	filter   form.Field
 	query    string
 	changed  time.Time
 	searches map[client.EndpointID]*laneSearch
-	rows     map[client.EndpointID][]Choice
-	more     map[client.EndpointID]*Button
+	rows     map[client.EndpointID][]form.Control
+	more     map[client.EndpointID]*form.Control
 	asked    map[client.EndpointID]bool
 	opening  state.ThreadKey
 	deferred state.ThreadKey
@@ -51,9 +55,9 @@ type resumePanel struct {
 
 func (r *resumePanel) open(shell.Route) {
 	*r = resumePanel{
-		filter:   newField("Filter threads", linePolicy),
-		searches: map[client.EndpointID]*laneSearch{}, rows: map[client.EndpointID][]Choice{},
-		more: map[client.EndpointID]*Button{}, asked: map[client.EndpointID]bool{},
+		filter:   form.Field{Label: "Filter threads", Policy: linePolicy},
+		searches: map[client.EndpointID]*laneSearch{}, rows: map[client.EndpointID][]form.Control{},
+		more: map[client.EndpointID]*form.Control{}, asked: map[client.EndpointID]bool{},
 	}
 }
 
@@ -83,8 +87,8 @@ func (r *resumePanel) search(s *scene, id client.EndpointID) {
 }
 
 func (r *resumePanel) update(gtx layout.Context, s *scene) {
-	r.filter.update(gtx, s.frame)
-	if text := r.filter.text(); text != r.query {
+	r.filter.Update(gtx, s.frame.RequestDismiss)
+	if text := r.filter.Text(); text != r.query {
 		r.query, r.changed = text, gtx.Now
 		r.restart(s.out)
 	}
@@ -234,12 +238,12 @@ func opened(t *state.ThreadView) bool { return t.HistoryID != "" || t.Thread.ID 
 
 func (r *resumePanel) failUnreachable(v *state.View, name string) {
 	if ep, _ := v.Endpoint(r.opening.Endpoint); unreachable(ep.Phase) {
-		r.failOpen(name, name+" is "+strings.ToLower(state.PhaseName(ep.Phase))+". Connect it in Endpoints, then open the thread again.")
+		r.failOpen(name, messages.PanelThreadUnreachable(name, strings.ToLower(state.PhaseName(ep.Phase))))
 	}
 }
 
 func (r *resumePanel) failOpen(name, cause string) {
-	r.openErr = "Unable to open the thread on " + name + ": " + cause
+	r.openErr = messages.PanelOpenThreadFailed(name, cause)
 	r.opening = state.ThreadKey{}
 }
 
@@ -270,9 +274,9 @@ func (r *resumePanel) shown(s *scene, ep state.EndpointView) []state.ThreadSumma
 
 func (r *resumePanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	r.update(gtx, s)
-	content := []layout.Widget{func(gtx layout.Context) layout.Dimensions { return r.filter.layout(gtx, s) }}
+	content := []layout.Widget{func(gtx layout.Context) layout.Dimensions { return r.filter.Layout(gtx, s.frame.Focusable, s.env) }}
 	if r.opening.Thread != "" {
-		content = append(content, s.para(endpointName(s.env.View, r.opening.Endpoint)+" · "+openingText+"…"))
+		content = append(content, s.para(messages.PanelOpeningThread(endpointName(s.env.View, r.opening.Endpoint), openingText)))
 	}
 	if r.openErr != "" {
 		content = append(content, s.alert(r.openErr))
@@ -301,12 +305,12 @@ func (r *resumePanel) laneRows(s *scene, ep state.EndpointView) []layout.Widget 
 	out := []layout.Widget{s.legend(name + " · " + state.PhaseName(ep.Phase))}
 	shown := r.shown(s, ep)
 	for len(r.rows[ep.ID]) < len(shown) {
-		r.rows[ep.ID] = append(r.rows[ep.ID], Choice{})
+		r.rows[ep.ID] = append(r.rows[ep.ID], form.Control{})
 	}
 	choices := r.rows[ep.ID]
 	for i, t := range shown {
-		o := Option{Label: t.Title(), Description: name, Disabled: r.opening.Thread != ""}
-		out = append(out, func(gtx layout.Context) layout.Dimensions { return choices[i].Item(gtx, s.frame, s.env, o) })
+		o := form.Option{Label: t.Title(), Description: name, Disabled: r.opening.Thread != ""}
+		out = append(out, func(gtx layout.Context) layout.Dimensions { return choices[i].Item(gtx, s.frame.Focusable, s.env, o) })
 	}
 	return append(out, r.laneStatus(s, ep, lane, len(shown))...)
 }
@@ -315,7 +319,7 @@ func (r *resumePanel) laneStatus(s *scene, ep state.EndpointView, lane state.Lan
 	var out []layout.Widget
 	switch {
 	case lane.Err != nil:
-		out = append(out, s.alert("Unable to list threads: "+lane.Err.Error()))
+		out = append(out, s.alert(messages.PanelListThreadsFailed(lane.Err.Error())))
 	case lane.Loading:
 		out = append(out, s.note("Loading threads…"))
 	case lane.Loaded && len(lane.Rows) == 0:
@@ -332,7 +336,7 @@ func (r *resumePanel) laneStatus(s *scene, ep state.EndpointView, lane state.Lan
 func (r *resumePanel) moreButton(s *scene, id client.EndpointID, lane state.LaneView) layout.Widget {
 	b := r.more[id]
 	if b == nil {
-		b = &Button{}
+		b = &form.Control{}
 		r.more[id] = b
 	}
 	label := "Load more threads"
@@ -343,7 +347,9 @@ func (r *resumePanel) moreButton(s *scene, id client.EndpointID, lane state.Lane
 	if lane.Loading {
 		b.Busy = "Loading"
 	}
-	return func(gtx layout.Context) layout.Dimensions { return b.Layout(gtx, s.frame, s.env, label, Quiet) }
+	return func(gtx layout.Context) layout.Dimensions {
+		return b.Button(gtx, s.frame.Focusable, s.env, label, chrome.ButtonQuiet)
+	}
 }
 
 type searchTally struct {
@@ -371,7 +377,7 @@ func (r *resumePanel) endpointMatches(s *scene, ep state.EndpointView, tally *se
 	name := endpointLabel(ep)
 	switch {
 	case ls == nil && !connected(ep):
-		return []layout.Widget{s.note(fmt.Sprintf("%s is %s. Search will include its threads once connected.", name, strings.ToLower(state.PhaseName(ep.Phase))))}
+		return []layout.Widget{s.note(messages.PanelSearchDisconnected(name, strings.ToLower(state.PhaseName(ep.Phase))))}
 	case ls == nil || !ls.done:
 		tally.pending = true
 		return nil
@@ -385,22 +391,22 @@ func (r *resumePanel) endpointMatches(s *scene, ep state.EndpointView, tally *se
 
 func (r *resumePanel) failedRows(s *scene, name string, ls *laneSearch) []layout.Widget {
 	return []layout.Widget{
-		s.alert(fmt.Sprintf("%s · Search failed: %s.", name, ls.err)),
+		s.alert(messages.PanelSearchFailed(name, ls.err)),
 		func(gtx layout.Context) layout.Dimensions {
-			return ls.retry.Layout(gtx, s.frame, s.env, "Try again", Quiet)
+			return ls.retry.Button(gtx, s.frame.Focusable, s.env, "Try again", chrome.ButtonQuiet)
 		},
 	}
 }
 
 func (r *resumePanel) hitRows(s *scene, name string, ls *laneSearch) []layout.Widget {
 	for len(ls.items) < len(ls.hits) {
-		ls.items = append(ls.items, Choice{})
+		ls.items = append(ls.items, form.Control{})
 	}
 	out := make([]layout.Widget, 0, len(ls.hits))
 	for i, hit := range ls.hits {
 		title := state.ThreadSummary{Name: hit.Name, Preview: hit.Preview}.Title()
-		o := Option{Label: title, Description: name + " · " + hit.Snippet, Disabled: r.opening.Thread != ""}
-		out = append(out, func(gtx layout.Context) layout.Dimensions { return ls.items[i].Item(gtx, s.frame, s.env, o) })
+		o := form.Option{Label: title, Description: name + " · " + hit.Snippet, Disabled: r.opening.Thread != ""}
+		out = append(out, func(gtx layout.Context) layout.Dimensions { return ls.items[i].Item(gtx, s.frame.Focusable, s.env, o) })
 	}
 	return out
 }

@@ -20,6 +20,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const (
@@ -75,11 +77,11 @@ type x11Error struct {
 }
 
 func (e *x11Error) Error() string {
-	name := "code " + strconv.Itoa(int(e.code))
-	if int(e.code) < len(x11ErrorNames) {
+	name := messages.PlatformX11ErrorCode(e.code)
+	if int(e.code) < len(x11ErrorNames) && x11ErrorNames[e.code] != "" {
 		name = x11ErrorNames[e.code]
 	}
-	return fmt.Sprintf("the X server rejected request %d with error %s for value %#x; try again, and report the error if it repeats", e.major, name, e.value)
+	return messages.PlatformX11Rejected(e.major, name, e.value)
 }
 
 type x11Display struct {

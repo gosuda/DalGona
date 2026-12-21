@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
 	"gioui.org/layout"
 	"gioui.org/op"
 
@@ -29,8 +31,8 @@ var (
 	}
 	flowLabels = map[string]string{
 		rpc.AuthFlowAPIKey:          "API key",
-		rpc.AuthFlowBrowserCallback: "Sign in with the browser",
-		rpc.AuthFlowManualCode:      "Sign in and paste the code",
+		rpc.AuthFlowBrowserCallback: "Log in with the browser",
+		rpc.AuthFlowManualCode:      "Log in and paste the code",
 		rpc.AuthFlowDeviceCode:      "Device code",
 		rpc.AuthFlowCursorDeepLink:  "Cursor app",
 	}
@@ -142,7 +144,7 @@ func (f *authFlow) settlePoll(s *scene) {
 		return
 	}
 	if v.Endpoint != f.endpoint || v.Generation != f.generation {
-		f.ended, f.fault = true, "The connection to the endpoint changed, so this sign-in ended. Start it again."
+		f.ended, f.fault = true, "The connection to the endpoint changed, so this login ended. Start it again."
 		return
 	}
 	status, err := decodeCall[rpc.AuthStatus](v)
@@ -216,7 +218,7 @@ func expiry(at string) string {
 	if err != nil {
 		return ""
 	}
-	return "Expires at " + t.Local().Format("15:04") + "."
+	return messages.PanelExpiry(t.Local().Format("15:04"))
 }
 
 func pasteKind(value string) string {

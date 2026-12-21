@@ -11,9 +11,9 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
@@ -74,7 +74,7 @@ func accentRuns(t *testing.T, h *harness, row listRow) int {
 	look := dockLook{shaper: h.env.Shaper, palette: h.env.Theme.Palette()}
 	look.palette.AccentText = color.NRGBA{R: 255, A: 255}
 	gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Constraints{Max: size}}
-	list := choiceList{clicks: make([]widget.Clickable, 1)}
+	list := choiceList{clicks: make([]form.Control, 1)}
 	list.row(gtx, look, row, 0)
 	if err := w.Frame(gtx.Ops); err != nil {
 		t.Fatal(err)

@@ -3,8 +3,12 @@
 package panel
 
 import (
-	"fmt"
 	"strings"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 
 	"gioui.org/layout"
 
@@ -45,11 +49,11 @@ type keywordsPanel struct {
 	matched     bool
 	keywords    []rpc.Keyword
 	matches     []keywordMatchEntry
-	sampleField field
-	matchBtn    Button
-	insertBtn   Button
-	refreshBtn  Button
-	wordBtns    []Button
+	sampleField form.Field
+	matchBtn    form.Control
+	insertBtn   form.Control
+	refreshBtn  form.Control
+	wordBtns    []form.Control
 	readErr     string
 	matchErr    string
 }
@@ -57,7 +61,7 @@ type keywordsPanel struct {
 func (k *keywordsPanel) open(r shell.Route) {
 	*k = keywordsPanel{
 		thread:      r.Thread,
-		sampleField: newField("Preview prompt text", linePolicy),
+		sampleField: form.Field{Label: "Preview prompt text", Policy: linePolicy},
 	}
 }
 
@@ -67,7 +71,7 @@ func (k *keywordsPanel) release(out *[]state.Intent) {
 }
 
 func (k *keywordsPanel) textInputFocused(gtx layout.Context) bool {
-	return k.sampleField.focused(gtx)
+	return k.sampleField.Focused(gtx)
 }
 
 func (k *keywordsPanel) load(s *scene) {
@@ -81,7 +85,7 @@ func (k *keywordsPanel) load(s *scene) {
 }
 
 func (k *keywordsPanel) runMatch(s *scene) {
-	text := strings.TrimSpace(k.sampleField.text())
+	text := strings.TrimSpace(k.sampleField.Text())
 	if text == "" {
 		k.matchErr = "Enter sample prompt text to preview keyword matches."
 		return
@@ -106,7 +110,7 @@ func (k *keywordsPanel) settle(s *scene) {
 			k.readErr = err.Error()
 		} else {
 			k.loaded, k.keywords = true, items
-			k.wordBtns = make([]Button, len(items))
+			k.wordBtns = make([]form.Control, len(items))
 		}
 	}
 	if v, done := k.match.settle(s); done {
@@ -117,16 +121,16 @@ func (k *keywordsPanel) settle(s *scene) {
 			return
 		}
 		k.matched, k.matches, k.matchErr = true, res.Matches, ""
-		s.announce(platform.AnnounceCompletion, fmt.Sprintf("%d keywords matched", len(res.Matches)))
+		s.announce(platform.AnnounceCompletion, messages.PanelKeywordMatchCount(len(res.Matches)))
 	}
 }
 
 func (k *keywordsPanel) handleClicks(gtx layout.Context, s *scene) {
-	ev := k.sampleField.update(gtx, s.frame)
+	ev := k.sampleField.Update(gtx, s.frame.RequestDismiss)
 	if k.refreshBtn.Clicked(gtx) && !k.list.running() {
 		k.load(s)
 	}
-	if (ev.submit || k.matchBtn.Clicked(gtx)) && !k.match.running() {
+	if (ev.Submit || k.matchBtn.Clicked(gtx)) && !k.match.running() {
 		k.runMatch(s)
 	}
 	k.handleInsertClicks(gtx, s)
@@ -137,7 +141,7 @@ func (k *keywordsPanel) handleInsertClicks(gtx layout.Context, s *scene) {
 		return
 	}
 	if k.insertBtn.Clicked(gtx) {
-		if text := strings.TrimSpace(k.sampleField.text()); text != "" {
+		if text := strings.TrimSpace(k.sampleField.Text()); text != "" {
 			s.env.Quote(text)
 			s.close()
 			return
@@ -166,14 +170,14 @@ func (k *keywordsPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	}
 	actions := []layout.Widget{
 		func(gtx layout.Context) layout.Dimensions {
-			return k.matchBtn.Layout(gtx, s.frame, s.env, "Preview match", Point)
+			return k.matchBtn.Button(gtx, s.frame.Focusable, s.env, "Preview match", chrome.ButtonPoint)
 		},
 		func(gtx layout.Context) layout.Dimensions {
-			k.insertBtn.Disabled = s.env.Quote == nil || strings.TrimSpace(k.sampleField.text()) == ""
-			return k.insertBtn.Layout(gtx, s.frame, s.env, "Insert prompt", Secondary)
+			k.insertBtn.Disabled = s.env.Quote == nil || strings.TrimSpace(k.sampleField.Text()) == ""
+			return k.insertBtn.Button(gtx, s.frame.Focusable, s.env, "Insert prompt", chrome.ButtonSecondary)
 		},
 		func(gtx layout.Context) layout.Dimensions {
-			return k.refreshBtn.Layout(gtx, s.frame, s.env, "Refresh", Quiet)
+			return k.refreshBtn.Button(gtx, s.frame.Focusable, s.env, "Refresh", chrome.ButtonQuiet)
 		},
 	}
 	return s.show(gtx, Content{
@@ -192,7 +196,7 @@ func (k *keywordsPanel) body(s *scene) []layout.Widget {
 	}
 	switch {
 	case k.readErr != "":
-		out = append(out, s.alert("Could not load keywords: "+k.readErr))
+		out = append(out, s.alert(messages.PanelKeywordsFailed(k.readErr)))
 	case !k.loaded:
 		out = append(out, s.note("Loading keywords…"))
 	default:
@@ -200,14 +204,14 @@ func (k *keywordsPanel) body(s *scene) []layout.Widget {
 	}
 	out = append(out,
 		s.legend("Prompt preview"),
-		func(gtx layout.Context) layout.Dimensions { return k.sampleField.layout(gtx, s) },
+		func(gtx layout.Context) layout.Dimensions { return k.sampleField.Layout(gtx, s.frame.Focusable, s.env) },
 	)
 	out = append(out, k.matchWidgets(s)...)
 	return out
 }
 
 func (k *keywordsPanel) listWidgets(s *scene) []layout.Widget {
-	out := []layout.Widget{s.legend(fmt.Sprintf("Active keywords (%d)", len(k.keywords)))}
+	out := []layout.Widget{s.legend(messages.PanelActiveKeywords(len(k.keywords)))}
 	if len(k.keywords) == 0 {
 		return append(out, s.note("No keywords configured."))
 	}
@@ -219,7 +223,7 @@ func (k *keywordsPanel) listWidgets(s *scene) []layout.Widget {
 				layout.Flexed(1, s.code(kw.Word)),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					k.wordBtns[idx].Disabled = s.env.Quote == nil
-					return k.wordBtns[idx].Layout(gtx, s.frame, s.env, "Insert", Quiet)
+					return k.wordBtns[idx].Button(gtx, s.frame.Focusable, s.env, "Insert", chrome.ButtonQuiet)
 				}),
 			)
 		})
@@ -237,7 +241,7 @@ func (k *keywordsPanel) matchWidgets(s *scene) []layout.Widget {
 	if len(k.matches) == 0 {
 		return []layout.Widget{s.note("No keywords matched this prompt.")}
 	}
-	out := []layout.Widget{s.legend(fmt.Sprintf("Matched keywords (%d)", len(k.matches)))}
+	out := []layout.Widget{s.legend(messages.PanelMatchedKeywords(len(k.matches)))}
 	for _, m := range k.matches {
 		out = append(out, s.para(formatKeywordMatch(m)))
 	}
@@ -247,7 +251,7 @@ func (k *keywordsPanel) matchWidgets(s *scene) []layout.Widget {
 func formatKeywordMatch(m keywordMatchEntry) string {
 	parts := []string{m.Word}
 	if m.Effort != "" {
-		parts = append(parts, "effort "+m.Effort)
+		parts = append(parts, messages.PanelKeywordEffort(m.Effort))
 	}
 	if m.Summary != "" {
 		parts = append(parts, m.Summary)

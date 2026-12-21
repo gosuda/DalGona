@@ -6,6 +6,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const (
@@ -37,7 +39,7 @@ type Error struct {
 }
 
 func (e *Error) Error() string {
-	return fmt.Sprintf("%s (bytes %d to %d)", e.Message, e.Span.Start, e.Span.End)
+	return messages.FigureMathError(e.Message, e.Span.Start, e.Span.End)
 }
 
 func failure(code Code, span Span, format string, args ...any) *Error {

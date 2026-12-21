@@ -3,16 +3,21 @@
 package chrome
 
 import (
+	"cmp"
 	"image"
 	"image/color"
 	"strings"
 
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
+	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/text"
 	"gioui.org/widget"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
@@ -42,10 +47,7 @@ type ButtonLook struct {
 
 func ResolveButtonLook(kind ButtonKind, disabled, hovered bool, p theme.Palette, hue theme.Hue) ButtonLook {
 	if disabled {
-		inline := theme.Space5
-		if kind == ButtonDecision {
-			inline = theme.DecisionPadding
-		}
+		inline := restButtonLook(kind, p, hue).Inline
 		return ButtonLook{Fill: p.Tone, Edge: p.Line, Ink: p.Dim, Inline: inline}
 	}
 	look := restButtonLook(kind, p, hue)
@@ -119,6 +121,8 @@ func PaintButtonBox(gtx layout.Context, box ButtonBox, content func(gtx layout.C
 type TextButton struct {
 	Click    *widget.Clickable
 	Label    string
+	Busy     string
+	Reason   string
 	Kind     ButtonKind
 	Disabled bool
 	Still    bool
@@ -131,40 +135,89 @@ type TextButton struct {
 	MinWidth int
 }
 
+func (b TextButton) inactive(gtx layout.Context) bool {
+	return !gtx.Enabled() || b.Disabled || b.Busy != ""
+}
+
+func (b TextButton) Clicked(gtx layout.Context) bool {
+	if b.inactive(gtx) {
+		gtx = gtx.Disabled()
+	}
+	return takeActivation(gtx, b.Click)
+}
+
+func takeActivation(gtx layout.Context, click *widget.Clickable) bool {
+	clicked := false
+	for click.Clicked(gtx) {
+		clicked = true
+	}
+	return clicked && gtx.Enabled()
+}
+
+func (b TextButton) Layout(gtx layout.Context, shaper *text.Shaper) layout.Dimensions {
+	busyFocus := b.Busy != "" && !b.Disabled && gtx.Focused(b.Click)
+	if busyFocus {
+		_, _ = gtx.Event(key.FocusFilter{Target: b.Click})
+	}
+	if b.inactive(gtx) {
+		*b.Click = widget.Clickable{}
+		gtx = gtx.Disabled()
+	}
+	radius := Dp(gtx, cmp.Or(b.Radius, theme.RadiusControl))
+	dims := Clickable(gtx, b.Click, b.Palette.Text, radius, func(gtx layout.Context) layout.Dimensions {
+		dims := b.face(gtx, shaper, paintTextInk)
+		if !gtx.Enabled() {
+			defer clip.Rect{Max: dims.Size}.Push(gtx.Ops).Pop()
+			semantic.EnabledOp(false).Add(gtx.Ops)
+		}
+		semantic.Button.Add(gtx.Ops)
+		semantic.LabelOp(b.Label).Add(gtx.Ops)
+		if note := cmp.Or(b.Busy, b.Reason); note != "" {
+			semantic.DescriptionOp(note).Add(gtx.Ops)
+		}
+		access.Add(gtx, image.Rectangle{Max: dims.Size}, platform.SemanticNode{Role: platform.RoleButton, Name: b.Label, Action: "activate", Description: b.Busy, Reason: b.Reason, Disabled: !gtx.Enabled()}, access.Actions{Click: b.Click})
+		return dims
+	})
+	if busyFocus {
+		clickFocus(gtx, b.Palette.Text, dims.Size, radius)
+	}
+	return dims
+}
+
 func TextButtonFace(gtx layout.Context, shaper *text.Shaper, spec TextButton) layout.Dimensions {
-	hovered := spec.Click != nil && !spec.Disabled && spec.Click.Hovered()
-	look := ResolveButtonLook(spec.Kind, spec.Disabled, hovered, spec.Palette, spec.Hue)
-	inlineDp := spec.Inline
-	if inlineDp == 0 {
-		inlineDp = look.Inline
-	}
-	sizeSp := spec.Size
-	if sizeSp == 0 {
-		sizeSp = theme.SizeLabel
-	}
-	heightDp := spec.Height
-	if heightDp == 0 {
-		heightDp = theme.ControlHeight
-	}
-	radiusDp := spec.Radius
-	if radiusDp == 0 {
-		radiusDp = theme.RadiusControl
-	}
-	pad := Dp(gtx, inlineDp)
+	return spec.face(gtx, shaper, PaintText)
+}
+
+func (b TextButton) face(gtx layout.Context, shaper *text.Shaper, label func(layout.Context, *text.Shaper, TextStyle, string) layout.Dimensions) layout.Dimensions {
+	b.Disabled = b.inactive(gtx)
+	hovered := b.Click != nil && !b.Disabled && b.Click.Hovered()
+	look := ResolveButtonLook(b.Kind, b.Disabled, hovered, b.Palette, b.Hue)
+	pad := Dp(gtx, cmp.Or(b.Inline, look.Inline))
 	inner := gtx
 	inner.Constraints.Min = image.Point{}
 	inner.Constraints.Max.X = max(0, gtx.Constraints.Max.X-2*pad)
 	st := TextStyle{
-		Face: platform.TitleFace, Weight: theme.WeightControl, Size: sizeSp,
+		Face: platform.TitleFace, Weight: theme.WeightControl, Size: cmp.Or(b.Size, theme.SizeLabel),
 		Leading: theme.LeadingTight, Tracking: theme.TrackingBody, Color: look.Ink, MaxLines: 1,
 	}
 	call, dims := Record(inner, func(gtx layout.Context) layout.Dimensions {
-		return PaintText(gtx, shaper, st, spec.Label)
+		return label(gtx, shaper, st, b.Label)
 	})
-	size := image.Pt(max(spec.MinWidth, dims.Size.X+2*pad), max(Dp(gtx, heightDp), dims.Size.Y))
+	height := Dp(gtx, cmp.Or(b.Height, theme.ControlHeight))
+	size := image.Pt(min(gtx.Constraints.Max.X, max(b.MinWidth, dims.Size.X+2*pad)), max(height, dims.Size.Y))
+	if b.Busy != "" {
+		inner.Constraints.Max.X = naturalMeasure
+		busy, busyDims := Record(inner, func(gtx layout.Context) layout.Dimensions {
+			return paintTextInk(gtx, shaper, st, b.Busy)
+		})
+		if busyDims.Size.X+2*Dp(gtx, theme.Space1) <= size.X && busyDims.Size.Y <= size.Y {
+			call, dims = busy, busyDims
+			pad = (size.X - dims.Size.X) / 2
+		}
+	}
 	PaintButtonBox(gtx, ButtonBox{
-		Click: spec.Click, Look: look,
-		Size: size, Radius: Dp(gtx, radiusDp), Disabled: spec.Disabled, Still: spec.Still,
+		Click: b.Click, Look: look,
+		Size: size, Radius: Dp(gtx, cmp.Or(b.Radius, theme.RadiusControl)), Disabled: b.Disabled, Still: b.Still,
 	}, func(gtx layout.Context) {
 		Place(gtx, image.Pt(pad, (size.Y-dims.Size.Y)/2), call)
 	})

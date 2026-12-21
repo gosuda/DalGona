@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strconv"
 	"unicode/utf16"
 
 	"github.com/gosuda/dalgona/internal/dal/textinput"
@@ -72,6 +73,7 @@ const (
 	appKitTextFailed
 	appKitTextContainer
 	appKitTextSelectable
+	appKitAdjustable
 )
 
 var appKitTextStates = [...]uint32{
@@ -94,6 +96,9 @@ func appKitStates(n SemanticNode) uint32 {
 	}
 	if n.Expanded {
 		flags |= appKitExpanded
+	}
+	if _, ok := n.RangeValue(); ok {
+		flags |= appKitAdjustable
 	}
 	if n.TextContainer {
 		flags |= appKitTextContainer
@@ -137,6 +142,7 @@ var appKitRoles = [...]appKitTraits{
 	RoleMenu:         {appKitMenu, appKitNoSubrole, 0},
 	RoleStatus:       {appKitStaticText, appKitNoSubrole, appKitText},
 	RoleSeparator:    {appKitSplitter, appKitNoSubrole, 0},
+	RoleAlert:        {appKitStaticText, appKitNoSubrole, appKitText},
 	RoleError:        {appKitStaticText, appKitNoSubrole, appKitText},
 }
 
@@ -268,6 +274,7 @@ func (e *appKitSnapshotEncoder) appendNode(n SemanticNode, leaf bool) error {
 	b = binary.LittleEndian.AppendUint32(b, appKitIndex(e.parts[n.ID]))
 	prefix := len(b)
 	b = binary.LittleEndian.AppendUint32(b, 0)
+	b = appendAppKitRange(b, n)
 	b = append(b, n.ID...)
 	for i, text := range [...]string{n.Name, help, n.Value} {
 		start := len(b)
@@ -296,6 +303,17 @@ func appendAppKitRect(b []byte, r image.Rectangle) []byte {
 
 func appendAppKitEdge(b []byte, edge int) []byte {
 	return binary.LittleEndian.AppendUint32(b, uint32(clampInt32(edge))) //nolint:gosec // the edge is clamped to the int32 range and sent as its two's complement bits
+}
+
+func appendAppKitRange(b []byte, n SemanticNode) []byte {
+	if _, ok := n.RangeValue(); ok {
+		b = appendAppKitEdge(b, n.Range.Minimum)
+		b = appendAppKitEdge(b, n.Range.Maximum)
+		return appendAppKitEdge(b, n.Range.Step)
+	}
+	b = appendAppKitEdge(b, 0)
+	b = appendAppKitEdge(b, 0)
+	return appendAppKitEdge(b, 0)
 }
 
 func appKitIndex(v int) uint32 {
@@ -422,7 +440,7 @@ func readAppKitIntent(r io.Reader, header *[appKitIntentHeader]byte) (appKitInte
 		length:   binary.LittleEndian.Uint32(h[16:]),
 	}
 	idLength, units := binary.LittleEndian.Uint32(h[20:]), binary.LittleEndian.Uint32(h[24:])
-	if i.action < ActionActivate || i.action > ActionLoadText || idLength > transferLimit || units > transferLimit/2 {
+	if i.action < ActionActivate || i.action > ActionDecrement || idLength > transferLimit || units > transferLimit/2 {
 		return appKitIntent{}, errAppKitIntent
 	}
 	payload := make([]byte, int(idLength)+2*int(units))
@@ -452,11 +470,40 @@ func (i appKitIntent) resolve(s *SemanticSnapshot) (AccessibilityIntent, error) 
 			return AccessibilityIntent{}, fmt.Errorf("the accessibility value is not valid UTF-16; enter the text again: %w", err)
 		}
 		intent.Selection = textinput.Range{Start: len(intent.Value), End: len(intent.Value)}
+		if n.Role == RoleSeparator {
+			err = checkAppKitSeparatorValue(n, intent.Value)
+		}
+	case ActionIncrement, ActionDecrement:
+		err = checkAppKitAdjustable(n, i)
 	case ActionSelectText:
 		intent.Selection, err = appKitByteRange(n.Value, i.location, i.length)
 	case ActionActivate, ActionFocus, ActionScrollIntoView, ActionLoadText:
 	}
 	return intent, err
+}
+
+func checkAppKitAdjustable(n SemanticNode, i appKitIntent) error {
+	if len(i.value) > 0 {
+		return fmt.Errorf("%w: the accessibility adjustment carried a value; send the adjustment again without a value", errAppKitIntent)
+	}
+	if !n.acceptsAdjustment(AccessibilityIntent{Action: i.action}) {
+		return fmt.Errorf("%w: the divider cannot move in that direction", ErrElementUnavailable)
+	}
+	return nil
+}
+
+func checkAppKitSeparatorValue(n SemanticNode, value string) error {
+	if _, ok := n.RangeValue(); !ok || n.Disabled {
+		return fmt.Errorf("%w: the accessibility splitter has no adjustable range; choose a splitter with a range instead", ErrElementUnavailable)
+	}
+	v, err := strconv.Atoi(value)
+	if err != nil {
+		return fmt.Errorf("the accessibility splitter value %q is not a whole number; enter a whole number from %d to %d: %w", value, n.Range.Minimum, n.Range.Maximum, err)
+	}
+	if v < n.Range.Minimum || v > n.Range.Maximum {
+		return fmt.Errorf("%w: the accessibility splitter value %d is outside the range %d to %d; enter a value in that range", ErrElementUnavailable, v, n.Range.Minimum, n.Range.Maximum)
+	}
+	return nil
 }
 
 func appKitByteRange(value string, location, length uint32) (textinput.Range, error) {

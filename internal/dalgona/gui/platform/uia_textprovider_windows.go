@@ -126,6 +126,9 @@ func uiaTextSelection(this *uiaInterface, out *uintptr) uintptr {
 	if hr != uiaOK {
 		return hr
 	}
+	if !uiaSupportsTextSelection(q.snapshot, q.node) {
+		return uiaObjectArray(nil, out)
+	}
 	if q.node.TextContainer {
 		return q.logicalArray(out, q.textView().selected())
 	}
@@ -209,12 +212,15 @@ func uiaSupportedTextSelection(this *uiaInterface, out *int32) uintptr {
 	if out == nil {
 		return uiaInvalidArg
 	}
-	*out = uiaSingleTextSelection
+	*out = 0
 	q, hr := uiaEnter(this)
-	if q.node.TextContainer && !q.node.TextSelectable {
-		*out = 0
+	if hr != uiaOK {
+		return hr
 	}
-	return hr
+	if uiaSupportsTextSelection(q.snapshot, q.node) {
+		*out = uiaSingleTextSelection
+	}
+	return uiaOK
 }
 
 func uiaRangeClone(this *uiaInterface, out *uintptr) uintptr {
@@ -477,6 +483,9 @@ func uiaRangeSelect(this *uiaInterface) uintptr {
 	if hr != uiaOK {
 		return hr
 	}
+	if !uiaSupportsTextSelection(rq.snapshot, rq.node) {
+		return uiaInvalidOperation
+	}
 	if rq.logical.Start.Node != "" {
 		return uiaRangeStatus(rq.tree.SelectTextRange(rq.snapshot, rq.logical))
 	}
@@ -487,6 +496,9 @@ func uiaRangeAddToSelection(this *uiaInterface) uintptr {
 	rq, hr := uiaRangeEnter(this)
 	if hr != uiaOK {
 		return hr
+	}
+	if !uiaSupportsTextSelection(rq.snapshot, rq.node) {
+		return uiaInvalidOperation
 	}
 	if rq.logical.Start.Node != "" {
 		order, err := rq.textView().compare(rq.logical.Start, rq.logical.End)

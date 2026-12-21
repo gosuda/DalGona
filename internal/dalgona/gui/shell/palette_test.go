@@ -170,7 +170,7 @@ func TestPaletteKeyboardWrapPageNavigationAndScrimDismiss(t *testing.T) {
 
 func TestGlobalShortcutsDispatchAndRespectModalPrecedence(t *testing.T) {
 	h := newHarness(t)
-	finder := &findablePart{focusPart: focusPart{label: "fake transcript", height: 200}}
+	finder := &findablePart{label: "fake transcript", height: 200}
 	h.shell.parts.Transcript = finder
 	key0 := state.ThreadKey{Endpoint: local, Thread: "thread-0"}
 	snap := connectedView(manyRows(1)...)
@@ -214,9 +214,9 @@ func TestBandTooltipAndPaletteEnterSettleToZeroIdleFrames(t *testing.T) {
 	h, v := openBand(t, snap, image.Pt(1280, 800))
 	h.moving = true
 	h.settle(v)
-	approval, ok := h.button("Approval ask")
+	approval, ok := h.button("Approval Ask")
 	if !ok {
-		t.Fatal("missing Approval ask band control")
+		t.Fatal("missing Approval Ask band control")
 	}
 	center := f32.Pt(float32(approval.Desc.Bounds.Min.X+approval.Desc.Bounds.Max.X)/2, float32(approval.Desc.Bounds.Min.Y+approval.Desc.Bounds.Max.Y)/2)
 	h.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: center})
@@ -230,13 +230,17 @@ func TestBandTooltipAndPaletteEnterSettleToZeroIdleFrames(t *testing.T) {
 		t.Fatal("band tooltip did not appear after 700ms")
 	}
 	assertQuiescentFrames(t, h, v, "visible band tooltip")
-	h.shell.OpenPalette("")
-	h.frame(v)
-	if !h.woke {
-		t.Fatal("palette open did not animate entrance")
+	h.press(v, "K", key.ModShortcut)
+	if !h.shell.palette.open {
+		t.Fatal("Cmd/Ctrl+K did not open command palette")
 	}
-	h.now = h.now.Add(theme.MotionEnter + time.Millisecond)
 	h.frame(v)
+	if h.woke {
+		t.Fatal("settled command palette requested a wake on the following frame")
+	}
+	if overlayAlphaSum(t, h, v) == 0 {
+		t.Fatal("settled command palette rendered with zero overlay alpha")
+	}
 	assertQuiescentFrames(t, h, v, "settled command palette")
 }
 

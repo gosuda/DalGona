@@ -11,8 +11,10 @@ import (
 	"gioui.org/io/key"
 	"gioui.org/layout"
 
+	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -24,23 +26,35 @@ type cardNotice struct {
 	warning  *state.AnswerWarning
 }
 
+type titleRequest struct {
+	key     state.RequestKey
+	link    client.Link
+	arrival uint64
+}
+
 type Dock struct {
-	cards      map[state.RequestKey]*card
-	recent     []state.RequestKey
-	serial     uint64
-	queued     []pending
-	shownID    state.RequestKey
-	wantFocus  bool
-	showing    bool
-	held       bool
-	released   bool
-	details    layout.List
-	detailsBar chrome.Scrollbar
-	outer      layout.List
-	outerBar   chrome.Scrollbar
-	enter      chrome.EnterMotion
-	viewport   int
-	items      int
+	cards          map[state.RequestKey]*card
+	recent         []state.RequestKey
+	serial         uint64
+	queued         []pending
+	shownID        state.RequestKey
+	jump           titleRequest
+	deferred       titleRequest
+	deferredWindow state.WindowID
+	deferredThread state.ThreadKey
+	deferredLoad   bool
+	suppressed     titleRequest
+	wantFocus      bool
+	showing        bool
+	held           bool
+	released       bool
+	details        layout.List
+	detailsBar     chrome.Scrollbar
+	outer          layout.List
+	outerBar       chrome.Scrollbar
+	enter          chrome.EnterMotion
+	viewport       int
+	items          int
 }
 
 func NewDock() *Dock {
@@ -67,17 +81,74 @@ func (d *Dock) TextInputFocused(gtx layout.Context) bool {
 	return false
 }
 
+func (d *Dock) FocusRequest(key state.RequestKey, link client.Link, arrival uint64) {
+	d.jump = titleRequest{key, link, arrival}
+}
+
+func (d *Dock) Composing() bool {
+	c := d.cards[d.shownID]
+	return d.showing && c != nil && c.composing()
+}
+
+func (c *card) composing() bool {
+	if c.ask != nil {
+		return slices.ContainsFunc(c.ask.controls, func(control askControl) bool {
+			return control.editor != nil && control.editor.field.Composing()
+		})
+	}
+	if c.declineOpen && c.declineEd != nil && c.declineEd.Composing() {
+		return true
+	}
+	for i := range c.answers {
+		if field := c.answers[i].field; field != nil && field.Composing() {
+			return true
+		}
+	}
+	return false
+}
+
+func (j titleRequest) identifies(p pending) bool {
+	return j == (titleRequest{p.view.Key, p.link, p.view.Arrival})
+}
+
+func (j titleRequest) matches(p pending) bool {
+	return j.identifies(p) && !p.view.Loading && p.view.Actionable && !p.view.Answered && p.view.Params != nil
+}
+
 func (d *Dock) FocusReleased() bool {
 	released := d.released
 	d.released = false
 	return released
 }
 
+func (j titleRequest) isFamilyHead(v *state.View) bool {
+	if v == nil {
+		return false
+	}
+	for _, family := range v.WaitingFamilies() {
+		if head := family.Head; head != nil && head.Key == j.key {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *Dock) Layout(gtx layout.Context, env shell.Env) layout.Dimensions {
+	if d.jump != (titleRequest{}) && !d.jump.isFamilyHead(env.View) {
+		d.jump = titleRequest{}
+	}
 	return d.layoutScene(gtx, env, sceneOf(env.View, env.Thread))
 }
 
+func (d *Dock) canJump(j titleRequest, env shell.Env) bool {
+	return j != (titleRequest{}) && !env.Modal && !env.Inactive && !d.Composing()
+}
+
 func (d *Dock) layoutScene(gtx layout.Context, env shell.Env, sc scene) layout.Dimensions {
+	jump := d.jump
+	d.jump = titleRequest{}
+	focus := !env.Modal && !env.Inactive
+	explicit := d.canJump(jump, env)
 	d.announceResolved(env, sc)
 	d.setQueue(sc.queue)
 	d.prune(sc)
@@ -85,28 +156,97 @@ func (d *Dock) layoutScene(gtx layout.Context, env shell.Env, sc scene) layout.D
 		d.hide()
 		return d.layoutUnsupported(gtx, env, sc.unknown)
 	}
+	p, explicit := d.scenePending(sc, jump, explicit)
+	animate := focus && !explicit && !env.TextInputFocused
+	c, animated := d.prepareCard(gtx, env, p, animate)
+	f := frame{pending: p, card: c, total: len(sc.queue), unknown: sc.unknown, focus: focus, animate: animated, held: c.holds(gtx)}
+	d.resolveArrivalFocus(env, sc.queue[0], f, explicit)
+	arrival := d.wantFocus
+	d.wantFocus = arrival || explicit && c.open(p)
+	dims := d.renderCard(gtx, env, f)
+	d.wantFocus = d.wantFocus && arrival
+	return dims
+}
+
+func (d *Dock) scenePending(sc scene, jump titleRequest, explicit bool) (pending, bool) {
+	explicit = explicit && jump.matches(sc.queue[0])
 	p := d.active(sc.queue)
+	if explicit {
+		p = sc.queue[0]
+	}
+	return p, explicit
+}
+
+func (d *Dock) resolveArrivalFocus(env shell.Env, head pending, f frame, explicit bool) {
+	p := f.pending
+	if !d.showing && env.TextInputFocused {
+		d.deferred = titleRequest{p.view.Key, p.link, p.view.Arrival}
+		d.deferredWindow, d.deferredThread = env.Window, env.Thread
+		d.deferredLoad = p.view.Loading
+	}
+	if d.deferred == (titleRequest{}) {
+		return
+	}
+	if explicit || !d.deferredArrivalEligible(env, head, f) {
+		d.deferred = titleRequest{}
+		return
+	}
+	d.deferredLoad = p.view.Loading
+	if !d.deferredLoad && !env.TextInputFocused {
+		d.wantFocus = true
+		d.deferred = titleRequest{}
+	}
+}
+
+func (d *Dock) deferredArrivalEligible(env shell.Env, head pending, f frame) bool {
+	return d.deferredWindow == env.Window && d.deferredThread == env.Thread && f.focus &&
+		d.awaitingArrival(head) && d.awaitingArrival(f.pending) &&
+		!f.card.sent && !f.card.composing() && !f.held
+}
+
+func (d *Dock) awaitingArrival(p pending) bool {
+	if d.deferredLoad && p.view.Loading {
+		return d.deferred.identifies(p) && !p.view.Answered
+	}
+	return d.deferred.matches(p)
+}
+
+func (d *Dock) prepareCard(gtx layout.Context, env shell.Env, p pending, animate bool) (*card, bool) {
 	c, fresh := d.cardFor(gtx, env, p)
 	c.refresh(p)
 	d.trim(p.view.Key)
 	d.lock(c)
+	id := titleRequest{p.view.Key, p.link, p.view.Arrival}
+	animated := animate && c.open(p) && d.suppressed != id
 	if p.view.Key != d.shownID || fresh {
 		d.shownID, d.wantFocus = p.view.Key, !env.TextInputFocused
 		d.details.Position, d.outer.Position = layout.Position{}, layout.Position{}
-		d.enter.Trigger()
+		if animated {
+			d.enter.Trigger()
+		} else {
+			d.suppressed = id
+		}
 	}
 	if fresh || c.hasNewNotice(p) {
 		c.announceArrival(env, p)
 	}
+	return c, animated
+}
+
+func (d *Dock) renderCard(gtx layout.Context, env shell.Env, f frame) layout.Dimensions {
+	p, c := f.pending, f.card
 	ps := paints{shaper: env.Shaper, theme: env.Theme, palette: env.Theme.Palette(), point: env.Theme.Point(env.Thread.Thread), still: env.Still}
 	if c.ask != nil {
-		return d.layoutAsk(gtx, env, ps, frame{pending: p, card: c, total: len(sc.queue), unknown: sc.unknown, focus: !env.Modal})
+		return d.layoutAsk(gtx, env, ps, f)
 	}
 	c.updateAnswers(gtx, env, p)
 	d.updateDecline(gtx, env, p, c)
+	if d.wantFocus && c.composing() {
+		d.wantFocus = false
+	}
 	acts := c.actions(p)
 	d.handle(gtx, env, p, c, acts)
-	f := frame{pending: p, card: c, actions: c.actions(p), total: len(sc.queue), unknown: sc.unknown, focus: !env.Modal, warning: c.warningNote(p)}
+	f.actions, f.warning = c.actions(p), c.warningNote(p)
 	dims := d.semanticCard(gtx, ps, f)
 	d.showing, d.held = true, c.holds(gtx)
 	return dims
@@ -116,7 +256,14 @@ func (d *Dock) semanticCard(gtx layout.Context, ps paints, f frame) layout.Dimen
 	k := f.pending.view.Key
 	id := access.Path("decision", string(k.Thread.Endpoint), k.Thread.Thread, k.Request, strconv.FormatUint(f.card.serial, 10))
 	n := platform.SemanticNode{ID: platform.NodeID(id), Role: platform.RoleDialog, Name: f.card.details.title()}
-	return access.Group(gtx, n, access.Actions{}, func(gtx layout.Context) layout.Dimensions { return d.layoutCard(gtx, ps, f) })
+	return access.Group(gtx, n, access.Actions{}, func(gtx layout.Context) layout.Dimensions {
+		return d.layoutCard(gtx, ps, f)
+	})
+}
+
+func (d *Dock) sampledEnter(gtx layout.Context, settled bool) (float32, float32) {
+	opacity := d.enter.Opacity(gtx, settled)
+	return opacity, theme.EnterScale + (1-theme.EnterScale)*opacity
 }
 
 func (d *Dock) announceResolved(env shell.Env, sc scene) {
@@ -171,10 +318,14 @@ func (d *Dock) cardFor(gtx layout.Context, env shell.Env, p pending) (*card, boo
 	d.serial++
 	c := &card{key: keyID, link: p.link, arrival: p.view.Arrival, serial: d.serial}
 	d.cards[keyID] = c
-	if old != nil && keyID == d.shownID && !env.Modal && (!env.TextInputFocused || old.textInputFocused(gtx)) {
+	if old != nil && keyID == d.shownID && d.deferred == (titleRequest{}) && old.canTransferFocus(gtx, env) {
 		gtx.Execute(key.FocusCmd{Tag: &c.title})
 	}
 	return c, true
+}
+
+func (c *card) canTransferFocus(gtx layout.Context, env shell.Env) bool {
+	return !env.Modal && !env.Inactive && (!env.TextInputFocused || c.textInputFocused(gtx)) && !c.composing()
 }
 
 func (d *Dock) active(queue []pending) pending {
@@ -192,6 +343,8 @@ func (d *Dock) hide() {
 	if d.showing && d.held {
 		d.released = true
 	}
+	d.deferred = titleRequest{}
+	d.suppressed = titleRequest{}
 	d.showing, d.held, d.shownID, d.wantFocus = false, false, state.RequestKey{}, false
 }
 
@@ -211,7 +364,7 @@ func (c *card) announceArrival(env shell.Env, p pending) {
 	if c.ask != nil && p.view.Warning != nil {
 		return
 	}
-	env.Announce(platform.Announcement{Kind: platform.AnnounceDecision, Text: c.details.kicker() + " on " + p.endpoint})
+	env.Announce(platform.Announcement{Kind: platform.AnnounceDecision, Text: messages.DecisionArrival(c.details.kicker(), p.endpoint)})
 }
 
 func (d *Dock) handle(gtx layout.Context, env shell.Env, p pending, c *card, acts []action) {
@@ -219,6 +372,8 @@ func (d *Dock) handle(gtx layout.Context, env shell.Env, p pending, c *card, act
 		env.Submit(state.RetryDetails{Request: p.view.Key})
 	}
 	for i, a := range acts {
+		c.clicks[i].Disabled = a.reason != ""
+		c.clicks[i].Reason = a.reason
 		if c.clicks[i].Clicked(gtx) && a.reason == "" {
 			d.act(env, p, c, a)
 		}
@@ -353,15 +508,15 @@ func (c *card) keyFilters(acts []action) []event.Filter {
 }
 
 func (c *card) owners(actions int) []event.Tag {
-	owners := []event.Tag{&c.title, &c.retry, &c.declineToggle, &c.declineSend}
+	owners := []event.Tag{&c.title, c.retry.Tag(), c.declineToggle.Tag(), c.declineSend.Tag(), c.more.Tag(), c.back.Tag()}
 	for i := range actions {
-		owners = append(owners, &c.clicks[i])
+		owners = append(owners, c.clicks[i].Tag())
 	}
 	for i := range c.answers {
 		a := &c.answers[i]
-		owners = append(owners, &a.copy)
+		owners = append(owners, a.copy.Tag())
 		for j := range a.picks {
-			owners = append(owners, &a.picks[j])
+			owners = append(owners, a.picks[j].Tag())
 		}
 	}
 	return owners

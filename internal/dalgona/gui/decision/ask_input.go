@@ -48,15 +48,29 @@ func (s *askPages) traverse(from event.Tag, mods key.Modifiers) {
 	s.target = s.controls[(i+delta+n)%n].tag
 }
 
-func (d *Dock) layoutAsk(gtx layout.Context, env shell.Env, ps paints, f frame) layout.Dimensions {
+func (d *Dock) takeAskFocus(gtx layout.Context, env shell.Env, f frame) bool {
 	c := f.card
 	s := c.ask
-	canFocus := f.focus && (!env.TextInputFocused || s.editorFocused(gtx))
+	canFocus := f.focus && (d.wantFocus || !env.TextInputFocused || s.editorFocused(gtx))
 	if d.wantFocus && canFocus {
 		s.target = &c.title
 	}
 	d.wantFocus = false
+	return canFocus
+}
+
+func (d *Dock) layoutAsk(gtx layout.Context, env shell.Env, ps paints, f frame) layout.Dimensions {
+	c := f.card
+	s := c.ask
+	canFocus := d.takeAskFocus(gtx, env, f)
+	confirming := s.confirming
 	d.updateAsk(gtx, env, f)
+	if !confirming && s.confirming {
+		s.beforeDismiss = d.details.Position
+	}
+	if c.editable(f.pending) && c.composing() {
+		canFocus = false
+	}
 	dims := d.semanticCard(gtx, ps, f)
 	requested := canFocus && s.target != nil
 	if requested {
@@ -163,7 +177,7 @@ func (c *card) questionInput(gtx layout.Context, env shell.Env, p pending) {
 			s.preview.Position = layout.Position{}
 			return
 		}
-		if gtx.Focused(click) && a.previewIndex != i {
+		if gtx.Focused(click.Tag()) && a.previewIndex != i {
 			a.previewIndex = i
 			s.preview.Position = layout.Position{}
 		}
@@ -244,7 +258,7 @@ func (c *card) arrowOption(gtx layout.Context, name key.Name) bool {
 func (a *answer) movePreview(gtx layout.Context, name key.Name) event.Tag {
 	at := -1
 	for i := range a.picks {
-		if gtx.Focused(&a.picks[i]) {
+		if gtx.Focused(a.picks[i].Tag()) {
 			at = i
 		}
 	}
@@ -254,5 +268,5 @@ func (a *answer) movePreview(gtx layout.Context, name key.Name) event.Tag {
 		at = min(len(a.picks)-1, at+1)
 	}
 	a.previewIndex = at
-	return &a.picks[at]
+	return a.picks[at].Tag()
 }

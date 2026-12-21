@@ -72,11 +72,26 @@ func TestWindowSkipsSemanticsTreeWhenATInactive(t *testing.T) {
 		t.Fatalf("active AT frame published snapshot=%v changes=%d, want non-nil snapshot and 1 change", win.tree.Snapshot(), obs.changes)
 	}
 
+	checkWindowChannels(t, win.tree.Snapshot())
+
 	a.setATActive(false)
 	for i := range 4 {
 		win.draw(frameEvent())
 		if obs.changes != 1 {
 			t.Fatalf("inactive frame %d after AT disconnect rebuilt semantics: changes=%d", i, obs.changes)
+		}
+	}
+}
+
+func checkWindowChannels(t *testing.T, snapshot *platform.SemanticSnapshot) {
+	t.Helper()
+	for id, role := range map[platform.NodeID]platform.Role{
+		"window/status-channel": platform.RoleStatus,
+		"window/alert-channel":  platform.RoleAlert,
+	} {
+		n, ok := snapshot.Node(id)
+		if !ok || n.Role != role || n.Focusable || n.Bounds.Empty() {
+			t.Errorf("before any notice, window channel %q = %+v, want a nonfocusable region with role %d", id, n, role)
 		}
 	}
 }

@@ -12,7 +12,7 @@ import (
 	"gioui.org/io/key"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
-	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 )
@@ -21,7 +21,7 @@ func TestCopySelectAllLoadsCompleteSource(t *testing.T) {
 	withTranscript(t, spillTurn, func(t *testing.T, h *harness) {
 		h.click("Details")
 		h.settle()
-		h.tap(h.textPoint("row 30000"), 0)
+		h.tap(h.textPoint("row 30000"))
 		h.keyPress("A", key.ModShortcut)
 		h.keyPress("C", key.ModShortcut)
 		pane := h.tr.panes[h.key]
@@ -89,27 +89,32 @@ func TestRecordedImageStaysChargedSavesAndShowsFullSize(t *testing.T) {
 }
 
 func TestTaskCheckboxNodeAnnouncesState(t *testing.T) {
-	for _, tc := range []struct {
-		task    document.Task
-		checked bool
-		state   string
-	}{
-		{document.TaskOpen, false, "unchecked"},
-		{document.TaskDone, true, "checked"},
-	} {
-		var out accessibleRow
-		out.checkbox(document.Block{Task: tc.task}, "block", "")
-		if len(out.parts) != 1 {
-			t.Fatalf("task %v produced %d nodes, want one checkbox", tc.task, len(out.parts))
+	const source = "- [ ] Water\n- [ ] **Prune**\n- [x] Harvest\n  - [X] Collect"
+	withTranscript(t, assistantTurn(source), func(t *testing.T, h *harness) {
+		h.ax = accesstest.New()
+		h.frame()
+		for _, tc := range []struct {
+			name    string
+			checked bool
+			state   string
+		}{
+			{"Water", false, "unchecked"},
+			{"Prune", false, "unchecked"},
+			{"Harvest", true, "checked"},
+			{"Collect", true, "checked"},
+		} {
+			node := h.ax.Find(t, tc.name, platform.RoleCheckBox)
+			if node.Checked != tc.checked || !node.Disabled || node.Description != "Task "+tc.state {
+				t.Fatalf("checkbox %+v, want read-only %s task", node, tc.state)
+			}
+			h.ax.Request(t, node, platform.ActionActivate)
+			h.frame()
+			after := h.ax.Find(t, tc.name, platform.RoleCheckBox)
+			if after.ID != node.ID || !after.Disabled || after.Checked != tc.checked || !listItemContains(h.ax.Tree.Snapshot(), after.Parent, tc.name) {
+				t.Fatalf("activation changed the read-only task or its label: %+v", after)
+			}
 		}
-		node := out.parts[0].node
-		if node.Role != platform.RoleCheckBox || node.Checked != tc.checked || !node.Disabled {
-			t.Fatalf("checkbox node %+v, want checked=%v disabled", node, tc.checked)
-		}
-		if node.Description != "Task "+tc.state {
-			t.Fatalf("checkbox description %q, want the %s state", node.Description, tc.state)
-		}
-	}
+	})
 }
 
 func TestCopyImageWritesStoredBytesToClipboard(t *testing.T) {

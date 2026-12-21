@@ -17,12 +17,14 @@ import (
 	"unicode/utf8"
 
 	"gioui.org/layout"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/editor"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 )
 
@@ -73,18 +75,18 @@ type document struct {
 	kind       docKind
 	loading    bool
 	err        error
-	text       *field
+	text       form.Field
 	picture    filePicture
-	search     *field
-	findNext   widget.Clickable
-	saveBtn    widget.Clickable
-	saveAsBtn  widget.Clickable
-	saveAsPath *field
-	exportBtn  widget.Clickable
+	search     form.Field
+	findNext   form.Control
+	saveBtn    form.Control
+	saveAsBtn  form.Control
+	saveAsPath form.Field
+	exportBtn  form.Control
 	op         mutation
 	conflict   *conflict
-	keepMine   widget.Clickable
-	takeTheirs widget.Clickable
+	keepMine   form.Control
+	takeTheirs form.Control
 	onDisk     bool
 	after      pendingMove
 	epoch      uint64
@@ -94,7 +96,7 @@ type document struct {
 }
 
 func newDocument() document {
-	return document{text: newField(documentPolicy, false), search: newField(pathPolicy, false), saveAsPath: newField(pathPolicy, false)}
+	return document{text: form.Field{Policy: documentPolicy}, search: form.Field{Policy: pathPolicy}, saveAsPath: form.Field{Policy: pathPolicy}}
 }
 
 func (d *document) reset() {
@@ -102,12 +104,12 @@ func (d *document) reset() {
 	d.path, d.meta, d.loaded, d.limit, d.kind, d.loading, d.err = "", nil, loadedFile{}, 0, docNone, false, nil
 	d.conflict, d.onDisk, d.after, d.exportErr, d.exported, d.creating = nil, false, moveNone, nil, "", false
 	d.picture.release()
-	d.op.state, d.op.err = outcomeIdle, nil
-	d.text.set("")
+	d.op = mutation{}
+	d.text.Set("")
 }
 
 func (d *document) dirty() bool {
-	return d.kind == docText && (d.creating || d.text.text() != string(d.loaded.Data))
+	return d.kind == docText && (d.creating || d.text.Text() != string(d.loaded.Data))
 }
 
 func readAll(h *Hub, b binding, ws string, req pageRequest, limit uint64) (loadedFile, error) {
@@ -239,7 +241,7 @@ func (d *document) accept(file loadedFile, limit uint64) {
 		d.kind = docUndecodable
 	default:
 		d.kind = docText
-		d.text.set(string(file.Data))
+		d.text.Set(string(file.Data))
 	}
 }
 
@@ -254,9 +256,9 @@ func (d *document) create(f *Files, b binding, p string) {
 }
 
 func (d *document) update(gtx layout.Context, f *Files, b binding) {
-	d.text.update(gtx, &f.frame)
-	d.search.update(gtx, &f.frame)
-	d.saveAsPath.update(gtx, &f.frame)
+	d.text.Update(gtx, f.frame.RequestDismiss)
+	d.search.Update(gtx, f.frame.RequestDismiss)
+	d.saveAsPath.Update(gtx, f.frame.RequestDismiss)
 	off := d.op.running() || !b.live
 	d.updateSave(gtx, f, b, off)
 	d.updateSaveAs(gtx, f, b, off)
@@ -272,13 +274,13 @@ func (d *document) updateSave(gtx layout.Context, f *Files, b binding, off bool)
 }
 
 func (d *document) updateSaveAs(gtx layout.Context, f *Files, b binding, off bool) {
-	if clicked(gtx, &d.saveAsBtn, off || d.kind != docText || textinput.VisuallyBlank(d.saveAsPath.text())) {
-		d.save(f, b, strings.Trim(d.saveAsPath.text(), "/"), absent)
+	if clicked(gtx, &d.saveAsBtn, off || d.kind != docText || textinput.VisuallyBlank(d.saveAsPath.Text())) {
+		d.save(f, b, strings.Trim(d.saveAsPath.Text(), "/"), absent)
 	}
 }
 
 func (d *document) updateFind(gtx layout.Context) {
-	if clicked(gtx, &d.findNext, d.kind != docText || d.search.text() == "") {
+	if clicked(gtx, &d.findNext, d.kind != docText || d.search.Text() == "") {
 		d.find()
 	}
 }
@@ -290,7 +292,7 @@ func (d *document) updateExport(gtx layout.Context, f *Files, b binding) {
 }
 
 func (d *document) find() {
-	e, query := d.text.ensure(), d.search.text()
+	e, query := d.text.Ensure(), d.search.Text()
 	if e == nil || query == "" {
 		return
 	}
@@ -315,15 +317,15 @@ func selectNext(e *editor.Editor, text, query string, from int) bool {
 }
 
 func (d *document) matches() int {
-	q := d.search.text()
+	q := d.search.Text()
 	if q == "" {
 		return 0
 	}
-	return strings.Count(d.text.text(), q)
+	return strings.Count(d.text.Text(), q)
 }
 
 func (d *document) save(f *Files, b binding, p, expected string) {
-	data := []byte(d.text.text())
+	data := []byte(d.text.Text())
 	commitID := d.op.begin(rpc.MethodWorkspaceWrite, b, true)
 	l := f.lease
 	if !f.hub.workspaces.own(l) {
@@ -335,7 +337,7 @@ func (d *document) save(f *Files, b binding, p, expected string) {
 	f.work.spawn(func() func() {
 		meta, err := upload(h, b, ws, uploadRequest{path: p, expected: expected, commitID: commitID}, data)
 		return func() {
-			f.settleOwned(l, &d.op, err)
+			f.settleOwned(l, commitID, err)
 			if d.epoch != epoch || d.op.id != commitID {
 				return
 			}
@@ -382,7 +384,7 @@ func knownBeforeCommit(err error) error {
 	if _, coded := errors.AsType[*rpc.RPCError](err); coded {
 		return err
 	}
-	return &rpc.RPCError{Code: -32010, Message: "the upload stopped before commit; nothing was written: " + err.Error()}
+	return &rpc.RPCError{Code: -32010, Message: messages.ManageUploadStopped(err.Error())}
 }
 
 func (d *document) saved(f *Files, b binding, done savedResult) {
@@ -397,9 +399,13 @@ func (d *document) saved(f *Files, b binding, done savedResult) {
 	d.path, d.creating, d.conflict, d.onDisk = done.path, false, nil, false
 	d.loaded = loadedFile{Revision: done.meta.Revision, Total: uint64(len(done.data)), Data: done.data}
 	d.meta = &done.meta
-	f.announce(platform.AnnounceCompletion, "Saved "+done.path+" on "+string(f.target.Endpoint))
+	f.announce(platform.AnnounceCompletion, messages.ManageSaved(done.path, string(f.target.Endpoint)))
 	f.list(b, f.dir, "")
-	if move := d.after; move != moveNone {
+	move := d.after
+	if move == moveNone {
+		move = f.moving
+	}
+	if move != moveNone {
 		d.after = moveNone
 		f.moving, f.pendingFinish = move, true
 	}
@@ -437,14 +443,22 @@ func (d *document) updateConflict(gtx layout.Context, f *Files, b binding) {
 		d.save(f, b, c.path, cmp.Or(c.theirs.Revision, absent))
 	}
 	if clicked(gtx, &d.takeTheirs, c.theirs == nil || d.op.running()) {
-		d.adoptTheirs(f, b, c)
+		d.adoptTheirs(f, c)
 	}
 }
 
-func (d *document) adoptTheirs(f *Files, b binding, c *conflict) {
+func (d *document) adoptTheirs(f *Files, c *conflict) {
 	d.conflict, d.creating = nil, false
 	d.path, d.meta = c.path, c.meta
 	d.accept(*c.theirs, editLimit)
+	move := d.after
+	if move == moveNone {
+		move = f.moving
+	}
+	if move != moveNone {
+		d.after = moveNone
+		f.moving, f.pendingFinish = move, true
+	}
 }
 
 func (d *document) watched(f *Files, b binding, change rpc.WorkspaceChangedNotification) {
@@ -505,7 +519,7 @@ func (d *document) export(f *Files, b binding) {
 			}
 			d.exportErr = err
 			if err == nil {
-				d.exported = "Exported " + path.Base(p) + " from " + string(f.target.Endpoint) + "."
+				d.exported = messages.ManageExported(path.Base(p), string(f.target.Endpoint))
 			}
 		}
 	})
@@ -517,20 +531,20 @@ func (d *document) widgets(env scene, f *Files, b binding) []layout.Widget {
 	}
 	out := []layout.Widget{sayer(env, toneHeading, f.displayPath(d.path))}
 	if d.meta != nil {
-		out = append(out, sayer(env, toneDim, fmt.Sprintf("%s · %s · revision %s", sizeText(*d.meta), cmp.Or(d.meta.ModifiedAt, "unknown time"), cmp.Or(d.loaded.Revision, d.meta.Revision))))
+		out = append(out, sayer(env, toneDim, messages.ManageFileRevision(sizeText(*d.meta), cmp.Or(d.meta.ModifiedAt, "unknown time"), cmp.Or(d.loaded.Revision, d.meta.Revision))))
 		out = append(out, buttons(env,
-			action{click: &f.renameBtn, label: "Rename this file", variant: quiet, off: f.op.running() || d.dirty()},
-			action{click: &f.removeBtn, label: "Remove this file", variant: destructive, off: f.op.running() || d.dirty()}))
+			action{ctl: &f.renameBtn, label: "Rename this file", kind: chrome.ButtonQuiet, off: f.op.running() || d.dirty()},
+			action{ctl: &f.removeBtn, label: "Remove this file", kind: chrome.ButtonDestructive, off: f.op.running() || d.dirty()}))
 	}
 	switch {
 	case d.loading:
 		return append(out, sayer(env, toneDim, "Loading…"))
 	case d.err != nil:
-		return append(out, sayer(env, toneFailed, "The file did not load: "+explain(d.err)))
+		return append(out, sayer(env, toneFailed, messages.ManageFileLoadFailed(explain(d.err))))
 	}
 	out = append(out, d.content(env, f, b)...)
 	if d.exportErr != nil {
-		out = append(out, sayer(env, toneFailed, "Export failed: "+d.exportErr.Error()))
+		out = append(out, sayer(env, toneFailed, messages.ManageExportFailed(d.exportErr.Error())))
 	}
 	if d.exported != "" {
 		out = append(out, sayer(env, toneAdded, d.exported))
@@ -539,10 +553,10 @@ func (d *document) widgets(env scene, f *Files, b binding) []layout.Widget {
 }
 
 func (d *document) content(env scene, f *Files, b binding) []layout.Widget {
-	export := buttons(env, action{click: &d.exportBtn, label: "Export file", variant: secondary})
+	export := buttons(env, action{ctl: &d.exportBtn, label: "Export file", kind: chrome.ButtonSecondary})
 	switch d.kind {
 	case docTooLarge:
-		return []layout.Widget{sayer(env, toneBody, fmt.Sprintf("This file is %s; the viewer loads at most %s. Export it to open it elsewhere.", byteSize(d.loaded.Total), byteSize(d.limit))), export}
+		return []layout.Widget{sayer(env, toneBody, messages.ManageViewerLimit(byteSize(d.loaded.Total), byteSize(d.limit))), export}
 	case docBinary:
 		return []layout.Widget{sayer(env, toneBody, "Binary file; it is not shown as text."), export}
 	case docUndecodable:
@@ -551,8 +565,8 @@ func (d *document) content(env scene, f *Files, b binding) []layout.Widget {
 		return []layout.Widget{d.imageView(f.hub.deps.Figures), d.imageCaption(env, f.hub.deps.Figures), export}
 	case docText:
 		save := f.saveVariant()
-		if env.Docked && save == pointed {
-			save = secondary
+		if env.Docked && save == chrome.ButtonPoint {
+			save = chrome.ButtonSecondary
 		}
 		return d.editorWidgets(env, b, save, export)
 	case docNone:
@@ -560,28 +574,30 @@ func (d *document) content(env scene, f *Files, b binding) []layout.Widget {
 	return nil
 }
 
-func (f *Files) saveVariant() variant {
+func (f *Files) saveVariant() chrome.ButtonKind {
 	if f.doc.conflict != nil || f.moving != moveNone {
-		return secondary
+		return chrome.ButtonSecondary
 	}
-	return pointed
+	return chrome.ButtonPoint
 }
 
-func (d *document) editorWidgets(env scene, b binding, save variant, export layout.Widget) []layout.Widget {
+func (d *document) editorWidgets(env scene, b binding, save chrome.ButtonKind, export layout.Widget) []layout.Widget {
 	readOnly := !b.live || d.meta != nil && !d.meta.Writable && !d.creating
 	out := d.editorBanners(env, b, readOnly)
 	out = append(out, d.conflictWidgets(env)...)
 	out = append(out,
 		func(gtx layout.Context) layout.Dimensions {
-			return d.text.layout(gtx, env, "File text", readOnly || d.op.running())
+			return layoutField(gtx, env, &d.text, "File text", readOnly || d.op.running())
 		},
-		func(gtx layout.Context) layout.Dimensions { return d.search.layout(gtx, env, "Find in file", false) },
-		buttons(env, action{click: &d.findNext, label: fmt.Sprintf("Find next (%d matches)", d.matches()), variant: quiet, off: d.search.text() == ""}),
-		buttons(env,
-			action{click: &d.saveBtn, label: "Save", variant: save, off: readOnly || d.op.running() || !d.dirty()},
-			action{click: &d.saveAsBtn, label: "Save as", variant: secondary, off: !b.live || d.op.running() || textinput.VisuallyBlank(d.saveAsPath.text())}),
 		func(gtx layout.Context) layout.Dimensions {
-			return d.saveAsPath.layout(gtx, env, "Save as path", d.op.running())
+			return layoutField(gtx, env, &d.search, "Find in file", false)
+		},
+		buttons(env, action{ctl: &d.findNext, label: messages.FindNext(d.matches()), kind: chrome.ButtonQuiet, off: d.search.Text() == ""}),
+		buttons(env,
+			action{ctl: &d.saveBtn, label: "Save", kind: save, off: readOnly || d.op.running() || !d.dirty()},
+			action{ctl: &d.saveAsBtn, label: "Save as", kind: chrome.ButtonSecondary, off: !b.live || d.op.running() || textinput.VisuallyBlank(d.saveAsPath.Text())}),
+		func(gtx layout.Context) layout.Dimensions {
+			return layoutField(gtx, env, &d.saveAsPath, "Save as path", d.op.running())
 		},
 		d.op.line(env),
 		export)
@@ -611,25 +627,25 @@ func (d *document) conflictWidgets(env scene) []layout.Widget {
 	case c.loading:
 		return []layout.Widget{sayer(env, toneWarning, "The file changed since you loaded it. Loading the current version…")}
 	case c.err != nil:
-		return []layout.Widget{sayer(env, toneFailed, "The file changed since you loaded it, and its current version did not load: "+explain(c.err))}
+		return []layout.Widget{sayer(env, toneFailed, messages.ManageConflictLoadFailed(explain(c.err)))}
 	}
 	theirs := "The file was removed on the endpoint."
 	if c.theirs.Revision != "" {
-		theirs = "Current version on the endpoint:\n" + previewText(c.theirs.Data)
+		theirs = messages.ManageCurrentVersion(previewText(c.theirs.Data))
 	}
 	return []layout.Widget{
 		sayer(env, toneWarning, "The file changed since you loaded it. Choose which version to keep; your text stays in the editor until you decide."),
 		sayer(env, toneCode, theirs),
 		buttons(env,
-			action{click: &d.keepMine, label: "Keep my version", variant: primaryVariant(env.Docked)},
-			action{click: &d.takeTheirs, label: "Use their version", variant: secondary}),
+			action{ctl: &d.keepMine, label: "Keep my version", kind: primaryVariant(env.Docked)},
+			action{ctl: &d.takeTheirs, label: "Use their version", kind: chrome.ButtonSecondary}),
 	}
 }
 
 func previewText(data []byte) string {
 	const limit = 4096
 	if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
-		return fmt.Sprintf("(%s of binary data)", byteSize(uint64(len(data))))
+		return messages.ManageBinaryData(byteSize(uint64(len(data))))
 	}
 	if len(data) <= limit {
 		return string(data)
@@ -638,5 +654,5 @@ func previewText(data []byte) string {
 	for !utf8.RuneStart(data[cut]) {
 		cut--
 	}
-	return string(data[:cut]) + fmt.Sprintf("\n… %s more", byteSize(uint64(len(data))-uint64(cut)))
+	return messages.ManagePreviewMore(string(data[:cut]), byteSize(uint64(len(data))-uint64(cut)))
 }

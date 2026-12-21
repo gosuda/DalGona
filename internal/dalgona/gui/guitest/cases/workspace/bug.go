@@ -7,7 +7,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"image"
 	"testing"
 
 	"gioui.org/io/key"
@@ -38,7 +37,7 @@ func bundle(f *guitest.Fixture) error {
 }
 
 func noConsent(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	if r.Access.Find(t, consent, platform.RoleCheckBox).Checked {
+	if reveal(t, r, consent, platform.RoleCheckBox).Checked {
 		t.Fatal("report consent was preselected")
 	}
 	button(t, r, submit, disabled)
@@ -47,16 +46,16 @@ func noConsent(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 
 func creating(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	noConsent(t, r)
-	require(t, r.Click(createBundle))
-	require(t, r.Wait("Creating"))
+	click(t, r, createBundle)
+	require(t, r.WaitBusy(createBundle, "Creating"))
 	button(t, r, submit, disabled)
-	return button(t, r, "Creating", disabled)
+	return button(t, r, createBundle, disabled)
 }
 
 func bundleFailed(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	noConsent(t, r)
-	require(t, r.Click(createBundle))
-	require(t, r.Wait("unavailable", createBundle))
+	click(t, r, createBundle)
+	observe(t, r, "unavailable", createBundle)
 	if r.HasLabel("Copy bundle path") || r.HasLabel("Open issue draft") {
 		t.Fatal("failed bundle creation exposed a draft")
 	}
@@ -65,8 +64,8 @@ func bundleFailed(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 
 func preview(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	noConsent(t, r)
-	require(t, r.Click(createBundle))
-	require(t, r.Wait("Bundle ready · 2 secrets masked", "/reports/masked.json", "Open issue draft"))
+	click(t, r, createBundle)
+	observe(t, r, "Bundle ready · 2 secrets masked", "/reports/masked.json", "Open issue draft")
 	noConsent(t, r)
 	button(t, r, "Copy bundle path", enabled)
 	button(t, r, "Inspect failures", enabled)
@@ -79,12 +78,9 @@ func retryPreview(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 }
 
 func cancelPreview(t *testing.T, r *guitest.Rig) {
-	size := r.Size
-	r.Size = image.Pt(900, 1600)
 	require(t, r.Advance(0))
 	preview(t, r)
 	require(t, r.Key(key.NameEscape, 0))
-	r.Size = size
 	require(t, r.Until("report dismissed", func() bool {
 		for _, n := range r.Access.Nodes {
 			if n.Role == platform.RoleDialog {
