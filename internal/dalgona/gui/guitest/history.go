@@ -7,9 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"slices"
 	"strconv"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
 func fixtureThreads() []rpc.Thread {
@@ -47,6 +50,51 @@ func (p *Fixture) fixtureTurns() ([]rpc.HistoryTurn, error) {
 		return nil, err
 	}
 	return []rpc.HistoryTurn{latest, earlier}, nil
+}
+
+func (r *Rig) HoldLatestReply(thread state.ThreadKey) func() error {
+	if len(r.Fixture.Turns) == 0 {
+		return nil
+	}
+	turn := r.Fixture.Turns[0]
+	if len(turn.Items) < 2 {
+		return nil
+	}
+	prompt, answer := turn.Items[0], turn.Items[len(turn.Items)-1]
+	if !singleText(prompt, rpc.KindUser) || !singleText(answer, rpc.KindAgent) {
+		return nil
+	}
+	text := string(r.Fixture.Contents[prompt.Contents[0].ContentID])
+	read := state.ReadContent{
+		Thread: thread, Item: state.ItemKey{Turn: turn.TurnID, Item: answer.ID},
+		ContentID: answer.Contents[0].ContentID,
+	}
+	release := r.HoldContent(read)
+	return func() error {
+		if err := r.Until("original prompt before its answer", func() bool { return r.promptPresented(read, text) }); err != nil {
+			return err
+		}
+		release()
+		return nil
+	}
+}
+
+func singleText(item rpc.ItemHeader, kind string) bool {
+	return item.Type == kind && len(item.Contents) == 1 && item.Contents[0].Field == "text"
+}
+
+func (r *Rig) promptPresented(read state.ReadContent, text string) bool {
+	released, requested := r.released[read]
+	if !requested || released || r.Shell.Open() != read.Thread {
+		return false
+	}
+	tv, ok := r.View.Thread(read.Thread)
+	if !ok || !tv.Live || !tv.HistoryComplete {
+		return false
+	}
+	return slices.ContainsFunc(r.Access.Nodes, func(n platform.SemanticNode) bool {
+		return n.Role == platform.RoleDocument && n.Value == text
+	})
 }
 
 func (p *Fixture) fixtureEarlierTurn() (rpc.HistoryTurn, error) {

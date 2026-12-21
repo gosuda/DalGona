@@ -5,10 +5,12 @@ package shell
 import (
 	"errors"
 	"image"
+	"slices"
 	"strconv"
 	"testing"
 
 	"gioui.org/io/key"
+	"gioui.org/io/semantic"
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dalgona/client"
@@ -56,8 +58,8 @@ func TestWideSidebarIsAFullHeightColumnWithinItsWidths(t *testing.T) {
 func TestCompactHeaderKeepsActionsInTwoRows(t *testing.T) {
 	h, regions := regionsAt(t, image.Pt(900, 600))
 	height := regions[transcriptLabel].Min.Y
-	if height > 96 {
-		t.Errorf("compact header takes %d dp, want at most 96", height)
+	if height > 80 {
+		t.Errorf("compact header takes %d dp, want at most 80", height)
 	}
 	actions, named := h.button(menuLabel)
 	inspect, found := h.button(drawerToggleLabel)
@@ -105,6 +107,52 @@ func TestNarrowLayoutUsesCollapsibleDrawerForFullHeightConversation(t *testing.T
 	}
 }
 
+func TestMinimumWorkspaceReservesTheComposerAndReader(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		scale        float32
+		header, dock int
+	}{
+		{"normal", 1, 96, 128},
+		{"enlarged", 2, 80, 144},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.size, h.metric.PxPerSp = image.Pt(320, 320), tc.scale
+			h.composer.height = 700
+			thread := state.ThreadKey{Endpoint: local, Thread: "read"}
+			snap := connectedView()
+			snap.Threads = []*state.ThreadView{openThread(thread, "Keep the whole draft visible")}
+			h.shell.Adopt(thread)
+			h.settle(snap.View())
+			reader, dock := h.region(transcriptLabel), h.region(dockLabel)
+			if reader.Min.Y > tc.header || reader.Dy() < 96 || reader.Max.Y != dock.Min.Y || dock.Dy() < tc.dock || dock.Max.Y != 320 {
+				t.Fatalf("reader %v and composer %v did not fit below a %d dp header", reader, dock, tc.header)
+			}
+		})
+	}
+}
+
+func TestRequestTakesTheDockOnArrivalAndReleasesItOnResolution(t *testing.T) {
+	h := newHarness(t)
+	h.size, h.metric.PxPerSp = image.Pt(320, 320), 2
+	h.composer.height = 700
+	thread := state.ThreadKey{Endpoint: local, Thread: "fix"}
+	h.shell.Adopt(thread)
+	idle := connectedView()
+	idle.Threads = []*state.ThreadView{openThread(thread, "Fix the parser")}
+	h.settle(idle.View())
+	h.frame(pendingView())
+	if dock := h.region(dockLabel); dock.Min.Y > 56 || dock.Dy() < 264 || !h.composer.envs[len(h.composer.envs)-1].Deciding {
+		t.Fatalf("first request left fewer than 264 dp for the decision or gave the composer the point: %v", dock)
+	}
+	h.request.showing = true
+	h.frame(idle.View())
+	if reader := h.region(transcriptLabel); reader.Dy() < 96 || h.composer.envs[len(h.composer.envs)-1].Deciding {
+		t.Fatalf("resolved card still displaced the reader or kept the point: %v", reader)
+	}
+}
+
 func TestStackedTallDockKeepsIdleClearance(t *testing.T) {
 	h := newHarness(t)
 	h.size = image.Pt(600, 400)
@@ -121,6 +169,25 @@ func TestStackedTallDockKeepsIdleClearance(t *testing.T) {
 	}
 }
 
+func creationButton(t *testing.T, h *harness, area image.Rectangle) image.Rectangle {
+	t.Helper()
+	var found image.Rectangle
+	for _, n := range h.nodes {
+		b := n.Desc.Bounds
+		if n.Desc.Class != semantic.Button || n.Desc.Label != "New thread" || n.Desc.Description != "" || !b.In(area) {
+			continue
+		}
+		if n.Desc.Disabled || !found.Empty() {
+			t.Fatalf("expected one usable New thread button in %v, got %v and %+v", area, found, n.Desc)
+		}
+		found = b
+	}
+	if found.Empty() {
+		t.Fatalf("no New thread action in %v", area)
+	}
+	return found
+}
+
 func TestLaunchShowsEmptyWorkspaceWithoutOpeningAThread(t *testing.T) {
 	h := newHarness(t)
 	v := connectedView(manyRows(2)...).View()
@@ -133,8 +200,16 @@ func TestLaunchShowsEmptyWorkspaceWithoutOpeningAThread(t *testing.T) {
 			t.Errorf("empty workspace lacks %q: %v", want, h.labels())
 		}
 	}
-	if _, ok := h.button(startLabel); !ok {
-		t.Error("empty workspace offers no Start thread")
+	sidebar := h.region(navigationLabel)
+	workspace := creationButton(t, h, image.Rect(sidebar.Max.X, 0, h.size.X, h.size.Y))
+	if got := h.panels["new"].opened; len(got) != 0 {
+		t.Fatalf("new panel opened %v before the workspace creation button was activated", got)
+	}
+	h.take()
+	h.clickAt(workspace)
+	h.frame(v)
+	if got := h.panels["new"].opened; len(got) != 1 || got[0] != (Route{Panel: newRoute}) {
+		t.Fatalf("workspace creation button opened %v, want exactly one %v", got, Route{Panel: newRoute})
 	}
 }
 
@@ -181,12 +256,7 @@ func TestSelectingARowOpensItOnItsOwnEndpointWithoutReconnecting(t *testing.T) {
 }
 
 func containsIntent(intents []state.Intent, want state.Intent) bool {
-	for _, i := range intents {
-		if i == want {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(intents, want)
 }
 
 func TestWindowTitleNamesThreadAndState(t *testing.T) {
@@ -249,6 +319,7 @@ func TestConfirmedOpenDiscardsTheQueueOnlyAfterTheNewThreadOpens(t *testing.T) {
 	}
 	opening := openThread(to, "Thread 1")
 	opening.Opening, opening.HistoryID = true, ""
+	snap.Windows = []state.WindowView{{ID: testWindow, Threads: []state.ThreadKey{from, to}}}
 	snap.Threads = append(snap.Threads, opening)
 	h.frame(snap.View())
 	if got := h.take(); len(got) != 0 {
@@ -273,6 +344,7 @@ func TestFailedOpenKeepsTheOriginalQueueAndThread(t *testing.T) {
 	h.take()
 	failed := openThread(to, "Thread 1")
 	failed.Err = errors.New("thread/resume: no such thread")
+	snap.Windows = []state.WindowView{{ID: testWindow, Threads: []state.ThreadKey{from, to}}}
 	snap.Threads = append(snap.Threads, failed)
 	h.settle(snap.View())
 	got := h.take()
@@ -372,8 +444,8 @@ func TestSettlersRunEveryFrameWithoutAPanel(t *testing.T) {
 
 func TestRequestCardReadsKeysBeforeTheComposer(t *testing.T) {
 	h := newHarness(t)
-	h.request.showing = true
-	v := connectedView().View()
+	h.shell.Adopt(state.ThreadKey{Endpoint: local, Thread: "fix"})
+	v := pendingView()
 	h.settle(v)
 	for i, first := range h.request.before {
 		if !first {
@@ -385,7 +457,7 @@ func TestRequestCardReadsKeysBeforeTheComposer(t *testing.T) {
 	}
 }
 
-func failedView(key0 state.ThreadKey, phase client.Phase, failed *state.ThreadView) *state.View {
+func failedView(phase client.Phase, failed *state.ThreadView) *state.View {
 	snap := connectedView(manyRows(2)...)
 	snap.Endpoints = []state.EndpointView{endpoint(local, "local", phase)}
 	snap.Threads = []*state.ThreadView{failed}
@@ -401,7 +473,7 @@ func TestAMissingOpenThreadIsClearedWithItsCauseAndOnlyItsViewCloses(t *testing.
 	h.settle(v)
 	h.click(v, "Thread 0")
 	h.take()
-	gone := failedView(key0, client.PhaseConnected, &state.ThreadView{Key: key0, Missing: true, Err: errors.New("thread not found")})
+	gone := failedView(client.PhaseConnected, &state.ThreadView{Key: key0, Missing: true, Err: errors.New("thread not found")})
 	h.settle(gone)
 	if h.shell.Open() != (state.ThreadKey{}) {
 		t.Fatalf("open thread = %v, want none after the daemon reported it unknown", h.shell.Open())
@@ -421,7 +493,7 @@ func TestAMissingOpenThreadIsClearedWithItsCauseAndOnlyItsViewCloses(t *testing.
 func TestAFailedOpenShowsItsCauseInPlaceOfTheTranscriptAndRetriesTheSameThread(t *testing.T) {
 	h := newHarness(t)
 	key0 := state.ThreadKey{Endpoint: local, Thread: "thread-0"}
-	v := failedView(key0, client.PhaseConnected, &state.ThreadView{Key: key0, Err: errors.New("history store is busy")})
+	v := failedView(client.PhaseConnected, &state.ThreadView{Key: key0, Err: errors.New("history store is busy")})
 	h.settle(v)
 	h.click(v, "Thread 0")
 	h.settle(v)
@@ -447,11 +519,11 @@ func TestAFailedOpenShowsItsCauseInPlaceOfTheTranscriptAndRetriesTheSameThread(t
 func TestAFailedOpenOffersReconnectWhileItsEndpointIsNotConnected(t *testing.T) {
 	h := newHarness(t)
 	key0 := state.ThreadKey{Endpoint: local, Thread: "thread-0"}
-	live := failedView(key0, client.PhaseConnected, &state.ThreadView{Key: key0, Opening: true})
+	live := failedView(client.PhaseConnected, &state.ThreadView{Key: key0, Opening: true})
 	h.settle(live)
 	h.click(live, "Thread 0")
 	h.shell.notices.dismissed["connection:"+string(local)+":0:"+strconv.Itoa(int(client.PhaseFailed))] = true
-	down := failedView(key0, client.PhaseFailed, &state.ThreadView{Key: key0, Err: errors.New("connection reset")})
+	down := failedView(client.PhaseFailed, &state.ThreadView{Key: key0, Err: errors.New("connection reset")})
 	h.settle(down)
 	h.take()
 	if _, ok := h.button(retryLabel); ok {
@@ -468,7 +540,7 @@ func TestAFailedRefreshKeepsTheLoadedTranscriptAndShowsItsCause(t *testing.T) {
 	key0 := state.ThreadKey{Endpoint: local, Thread: "thread-0"}
 	stale := openThread(key0, "Thread 0")
 	stale.Err = errors.New("history store is busy")
-	v := failedView(key0, client.PhaseConnected, stale)
+	v := failedView(client.PhaseConnected, stale)
 	h.settle(v)
 	h.click(v, "Thread 0")
 	h.settle(v)
@@ -483,7 +555,7 @@ func TestAFailedOlderPageKeepsTheOpenThreadLiveAndRetriesThePage(t *testing.T) {
 	open := openThread(key0, "Thread 0", state.TurnView{ID: "t1", Status: "inProgress"})
 	open.ActiveTurn = "t1"
 	open.OlderErr = errors.New("history read timed out")
-	v := failedView(key0, client.PhaseConnected, open)
+	v := failedView(client.PhaseConnected, open)
 	h.settle(v)
 	h.click(v, "Thread 0")
 	h.settle(v)
@@ -528,8 +600,8 @@ func (r *inputRequestPart) TextInputFocused(layout.Context) bool { return r.inpu
 
 func TestShellPropagatesTranscriptModalAndPartTextInputFocus(t *testing.T) {
 	h := newHarness(t)
-	tr := &modalTranscriptPart{focusPart: focusPart{label: "modal transcript", height: 200}}
-	req := &inputRequestPart{requestPart: requestPart{showing: true, composer: h.composer}}
+	tr := &modalTranscriptPart{label: "modal transcript", height: 200}
+	req := &inputRequestPart{showing: true, composer: h.composer}
 	h.shell.parts.Transcript = tr
 	h.shell.parts.Request = req
 	key0 := state.ThreadKey{Endpoint: local, Thread: "thread-0"}

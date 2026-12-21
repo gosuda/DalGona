@@ -336,7 +336,7 @@ func monospaced(kind Kind) bool {
 	switch kind {
 	case KindCode, KindDiff, KindHTML, KindFigure, KindMath:
 		return true
-	case KindParagraph, KindHeading, KindTable, KindRule, KindNotice:
+	case KindParagraph, KindHeading, KindTable, KindRule, KindNotice, quoteKeyKind:
 		return false
 	}
 	return false

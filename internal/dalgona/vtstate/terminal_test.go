@@ -117,3 +117,63 @@ func TestResizeAppliesClampedCursorAndFreshTabStops(t *testing.T) {
 		t.Fatalf("row 2 = %q, want a tab to column 8", got)
 	}
 }
+
+func TestResettingLeftRightMarginModeRestoresFullWidthScrolling(t *testing.T) {
+	term := New(10, 3)
+	feed(t, term, "\x1b[?69h\x1b[3;6s\x1b[?69l\x1b[3;1Hab\r\ncd\r")
+	if got := screenText(term, 1); got != "ab        " {
+		t.Fatalf("row 1 = %q, want %q", got, "ab        ")
+	}
+	if got := screenText(term, 2); got != "cd        " {
+		t.Fatalf("row 2 = %q, want %q", got, "cd        ")
+	}
+	if got := term.ScrollbackLen(); got != 1 {
+		t.Fatalf("scrollback rows = %d, want 1", got)
+	}
+}
+
+func TestAutowrapInsideLeftRightMarginsReturnsToTheLeftMargin(t *testing.T) {
+	term := New(10, 3)
+	feed(t, term, "\x1b[?69h\x1b[3;6s\x1b[1;3Habcde")
+	if pending, ok := term.PendingCell(); !ok || pending.Column != 2 || pending.Row != 1 {
+		t.Fatalf("pending = %+v (%v), want column 2 row 1", pending, ok)
+	}
+	feed(t, term, "f\r")
+	if got := screenText(term, 0); got != "  abcd    " {
+		t.Fatalf("row 0 = %q, want %q", got, "  abcd    ")
+	}
+	if got := screenText(term, 1); got != "  ef      " {
+		t.Fatalf("row 1 = %q, want %q", got, "  ef      ")
+	}
+}
+
+func TestEraseSavedLinesKeepsTheVisibleScreen(t *testing.T) {
+	term := New(10, 2)
+	feed(t, term, "visible\x1b[3J")
+	if got := screenText(term, 0); got != "visible   " {
+		t.Fatalf("row 0 = %q, want %q", got, "visible   ")
+	}
+}
+
+func TestEraseDisplayFillsWithTheCurrentBackground(t *testing.T) {
+	term := New(10, 2)
+	feed(t, term, "\x1b[44m\x1b[2J")
+	for y := range 2 {
+		for x, c := range term.AppendRow(nil, y) {
+			if c.Style.Background != IndexedColor(4) {
+				t.Fatalf("cell %d,%d background = %+v, want indexed 4", x, y, c.Style.Background)
+			}
+		}
+	}
+}
+
+func TestScrollingARegionBelowTheTopRowKeepsScrollbackEmpty(t *testing.T) {
+	term := New(10, 4)
+	feed(t, term, "HEAD\x1b[2;4r\x1b[4;1Ha\r\nb\r\n")
+	if got := term.ScrollbackLen(); got != 0 {
+		t.Fatalf("scrollback rows = %d, want 0", got)
+	}
+	if got := screenText(term, 0); got != "HEAD      " {
+		t.Fatalf("row 0 = %q, want %q", got, "HEAD      ")
+	}
+}

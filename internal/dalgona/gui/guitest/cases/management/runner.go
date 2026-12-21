@@ -21,21 +21,21 @@ func runnerCases() []cases.Case {
 	runner := panel{46, "runner", "Runner"}
 	return []cases.Case{
 		runner.at("local", "inventory", "Local execution: tools run on the host of local.", nil, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Workspace root: /workspace/dalgona", "builder · e2b · available"))
-			if r.HasLabel("Pull files") || button(t, r, "Reload").Disabled {
+			show(t, r, "Workspace root: /workspace/dalgona", "builder · e2b · available")
+			if has(t, r, "Pull files") || button(t, r, "Reload").Disabled {
 				t.Fatal("unbound thread offered pull or prevented refresh")
 			}
 		}),
 		runner.at("remote-daemon", "workspace", "Remote daemon: the daemon on lab owns this thread.", labDaemon, remoteThread),
 		runner.at("bound", "workspace", "Remote archive execution: tools run in box ci-17 on runner builder.", boundRunner, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("mapped to /workspace in box ci-17", "Pull files"))
-			if button(t, r, "Pull files").Disabled || r.HasLabel("Local execution:") {
+			show(t, r, "mapped to /workspace in box ci-17", "Pull files")
+			if button(t, r, "Pull files").Disabled || has(t, r, "Local execution:") {
 				t.Fatal("bound thread lost its remote workspace")
 			}
 		}),
 		runner.at("destroyed", "unavailable", "The box of runner builder was destroyed", destroyedRunner, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("unavailable: its service cannot be built"))
-			if r.HasLabel("Pull files") {
+			show(t, r, "unavailable: its service cannot be built")
+			if has(t, r, "Pull files") {
 				t.Fatal("a destroyed box offered pull")
 			}
 		}),
@@ -44,13 +44,13 @@ func runnerCases() []cases.Case {
 			return nil
 		}, disabledReload),
 		runner.at("failed", "retry", "Runner status did not load: A required service is unreachable", failedStatus, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Runner status did not load"))
+			show(t, r, "Runner status did not load")
 			if button(t, r, "Reload").Disabled {
 				t.Fatal("failed runner status prevented retry")
 			}
 		}),
 		runner.at("offline", "disconnect", "local is Offline; connect it to runner management", nil, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Local execution:"))
+			show(t, r, "Local execution:")
 			offline(t, r)
 			disabledReload(t, r)
 		}),
@@ -58,36 +58,36 @@ func runnerCases() []cases.Case {
 		runner.at("busy", "pull", "Pull: merging, 1 of 3", runningPull, startPull),
 		runner.at("cancelled", "stop-pull", "The request stopped before anything changed", runningPull, cancelPull),
 		runner.at("conflict", "pull", "Conflicts left in the workspace", conflictedPull, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Pull files"))
-			must(t, r.Click("Pull files"))
-			must(t, r.Wait("1 changed paths, 1 conflicted paths", "Changed:\nmain.go", "resolve them by hand:\ngo.mod"))
+			show(t, r, "Pull files")
+			click(t, r, "Pull files")
+			show(t, r, "1 changed path, 1 conflicted path", "Changed:\nmain.go", "resolve them by hand:\ngo.mod")
 		}),
-		runner.at("confirm", "preview-removal", "Remove 1 boxes on local", stalePreview, previewRemoval),
+		runner.at("confirm", "preview-removal", "Remove 1 box on local", stalePreview, previewRemoval),
 		runner.at("stale", "confirm-removal", "The box ledger changed since the preview", stalePreview, confirmStaleRemoval),
 	}
 }
 
 func cancelPull(t *testing.T, r *guitest.Rig) {
 	startPull(t, r)
-	must(t, r.Click("Stop pull"))
-	must(t, r.Wait("The request stopped before anything changed"))
-	if button(t, r, "Pull files").Disabled || r.HasLabel("Stop pull") {
+	click(t, r, "Stop pull")
+	show(t, r, "The request stopped before anything changed")
+	if button(t, r, "Pull files").Disabled || has(t, r, "Stop pull") {
 		t.Fatal("stopped pull still appears to be running")
 	}
 }
 
 func confirmStaleRemoval(t *testing.T, r *guitest.Rig) {
 	previewRemoval(t, r)
-	must(t, r.Click("Remove 1 boxes on local"))
-	must(t, r.Wait("The box ledger changed since the preview"))
-	if r.HasLabel("Remove 1 boxes on local") || button(t, r, "Preview removable boxes").Disabled {
+	click(t, r, "Remove 1 box on local")
+	show(t, r, "The box ledger changed since the preview")
+	if has(t, r, "Remove 1 box on local") || button(t, r, "Preview removable boxes").Disabled {
 		t.Fatal("stale ledger must force a fresh preview")
 	}
 }
 
 func remoteThread(t *testing.T, r *guitest.Rig) {
-	must(t, r.Wait("Local execution: tools run on the host of local."))
-	must(t, r.Click("Close"))
+	show(t, r, "Local execution: tools run on the host of local.")
+	click(t, r, "Close")
 	key := state.ThreadKey{Endpoint: "lab", Thread: guitest.ThreadID}
 	r.Owner.Submit(state.Connect{Endpoint: key.Endpoint})
 	r.Owner.Submit(state.OpenView{Window: guitest.WindowID, Thread: key})
@@ -98,8 +98,10 @@ func remoteThread(t *testing.T, r *guitest.Rig) {
 			r.ContentReadsSettled(tv) && !r.HasLabel("Loading content") && !r.HasLabel("Formatting…")
 	}))
 	r.Shell.OpenPanel(shell.Route{Panel: "runner", Thread: key})
-	must(t, r.Wait("Local execution: tools run on the host of lab.", "Runners on lab"))
-	if r.HasLabel("Runners on local") || r.HasLabel("Remote archive execution:") {
+	must(t, r.Wait("Runner"))
+	show(t, r, "Local execution: tools run on the host of lab.")
+	show(t, r, "Runners on lab")
+	if has(t, r, "Runners on local") || has(t, r, "Remote archive execution:") {
 		t.Fatal("runner mixed an equal thread on local with the remote daemon")
 	}
 }
@@ -168,9 +170,9 @@ func runningPull(f *guitest.Fixture) error {
 }
 
 func startPull(t *testing.T, r *guitest.Rig) {
-	must(t, r.Wait("Pull files"))
-	must(t, r.Click("Pull files"))
-	must(t, r.Wait("Pull: merging, 1 of 3"))
+	show(t, r, "Pull files")
+	click(t, r, "Pull files")
+	show(t, r, "Pull: merging, 1 of 3")
 	if !button(t, r, "Pull files").Disabled || button(t, r, "Stop pull").Disabled {
 		t.Fatal("a running pull must prevent duplicate requests and allow cancellation")
 	}
@@ -201,7 +203,7 @@ func stalePreview(f *guitest.Fixture) error {
 }
 
 func previewRemoval(t *testing.T, r *guitest.Rig) {
-	must(t, r.Wait("Preview removable boxes"))
-	must(t, r.Click("Preview removable boxes"))
-	must(t, r.Wait("ci-12 on runner service e2b", "Remove 1 boxes on local"))
+	show(t, r, "Preview removable boxes")
+	click(t, r, "Preview removable boxes")
+	show(t, r, "ci-12 on runner service e2b", "Remove 1 box on local")
 }

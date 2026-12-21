@@ -5,6 +5,11 @@ package panel
 import (
 	"gioui.org/layout"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -24,7 +29,7 @@ type refusal struct {
 	panel     string
 	thread    state.ThreadKey
 	turn      string
-	interrupt Button
+	interrupt form.Control
 	sent      bool
 }
 
@@ -56,19 +61,19 @@ func (g *refusal) layout(gtx layout.Context, s *scene) layout.Dimensions {
 		g.interrupt.Busy = "Interrupting"
 	}
 	t, _ := s.env.View.Thread(g.thread)
-	where := threadTitle(t) + " on " + endpointName(s.env.View, g.thread.Endpoint)
+	where := messages.PanelTurnLocation(threadTitle(t), endpointName(s.env.View, g.thread.Endpoint))
 	command := "/" + g.panel
 	content := []layout.Widget{
-		s.para(command + " is unavailable while a turn is working; wait for it to finish or interrupt it first."),
-		s.note("Turn " + g.turn + " is working in " + where + "."),
+		s.para(messages.PanelCommandBlocked(command)),
+		s.note(messages.PanelTurnWorking(g.turn, where)),
 	}
 	var actions []layout.Widget
 	if running {
 		actions = append(actions, func(gtx layout.Context) layout.Dimensions {
-			return g.interrupt.Layout(gtx, s.frame, s.env, "Interrupt", Point)
+			return g.interrupt.Button(gtx, s.frame.Focusable, s.env, "Interrupt", chrome.ButtonPoint)
 		})
 	} else {
-		content = []layout.Widget{s.para("The turn has stopped. Choose " + command + " again to continue.")}
+		content = []layout.Widget{s.para(messages.PanelTurnStopped(command))}
 	}
 	n, row := rows(content)
 	return s.show(gtx, Content{Title: titles[g.panel], Context: ThreadContext(s.env.View, g.thread), Rows: n, Row: row, Actions: actions})

@@ -98,32 +98,45 @@ func OuterRadius(inner, outset int) int {
 	return inner + outset
 }
 
+func FocusOutset(gtx layout.Context) int {
+	return Dp(gtx, theme.FocusOffset) + Dp(gtx, theme.FocusWidth)
+}
+
 func FocusRing(gtx layout.Context, c color.NRGBA, size image.Point, radius int) {
-	offset := Dp(gtx, theme.FocusOffset)
 	width := Dp(gtx, theme.FocusWidth)
-	grow := offset + width
+	grow := FocusOutset(gtx)
 	r := image.Rectangle{Min: image.Pt(-grow, -grow), Max: size.Add(image.Pt(grow, grow))}
 	StrokeRRect(gtx, c, r, OuterRadius(radius, grow), width)
 }
 
 func Clickable(gtx layout.Context, click *widget.Clickable, ring color.NRGBA, radius int, w layout.Widget) layout.Dimensions {
-	if gtx.Constraints.Min.X == gtx.Constraints.Max.X && gtx.Constraints.Min.Y == 0 {
+	var dims layout.Dimensions
+	if fullWidthControl(gtx) {
 		gutter := unit.Dp(theme.FocusWidth + 2*theme.FocusOffset)
 		padding := layout.Inset{Left: gutter, Right: gutter + unit.Dp(theme.ScrollTrackWidth)}
-		dims := click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		dims = click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return padding.Layout(gtx, w)
 		})
-		if gtx.Focused(click) {
-			width := Dp(gtx, theme.FocusWidth)
-			inset := Dp(gtx, theme.FocusOffset)
-			bounds := image.Rectangle{Max: dims.Size.Sub(image.Pt(Dp(gtx, theme.ScrollTrackWidth), 0))}.Inset(inset)
-			StrokeRRect(gtx, ring, bounds, InnerRadius(radius, inset), width)
-		}
-		return dims
+	} else {
+		dims = click.Layout(gtx, w)
 	}
-	dims := click.Layout(gtx, w)
 	if gtx.Focused(click) {
-		FocusRing(gtx, ring, dims.Size, radius)
+		clickFocus(gtx, ring, dims.Size, radius)
 	}
 	return dims
+}
+
+func fullWidthControl(gtx layout.Context) bool {
+	return gtx.Constraints.Min.X == gtx.Constraints.Max.X && gtx.Constraints.Min.Y == 0
+}
+
+func clickFocus(gtx layout.Context, ring color.NRGBA, size image.Point, radius int) {
+	if !fullWidthControl(gtx) {
+		FocusRing(gtx, ring, size, radius)
+		return
+	}
+	width := Dp(gtx, theme.FocusWidth)
+	inset := Dp(gtx, theme.FocusOffset)
+	bounds := image.Rectangle{Max: size.Sub(image.Pt(Dp(gtx, theme.ScrollTrackWidth), 0))}.Inset(inset)
+	StrokeRRect(gtx, ring, bounds, InnerRadius(radius, inset), width)
 }

@@ -227,6 +227,43 @@ func (b *builder) codeBlock(n *ast.CodeBlock, block *Block) {
 	block.Projection = b.lineProjection(n.Value.Segments(), 0)
 }
 
+func (b *builder) fenceClosed(n *ast.CodeBlock) bool {
+	start := n.Pos()
+	end := b.lineEnding(n.Info.Index().Stop).End
+	if segs := n.Value.Segments(); len(segs) > 0 {
+		end = segs[len(segs)-1].Stop
+	}
+	if end == len(b.source) || b.source[end-1] != '\n' {
+		return false
+	}
+	line, _, _ := strings.Cut(b.source[end:], "\n")
+	line, ok := stripQuoteMarkers(n, line)
+	if !ok {
+		return false
+	}
+	line = strings.Trim(line, " \t\r")
+	mark := b.source[start]
+	width := 0
+	for start+width < n.Info.Index().Start && b.source[start+width] == mark {
+		width++
+	}
+	return len(line) >= width && strings.Trim(line, string(mark)) == ""
+}
+
+func stripQuoteMarkers(n ast.Node, line string) (string, bool) {
+	for parent := n.Parent(); parent != nil; parent = parent.Parent() {
+		if _, ok := parent.(*ast.Blockquote); !ok {
+			continue
+		}
+		var found bool
+		line, found = strings.CutPrefix(strings.TrimLeft(line, " \t"), ">")
+		if !found {
+			return "", false
+		}
+	}
+	return line, true
+}
+
 func (b *builder) fenced(n *ast.CodeBlock, block *Block) {
 	block.Language, _ = n.Language(b.raw)
 	block.Kind = KindCode
@@ -236,6 +273,7 @@ func (b *builder) fenced(n *ast.CodeBlock, block *Block) {
 		return
 	}
 	block.Kind = KindFigure
+	block.Key.Provisional = !b.fenceClosed(n)
 	p := &projector{source: b.source}
 	infoIdx := n.Info.Index()
 	info := Span{Start: infoIdx.Start, End: infoIdx.Stop}

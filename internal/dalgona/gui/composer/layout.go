@@ -3,23 +3,25 @@
 package composer
 
 import (
-	"fmt"
 	"image"
 	"image/color"
+	"slices"
 
 	giofont "gioui.org/font"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/unit"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/editor"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -43,11 +45,14 @@ const (
 )
 
 type dockWidgets struct {
-	primary      widget.Clickable
-	queue        widget.Clickable
-	attach       widget.Clickable
-	correct      widget.Clickable
-	copyRejected widget.Clickable
+	primary      form.Control
+	queue        form.Control
+	attach       form.Control
+	correct      form.Control
+	copyRejected form.Control
+	tools        popupList
+	queueShown   bool
+	caption      layout.List
 }
 
 func focusEditor(d *Dock) key.FocusCmd { return key.FocusCmd{Tag: d.editor.Tag()} }
@@ -57,11 +62,11 @@ func (d *Dock) handleClicks(gtx layout.Context, env frame) {
 	d.attach.rows.update(gtx, d, env)
 	d.shell.update(gtx, d, env)
 	d.selectors.update(gtx, d, env)
-	if i, ok := d.palette.rows.clicked(gtx); ok {
-		d.palette.active = i
-		d.openSelected(env)
+	owner := d.popupOwner()
+	if i, ok := d.palette.rows.clicked(gtx); ok && owner == commandPopup {
+		d.chooseCommand(env, i)
 	}
-	if i, ok := d.files.rows.clicked(gtx); ok {
+	if i, ok := d.files.rows.clicked(gtx); ok && owner == filePopup && i < len(d.files.shown) {
 		d.files.active = i
 		d.files.insert(d, env)
 		gtx.Execute(focusEditor(d))
@@ -69,7 +74,27 @@ func (d *Dock) handleClicks(gtx layout.Context, env frame) {
 	d.actionClicks(gtx, env)
 }
 
+func (d *Dock) chooseCommand(env frame, i int) {
+	matches := d.palette.matches(d)
+	if i >= len(matches) {
+		query, _ := d.palette.current(d)
+		d.notice.fail(unknownCommand(query))
+		return
+	}
+	d.palette.active = i
+	d.openCommand(env, matches[i])
+}
+
+func (d *Dock) syncControlDisabled(env frame) {
+	d.ui.primary.Disabled = d.primaryControl(env).reason != ""
+	d.ui.queue.Disabled = !running(env) || d.editor.Draft().Text == exitText || sendBlock(env) != ""
+	d.ui.attach.Disabled = d.host.PickImages == nil || d.attachBlock(env) != ""
+	d.ui.correct.Disabled = !imagesRefused(env, d.draft.chips)
+	d.ui.copyRejected.Disabled = d.notice.rejected == ""
+}
+
 func (d *Dock) actionClicks(gtx layout.Context, env frame) {
+	d.syncControlDisabled(env)
 	if d.ui.primary.Clicked(gtx) {
 		if d.primaryIsStop(env) {
 			d.interrupt(env)
@@ -114,23 +139,55 @@ func (d *Dock) pickImages(env frame) {
 
 func (d *Dock) layout(gtx layout.Context, env frame) layout.Dimensions {
 	look := dockLook{theme: env.Theme, shaper: env.Shaper, palette: env.Theme.Palette(), point: env.Theme.Point(env.Thread.Thread), still: env.Still}
-	parts := []layout.Widget{
-		func(gtx layout.Context) layout.Dimensions { return d.composerCard(gtx, env, look) },
-		d.keywordPart(env, look),
-		d.textPart(env, d.help(gtx, env), caption(look.palette.Dim)),
-		d.noticePart(env, look),
-	}
-	path := access.Path("composer", string(env.Thread.Endpoint), string(env.Thread.Thread))
+	path := access.Path("composer", string(env.Thread.Endpoint), env.Thread.Thread)
 	n := platform.SemanticNode{ID: platform.NodeID(path), Role: platform.RoleDocument, Name: "Composer"}
-	return access.Group(gtx, n, access.Actions{}, func(gtx layout.Context) layout.Dimensions { return column(gtx, theme.Space2, parts...) })
+	dims := access.Group(gtx, n, access.Actions{}, func(gtx layout.Context) layout.Dimensions {
+		card := func(gtx layout.Context) layout.Dimensions { return d.composerCard(gtx, env, look) }
+		if compactDock(gtx, env) {
+			return column(gtx, 0, card, func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Top: unit.Dp(theme.Space1)}.Layout(gtx, d.metadata(env, look))
+			}, d.noticePart(env, look))
+		}
+		return column(gtx, theme.Space2, card, d.metadata(env, look), d.noticePart(env, look))
+	})
+	if popup := d.listPart(env, look); !env.Modal && popup != nil {
+		access.Scope(gtx, path, func(gtx layout.Context) layout.Dimensions {
+			d.deferPopupAbove(gtx, popup, env.CompletionHeight)
+			return layout.Dimensions{}
+		})
+	}
+	return dims
+}
+
+func compactDock(gtx layout.Context, env frame) bool {
+	return gtx.Constraints.Max.X <= chrome.Dp(gtx, theme.StatusCompactWidth) ||
+		env.ComposerHeight > 0 && env.ComposerHeight <= chrome.Dp(gtx, theme.SmallZoomDockHeight)
+}
+
+func (d *Dock) metadata(env frame, look dockLook) layout.Widget {
+	return func(gtx layout.Context) layout.Dimensions {
+		help, keywords := d.help(gtx, env), d.keywordLine(env)
+		st := caption(look.palette.Dim)
+		st.MaxLines = 1
+		d.ui.caption.Axis = layout.Horizontal
+		return d.ui.caption.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
+			if keywords == "" {
+				return chrome.PaintText(gtx, look.shaper, st, help)
+			}
+			first, second := help, keywords
+			if help == helpIdle {
+				first, second = keywords, help
+			}
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(d.textPart(env, first, st)),
+				layout.Rigid(layout.Spacer{Width: unit.Dp(theme.Space3)}.Layout),
+				layout.Rigid(d.textPart(env, second, st)),
+			)
+		})
+	}
 }
 
 func (d *Dock) composerCard(gtx layout.Context, env frame, look dockLook) layout.Dimensions {
-	if !env.Modal {
-		if popup := d.listPart(env, look); popup != nil {
-			d.deferPopupAbove(gtx, popup)
-		}
-	}
 	radius := chrome.Dp(gtx, theme.RadiusField)
 	call, dims := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
 		return d.cardBody(gtx, env, look)
@@ -158,11 +215,14 @@ func (d *Dock) cardBorder(gtx layout.Context, env frame, p theme.Palette) (color
 	return p.Strong, w
 }
 
-func (d *Dock) deferPopupAbove(gtx layout.Context, popup layout.Widget) {
+func (d *Dock) deferPopupAbove(gtx layout.Context, popup layout.Widget, height int) {
 	popGtx := gtx
 	popGtx.Constraints.Min = image.Point{}
-	popCall, popDims := chrome.Record(popGtx, popup)
 	gap := chrome.Dp(gtx, theme.Space2)
+	if height > 0 {
+		popGtx.Constraints.Max.Y = max(0, height-gap)
+	}
+	popCall, popDims := chrome.Record(popGtx, popup)
 	rec := op.Record(gtx.Ops)
 	chrome.Place(gtx, image.Pt(0, -popDims.Size.Y-gap), popCall)
 	op.Defer(gtx.Ops, rec.Stop())
@@ -207,6 +267,11 @@ func (d *Dock) shellModeHeader(gtx layout.Context, look dockLook) layout.Dimensi
 
 func (d *Dock) editorArea(gtx layout.Context, env frame, look dockLook) layout.Dimensions {
 	inset := layout.Inset{Top: unit.Dp(theme.Space3), Bottom: unit.Dp(theme.Space1), Left: unit.Dp(theme.Space4), Right: unit.Dp(theme.Space4)}
+	if compactDock(gtx, env) {
+		inset.Top, inset.Left, inset.Right = unit.Dp(theme.Space1), unit.Dp(theme.Space2), unit.Dp(theme.Space2)
+		inset.Bottom = 0
+		gtx.Constraints.Max.Y = min(gtx.Constraints.Max.Y, chrome.Dp(gtx, theme.FieldActionHeight-theme.Space1))
+	}
 	return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		return d.editorView(gtx, env, look)
 	})
@@ -214,6 +279,11 @@ func (d *Dock) editorArea(gtx layout.Context, env frame, look dockLook) layout.D
 
 func (d *Dock) cardFooter(gtx layout.Context, env frame, look dockLook) layout.Dimensions {
 	inset := layout.Inset{Top: unit.Dp(theme.Space1), Bottom: unit.Dp(theme.Space2), Left: unit.Dp(theme.Space3), Right: unit.Dp(theme.Space2)}
+	if compactDock(gtx, env) {
+		return layout.Inset{Left: unit.Dp(theme.Space1), Right: unit.Dp(theme.Space1), Bottom: unit.Dp(theme.Space1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return d.compactFooter(gtx, env, look)
+		})
+	}
 	return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		left := d.footerLeftWidgets(env, look)
 		right := d.footerRightWidgets(env, look)
@@ -231,10 +301,33 @@ func (d *Dock) cardFooter(gtx layout.Context, env frame, look dockLook) layout.D
 	})
 }
 
+func (d *Dock) compactFooter(gtx layout.Context, env frame, look dockLook) layout.Dimensions {
+	look.compact = true
+	right := d.footerRightWidgets(env, look)
+	if shown := running(env) && d.editor.Draft().Text != exitText; shown != d.ui.queueShown {
+		d.ui.queueShown = shown
+		d.ui.tools.list.ScrollTo(0)
+	}
+	tools := right[: len(right)-1 : len(right)-1]
+	tools = append(tools, d.footerLeftWidgets(env, look)...)
+	return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Max.Y = chrome.Dp(gtx, theme.FieldActionHeight)
+			return d.ui.tools.layout(gtx, look, 1, func(gtx layout.Context, _ int) layout.Dimensions {
+				gtx.Constraints.Min.X = 0
+				gtx.Constraints.Max.X = max(0, gtx.Constraints.Max.X-chrome.Dp(gtx, theme.ScrollTrackWidth))
+				return column(gtx, theme.Space1, tools...)
+			})
+		}),
+		layout.Rigid(layout.Spacer{Width: unit.Dp(theme.Space1)}.Layout),
+		layout.Rigid(right[len(right)-1]),
+	)
+}
+
 func (d *Dock) footerLeftWidgets(env frame, look dockLook) []layout.Widget {
 	var items []layout.Widget
 	if d.host.PickImages != nil {
-		attach := control{click: &d.ui.attach, label: "Attach image", variant: variantQuiet, reason: d.attachBlock(env), height: theme.TagHeight}
+		attach := control{ctl: &d.ui.attach, label: "Attach image", variant: variantQuiet, reason: d.attachBlock(env), height: theme.TagHeight}
 		items = append(items, func(gtx layout.Context) layout.Dimensions { return attach.layout(gtx, look) })
 	}
 	items = append(items, d.selectors.widgets(env, look)...)
@@ -244,11 +337,11 @@ func (d *Dock) footerLeftWidgets(env frame, look dockLook) []layout.Widget {
 func (d *Dock) footerRightWidgets(env frame, look dockLook) []layout.Widget {
 	var items []layout.Widget
 	if imagesRefused(env, d.draft.chips) {
-		correct := control{click: &d.ui.correct, label: "Change model", describe: string(errImagesRefused), variant: variantSecondary, height: theme.FieldActionHeight}
+		correct := control{ctl: &d.ui.correct, label: "Change model", describe: string(errImagesRefused), variant: variantSecondary, height: theme.FieldActionHeight}
 		items = append(items, func(gtx layout.Context) layout.Dimensions { return correct.layout(gtx, look) })
 	}
 	if running(env) && d.editor.Draft().Text != exitText {
-		queue := control{click: &d.ui.queue, label: "Queue follow-up", describe: "Alt+Enter", variant: variantQuiet, reason: sendBlock(env), height: theme.FieldActionHeight}
+		queue := control{ctl: &d.ui.queue, label: "Queue follow-up", describe: "Alt+Enter", variant: variantQuiet, reason: sendBlock(env), height: theme.FieldActionHeight}
 		items = append(items, func(gtx layout.Context) layout.Dimensions { return queue.layout(gtx, look) })
 	}
 	primary := d.primaryControl(env)
@@ -261,24 +354,6 @@ func (d *Dock) part(shown bool, w layout.Widget) layout.Widget {
 		return nil
 	}
 	return w
-}
-
-func (d *Dock) keywordPart(env frame, look dockLook) layout.Widget {
-	st := caption(look.palette.Dim)
-	txt := d.keywordLine(env)
-	return func(gtx layout.Context) layout.Dimensions {
-		measure := gtx
-		measure.Constraints.Min = image.Point{}
-		_, line := chrome.Record(measure, func(gtx layout.Context) layout.Dimensions {
-			return chrome.PaintText(gtx, env.Shaper, st, "Keywords")
-		})
-		if txt == "" {
-			return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, line.Size.Y)}
-		}
-		dims := chrome.PaintText(gtx, env.Shaper, st, txt)
-		dims.Size.Y = max(dims.Size.Y, line.Size.Y)
-		return dims
-	}
 }
 
 func (d *Dock) textPart(env frame, txt string, st chrome.TextStyle) layout.Widget {
@@ -312,9 +387,9 @@ func (d *Dock) help(gtx layout.Context, env frame) string {
 		return helpArmed
 	case d.entry().kind == entryShell:
 		if d.entry().excludeContext {
-			return fmt.Sprintf("Enter runs the command locally in %s. Output is excluded from agent context.", d.shellRoot(env))
+			return messages.ComposerShellHelpLocal(d.shellRoot(env))
 		}
-		return fmt.Sprintf("Enter runs the command in %s. It is not sent to the agent.", d.shellRoot(env))
+		return messages.ComposerShellHelp(d.shellRoot(env))
 	case running(env):
 		return helpRunning
 	}
@@ -323,9 +398,9 @@ func (d *Dock) help(gtx layout.Context, env frame) string {
 
 func (d *Dock) shellRoot(env frame) string {
 	runs := env.view.ShellRuns(d.key)
-	for i := len(runs) - 1; i >= 0; i-- {
-		if runs[i].Root != "" {
-			return runs[i].Root
+	for _, run := range slices.Backward(runs) {
+		if run.Root != "" {
+			return run.Root
 		}
 	}
 	if fs := env.view.FileSearch(d.key); fs.Root != "" {
@@ -337,12 +412,37 @@ func (d *Dock) shellRoot(env frame) string {
 	return "the thread's runner workspace"
 }
 
-func (d *Dock) listPart(env frame, look dockLook) layout.Widget {
+type popupOwner uint8
+
+const (
+	noPopup popupOwner = iota
+	selectorPopup
+	commandPopup
+	filePopup
+)
+
+func (d *Dock) popupOwner() popupOwner {
 	switch {
+	case d.selectors.isOpen():
+		return selectorPopup
 	case d.palette.open(d):
-		return func(gtx layout.Context) layout.Dimensions { return d.paletteView(gtx, env, look) }
+		return commandPopup
 	case d.files.requested():
+		return filePopup
+	default:
+		return noPopup
+	}
+}
+
+func (d *Dock) listPart(env frame, look dockLook) layout.Widget {
+	switch d.popupOwner() {
+	case selectorPopup:
+		return func(gtx layout.Context) layout.Dimensions { return d.selectors.popover(gtx, env, look) }
+	case commandPopup:
+		return func(gtx layout.Context) layout.Dimensions { return d.paletteView(gtx, env, look) }
+	case filePopup:
 		return func(gtx layout.Context) layout.Dimensions { return d.filesView(gtx, env, look) }
+	case noPopup:
 	}
 	return nil
 }
@@ -411,7 +511,7 @@ func (d *Dock) noticePart(env frame, look dockLook) layout.Widget {
 		if d.notice.rejected == "" {
 			return text(gtx)
 		}
-		copyText := control{click: &d.ui.copyRejected, label: "Copy rejected text", variant: variantSecondary}
+		copyText := control{ctl: &d.ui.copyRejected, label: "Copy rejected text", variant: variantSecondary}
 		return flow(gtx, theme.Space3, text, func(gtx layout.Context) layout.Dimensions {
 			return copyText.layout(gtx, look)
 		})
@@ -424,7 +524,7 @@ func (d *Dock) primaryIsStop(env frame) bool {
 
 func (d *Dock) primaryControl(env frame) control {
 	c := control{
-		click: &d.ui.primary, label: "Send", variant: variantPoint,
+		ctl: &d.ui.primary, label: "Send", variant: variantPoint,
 		height: theme.FieldActionHeight, radius: chrome.InnerRadiusDp(theme.RadiusField, theme.Space2),
 	}
 	switch {
@@ -482,6 +582,8 @@ func (d *Dock) editorView(gtx layout.Context, env frame, look dockLook) layout.D
 func (d *Dock) recordEditor(gtx layout.Context, size image.Point, env frame) {
 	n := platform.SemanticNode{ID: "message", Role: platform.RoleTextField, Name: d.label(), Description: d.help(gtx, env), Placeholder: d.placeholder(), Action: "edit"}
 	access.Add(gtx, image.Rectangle{Max: size}, n, access.Actions{Editor: d.editor, Rejected: func(err error) { d.notice.fail(rejectionText(err)) }})
+	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+	event.Op(gtx.Ops, chrome.FocusBoundsTag(d.editor.Tag()))
 }
 
 func (d *Dock) attachBlock(env frame) string {

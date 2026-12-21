@@ -12,13 +12,19 @@ import (
 	"strings"
 
 	"gioui.org/layout"
+	"gioui.org/unit"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
 const (
@@ -61,8 +67,7 @@ type settingSpec struct {
 }
 
 var settingWords = map[string]string{
-	"ask": "Ask", "auto": "Auto", "yolo": "Yolo",
-	"read-only": "Read-only", "workspace-write": "Workspace write", "off": "Off",
+	"ask": "Ask", "auto": "Auto",
 	"allow": "Allow", "deny": "Deny",
 	"adaptive": "Adaptive", "prompt-each": "Prompt each", "fail": "Fail",
 	"normal": "Normal", "eval-first": "Eval first", "eval-only": "Eval only",
@@ -122,16 +127,16 @@ type settingsPanel struct {
 	readErr       string
 	conflict      string
 	version       string
-	retry         Button
+	retry         form.Control
 	order         []settingSpec
 	options       map[string][]string
 	saved         settingsDraft
 	draft         settingsDraft
-	enumChoices   map[string][]Choice
-	roots         field
-	hide          []Check
-	bools         map[string]*Check
-	links         [3]Button
+	enumChoices   map[string][]form.Control
+	roots         form.Field
+	hide          []form.Control
+	bools         map[string]*form.Control
+	links         [3]form.Control
 	op            operation
 }
 
@@ -149,7 +154,7 @@ func (p *settingsPanel) release(out *[]state.Intent) {
 }
 
 func (p *settingsPanel) textInputFocused(gtx layout.Context) bool {
-	return p.roots.focused(gtx)
+	return p.roots.Focused(gtx)
 }
 
 func wordFor(value string) string {
@@ -157,6 +162,22 @@ func wordFor(value string) string {
 		return w
 	}
 	return value
+}
+
+func optionLabel(key, value string) string {
+	var label string
+	switch key {
+	case keyApproval:
+		label = messages.Approval(value)
+	case keySandboxMode:
+		label = messages.Sandbox(value)
+	default:
+		return wordFor(value)
+	}
+	if label == "Unknown" {
+		return wordFor(value)
+	}
+	return label
 }
 
 type parsedSettings struct {
@@ -174,7 +195,7 @@ func parseSettings(reply settingsReply) parsedSettings {
 		spec.key = s.Key
 		if !known {
 			spec.legend = textinput.Escaped(s.Key)
-			spec.problem = "Choose a value for " + spec.legend + "."
+			spec.problem = messages.SettingsChooseValue(spec.legend)
 			k := s.Value.Kind()
 			spec.numeric = k == jsontext.KindNumber
 			if k == jsontext.KindTrue || k == jsontext.KindFalse {
@@ -275,12 +296,10 @@ func (p *settingsPanel) settleRead(s *scene) {
 	p.version, p.draft, p.loaded = reply.Version, draft, true
 }
 
-func settingInput(legend, text string) field {
-	f := newField(legend, linePolicy)
-	if e := f.ensure(); e != nil && text != "" {
-		if err := e.SetDraft(textinput.Draft{Text: text}); err != nil {
-			f.fault = faultNotice(err, linePolicy)
-		}
+func settingInput(legend, text string) form.Field {
+	f := form.Field{Label: legend, Policy: linePolicy}
+	if text != "" {
+		f.Set(text)
 	}
 	return f
 }
@@ -385,18 +404,46 @@ func (p *settingsPanel) save(s *scene) {
 }
 
 func (p *settingsPanel) chooseEnum(gtx layout.Context, key string) {
-	choices := p.enumChoices[key]
+	controls := p.enumControls(key)
 	for i, value := range p.options[key] {
-		if i < len(choices) && choices[i].Clicked(gtx) {
+		if controls[i].Clicked(gtx) {
 			p.draft.enums[key], p.op.err = value, ""
 		}
 	}
 }
 
+func (p *settingsPanel) enumControls(key string) []form.Control {
+	if p.enumChoices == nil {
+		p.enumChoices = map[string][]form.Control{}
+	}
+	n := len(p.options[key])
+	for len(p.enumChoices[key]) < n {
+		p.enumChoices[key] = append(p.enumChoices[key], form.Control{})
+	}
+	p.enumChoices[key] = p.enumChoices[key][:n]
+	for i := range p.enumChoices[key] {
+		p.enumChoices[key][i].Disabled = p.op.call.running()
+	}
+	return p.enumChoices[key]
+}
+
+func (p *settingsPanel) hideControls() []form.Control {
+	n := len(p.options[keyStatusHide])
+	for len(p.hide) < n {
+		p.hide = append(p.hide, form.Control{})
+	}
+	p.hide = p.hide[:n]
+	for i := range p.hide {
+		p.hide[i].Disabled = p.op.call.running()
+	}
+	return p.hide
+}
+
 func (p *settingsPanel) chooseStatusHide(gtx layout.Context) {
 	items := p.options[keyStatusHide]
-	for i := range min(len(p.hide), len(items)) {
-		if p.hide[i].Clicked(gtx) {
+	controls := p.hideControls()
+	for i := range min(len(controls), len(items)) {
+		if controls[i].Clicked(gtx) {
 			p.draft.statusHide, p.op.err = toggled(p.draft.statusHide, items[i]), ""
 		}
 	}
@@ -409,8 +456,8 @@ func (p *settingsPanel) choose(gtx layout.Context, s *scene) {
 		case kindEnum:
 			p.chooseEnum(gtx, key)
 		case kindRoots:
-			if ev := p.roots.update(gtx, s.frame); ev.changed {
-				p.draft.writableRoots, p.op.err = splitRoots(p.roots.text()), ""
+			if ev := p.roots.Update(gtx, s.frame.RequestDismiss); ev.Changed {
+				p.draft.writableRoots, p.op.err = splitRoots(p.roots.Text()), ""
 			}
 		case kindStatusHide:
 			p.chooseStatusHide(gtx)
@@ -427,13 +474,14 @@ func (p *settingsPanel) chooseBool(gtx layout.Context, key string) {
 	}
 }
 
-func (p *settingsPanel) boolCheck(key string) *Check {
+func (p *settingsPanel) boolCheck(key string) *form.Control {
 	if p.bools == nil {
-		p.bools = map[string]*Check{}
+		p.bools = map[string]*form.Control{}
 	}
 	if p.bools[key] == nil {
-		p.bools[key] = &Check{}
+		p.bools[key] = &form.Control{}
 	}
+	p.bools[key].Disabled = p.op.call.running()
 	return p.bools[key]
 }
 
@@ -455,7 +503,7 @@ func toggled(items []string, item string) []string {
 
 func (p *settingsPanel) update(gtx layout.Context, s *scene) {
 	p.endpoint = defaultEndpoint(s.env, p.endpoint)
-	if id, changed := p.picker.update(gtx, s.env.View.Endpoints(), p.endpoint); changed {
+	if id, changed := p.picker.update(gtx, s.env.View.Endpoints(), p.endpoint); changed && !p.op.call.running() {
 		p.release(s.out)
 		*p = settingsPanel{
 			notifications: p.notifications,
@@ -464,7 +512,7 @@ func (p *settingsPanel) update(gtx layout.Context, s *scene) {
 		}
 	}
 	p.load(gtx, s)
-	if p.loaded {
+	if p.loaded && !p.op.call.running() {
 		p.choose(gtx, s)
 	}
 	if p.op.run.Clicked(gtx) && p.loaded && !p.op.call.running() {
@@ -490,7 +538,7 @@ func (p *settingsPanel) settleSave(s *scene) {
 		s.announce(platform.AnnounceFailure, p.conflict)
 		return
 	}
-	p.op.err = "Could not save settings: " + failure(v)
+	p.op.err = messages.SettingsWriteError(failure(v))
 	s.announce(platform.AnnounceFailure, p.op.err)
 }
 
@@ -503,36 +551,68 @@ func (p *settingsPanel) load(gtx layout.Context, s *scene) {
 	if p.retry.Clicked(gtx) || !p.loaded && !p.read.running() && p.readErr == "" {
 		p.startRead(s)
 	}
+	reading := p.read.running()
 	p.settleRead(s)
+	if reading && p.readErr != "" && gtx.Focused(p.links[0].Tag()) && !s.frame.steppedTo(p.links[0].Tag()) {
+		s.frame.Focus(gtx, p.retry.Tag())
+	}
+}
+
+func (p *settingsPanel) guardScrim() bool {
+	return p.roots.Composing() ||
+		!maps.Equal(p.saved.enums, p.draft.enums) ||
+		!maps.Equal(p.saved.bools, p.draft.bools) ||
+		!slices.Equal(p.saved.writableRoots, p.draft.writableRoots) ||
+		!slices.Equal(p.saved.statusHide, p.draft.statusHide) && !sameItems(p.saved.statusHide, p.draft.statusHide)
 }
 
 func (p *settingsPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	p.update(gtx, s)
+	for i := range p.picker.options {
+		p.picker.options[i].Disabled = p.op.call.running()
+	}
 	content := p.picker.rows(s, "Endpoint", p.endpoint)
 	if p.conflict != "" {
 		content = append(content, s.alert(p.conflict))
 	}
 	content = append(content, p.body(s)...)
-	content = append(content, p.op.status(s, "Saving the settings")...)
+	if p.op.err != "" && compactSettings(gtx) && !p.op.call.unknown(s) && !p.op.call.running() {
+		st := failureText(s.env.Theme.Palette())
+		st.Size, st.Leading = theme.SizeSmall, theme.LeadingDescription
+		content = append(content, func(gtx layout.Context) layout.Dimensions {
+			return announced(gtx, s.env.Shaper, st, p.op.err)
+		})
+	} else {
+		content = append(content, p.op.status(s, "Saving the settings")...)
+	}
 	content = append(content, p.linkRows(s)...)
 	if p.notifications != nil {
 		content = append(content, func(gtx layout.Context) layout.Dimensions { return p.notifications.Layout(gtx, s.env) })
 	}
 	p.op.run.Disabled = !p.loaded
 	n, row := rows(content)
+	reserve := 0
+	if p.readErr != "" {
+		reserve = recoveryReserve(gtx)
+	}
 	return s.show(gtx, Content{
-		Title: titles["settings"], Context: EndpointContext(s.env.View, p.endpoint), Rows: n, Row: row, Dismiss: "Close",
-		Actions: []layout.Widget{p.op.button(s, "Save", "Saving", Point)},
+		Title: titles["settings"], Context: EndpointContext(s.env.View, p.endpoint), Rows: n, Row: row, Dismiss: "Close", Reserve: reserve,
+		guardScrim: p.guardScrim(),
+		Actions:    []layout.Widget{p.op.button(s, "Save", "Saving", chrome.ButtonPoint)},
 	})
+}
+
+func compactSettings(gtx layout.Context) bool {
+	return gtx.Constraints.Max.Y < gtx.Sp(unit.Sp(theme.PanelCompactTextHeight))
 }
 
 func (p *settingsPanel) body(s *scene) []layout.Widget {
 	switch {
 	case p.readErr != "":
 		return []layout.Widget{
-			s.alert("Unable to read the settings: " + p.readErr),
+			s.alert(messages.SettingsReadError(p.readErr)),
 			func(gtx layout.Context) layout.Dimensions {
-				return p.retry.Layout(gtx, s.frame, s.env, "Try again", Secondary)
+				return p.retry.Button(gtx, s.frame.Focusable, s.env, "Try again", chrome.ButtonSecondary)
 			},
 		}
 	case !p.loaded:
@@ -547,7 +627,7 @@ func (p *settingsPanel) body(s *scene) []layout.Widget {
 			out = append(out, s.legend("Features"))
 			featuresLegend = true
 		}
-		out = append(out, p.settingRows(s, key, spec)...)
+		out = append(out, p.settingRows(s, spec)...)
 		if !policyNoted && p.threadPolicyChanged(key) {
 			out = append(out, s.note("Open threads keep their existing approval and sandbox."))
 			policyNoted = true
@@ -566,59 +646,93 @@ func (p *settingsPanel) threadPolicyChanged(key string) bool {
 	return false
 }
 
-func (p *settingsPanel) settingRows(s *scene, key string, spec settingSpec) []layout.Widget {
+func (p *settingsPanel) settingRows(s *scene, spec settingSpec) []layout.Widget {
 	switch spec.kind {
 	case kindEnum:
-		return p.enumRows(s, key, spec.legend)
+		return p.enumRows(s, spec.key, spec.legend)
 	case kindRoots:
-		return []layout.Widget{func(gtx layout.Context) layout.Dimensions { return p.roots.layout(gtx, s) }}
+		return []layout.Widget{func(gtx layout.Context) layout.Dimensions {
+			p.roots.Label = spec.legend
+			if p.op.call.running() {
+				return p.roots.Layout(gtx.Disabled(), s.frame.Focusable, s.env)
+			}
+			return p.roots.Layout(gtx, s.frame.Focusable, s.env)
+		}}
 	case kindStatusHide:
 		return p.hideRows(s)
 	case kindBool:
-		check := p.boolCheck(key)
-		opt := Option{Label: spec.legend, Selected: p.draft.bools[key], Description: spec.description}
-		return []layout.Widget{func(gtx layout.Context) layout.Dimensions { return check.Layout(gtx, s.frame, s.env, opt) }}
+		return p.featureRows(s, spec)
 	}
 	return nil
 }
 
+func (p *settingsPanel) featureRows(s *scene, spec settingSpec) []layout.Widget {
+	check := p.boolCheck(spec.key)
+	opt := form.Option{ID: platform.NodeID(access.Path("setting", spec.key)), Label: spec.legend, Selected: p.draft.bools[spec.key], Description: spec.description}
+	row := func(gtx layout.Context) layout.Dimensions {
+		return check.Check(gtx, s.frame.Focusable, s.env, opt)
+	}
+	if spec.description == "" {
+		return []layout.Widget{row}
+	}
+	opt.Content = func(gtx layout.Context) layout.Dimensions {
+		st := bodyText(s.env.Theme.Palette())
+		if check.Disabled || !gtx.Enabled() {
+			st.Color = s.env.Theme.Palette().Dim
+		}
+		return chrome.DrawText(gtx, s.env.Shaper, st, spec.legend)
+	}
+	inset := layout.Inset{Left: dpUnit(themeOptionIndent + theme.Space3)}
+	return []layout.Widget{row, func(gtx layout.Context) layout.Dimensions {
+		return inset.Layout(gtx, s.note(spec.description))
+	}}
+}
+
 func (p *settingsPanel) enumRows(s *scene, key, legend string) []layout.Widget {
-	if p.enumChoices == nil {
-		p.enumChoices = map[string][]Choice{}
-	}
+	controls := p.enumControls(key)
 	values := p.options[key]
-	for len(p.enumChoices[key]) < len(values) {
-		p.enumChoices[key] = append(p.enumChoices[key], Choice{})
-	}
-	choices := p.enumChoices[key]
-	out := []layout.Widget{s.legend(legend)}
+	options := make([]form.Option, len(values))
 	for i, value := range values {
-		o := Option{Label: wordFor(value), Selected: p.draft.enums[key] == value}
-		out = append(out, func(gtx layout.Context) layout.Dimensions { return choices[i].Layout(gtx, s.frame, s.env, o) })
+		options[i] = form.Option{ID: platform.NodeID(access.Path("setting", key, value)), Label: optionLabel(key, value), Selected: p.draft.enums[key] == value}
 	}
-	return out
+	return []layout.Widget{
+		s.legend(legend),
+		func(gtx layout.Context) layout.Dimensions {
+			return form.Segments(gtx, s.frame.Focusable, s.env, controls, options)
+		},
+	}
 }
 
 func (p *settingsPanel) hideRows(s *scene) []layout.Widget {
+	controls := p.hideControls()
 	items := p.options[keyStatusHide]
-	for len(p.hide) < len(items) {
-		p.hide = append(p.hide, Check{})
-	}
-	out := []layout.Widget{s.legend("Hidden status items")}
+	var out []layout.Widget
+	out = append(out, s.legend("Hidden status items"))
 	for i, item := range items {
-		o := Option{Label: wordFor(item), Selected: slices.Contains(p.draft.statusHide, item)}
-		out = append(out, func(gtx layout.Context) layout.Dimensions { return p.hide[i].Layout(gtx, s.frame, s.env, o) })
+		o := form.Option{ID: platform.NodeID(access.Path("setting", keyStatusHide, item)), Label: wordFor(item), Selected: slices.Contains(p.draft.statusHide, item)}
+		out = append(out, func(gtx layout.Context) layout.Dimensions { return controls[i].Check(gtx, s.frame.Focusable, s.env, o) })
 	}
 	return out
 }
 
 func (p *settingsPanel) linkRows(s *scene) []layout.Widget {
-	labels := [...]string{"Endpoints", "MCP servers", "Failure reporting"}
-	out := []layout.Widget{s.legend("More settings")}
-	for i, label := range labels {
-		out = append(out, func(gtx layout.Context) layout.Dimensions {
-			return p.links[i].Layout(gtx, s.frame, s.env, label, Secondary)
-		})
+	for i := range p.links {
+		p.links[i].Disabled = p.op.call.running()
 	}
-	return out
+	labels := [...]string{"Endpoints", "MCP servers", "Failure reporting"}
+	widgets := make([]layout.Widget, len(labels))
+	for i, label := range labels {
+		widgets[i] = func(gtx layout.Context) layout.Dimensions {
+			return p.links[i].Button(gtx, s.frame.Focusable, s.env, label, chrome.ButtonSecondary)
+		}
+	}
+	return []layout.Widget{
+		s.legend("More settings"),
+		func(gtx layout.Context) layout.Dimensions {
+			inset := layout.UniformInset(gtx.Metric.PxToDp(chrome.FocusOutset(gtx)))
+			return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return form.Flow(gtx, theme.Space2, widgets...)
+			})
+		},
+	}
 }

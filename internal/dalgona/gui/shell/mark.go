@@ -5,7 +5,6 @@ package shell
 import (
 	"bytes"
 	json "encoding/json/v2"
-	"fmt"
 	"image"
 	"math"
 	"slices"
@@ -20,6 +19,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -108,7 +108,7 @@ func CandyStatusFor(tv *state.ThreadView) (CandyState, string) {
 		return CandyHairlineCrack, candyWordHighContext
 	}
 	if fails := consecutiveFailedTurns(tv.Turns); fails >= candyStrainFailLimit {
-		return CandyHairlineCrack, fmt.Sprintf("Stuck · %d fails", fails)
+		return CandyHairlineCrack, messages.WindowCandyFailures(fails)
 	}
 	if tv.ActiveTurn == "" && len(tv.Turns) > 0 && turnVerified(tv.Turns[len(tv.Turns)-1]) {
 		return CandyStampedClean, candyWordVerified
@@ -118,8 +118,7 @@ func CandyStatusFor(tv *state.ThreadView) (CandyState, string) {
 
 func consecutiveFailedTurns(turns []state.TurnView) int {
 	count := 0
-	for i := len(turns) - 1; i >= 0; i-- {
-		turn := turns[i]
+	for _, turn := range slices.Backward(turns) {
 		if turnCompacted(turn) {
 			break
 		}

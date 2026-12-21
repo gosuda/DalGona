@@ -149,6 +149,7 @@ func emittedInventory(t *testing.T) []string {
 }
 
 func TestEngineOutputInventoryListsEveryEmittedFeature(t *testing.T) {
+	t.Parallel()
 	emitted := emittedInventory(t)
 	if os.Getenv(inventoryUpdateEnv) == "update" {
 		if err := os.WriteFile(inventoryPath, []byte(strings.Join(emitted, "\n")+"\n"), 0o644); err != nil {

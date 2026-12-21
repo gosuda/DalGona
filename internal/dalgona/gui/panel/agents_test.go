@@ -149,17 +149,20 @@ func TestAgentsPanelGraphUsesFourDesignPalettes(t *testing.T) {
 	}
 	themes := []theme.Name{theme.Night, theme.SoftNight, theme.Day, theme.SoftDay}
 	palettes := make([]figure.Theme, 0, len(themes))
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
 	for _, name := range themes {
 		h := openAgentsWithResult(t, fn, sampleTopologyResult("plan -> build\n"))
 		h.panels.agents.tab = agentsTabGraph
 		h.panels.agents.startCompile(h.testSceneFor(name), "k-"+nameString(name), "plan -> build\n")
+		timer.Reset(2 * time.Second)
 		select {
 		case pal := <-gotCh:
 			if pal != figurePalette(name.Palette()) {
 				t.Fatalf("palette mismatch for %v: got %+v", name, pal)
 			}
 			palettes = append(palettes, pal)
-		case <-time.After(2 * time.Second):
+		case <-timer.C:
 			t.Fatalf("compile did not run for %v", name)
 		}
 		h.panels.agents.compiler.wg.Wait()

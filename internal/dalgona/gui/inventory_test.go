@@ -56,7 +56,7 @@ var inventory = []proof{
 	{"C26", "panel", []string{"TestAPIKeyFlowStartsWithoutCallbackAndSubmitsTheExactKey", "TestCursorFlowOmitsTheCallbackModeAndHandsOffToTheApplicationOnce"}},
 	{"C27", "panel", []string{"TestSearchStartsAfterTheDelayWithTheUnchangedQuery", "TestEndpointConnectingAfterTheDelayIsSearchedOnce"}},
 	{"C28", "panel", []string{"TestRemoteStartSendsTheTypedPathThroughTheChosenEndpoint"}},
-	{"C29", "panel", []string{"TestCompactionExplainsTheJournalAndRefreshesOnSuccess"}},
+	{"C29", "panel", []string{"TestCompactionExplainsThreadHistoryAndRefreshesOnSuccess"}},
 	{"C30", "panel", []string{"TestForkSendsTheExactTurnAndOpensTheReturnedThread"}},
 	{"C31", "panel", []string{"TestTreeShowsParentsAndLeafAndSetsTheExactTurn"}},
 	{"C32", "panel", []string{"TestRewindPresetsTheUserTurnAndNeedsConfirmation"}},

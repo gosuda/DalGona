@@ -484,8 +484,8 @@ func (r *checkpointReader) cursorFields(c *cursor) {
 	c.x = r.uint(max(r.columns-1, 0))
 	r.name("wrapPending")
 	c.wrapPending = r.boolean()
-	if c.wrapPending && c.x != r.columns-1 {
-		r.failf("pending wrap away from the last column")
+	if c.wrapPending && c.x == 0 && r.columns > 1 {
+		r.failf("pending wrap before the minimum right margin")
 	}
 }
 

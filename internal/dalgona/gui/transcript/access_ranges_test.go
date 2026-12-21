@@ -51,7 +51,7 @@ func TestAccessibilityCrossObjectSelectionCopiesLikeKeyboard(t *testing.T) {
 		h.size.Y = 128
 		h.ax = accesstest.New()
 		h.frame()
-		h.tap(f32.Pt(10, 50), 0)
+		h.tap(f32.Pt(10, 50))
 		h.keyPress("A", key.ModShortcut)
 		keyboard := copiedTranscript(t, h)
 		h.keyPress(key.NameEscape, 0)

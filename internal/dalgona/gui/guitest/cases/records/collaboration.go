@@ -3,14 +3,19 @@
 package records
 
 import (
+	"image"
 	"slices"
 	"testing"
+
+	"gioui.org/io/key"
+	"gioui.org/unit"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/cases"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
 func collaboration() []cases.Case {
@@ -58,9 +63,10 @@ func collaboration() []cases.Case {
 
 func openChild(t *testing.T, r *guitest.Rig) {
 	target := r.Size
-	r.Size = recordViewport(r)
 	spawn(t, r, "counter")
+	resize(t, r, target)
 	expect(t, r, "Count titles · Working", "Open")
+	require(t, r.Key(key.NameEnd, 0))
 	click(t, r, "Open")
 	child := state.ThreadKey{Endpoint: guitest.EndpointID, Thread: "counter"}
 	require(t, r.Until("working child and its parent link", func() bool {
@@ -68,8 +74,24 @@ func openChild(t *testing.T, r *guitest.Rig) {
 		return ok && r.Shell.Open() == child && v.Live && v.HistoryComplete && v.Thread.ParentThreadID == guitest.ThreadID
 	}))
 	expect(t, r, "Back to Check the index", "Count titles")
-	r.Access.Find(t, "Back to Check the index", platform.RoleButton)
+	checkChildNavigation(t, r)
 	resize(t, r, target)
+}
+
+func checkChildNavigation(t *testing.T, r *guitest.Rig) {
+	t.Helper()
+	back := r.Access.Find(t, "Back to Check the index", platform.RoleButton)
+	title := r.Access.Find(t, "Rename Count titles", platform.RoleButton)
+	window := image.Rectangle{Max: r.Size}
+	minimum := r.Metric.Dp(unit.Dp(theme.TargetMin))
+	for _, node := range []platform.SemanticNode{back, title} {
+		if node.Bounds.Dx() < minimum || !node.Bounds.In(window) || node.Disabled {
+			t.Fatalf("child header action %q is not reachable: %v at %v", node.Name, node.Bounds, r.Size)
+		}
+	}
+	if back.Bounds.Overlaps(title.Bounds) {
+		t.Fatalf("Back %v overlaps child title %v", back.Bounds, title.Bounds)
+	}
 }
 
 func workingPlan(t *testing.T, r *guitest.Rig) {

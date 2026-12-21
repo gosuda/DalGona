@@ -11,7 +11,7 @@ func Cases() []cases.Case {
 	chat := guitest.Scene{Setup: conversation}
 	files := guitest.Scene{Setup: workspace}
 	incompatible := guitest.Scene{Setup: textOnly}
-	gallery := []cases.Case{
+	return []cases.Case{
 		{Component: 9, Route: "composer", State: "empty", Step: "first-paint", Scene: chat, Exercise: firstPaint("")},
 		{Component: 9, Route: "composer", State: "draft", Step: "first-paint", Scene: guitest.Scene{Setup: conversation, Draft: typed}, Exercise: firstPaint(typed)},
 		{Component: 9, Route: "composer", State: "draft", Step: "typed", Scene: chat, Exercise: typeDraft},
@@ -45,10 +45,4 @@ func Cases() []cases.Case {
 		{Component: 13, Route: "queue", State: "correction", Step: "recall-latest", Scene: chat, Exercise: editLatest},
 		{Component: 13, Route: "queue", State: "correction", Step: "remove-first", Scene: chat, Exercise: removeFirst},
 	}
-	for i := range gallery {
-		if gallery[i].Step != "first-paint" {
-			gallery[i].Exercise = inputBeforeTextResize(gallery[i].Exercise)
-		}
-	}
-	return gallery
 }

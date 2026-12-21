@@ -11,11 +11,13 @@ import (
 	"time"
 
 	"gioui.org/layout"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/panel"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -47,15 +49,15 @@ func callbackMode(flow string) string {
 func flowLabel(flow string) string {
 	switch flow {
 	case rpc.AuthFlowAPIKey:
-		return "API key"
+		return "an API key"
 	case rpc.AuthFlowBrowserCallback:
-		return "Browser sign-in"
+		return "the browser"
 	case rpc.AuthFlowManualCode:
-		return "Paste the redirect or code"
+		return "a redirect URL or code"
 	case rpc.AuthFlowDeviceCode:
-		return "Device code"
+		return "a device code"
 	case rpc.AuthFlowCursorDeepLink:
-		return "Cursor handoff"
+		return "the Cursor app"
 	}
 	return flow
 }
@@ -78,15 +80,15 @@ type authFlow struct {
 	submitOp   mutation
 	logoutOp   mutation
 	cancelErr  error
-	pick       choice
-	input      *field
-	keyInput   *field
-	submit     widget.Clickable
-	cancel     widget.Clickable
-	retry      widget.Clickable
-	logout     widget.Clickable
-	browse     widget.Clickable
-	reload     widget.Clickable
+	pick       []form.Control
+	input      form.Field
+	keyInput   form.Field
+	submit     form.Control
+	cancel     form.Control
+	retry      form.Control
+	logout     form.Control
+	browse     form.Control
+	reload     form.Control
 	polling    bool
 	browseErr  error
 	browsedTx  string
@@ -94,7 +96,7 @@ type authFlow struct {
 }
 
 func newAuthFlow() *authFlow {
-	return &authFlow{input: newField(authCodePolicy, false), keyInput: newField(apiKeyPolicy, true)}
+	return &authFlow{input: form.Field{Policy: authCodePolicy}, keyInput: form.Field{Policy: apiKeyPolicy, Secret: true}}
 }
 
 func (a *authFlow) bind(target rpc.AuthTarget, name string) {
@@ -103,8 +105,8 @@ func (a *authFlow) bind(target rpc.AuthTarget, name string) {
 	a.desc, a.loading, a.loaded, a.loadErr, a.status, a.flow, a.polling = nil, false, false, nil, nil, "", false
 	a.browsedTx, a.browsedURL = "", ""
 	a.start.state, a.submitOp.state, a.logoutOp.state = outcomeIdle, outcomeIdle, outcomeIdle
-	a.input.set("")
-	a.keyInput.set("")
+	a.input.Set("")
+	a.keyInput.Set("")
 }
 
 func (a *authFlow) load(h *Hub, work *tasks, b binding, thread string) {
@@ -151,8 +153,8 @@ type authWork struct {
 }
 
 func (a *authFlow) update(gtx layout.Context, w authWork, kind client.EndpointKind) {
-	a.input.update(gtx, w.frame)
-	a.keyInput.update(gtx, w.frame)
+	a.input.Update(gtx, w.frame.RequestDismiss)
+	a.keyInput.Update(gtx, w.frame.RequestDismiss)
 	a.updateChoice(gtx, w, kind)
 	a.updateRetry(gtx, w)
 	a.updateSubmit(gtx, w)
@@ -177,7 +179,8 @@ func (a *authFlow) acceptReceipt(h *Hub, work *tasks, b binding) func(jsontext.V
 
 func (a *authFlow) updateChoice(gtx layout.Context, w authWork, kind client.EndpointKind) {
 	flows := a.offered(kind)
-	if at := a.pick.picked(gtx, len(flows)); at >= 0 && !a.active() {
+	at := pickedControl(gtx, a.pick, len(flows))
+	if at >= 0 && !a.active() {
 		a.begin(w.hub, w.work, w.bind, flows[at])
 	}
 }
@@ -307,23 +310,23 @@ func (a *authFlow) poll(h *Hub, work *tasks, b binding, transaction string) {
 }
 
 func (a *authFlow) finished(h *Hub, work *tasks, b binding) {
-	a.input.set("")
-	a.keyInput.set("")
+	a.input.Set("")
+	a.keyInput.Set("")
 	if a.status.State == rpc.AuthStateSucceeded {
 		a.load(h, work, b, a.target.ThreadID)
 	}
 }
 
 func (a *authFlow) send(h *Hub, work *tasks, b binding) {
-	response := rpc.AuthResponse{Kind: rpc.AuthResponseAuthorizationCode, Value: a.input.text()}
+	response := rpc.AuthResponse{Kind: rpc.AuthResponseAuthorizationCode, Value: a.input.Text()}
 	switch {
 	case a.flow == rpc.AuthFlowAPIKey:
-		response = rpc.AuthResponse{Kind: rpc.AuthResponseAPIKey, Value: a.keyInput.text()}
-	case looksLikeURL(a.input.text()):
+		response = rpc.AuthResponse{Kind: rpc.AuthResponseAPIKey, Value: a.keyInput.Text()}
+	case looksLikeURL(a.input.Text()):
 		response.Kind = rpc.AuthResponseRedirectURL
 	}
 	if textinput.VisuallyBlank(response.Value) {
-		a.submitOp.state, a.submitOp.err = outcomeFailed, fmt.Errorf("enter the %s first", flowLabel(a.flow))
+		a.submitOp.state, a.submitOp.err = outcomeFailed, fmt.Errorf("enter %s first", flowLabel(a.flow))
 		return
 	}
 	id := a.submitOp.begin(rpc.MethodAuthSubmit, b, true)
@@ -412,13 +415,13 @@ func (a *authFlow) signOut(h *Hub, work *tasks, b binding) {
 func (a *authFlow) widgets(env scene, kind client.EndpointKind) []layout.Widget {
 	switch {
 	case a.loadErr != nil:
-		return []layout.Widget{sayer(env, toneFailed, "Sign-in methods did not load: "+explain(a.loadErr)), buttons(env, action{click: &a.reload, label: "Load sign-in methods", variant: secondary})}
+		return []layout.Widget{sayer(env, toneFailed, messages.ManageSignInMethodsFailed(explain(a.loadErr))), buttons(env, action{ctl: &a.reload, label: "Load login methods", kind: chrome.ButtonSecondary})}
 	case a.loading:
-		return []layout.Widget{sayer(env, toneDim, "Loading sign-in methods…")}
+		return []layout.Widget{sayer(env, toneDim, "Loading login methods…")}
 	case a.desc == nil:
-		return []layout.Widget{sayer(env, toneWarning, "The daemon offers no sign-in target for "+a.name+".")}
+		return []layout.Widget{sayer(env, toneWarning, messages.ManageNoSignInTarget(a.name))}
 	case a.desc.UnavailableReason != "":
-		return []layout.Widget{sayer(env, toneWarning, "Sign-in is unavailable: "+a.desc.UnavailableReason)}
+		return []layout.Widget{sayer(env, toneWarning, messages.ManageSignInUnavailable(a.desc.UnavailableReason))}
 	}
 	out := []layout.Widget{sayer(env, toneBody, a.account())}
 	out = append(out, a.flowChoices(env, kind))
@@ -428,36 +431,36 @@ func (a *authFlow) widgets(env scene, kind client.EndpointKind) []layout.Widget 
 
 func (a *authFlow) account() string {
 	if !a.desc.SignedIn {
-		return a.desc.DisplayName + ": not signed in."
+		return messages.ManageSignedOut(a.desc.DisplayName)
 	}
-	return a.desc.DisplayName + ": signed in as " + cmp.Or(a.desc.AccountLabel, "an unnamed account") + "."
+	return messages.ManageSignedIn(a.desc.DisplayName, cmp.Or(a.desc.AccountLabel, "an unnamed account"))
 }
 
 func (a *authFlow) actions() []action {
 	out := []action{}
 	if a.status != nil && !terminalAuthState(a.status.State) {
-		out = append(out, action{click: &a.cancel, label: "Stop sign-in", variant: quiet})
+		out = append(out, action{ctl: &a.cancel, label: "Stop login", kind: chrome.ButtonQuiet})
 	}
 	if a.flow != "" && !a.active() {
-		out = append(out, action{click: &a.retry, label: "Retry " + flowLabel(a.flow), variant: secondary})
+		out = append(out, action{ctl: &a.retry, label: messages.ManageRetrySignIn(flowLabel(a.flow)), kind: chrome.ButtonSecondary})
 	}
 	if a.desc.SignedIn {
-		out = append(out, action{click: &a.logout, label: "Sign out of " + a.desc.DisplayName, variant: destructive, off: a.logoutOp.running() || a.active()})
+		out = append(out, action{ctl: &a.logout, label: messages.ManageSignOut(a.desc.DisplayName), kind: chrome.ButtonDestructive, off: a.logoutOp.running() || a.active()})
 	}
 	return out
 }
 
 func (a *authFlow) flowChoices(env scene, kind client.EndpointKind) layout.Widget {
 	flows := a.offered(kind)
-	a.pick.grow(len(flows))
+	a.pick = fitControls(a.pick, len(flows))
 	return func(gtx layout.Context) layout.Dimensions {
 		items := make([]layout.Widget, len(flows))
 		for i, f := range flows {
 			items[i] = func(gtx layout.Context) layout.Dimensions {
-				return button(gtx, env, action{click: &a.pick.clicks[i], label: "Sign in with " + flowLabel(f), variant: secondary, off: a.active()})
+				return button(gtx, env, action{ctl: &a.pick[i], label: messages.ManageSignInWith(flowLabel(f)), kind: chrome.ButtonSecondary, off: a.active()})
 			}
 		}
-		return flow(gtx, theme.Space3, items...)
+		return form.Flow(gtx, theme.Space3, items...)
 	}
 }
 
@@ -470,10 +473,10 @@ func (a *authFlow) progress(env scene) []layout.Widget {
 		out = append(out, challengeWidgets(env, c, &a.browse)...)
 	}
 	if a.browseErr != nil {
-		out = append(out, sayer(env, toneWarning, "The browser did not open: "+a.browseErr.Error()))
+		out = append(out, sayer(env, toneWarning, messages.ManageBrowserFailed(a.browseErr.Error())))
 	}
 	if a.cancelErr != nil {
-		out = append(out, sayer(env, toneFailed, "Could not stop sign-in: "+explain(a.cancelErr)))
+		out = append(out, sayer(env, toneFailed, messages.ManageStopSignInFailed(explain(a.cancelErr))))
 	}
 	if a.awaitingInput() || a.flow == rpc.AuthFlowManualCode && !terminalAuthState(a.status.State) {
 		out = append(out, a.inputWidgets(env)...)
@@ -482,29 +485,34 @@ func (a *authFlow) progress(env scene) []layout.Widget {
 }
 
 func (a *authFlow) inputWidgets(env scene) []layout.Widget {
-	f, label := a.input, "Redirect URL or authorization code"
+	f, label := &a.input, "Redirect URL or authorization code"
 	if a.flow == rpc.AuthFlowAPIKey {
-		f, label = a.keyInput, "API key"
+		f, label = &a.keyInput, "API key"
 	}
 	return []layout.Widget{
-		func(gtx layout.Context) layout.Dimensions { return f.layout(gtx, env, label, a.submitOp.running()) },
-		buttons(env, action{click: &a.submit, label: "Submit " + label, variant: secondary, off: a.submitOp.running()}),
+		func(gtx layout.Context) layout.Dimensions {
+			if a.submitOp.running() {
+				return disabledFieldLayout(gtx, env, f, label)
+			}
+			return fieldLayout(gtx, env, f, label)
+		},
+		buttons(env, action{ctl: &a.submit, label: messages.ManageSubmit(label), kind: chrome.ButtonSecondary, off: a.submitOp.running()}),
 	}
 }
 
-func challengeWidgets(env scene, c *rpc.AuthChallenge, browse *widget.Clickable) []layout.Widget {
+func challengeWidgets(env scene, c *rpc.AuthChallenge, browse *form.Control) []layout.Widget {
 	out := []layout.Widget{}
 	if c.Prompt != "" {
 		out = append(out, sayer(env, toneBody, c.Prompt))
 	}
 	if c.UserCode != "" {
-		out = append(out, sayer(env, toneCode, "Code: "+c.UserCode))
+		out = append(out, sayer(env, toneCode, messages.ManageSignInCode(c.UserCode)))
 	}
 	if url := cmp.Or(c.AuthorizationURL, c.VerificationURL); url != "" {
-		out = append(out, sayer(env, toneCode, url), buttons(env, action{click: browse, label: "Open in browser", variant: secondary}))
+		out = append(out, sayer(env, toneCode, url), buttons(env, action{ctl: browse, label: "Open in browser", kind: chrome.ButtonSecondary}))
 	}
 	if c.ExpiresAt != "" {
-		out = append(out, sayer(env, toneDim, "Expires at "+c.ExpiresAt))
+		out = append(out, sayer(env, toneDim, messages.ManageSignInExpires(c.ExpiresAt)))
 	}
 	return out
 }
@@ -524,17 +532,17 @@ func authStateText(st rpc.AuthStatus) string {
 	case rpc.AuthStateAwaitingInput:
 		return "Waiting for your input."
 	case rpc.AuthStateWaiting:
-		return "Waiting for the sign-in to complete…"
+		return "Waiting for the login to complete…"
 	case rpc.AuthStateExchanging:
 		return "Exchanging the authorization…"
 	case rpc.AuthStateSucceeded:
-		return "Signed in."
+		return "Logged in."
 	case rpc.AuthStateCancelled:
-		return "Sign-in stopped; no credential changed."
+		return "Login stopped; no credential changed."
 	case rpc.AuthStateExpired:
-		return "The sign-in expired; retry to start a fresh one."
+		return "The login expired; try again to start a fresh one."
 	case rpc.AuthStateFailed:
-		return "Sign-in failed: " + authError(st)
+		return messages.ManageSignInFailed(authError(st))
 	}
 	return st.State
 }

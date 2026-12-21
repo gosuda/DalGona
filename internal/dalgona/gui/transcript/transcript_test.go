@@ -28,12 +28,12 @@ import (
 	"gioui.org/op"
 	"gioui.org/text"
 	"gioui.org/unit"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -50,20 +50,21 @@ type readCall struct {
 }
 
 type daemon struct {
-	t         *testing.T
-	mu        sync.Mutex
-	owner     *state.Owner
-	gen       client.Generation
-	thread    string
-	turns     []rpc.HistoryTurn
-	contents  map[string][]byte
-	images    map[string][]byte
-	pending   []rpc.PendingRequest
-	reads     []readCall
-	failing   map[readCall]bool
-	readGate  map[readCall]<-chan struct{}
-	ordinal   uint64
-	verbosity string
+	t           *testing.T
+	mu          sync.Mutex
+	owner       *state.Owner
+	gen         client.Generation
+	thread      string
+	turns       []rpc.HistoryTurn
+	contents    map[string][]byte
+	images      map[string][]byte
+	pending     []rpc.PendingRequest
+	reads       []readCall
+	failing     map[readCall]bool
+	readGate    map[readCall]<-chan struct{}
+	historyGate map[string]<-chan struct{}
+	ordinal     uint64
+	verbosity   string
 }
 
 func (d *daemon) Connect(id client.EndpointID) error {
@@ -98,6 +99,12 @@ func (d *daemon) Call(ctx context.Context, _ client.Link, method string, params,
 	if err = json.Unmarshal(raw, &in); err != nil {
 		return err
 	}
+	d.mu.Lock()
+	gate := d.historyGate[method]
+	d.mu.Unlock()
+	if waitErr := awaitTranscriptGate(ctx, gate); waitErr != nil {
+		return waitErr
+	}
 	if method == "dalgona/history/content/read" {
 		if waitErr := d.awaitRead(ctx, in); waitErr != nil {
 			return waitErr
@@ -124,6 +131,10 @@ func (d *daemon) awaitRead(ctx context.Context, in map[string]any) error {
 	d.mu.Lock()
 	gate := d.readGate[readCall{content: id, offset: offset}]
 	d.mu.Unlock()
+	return awaitTranscriptGate(ctx, gate)
+}
+
+func awaitTranscriptGate(ctx context.Context, gate <-chan struct{}) error {
 	if gate == nil {
 		return nil
 	}
@@ -392,12 +403,7 @@ func (h *harness) labels() []string {
 }
 
 func (h *harness) has(label string) bool {
-	for _, l := range h.labels() {
-		if l == label {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(h.labels(), label)
 }
 
 func (h *harness) expect(labels ...string) {
@@ -430,6 +436,14 @@ func (h *harness) click(label string) {
 		pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: at, Time: time.Duration(h.now.UnixMilli()) * time.Millisecond},
 	)
 	h.frame()
+	h.frame()
+}
+
+func (h *harness) activateControl(c *form.Control) {
+	h.t.Helper()
+	h.router.Source().Execute(key.FocusCmd{Tag: c.Tag()})
+	h.frame()
+	h.router.Queue(key.Event{Name: key.NameReturn, State: key.Press}, key.Event{Name: key.NameReturn, State: key.Release})
 	h.frame()
 }
 
@@ -565,6 +579,62 @@ func manyTurns(d *daemon) []rpc.HistoryTurn {
 	return turns
 }
 
+func (h *harness) appendFreshOutput(thread string) {
+	h.d.event(thread, "turn/started", map[string]any{"turn": map[string]any{"id": "u30", "status": "inProgress"}})
+	h.d.event(thread, "item/started", map[string]any{"turnId": "u30", "item": h.d.header("n1", rpc.KindAgent, nil)})
+	h.d.event(thread, "item/agentMessage/delta", map[string]any{"turnId": "u30", "itemId": "n1", "delta": "fresh output"})
+}
+
+func TestDetourFollowingReaderReturnsToNewTail(t *testing.T) {
+	withTranscript(t, manyTurns, func(t *testing.T, h *harness) {
+		first := h.key
+		h.open("t2")
+		h.appendFreshOutput(first.Thread)
+		h.frame()
+		h.tr.RestoreReader(first)
+		h.key = first
+		h.settle()
+		h.expect("fresh output")
+		p := h.tr.panes[first]
+		if !p.vp.Following() || p.vp.Offset() != p.vp.Total()-float64(h.size.Y) {
+			t.Fatal("following reader did not return to the new tail")
+		}
+	})
+}
+
+func TestDetourReaderReturnsToDetachedItem(t *testing.T) {
+	withTranscript(t, manyTurns, func(t *testing.T, h *harness) {
+		first := h.key
+		h.scroll(-417)
+		h.settle()
+		p := h.tr.panes[first]
+		if p.vp.Following() || !p.sel.Anchored {
+			t.Fatal("reader did not detach")
+		}
+		anchor := p.sel.Anchor
+		h.key = state.ThreadKey{}
+		h.frame()
+		h.key = first
+		h.frame()
+		if p.vp.Following() || p.sel.Anchor != anchor {
+			t.Fatal("missing view moved the detached reader")
+		}
+		h.open("t2")
+		checkFollowsEnd(t, h, h.tr.panes[h.key])
+		h.appendFreshOutput(first.Thread)
+		h.frame()
+		h.tr.RestoreReader(first)
+		h.key = state.ThreadKey{Endpoint: "missing", Thread: first.Thread}
+		h.frame()
+		h.key = first
+		h.settle()
+		if p.vp.Following() || p.sel.Anchor != anchor {
+			t.Fatalf("Back shows anchor %+v following %v, want %+v detached", p.sel.Anchor, p.vp.Following(), anchor)
+		}
+		checkJumpCountAndFocus(t, h, p)
+	})
+}
+
 func TestJumpToLatestAppearsWhenDetachedCountsNewItemsAndRestoresFollowing(t *testing.T) {
 	withTranscript(t, manyTurns, func(t *testing.T, h *harness) {
 		if _, ok := h.button("Jump to latest"); ok {
@@ -581,9 +651,7 @@ func TestJumpToLatestAppearsWhenDetachedCountsNewItemsAndRestoresFollowing(t *te
 		}
 		p := h.tr.panes[h.key]
 		top := p.vp.Offset()
-		h.d.event("t1", "turn/started", map[string]any{"turn": map[string]any{"id": "u30", "status": "inProgress"}})
-		h.d.event("t1", "item/started", map[string]any{"turnId": "u30", "item": h.d.header("n1", rpc.KindAgent, nil)})
-		h.d.event("t1", "item/agentMessage/delta", map[string]any{"turnId": "u30", "itemId": "n1", "delta": "fresh output"})
+		h.appendFreshOutput("t1")
 		h.settle()
 		if p.vp.Offset() != top {
 			t.Fatalf("new output moved the detached reader from %v to %v", top, p.vp.Offset())
@@ -670,7 +738,7 @@ func checkSpilledOutputRetry(t *testing.T, h *harness, output *viewField) {
 	if output.err == nil || !strings.HasPrefix(output.state(), "Loading stopped at byte 262144") || output.next != 256<<10 {
 		t.Fatalf("a failed page left state %q at %d", output.state(), output.next)
 	}
-	fieldActions(func(_ *widget.Clickable, name string, _ bool, act func()) {
+	fieldActions(func(_ *form.Control, name string, _ bool, act func()) {
 		if name == "Retry" {
 			act()
 		}
@@ -705,6 +773,32 @@ func TestViewerDistinguishesMissingFromEmptyOutput(t *testing.T) {
 		h.tr.openReview(layout.Context{Ops: new(op.Ops), Source: h.router.Source()}, p.rows[identity(h.key, "u1", "c1")], &h.tr.focus)
 		h.settle()
 		h.expect("Empty output.")
+	})
+}
+
+func TestRetryAnnouncementsFollowEventsNotRedraws(t *testing.T) {
+	withTranscript(t, func(*daemon) []rpc.HistoryTurn {
+		return []rpc.HistoryTurn{frozenTurn("u1", rpc.StatusInProgress)}
+	}, func(t *testing.T, h *harness) {
+		note := rpc.ErrorNotification{
+			ThreadID: h.key.Thread, TurnID: "u1", WillRetry: true,
+			Error: rpc.TurnError{Message: "Please wait for capacity"},
+		}
+		for occurrence := 1; occurrence <= 2; occurrence++ {
+			h.d.event(h.key.Thread, "error", note)
+			h.settle()
+			h.frame()
+			h.frame()
+			got := 0
+			for _, a := range h.announced {
+				if a.Kind == platform.AnnounceProgress && strings.Contains(a.Text, note.Error.Message) {
+					got++
+				}
+			}
+			if got != occurrence {
+				t.Fatalf("after %d identical retry events and redraws, got %d announcements", occurrence, got)
+			}
+		}
 	})
 }
 

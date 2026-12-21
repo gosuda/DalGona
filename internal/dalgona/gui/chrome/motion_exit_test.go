@@ -72,3 +72,62 @@ func TestExitReopensAtLastScaleAndStopsUnderReducedMotion(t *testing.T) {
 	_, woke = r.frame(draw)
 	r.wantScalar("settled exit", woke, false, opacity, 0)
 }
+
+func TestClosingDistanceBoundsTheLastFrame(t *testing.T) {
+	r := newRig(t)
+	for _, progress := range []float32{0.25, 0.5, 0.9, 1} {
+		var motion EnterMotion
+		motion.progress.Jump(progress)
+		var opacity float32
+		closeFrame := func(gtx layout.Context) layout.Dimensions {
+			opacity = motion.Exit(gtx, false)
+			return layout.Dimensions{}
+		}
+		_, woke := r.frame(closeFrame)
+		r.wantScalar("exit start", woke, true, opacity, progress)
+		duration := time.Duration(float64(theme.MotionQuick) * float64(progress))
+		r.now = r.now.Add(duration / 2)
+		_, woke = r.frame(closeFrame)
+		r.wantScalarBetween("exit midpoint", woke, opacity, 0, progress)
+		r.now = r.now.Add(duration - duration/2)
+		_, woke = r.frame(closeFrame)
+		r.wantScalar("exit deadline", woke, false, opacity, 0)
+		assertSettledFrames(t, r, closeFrame, &opacity, 0)
+	}
+}
+
+func TestInterruptedEntryKeepsTheDisplayedScale(t *testing.T) {
+	r := newRig(t)
+	var motion EnterMotion
+	var scale float32
+	draw := func(gtx layout.Context) layout.Dimensions {
+		scale = motion.Scale(gtx, false)
+		return layout.Dimensions{}
+	}
+	motion.Trigger()
+	r.frame(draw)
+	r.now = r.now.Add(theme.MotionEnter / 4)
+	_, woke := r.frame(draw)
+	r.wantScalarBetween("enter", woke, scale, theme.EnterScale, 1)
+	last := scale
+	motion.Trigger()
+	_, woke = r.frame(draw)
+	r.wantScalar("repeat entry", woke, true, scale, last)
+	r.now = r.now.Add(2 * theme.MotionEnter)
+	r.frame(func(gtx layout.Context) layout.Dimensions {
+		motion.Exit(gtx, false)
+		return draw(gtx)
+	})
+	if scale != last {
+		t.Fatalf("first exit frame after pause jumped from %v to %v", last, scale)
+	}
+	r.now = r.now.Add(theme.MotionQuick / 4)
+	r.frame(draw)
+	last = scale
+	r.now = r.now.Add(theme.MotionEnter)
+	motion.Trigger()
+	_, woke = r.frame(draw)
+	r.wantScalar("resume during exit", woke, true, scale, last)
+	r.now = r.now.Add(theme.MotionEnter)
+	assertSettledFrames(t, r, draw, &scale, 1)
+}

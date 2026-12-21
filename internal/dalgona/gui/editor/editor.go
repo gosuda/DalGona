@@ -3,13 +3,16 @@
 package editor
 
 import (
+	"bytes"
 	"errors"
 	"image"
+	"io"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"gioui.org/font"
+	"gioui.org/io/clipboard"
 	"gioui.org/io/event"
 	"gioui.org/io/input"
 	"gioui.org/io/key"
@@ -95,6 +98,7 @@ type Editor struct {
 	widgetEdits  int
 	widgetBytes  int
 	claimed      []key.Name
+	formKeys     *input.Router
 	pending      []Event
 	snippet      key.Range
 	sentSnippet  key.Snippet
@@ -140,6 +144,13 @@ func (e *Editor) TakeRejected() string {
 
 func (e *Editor) Claim(names ...key.Name) {
 	e.claimed = append(e.claimed[:0], names...)
+}
+
+func (e *Editor) BreakOnReturn() {
+	if e.formKeys == nil {
+		e.formKeys = new(input.Router)
+		e.runWidget(layout.Context{Source: e.formKeys.Source()})
+	}
 }
 
 func (e *Editor) Select(r textinput.Range) error {
@@ -255,8 +266,13 @@ func (e *Editor) inputState() editinput.State {
 
 func (e *Editor) process(gtx layout.Context) {
 	e.widget.Mask = e.Mask
+	pointerPending := e.formKeys != nil
 	e.source.Drain(gtx.Source, e.Tag(), e.keyFilters(), e.inputState(), func(ev event.Event) editinput.State {
-		e.handle(gtx.Source, ev)
+		if _, keyboard := ev.(key.Event); keyboard && pointerPending {
+			e.runWidget(gtx)
+			pointerPending = false
+		}
+		e.handle(gtx, ev)
 		return e.inputState()
 	})
 	if e.Composing() {
@@ -279,7 +295,21 @@ func (e *Editor) keyFilters() []event.Filter {
 		key.Filter{Focus: tag, Name: "Z", Required: key.ModShortcut, Optional: key.ModShift},
 	)
 	e.filters = appendKeyFilters(e.filters, tag, e.claimed)
-	if e.Mask != 0 {
+	if e.formKeys != nil {
+		e.filters = append(e.filters,
+			key.Filter{Focus: tag, Name: "A", Required: key.ModShortcut},
+			key.Filter{Focus: tag, Name: key.NameDeleteBackward, Optional: key.ModShortcutAlt | key.ModShift},
+			key.Filter{Focus: tag, Name: key.NameDeleteForward, Optional: key.ModShortcutAlt | key.ModShift},
+			key.Filter{Focus: tag, Name: key.NameHome, Optional: key.ModShortcut | key.ModShift},
+			key.Filter{Focus: tag, Name: key.NameEnd, Optional: key.ModShortcut | key.ModShift},
+			key.Filter{Focus: tag, Name: key.NamePageDown, Optional: key.ModShift},
+			key.Filter{Focus: tag, Name: key.NamePageUp, Optional: key.ModShift},
+		)
+		for _, name := range [...]key.Name{key.NameLeftArrow, key.NameUpArrow, key.NameRightArrow, key.NameDownArrow} {
+			e.filters = append(e.filters, key.Filter{Focus: tag, Name: name, Optional: key.ModShortcutAlt | key.ModShift | key.ModCtrl})
+		}
+	}
+	if e.formKeys != nil || e.Mask != 0 {
 		e.filters = append(e.filters,
 			key.Filter{Focus: tag, Name: "C", Required: key.ModShortcut},
 			key.Filter{Focus: tag, Name: "X", Required: key.ModShortcut},
@@ -308,7 +338,7 @@ func (e *Editor) swallow(gtx layout.Context) {
 	}
 }
 
-func (e *Editor) handle(src input.Source, ev event.Event) {
+func (e *Editor) handle(gtx layout.Context, ev event.Event) {
 	switch ev := ev.(type) {
 	case editinput.Edit:
 		e.settle(ev)
@@ -319,10 +349,10 @@ func (e *Editor) handle(src input.Source, ev event.Event) {
 	case key.FocusEvent:
 		e.sentSnippet, e.snippetStale = key.Snippet{Range: noRuneRange}, true
 		if ev.Focus {
-			src.Execute(key.SoftKeyboardCmd{Show: true})
+			gtx.Execute(key.SoftKeyboardCmd{Show: true})
 		}
 	case key.Event:
-		e.press(src, ev)
+		e.press(gtx, ev)
 	}
 }
 
@@ -334,7 +364,7 @@ func (e *Editor) paste(p editinput.Paste) {
 	e.insert(p.Text)
 }
 
-func (e *Editor) press(src input.Source, k key.Event) {
+func (e *Editor) press(gtx layout.Context, k key.Event) {
 	switch {
 	case k.Name == key.NameReturn || k.Name == key.NameEnter:
 		e.enter(k)
@@ -342,13 +372,32 @@ func (e *Editor) press(src input.Source, k key.Event) {
 		e.emit(Event{Kind: Cancel, Name: k.Name, Modifiers: k.Modifiers})
 	case slices.Contains(e.claimed, k.Name):
 		e.emit(Event{Kind: Key, Name: k.Name, Modifiers: k.Modifiers})
-	case k.Modifiers.Contain(key.ModShortcut):
-		e.shortcut(src, k)
+	case k.Modifiers.Contain(key.ModShortcut) && (k.Name == "V" || k.Name == "Z"):
+		e.shortcut(gtx.Source, k)
+	case e.formKeys != nil:
+		e.widgetKey(gtx, k)
+	}
+}
+
+func (e *Editor) widgetKey(gtx layout.Context, k key.Event) {
+	if e.Mask != 0 && (k.Name == "C" || k.Name == "X") {
+		return
+	}
+	keys := e.formKeys
+	keys.Frame(nil)
+	ctx := gtx
+	ctx.Source = keys.Source()
+	ctx.Execute(key.FocusCmd{Tag: e.Tag()})
+	_, _ = ctx.Event(key.Filter{Name: k.Name, Optional: k.Modifiers})
+	keys.Queue(k)
+	e.runWidget(ctx)
+	if mime, data, ok := keys.WriteClipboard(); ok {
+		gtx.Execute(clipboard.WriteCmd{Type: mime, Data: io.NopCloser(bytes.NewReader(data))})
 	}
 }
 
 func (e *Editor) enter(k key.Event) {
-	if e.policy.Lines == textinput.MultiLine && k.Modifiers == key.ModShift {
+	if e.policy.Lines == textinput.MultiLine && (e.formKeys != nil || k.Modifiers == key.ModShift) {
 		e.insert("\n")
 		return
 	}
@@ -626,8 +675,8 @@ func (e *Editor) adopt(d textinput.Draft) error {
 func (e *Editor) publishSelection(gtx layout.Context, visible image.Rectangle) {
 	start, end := e.widget.Selection()
 	gtx.Execute(key.SelectionCmd{
-		Tag:               e.Tag(),
-		Range:             key.Range{Start: min(start, end), End: max(start, end)},
+		Tag:   e.Tag(),
+		Start: min(start, end), End: max(start, end),
 		Caret:             e.caret(start),
 		CompositionBounds: e.compositionBounds(visible),
 	})

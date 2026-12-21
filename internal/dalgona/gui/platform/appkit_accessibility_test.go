@@ -16,19 +16,20 @@ import (
 )
 
 type wireNode struct {
-	parent, target    uint32
-	role              appKitRole
-	subrole           appKitSubrole
-	abilities, level  uint8
-	bounds            [4]int32
-	location, length  uint32
-	place             [4]uint32
-	id                string
-	name, help, value string
-	placeholder       string
-	states            uint32
-	lines             []uint32
-	boxes             []wireBox
+	parent, target         uint32
+	role                   appKitRole
+	subrole                appKitSubrole
+	abilities, level       uint8
+	bounds                 [4]int32
+	location, length       uint32
+	place                  [4]uint32
+	minimum, maximum, step int32
+	id                     string
+	name, help, value      string
+	placeholder            string
+	states                 uint32
+	lines                  []uint32
+	boxes                  []wireBox
 }
 
 type wireBox struct {
@@ -88,7 +89,8 @@ func decodeWireSnapshot(t *testing.T, b []byte) (revision uint64, focus uint32, 
 		n.place = [4]uint32(place)
 		lineCount, boxCount := binary.LittleEndian.Uint32(b[68:]), binary.LittleEndian.Uint32(b[72:])
 		n.states = binary.LittleEndian.Uint32(b[80:])
-		b = b[96:]
+		n.minimum, n.maximum, n.step = wireSigned(b[96:]), wireSigned(b[100:]), wireSigned(b[104:])
+		b = b[108:]
 		n.id, b = string(b[:idLength]), b[idLength:]
 		texts := [5]string{}
 		for k, u := range units {
@@ -357,7 +359,7 @@ func TestAppKitIntentReaderRefusesMalformedRecords(t *testing.T) {
 	if err := serveAppKitIntents(bytes.NewReader(truncated[:len(truncated)-1]), tree, func(error) {}); !errors.Is(err, errAppKitIntent) {
 		t.Fatalf("a truncated record: %v", err)
 	}
-	press.action = ActionLoadText + 1
+	press.action = ActionDecrement + 1
 	unknown := wireIntent(press)
 	if _, err := readAppKitIntent(bytes.NewReader(unknown), new([appKitIntentHeader]byte)); !errors.Is(err, errAppKitIntent) {
 		t.Fatalf("an unknown action: %v", err)

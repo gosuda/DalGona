@@ -22,7 +22,7 @@ func TestDecisionSignInNamesVendorAndDescribesKey(t *testing.T) {
 	h.open(shell.Route{Panel: "login", Context: "openai"})
 	h.answer(h.call(rpc.MethodAuthProviders), list)
 	h.want("OpenAI", shared)
-	h.choose("Nace Not signed in")
+	h.choose("Nace Not logged in")
 	h.want("Nace", format)
 	h.reject(shared)
 	if field := h.ax.Find(t, "API key", platform.RoleSecureField); field.Description != format {

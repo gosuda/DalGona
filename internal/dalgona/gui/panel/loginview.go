@@ -8,6 +8,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -16,22 +20,22 @@ import (
 )
 
 var authProgress = map[string]string{
-	rpc.AuthStateAwaitingInput: "Starting the sign-in…",
-	rpc.AuthStateWaiting:       "Waiting for the sign-in to finish…",
-	rpc.AuthStateExchanging:    "Finishing the sign-in…",
+	rpc.AuthStateAwaitingInput: "Starting login…",
+	rpc.AuthStateWaiting:       "Waiting for login to finish…",
+	rpc.AuthStateExchanging:    "Finishing login…",
 }
 
 func (l *loginPanel) bodyRows(gtx layout.Context, s *scene, groups []authGroup) []layout.Widget {
 	switch {
 	case l.listErr != "":
 		return []layout.Widget{
-			s.alert("Unable to list providers: " + l.listErr),
-			l.button(s, &l.retry, "Try again", Secondary),
+			s.alert(messages.PanelProvidersFailed(l.listErr)),
+			l.button(s, &l.retry, "Try again", chrome.ButtonSecondary),
 		}
 	case !l.loaded:
 		return []layout.Widget{s.note("Loading providers…")}
 	case len(l.targets) == 0:
-		return []layout.Widget{s.para("This endpoint offers no sign-in providers.")}
+		return []layout.Widget{s.para("This endpoint offers no login providers.")}
 	}
 	master := l.masterRows(s, groups)
 	detail := l.detailPaneRows(s)
@@ -78,10 +82,10 @@ func stackRows(widgets []layout.Widget) layout.Widget {
 }
 
 func (l *loginPanel) masterRows(s *scene, groups []authGroup) []layout.Widget {
-	out := []layout.Widget{func(gtx layout.Context) layout.Dimensions { return l.filter.layout(gtx, s) }}
+	out := []layout.Widget{func(gtx layout.Context) layout.Dimensions { return l.filter.Layout(gtx, s.frame.Focusable, s.env) }}
 	visible := flattenAuthGroups(groups)
 	for len(l.choices) < len(visible) {
-		l.choices = append(l.choices, Choice{})
+		l.choices = append(l.choices, form.Control{})
 	}
 	if len(visible) == 0 {
 		return append(out, s.note("No providers or runners match this filter."))
@@ -93,7 +97,7 @@ func (l *loginPanel) masterRows(s *scene, groups []authGroup) []layout.Widget {
 			choiceIdx := idx
 			item := d
 			out = append(out, func(gtx layout.Context) layout.Dimensions {
-				return l.choices[choiceIdx].Layout(gtx, s.frame, s.env, providerOption(item, l.picked))
+				return l.choices[choiceIdx].Radio(gtx, s.frame.Focusable, s.env, providerOption(item, l.picked))
 			})
 			idx++
 		}
@@ -101,12 +105,12 @@ func (l *loginPanel) masterRows(s *scene, groups []authGroup) []layout.Widget {
 	return out
 }
 
-func providerOption(d rpc.AuthDescriptor, picked string) Option {
-	marker := "Not signed in"
+func providerOption(d rpc.AuthDescriptor, picked string) form.Option {
+	marker := "Not logged in"
 	if d.SignedIn {
-		marker = "Signed in"
+		marker = "Logged in"
 	}
-	return Option{
+	return form.Option{
 		Label:       d.DisplayName,
 		Description: providerSummary(d),
 		Marker:      marker,
@@ -120,7 +124,7 @@ func providerSummary(d rpc.AuthDescriptor) string {
 		parts = append(parts, d.AccountLabel)
 	}
 	if len(d.Slots) > 1 {
-		parts = append(parts, fmt.Sprintf("%d slots", len(d.Slots)))
+		parts = append(parts, messages.PanelSlotCount(len(d.Slots)))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -128,24 +132,26 @@ func providerSummary(d rpc.AuthDescriptor) string {
 func (l *loginPanel) detailPaneRows(s *scene) []layout.Widget {
 	d, ok := l.chosen()
 	if !ok {
-		return []layout.Widget{s.note("Choose a provider or runner to view credentials and sign in.")}
+		return []layout.Widget{s.note("Choose a provider or runner to view credentials and log in.")}
 	}
 	return l.detailRows(s, d)
 }
 
-func (l *loginPanel) button(s *scene, b *Button, label string, kind Kind) layout.Widget {
-	return func(gtx layout.Context) layout.Dimensions { return b.Layout(gtx, s.frame, s.env, label, kind) }
+func (l *loginPanel) button(s *scene, b *form.Control, label string, kind chrome.ButtonKind) layout.Widget {
+	return func(gtx layout.Context) layout.Dimensions {
+		return b.Button(gtx, s.frame.Focusable, s.env, label, kind)
+	}
 }
 
 func (l *loginPanel) detailRows(s *scene, d rpc.AuthDescriptor) []layout.Widget {
 	out := []layout.Widget{s.legend(d.DisplayName), s.note(accountSummary(d))}
 	if d.UnavailableReason != "" {
-		out = append(out, s.para("Sign-in is unavailable: "+d.UnavailableReason))
+		out = append(out, s.para(messages.PanelSignInUnavailable(d.UnavailableReason)))
 	}
 	out = append(out, l.slotRows(s, d)...)
 	offered := l.offered(s.env.View, d)
 	if len(offered) == 0 && d.UnavailableReason == "" {
-		out = append(out, s.para("No sign-in method for "+d.DisplayName+" works from this computer on this endpoint."))
+		out = append(out, s.para(messages.PanelNoSignInMethod(d.DisplayName)))
 	}
 	out = append(out, l.binaryModeRows(s, d, offered)...)
 	if flow := l.currentFlow(s.env.View, d); flow != "" {
@@ -159,19 +165,19 @@ func (l *loginPanel) detailRows(s *scene, d rpc.AuthDescriptor) []layout.Widget 
 	}
 	out = append(out, l.logout.status(s, "Logging out")...)
 	if d.SignedIn {
-		out = append(out, l.logout.button(s, "Log out", "Logging out", Destructive))
+		out = append(out, l.logout.button(s, "Log out", "Logging out", chrome.ButtonDestructive))
 	}
 	return out
 }
 
 func accountSummary(d rpc.AuthDescriptor) string {
 	if !d.SignedIn {
-		return "Not signed in."
+		return "Not logged in."
 	}
 	if d.AccountLabel != "" {
-		return "Signed in as " + d.AccountLabel + "."
+		return messages.PanelSignedInAs(d.AccountLabel)
 	}
-	return "Signed in."
+	return "Logged in."
 }
 
 func (l *loginPanel) slotRows(s *scene, d rpc.AuthDescriptor) []layout.Widget {
@@ -179,9 +185,9 @@ func (l *loginPanel) slotRows(s *scene, d rpc.AuthDescriptor) []layout.Widget {
 		return nil
 	}
 	for len(l.slotRemoves) < len(d.Slots) {
-		l.slotRemoves = append(l.slotRemoves, Button{})
+		l.slotRemoves = append(l.slotRemoves, form.Control{})
 	}
-	out := []layout.Widget{s.legend(fmt.Sprintf("Slots (%d)", len(d.Slots)))}
+	out := []layout.Widget{s.legend(messages.PanelSlots(len(d.Slots)))}
 	for i, slot := range d.Slots {
 		idx := i
 		summary := formatSlotSummary(slot)
@@ -190,14 +196,14 @@ func (l *loginPanel) slotRows(s *scene, d rpc.AuthDescriptor) []layout.Widget {
 				layout.Flexed(1, s.note(summary)),
 				layout.Rigid(layout.Spacer{Width: dpUnit(theme.Space2)}.Layout),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return l.slotRemoves[idx].Layout(gtx, s.frame, s.env, "Remove", Quiet)
+					return l.slotRemoves[idx].Button(gtx, s.frame.Focusable, s.env, "Remove", chrome.ButtonQuiet)
 				}),
 			)
 		})
 	}
-	out = append(out, l.button(s, &l.addSlotBtn, "Add slot", Secondary))
+	out = append(out, l.button(s, &l.addSlotBtn, "Add slot", chrome.ButtonSecondary))
 	if l.addingSlot {
-		out = append(out, s.note("Adding another credential slot for "+d.DisplayName+"."))
+		out = append(out, s.note(messages.PanelAddingSlot(d.DisplayName)))
 	}
 	return out
 }
@@ -226,22 +232,22 @@ func (l *loginPanel) binaryModeRows(s *scene, d rpc.AuthDescriptor, offered []st
 		return nil
 	}
 	flow := l.currentFlow(s.env.View, d)
-	signInKind, keyKind := Secondary, Quiet
+	signInKind, keyKind := chrome.ButtonSecondary, chrome.ButtonQuiet
 	if flow == rpc.AuthFlowAPIKey {
-		signInKind, keyKind = Quiet, Secondary
+		signInKind, keyKind = chrome.ButtonQuiet, chrome.ButtonSecondary
 	}
 	l.signInBtn.Disabled = l.flow.live()
 	l.apiKeyBtn.Disabled = l.flow.live()
 	return []layout.Widget{func(gtx layout.Context) layout.Dimensions {
 		return flowWidgetRow(gtx,
-			l.button(s, &l.signInBtn, "Sign in", signInKind),
+			l.button(s, &l.signInBtn, "Account", signInKind),
 			l.button(s, &l.apiKeyBtn, "API key", keyKind),
 		)
 	}}
 }
 
 func flowWidgetRow(gtx layout.Context, widgets ...layout.Widget) layout.Dimensions {
-	return flow(gtx, widgets)
+	return form.Flow(gtx, theme.Space3, widgets...)
 }
 
 func (l *loginPanel) flowChoiceRows(s *scene, flows []string) []layout.Widget {
@@ -249,12 +255,14 @@ func (l *loginPanel) flowChoiceRows(s *scene, flows []string) []layout.Widget {
 		return nil
 	}
 	for len(l.flowChoices) < len(flows) {
-		l.flowChoices = append(l.flowChoices, Choice{})
+		l.flowChoices = append(l.flowChoices, form.Control{})
 	}
 	out := []layout.Widget{s.legend("Method")}
 	for i, flow := range flows {
-		o := Option{Label: flowLabels[flow], Selected: flow == l.flowName || l.flowName == "" && i == 0, Disabled: l.flow.live()}
-		out = append(out, func(gtx layout.Context) layout.Dimensions { return l.flowChoices[i].Layout(gtx, s.frame, s.env, o) })
+		o := form.Option{Label: flowLabels[flow], Selected: flow == l.flowName || l.flowName == "" && i == 0, Disabled: l.flow.live()}
+		out = append(out, func(gtx layout.Context) layout.Dimensions {
+			return l.flowChoices[i].Radio(gtx, s.frame.Focusable, s.env, o)
+		})
 	}
 	return out
 }
@@ -267,7 +275,7 @@ func (l *loginPanel) flowRows(s *scene, flow string) []layout.Widget {
 		return l.challengeRows(s)
 	}
 	out := l.outcomeRows(s, flow)
-	return append(out, l.button(s, &l.begin, l.beginLabel(flow), Point))
+	return append(out, l.button(s, &l.begin, l.beginLabel(flow), chrome.ButtonPoint))
 }
 
 func (l *loginPanel) beginLabel(flow string) string {
@@ -279,8 +287,8 @@ func (l *loginPanel) beginLabel(flow string) string {
 
 func (l *loginPanel) keyRows(s *scene) []layout.Widget {
 	d, _ := l.chosen()
-	l.key.hint = d.KeyHint
-	out := []layout.Widget{func(gtx layout.Context) layout.Dimensions { return l.key.layout(gtx, s) }}
+	l.key.Hint = d.KeyHint
+	out := []layout.Widget{func(gtx layout.Context) layout.Dimensions { return l.key.Layout(gtx, s.frame.Focusable, s.env) }}
 	if d.KeyHint != "" {
 		out = append(out, s.note(d.KeyHint))
 	}
@@ -291,7 +299,7 @@ func (l *loginPanel) keyRows(s *scene) []layout.Widget {
 	if l.blocked() {
 		l.begin.Busy = "Logging in"
 	}
-	return append(out, l.button(s, &l.begin, "Log in", Point))
+	return append(out, l.button(s, &l.begin, "Log in", chrome.ButtonPoint))
 }
 
 func (l *loginPanel) outcomeRows(s *scene, flow string) []layout.Widget {
@@ -304,14 +312,14 @@ func (l *loginPanel) outcomeRows(s *scene, flow string) []layout.Widget {
 	}
 	switch l.flow.status.State {
 	case rpc.AuthStateFailed:
-		out = append(out, s.alert("Sign-in failed: "+l.flow.status.Error))
+		out = append(out, s.alert(messages.PanelSignInFailed(l.flow.status.Error)))
 	case rpc.AuthStateCancelled:
-		out = append(out, s.para("Sign-in stopped."))
+		out = append(out, s.para("Login stopped."))
 	case rpc.AuthStateExpired:
-		out = append(out, s.alert("The sign-in expired before it finished."))
+		out = append(out, s.alert("The login expired before it finished."))
 	}
 	if l.recheck {
-		out = append(out, s.note("Checking whether the sign-in finished before offering another attempt."))
+		out = append(out, s.note("Checking whether the login finished before offering another attempt."))
 	}
 	return out
 }
@@ -325,17 +333,17 @@ func (l *loginPanel) challengeRows(s *scene) []layout.Widget {
 		}
 	}
 	if l.flow.flow == rpc.AuthFlowManualCode && l.flow.id != "" {
-		out = append(out, func(gtx layout.Context) layout.Dimensions { return l.paste.layout(gtx, s) })
+		out = append(out, func(gtx layout.Context) layout.Dimensions { return l.paste.Layout(gtx, s.frame.Focusable, s.env) })
 		if l.flow.fault != "" {
 			out = append(out, s.alert(l.flow.fault))
 		}
-		out = append(out, l.button(s, &l.send, "Submit code", Point))
+		out = append(out, l.button(s, &l.send, "Submit code", chrome.ButtonPoint))
 	}
 	if l.openErr != "" {
 		out = append(out, s.alert(l.openErr))
 	}
-	out = append(out, l.button(s, &l.cancel, "Stop sign-in", Secondary))
-	return append(out, s.note("Closing this panel stops sign-in."))
+	out = append(out, l.button(s, &l.cancel, "Stop login", chrome.ButtonSecondary))
+	return append(out, s.note("Closing this panel stops login."))
 }
 
 func (l *loginPanel) linkRows(s *scene, c *rpc.AuthChallenge) []layout.Widget {
@@ -352,10 +360,10 @@ func (l *loginPanel) linkRows(s *scene, c *rpc.AuthChallenge) []layout.Widget {
 		if l.opening {
 			l.openLink.Busy = "Opening"
 		}
-		out = append(out, s.code(link), l.button(s, &l.openLink, openLabel(l.flow.flow), Secondary), l.button(s, &l.copyLink, "Copy link", Quiet))
+		out = append(out, s.code(link), l.button(s, &l.openLink, openLabel(l.flow.flow), chrome.ButtonSecondary), l.button(s, &l.copyLink, "Copy link", chrome.ButtonQuiet))
 	}
 	if c.UserCode != "" {
-		out = append(out, s.para("Enter this code: "+c.UserCode), l.button(s, &l.copyCode, "Copy code", Quiet))
+		out = append(out, s.para(messages.PanelSignInCode(c.UserCode)), l.button(s, &l.copyCode, "Copy code", chrome.ButtonQuiet))
 	}
 	return out
 }

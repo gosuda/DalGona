@@ -17,7 +17,7 @@ func (connectingPort) Endpoints() []client.EndpointStatus { return nil }
 
 func TestQueuedStartShowsDisconnectBeforeDispatch(t *testing.T) {
 	h := newThreadHarness(t, threadB)
-	h.click("Start thread")
+	h.click("New thread")
 	call := h.call("thread/start")
 	synctest.Test(t, func(t *testing.T) {
 		ctx, stop := context.WithCancel(t.Context())

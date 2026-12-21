@@ -5,9 +5,13 @@ package records
 import (
 	"context"
 	"encoding/json/jsontext"
+	"image"
 	"slices"
 	"strings"
 	"testing"
+
+	"gioui.org/f32"
+	"gioui.org/io/pointer"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
@@ -89,10 +93,10 @@ func operations() []cases.Case {
 			}, absent: []string{readResult},
 			drive: disclose(readCall, []string{readResult}, "Retry", "read_file", "Done", "75 ms"),
 		}, "Retry", "read_file", "Done", "75 ms", "Open full text"),
-		tool.scene("timed-out", "resolved", screen{
+		timeoutScene(tool, screen{
 			active: true, items: []item{{kind: rpc.KindDynamic, meta: map[string]any{"tool": "ask", "status": rpc.StatusInProgress}}},
 			drive: timeoutQuestion, absent: []string{"Failed", "Details", "Open full text", "Index source", "Which catalog should I compare?", "Sample", "Draft"},
-		}, "Timed out", "Ask", "1 question"),
+		}),
 		tool.scene("grouped", "folded", screen{items: adjacent, drive: foldedCalls, absent: []string{commandResult, readResult, "Open full text"}},
 			"Details", "read_file", "75 ms", "Shell", commandLabel, "Done", "exit 0", "0 ms", "1 line"),
 		tool.scene("grouped", "expanded", screen{items: adjacent, drive: expandedCalls},
@@ -194,9 +198,118 @@ func expandedCalls(t *testing.T, r *guitest.Rig) {
 	expandedDetails(t, r, commandCall+"Done")
 }
 
+func timeoutScene(u route, s screen) cases.Case {
+	return cases.Case{Component: u.component, Route: u.name, State: "timed-out", Step: "resolved", Scene: guitest.Scene{Setup: s.history}, Exercise: func(t *testing.T, r *guitest.Rig) {
+		s.checkRecords(t, r)
+		require(t, r.Fixture.Notify("turn/started", rpc.TurnStartedNotification{ThreadID: guitest.ThreadID, Turn: rpc.Turn{ID: turnID, Status: rpc.StatusInProgress, StartedAt: guitest.BaseUnix - 8}}))
+		require(t, r.Until("active catalog turn", func() bool { return thread(t, r).ActiveTurn == turnID }))
+		s.drive(t, r)
+		s.checkRecords(t, r)
+		rejectOperationText(t, r, s.absent)
+	}}
+}
+
+func questionBounds(r *guitest.Rig, label string) image.Rectangle {
+	for _, n := range slices.Backward(r.Nodes) {
+		if n.Desc.Label == label {
+			return n.Desc.Bounds
+		}
+	}
+	return image.Rectangle{}
+}
+
+func revealQuestionText(t *testing.T, r *guitest.Rig, area image.Rectangle, label string) {
+	t.Helper()
+	at := f32.Pt(float32(area.Min.X+area.Max.X)/2, float32(area.Min.Y+area.Max.Y)/2)
+	seen := 0
+	for range 16 {
+		b := questionBounds(r, label)
+		if b.Empty() || area.Empty() {
+			break
+		}
+		part := b.Intersect(area).Sub(b.Min)
+		if part.Min.Y <= seen && part.Dx() == b.Dx() {
+			seen = max(seen, part.Max.Y)
+		}
+		if seen == b.Dy() {
+			return
+		}
+		step := max(1, area.Dy()/2)
+		if b.Min.Y+seen < area.Min.Y {
+			step = -step
+		}
+		require(t, r.Input(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: at, Scroll: f32.Pt(0, float32(step))}))
+		require(t, r.Advance(0))
+	}
+	t.Fatalf("%q at %v in %v: only %d pixels revealed", label, questionBounds(r, label), area, seen)
+}
+
+func checkQuestionRow(t *testing.T, r *guitest.Rig, labels ...string) {
+	t.Helper()
+	if !visible(r, "Ask") {
+		require(t, r.ScrollTranscriptUp())
+		require(t, r.Advance(0))
+	}
+	for _, label := range labels {
+		revealQuestionText(t, r, r.Access.Find(t, "Transcript", platform.RoleDocument).Bounds, label)
+	}
+}
+
+func checkQuestionControls(t *testing.T, dialog platform.SemanticNode, controls ...platform.SemanticNode) {
+	t.Helper()
+	for _, n := range controls {
+		if n.Parent != dialog.ID || n.Bounds.Empty() || !n.Bounds.In(dialog.Bounds) || n.Disabled {
+			t.Fatalf("unusable question control: %+v", n)
+		}
+	}
+}
+
+func catalogDialog(t *testing.T, r *guitest.Rig) platform.SemanticNode {
+	t.Helper()
+	dialog := r.Access.Find(t, "Answer this question", platform.RoleDialog)
+	heading := r.Access.Find(t, "Index source", platform.RoleHeading)
+	page := r.Access.Find(t, "Index source", platform.RoleDocument)
+	review := r.Access.Find(t, "Review", platform.RoleButton)
+	if dialog.Bounds.Empty() || !dialog.Bounds.In(image.Rectangle{Max: r.Size}) {
+		t.Fatalf("question outside window: %+v", dialog)
+	}
+	checkQuestionControls(t, dialog, heading, page, review)
+	const kicker = "Question required · on Local"
+	const status = "1 of 1 · 5:00 left"
+	clock := questionBounds(r, status)
+	if clock.Empty() || !clock.In(heading.Bounds) || heading.Description != kicker+". "+status+". Recommendations apply at timeout." {
+		t.Fatalf("expected %q at receipt, got bounds %v in heading %+v", status, clock, heading)
+	}
+	if b := questionBounds(r, kicker); b.Empty() || !b.In(heading.Bounds) {
+		revealQuestionText(t, r, page.Bounds, kicker)
+	}
+	revealQuestionText(t, r, page.Bounds, "Index source")
+	revealQuestionText(t, r, page.Bounds, "Which catalog should I compare?")
+	return dialog
+}
+
+func checkReceiptReader(t *testing.T, r *guitest.Rig) {
+	t.Helper()
+	require(t, r.Until("timeout notice", func() bool {
+		return visible(r, "Question timed out") && !r.HasLabel("Loading content") && !r.HasLabel("Formatting…")
+	}))
+	p := observeTree(r).scoped()
+	p.seen = make(map[platform.NodeID]bool)
+	before := r.Access.Tree.Snapshot()
+	p.checkPage(t, r, before)
+	if r.Size.X >= 900 && len(p.rows) > 0 && !p.anyRow() {
+		t.Fatal("all receipt rows offscreen")
+	}
+	p.checkViewport(t, r, before, r.Access.Find(t, "Transcript", platform.RoleDocument))
+}
+
+func actionableCatalogQuestion(req state.RequestView, method string) bool {
+	return req.Method == method && req.Turn == turnID && req.Item == "row-0" && req.Actionable && len(req.Params) > 0 && req.QuestionCount == 1
+}
+
 func timeoutQuestion(t *testing.T, r *guitest.Rig) {
 	const id, method = "choose-catalog", "item/tool/requestUserInput"
-	expect(t, r, "Ask", "Working")
+	checkQuestionRow(t, r, "Ask", "Working")
 	checkFolded(t, r, "Details", "1 question", "Timed out")
 	require(t, r.Fixture.Request(id, method, rpc.ToolRequestUserInputParams{
 		ThreadID: guitest.ThreadID, TurnID: turnID, ItemID: "row-0", IsBlocking: true,
@@ -212,10 +325,16 @@ func timeoutQuestion(t *testing.T, r *guitest.Rig) {
 	}))
 	require(t, r.Until("catalog request details", func() bool {
 		q := thread(t, r).Requests
-		return len(q) == 1 && q[0].Key.Request == id && q[0].Actionable && len(q[0].Params) > 0 && q[0].QuestionCount == 1
+		if len(q) != 1 {
+			return false
+		}
+		req := q[0]
+		return req.Key == (state.RequestKey{Thread: thread(t, r).Key, Request: id}) && actionableCatalogQuestion(req, method)
 	}))
-	expect(t, r, "Ask", "1 question", "Waiting")
-	dialog := r.Access.Find(t, "Answer this question", platform.RoleDialog)
+	if at := thread(t, r).Requests[0].ReceivedAt; !at.Equal(r.Now) {
+		t.Fatalf("catalog question received at %v, turn clock %v", at, r.Now)
+	}
+	dialog := catalogDialog(t, r)
 	require(t, r.Fixture.Notify("serverRequest/resolved", rpc.ServerRequestResolvedNotification{
 		ThreadID: guitest.ThreadID, RequestID: id, Resolution: "timedOut",
 	}))
@@ -228,6 +347,9 @@ func timeoutQuestion(t *testing.T, r *guitest.Rig) {
 		_, open := r.Access.Tree.Snapshot().Node(dialog.ID)
 		return !open && len(v.Requests) == 0 && len(v.Resolved) == 1 && v.Resolved[0] == want
 	}))
+	checkReceiptReader(t, r)
+	checkQuestionRow(t, r, "Ask", "1 question", "Timed out")
+	checkFolded(t, r)
 	if _, replied := r.Fixture.Response(id); replied {
 		t.Fatal("timeout submitted a local answer")
 	}
@@ -236,8 +358,6 @@ func timeoutQuestion(t *testing.T, r *guitest.Rig) {
 func checkOperationView(t *testing.T, r *guitest.Rig, labels, absent []string) {
 	t.Helper()
 	switch {
-	case slices.Contains(labels, "Timed out"):
-		checkTimeoutView(t, r, labels)
 	case slices.Contains(labels, "Details"):
 		checkFolded(t, r)
 		checkClosedControls(t, r)
@@ -267,15 +387,6 @@ func checkRetryView(t *testing.T, r *guitest.Rig) {
 			t.Logf("%q for %q is clipped in transcript %v at %v", name, readCall, transcript.Bounds, r.Size)
 		}
 	}
-}
-
-func checkTimeoutView(t *testing.T, r *guitest.Rig, labels []string) {
-	t.Helper()
-	if !visible(r, "Ask") || !visible(r, "1 question") || !visible(r, "Timed out") {
-		require(t, r.ScrollTranscriptUp())
-	}
-	expect(t, r, labels...)
-	checkFolded(t, r)
 }
 
 func rejectOperationText(t *testing.T, r *guitest.Rig, absent []string) {

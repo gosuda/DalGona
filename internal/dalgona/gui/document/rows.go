@@ -13,6 +13,8 @@ func rowsOf(kind Kind, text string) ([]Span, bool) {
 		return lineRows(text, 0, nil)
 	case KindParagraph, KindHeading, KindMath, KindTable, KindRule:
 		return boundedRows(text, Span{Start: 0, End: len(text)}, nil)
+	case quoteKeyKind:
+		return []Span{{}}, false
 	}
 	return []Span{{}}, false
 }

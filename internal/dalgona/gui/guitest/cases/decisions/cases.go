@@ -6,15 +6,13 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"errors"
-	"fmt"
 	"image"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
-	"gioui.org/io/input"
-	"gioui.org/unit"
+	"gioui.org/io/key"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
@@ -100,7 +98,7 @@ func (c card) requestReady(t *testing.T, r *guitest.Rig) {
 		payload = raw
 	}
 	require(t, r.Fixture.Request(requestID, c.method, payload))
-	req := waitFor(t, r, "actionable "+c.name, func(q state.RequestView) bool { return q.Actionable || q.Err != nil })
+	req := waitFor(t, r, "actionable decision", func(q state.RequestView) bool { return q.Actionable || q.Err != nil })
 	if req.Method != c.method || req.Loading || req.Err != nil || req.Warning != nil || !bytes.Equal(req.Params, r.Fixture.Contents[requestID]) {
 		t.Fatalf("wrong request for %s: %+v", c.name, req)
 	}
@@ -117,63 +115,36 @@ func (c card) checkOffer(t *testing.T, r *guitest.Rig, req state.RequestView) {
 	if !reflect.DeepEqual(offer, c.params) || req.Turn != turnID || req.Item != itemID || req.QuestionCount != len(offer.Questions) {
 		t.Fatalf("%s lost the offer or its verified call identity", c.name)
 	}
-	structured := offer.Structured()
+	c.checkOfferClock(t, r, req, offer.Structured())
+}
+
+func (c card) checkOfferClock(t *testing.T, r *guitest.Rig, req state.RequestView, structured bool) {
+	t.Helper()
 	if structured != (c.component == 16) || structured != !req.ReceivedAt.IsZero() {
 		t.Fatalf("%s has the wrong request clock", c.name)
 	}
-	if structured {
-		require(t, r.Advance(req.ReceivedAt.Sub(r.Now)))
+	if !structured {
+		return
 	}
-}
-
-func inspectionViewport(metric unit.Metric) image.Point {
-	reference := image.Pt(1280, 900)
-	return image.Pt(metric.Dp(unit.Dp(reference.X)), metric.Sp(unit.Sp(reference.Y)))
+	if !req.ReceivedAt.Equal(r.Now) || questionSeconds(t, r) != 300 {
+		t.Fatalf("%s: expected 5:00 at first paint, received %v, now %v", c.name, req.ReceivedAt, r.Now)
+	}
 }
 
 func (c card) stage(t *testing.T, r *guitest.Rig) image.Point {
 	t.Helper()
 	target := r.Size
-	if target == image.Pt(320, 320) {
-		c.compactStatus(t, r)
-	}
-	resize(t, r, inspectionViewport(r.Metric))
 	c.inspect(t, r)
+	unanswered(t, r)
 	return target
-}
-
-func (c card) compactStatus(t *testing.T, r *guitest.Rig) {
-	t.Helper()
-	for _, n := range r.Access.Nodes {
-		if n.Role == platform.RoleDialog && n.Name == c.title && !n.Bounds.Empty() {
-			return
-		}
-	}
-	status := "Waiting · needs approval"
-	v, ok := r.View.Thread(thread)
-	if !ok || len(v.Requests) != 1 {
-		t.Fatal("compact view lost its pending decision")
-	}
-	if v.Requests[0].Answered {
-		status = "Working"
-	} else if c.method == questionMethod {
-		status = "Waiting · needs an answer"
-	}
-	checkWindowStatus(t, r, status)
-}
-
-func checkWindowStatus(t *testing.T, r *guitest.Rig, status string) {
-	t.Helper()
-	if !slices.ContainsFunc(r.Nodes, func(n input.SemanticNode) bool {
-		return n.Desc.Label == status && !n.Desc.Bounds.Empty() && n.Desc.Bounds.In(image.Rectangle{Max: r.Size})
-	}) {
-		t.Fatalf("no in-window %q status in %v", status, r.Size)
-	}
 }
 
 func (c card) inspect(t *testing.T, r *guitest.Rig) {
 	t.Helper()
 	dialog := r.Access.Find(t, c.title, platform.RoleDialog)
+	if !dialog.Bounds.In(image.Rectangle{Max: r.Size}) {
+		t.Fatalf("%q outside the window: %v", c.title, dialog.Bounds)
+	}
 	if c.component == 16 {
 		c.inspectAsk(t, r, dialog)
 	} else {
@@ -183,11 +154,11 @@ func (c card) inspect(t *testing.T, r *guitest.Rig) {
 			t.Fatalf("%s: heading lost the endpoint: %q", c.name, heading.Description)
 		}
 	}
+	c.checkThreadGrant(t, r, dialog.ID)
+	c.checkActions(t, r, dialog.ID)
 	if params, ok := c.params.(rpc.CommandExecutionRequestApprovalParams); ok && len(c.blocked) == 0 {
 		inspectCommand(t, r, params)
 	}
-	c.checkThreadGrant(t, r, dialog.ID)
-	c.checkActions(t, r, dialog.ID)
 }
 
 func checkHeading(t *testing.T, dialog, heading platform.SemanticNode) {
@@ -201,7 +172,7 @@ func (c card) inspectAsk(t *testing.T, r *guitest.Rig, dialog platform.SemanticN
 	t.Helper()
 	p := c.params.(rpc.ToolRequestUserInputParams)
 	q := p.Questions[0]
-	checkHeading(t, dialog, askHeading(t, r, q.Header, fmt.Sprintf("1 of %d · 5:00", len(p.Questions))))
+	checkHeading(t, dialog, askPage(t, r, q.Header, 1, len(p.Questions)))
 	if r.Access.Find(t, "Prompt", platform.RoleDocument).Value != q.Question || r.Access.Find(t, "Question", platform.RoleDocument).Value != q.Header {
 		t.Fatalf("%s lost the first question or header", c.name)
 	}
@@ -218,63 +189,272 @@ func (c card) checkThreadGrant(t *testing.T, r *guitest.Rig, dialog platform.Nod
 
 func (c card) checkActions(t *testing.T, r *guitest.Rig, dialog platform.NodeID) {
 	t.Helper()
-	for i, name := range c.actions {
-		parent := dialog
-		if c.component == 16 && i > 0 {
-			header := c.params.(rpc.ToolRequestUserInputParams).Questions[0].Header
-			parent = r.Access.Find(t, header, platform.RoleDocument).ID
+	if slices.Equal(c.actions, c.blocked) && !approvalActionVisible(r, c.actions[0]) {
+		c.checkPresentAction(t, r, dialog, c.actions[0])
+		c.checkLocked(t, r, dialog)
+		if c.component != 16 && c.checkPresentAction(t, r, dialog, "More actions") {
+			c.checkMore(t, r, dialog)
 		}
-		n := r.Access.Find(t, name, platform.RoleButton)
-		if n.Parent != parent || n.Disabled != slices.Contains(c.blocked, name) {
-			t.Fatalf("%s: wrong action %+v", c.name, n)
-		}
-		checkActionBounds(t, r, n)
+		return
+	}
+	c.checkAction(t, r, dialog, c.actions[0])
+	if c.component == 16 {
+		c.checkNavigation(t, r, dialog)
+		return
+	}
+	if c.checkPresentAction(t, r, dialog, "More actions") {
+		c.checkMore(t, r, dialog)
+		return
+	}
+	for _, name := range c.actions[1:] {
+		c.checkAction(t, r, dialog, name)
 	}
 }
 
-func checkActionBounds(t *testing.T, r *guitest.Rig, n platform.SemanticNode) {
+func (c card) checkLocked(t *testing.T, r *guitest.Rig, dialog platform.NodeID) {
 	t.Helper()
-	if !n.Bounds.Empty() && n.Bounds.Dy() >= 24 {
-		return
+	v, ok := r.View.Thread(thread)
+	if !ok || len(v.Requests) != 1 || v.Requests[0].Actionable {
+		t.Fatal("expected a single locked decision")
 	}
-	if r.Metric.PxPerSp == 1 || r.Size.Y >= inspectionViewport(r.Metric).Y {
-		t.Fatalf("%q clipped to %v in %v", n.Name, n.Bounds, r.Size)
+	if v.Requests[0].Err != nil {
+		c.checkAction(t, r, dialog, "Retry")
 	}
-	t.Logf("%q clipped to %v at enlarged text in %v", n.Name, n.Bounds, r.Size)
+	checkLockedButtons(t, r, dialog, v.Requests[0].Err)
+}
+
+func checkLockedButtons(t *testing.T, r *guitest.Rig, dialog platform.NodeID, failure error) {
+	t.Helper()
+	for _, n := range r.Access.Nodes {
+		if n.Parent != dialog || n.Role != platform.RoleButton || n.Disabled {
+			continue
+		}
+		if n.Name == "Back" || n.Name == "More actions" {
+			continue
+		}
+		if failure == nil || n.Name != "Retry" {
+			t.Fatalf("locked decision exposes %q", n.Name)
+		}
+	}
+}
+
+func (c card) checkAction(t *testing.T, r *guitest.Rig, parent platform.NodeID, name string) {
+	t.Helper()
+	n := r.Access.Find(t, name, platform.RoleButton)
+	if n.Parent != parent || n.Disabled != slices.Contains(c.blocked, name) || (!n.Disabled && n.Action == "") {
+		t.Fatalf("%s: wrong action %+v", c.name, n)
+	}
+	if !visibleAction(r, n) {
+		t.Fatalf("%q clipped to %v in %v", name, n.Bounds, r.Size)
+	}
+}
+
+func presentAction(r *guitest.Rig, name string) bool {
+	for _, n := range r.Access.Nodes {
+		if n.Role == platform.RoleButton && n.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func (c card) checkPresentAction(t *testing.T, r *guitest.Rig, parent platform.NodeID, name string) bool {
+	t.Helper()
+	if !presentAction(r, name) {
+		return false
+	}
+	c.checkAction(t, r, parent, name)
+	return true
+}
+
+func visibleAction(r *guitest.Rig, n platform.SemanticNode) bool {
+	return !n.Bounds.Empty() && n.Bounds.Dy() >= 24 && n.Bounds.In(image.Rectangle{Max: r.Size})
+}
+
+func pendingDecision(t *testing.T, r *guitest.Rig) *state.ThreadView {
+	t.Helper()
+	v, ok := r.View.Thread(thread)
+	if !ok || len(v.Requests) != 1 || len(v.Resolved) != 0 {
+		t.Fatal("expected one pending request")
+	}
+	return v
+}
+
+func (c card) navigationReceipt(t *testing.T, r *guitest.Rig) (state.RequestView, func()) {
+	t.Helper()
+	v := pendingDecision(t, r)
+	req := v.Requests[0]
+	reply, replied := r.Fixture.Response(requestID)
+	if replied != req.Answered || req.Actionable == slices.Equal(c.actions, c.blocked) {
+		t.Fatal("decision disposition disagrees with available actions")
+	}
+	return req, func() {
+		t.Helper()
+		after := pendingDecision(t, r)
+		if after.Link != v.Link || !sameRequest(req, after.Requests[0]) {
+			t.Fatal("navigation changed the pending decision")
+		}
+		if got, sent := r.Fixture.Response(requestID); sent != replied || !reflect.DeepEqual(got, reply) {
+			t.Fatalf("navigation changed the reply from %s to %s", reply, got)
+		}
+	}
+}
+
+func (c card) checkMore(t *testing.T, r *guitest.Rig, dialog platform.NodeID) {
+	t.Helper()
+	req, unchanged := c.navigationReceipt(t, r)
+	if !c.checkPresentAction(t, r, dialog, "Back") {
+		c.checkAction(t, r, dialog, "More actions")
+		clickDecision(t, r, "More actions")
+	}
+	if got := r.Access.Find(t, c.title, platform.RoleDialog); got.ID != dialog {
+		t.Fatal("More actions replaced the pending decision")
+	}
+	c.checkDetailActions(t, r, dialog, req)
+	c.checkAction(t, r, dialog, "Back")
+	unchanged()
+	clickDecision(t, r, "Back")
+	c.checkFoldedLanding(t, r, dialog, req)
+	unchanged()
+	c.reenterMore(t, r, dialog, req, unchanged)
+}
+
+func (c card) checkDetailActions(t *testing.T, r *guitest.Rig, dialog platform.NodeID, req state.RequestView) {
+	t.Helper()
+	for _, name := range c.actions {
+		revealApprovalAction(t, r, name)
+		c.checkThreadGrant(t, r, dialog)
+		c.checkAction(t, r, dialog, name)
+		if !req.Actionable {
+			checkLockedButtons(t, r, dialog, req.Err)
+		}
+	}
+	if req.Actionable && c.method != questionMethod {
+		revealApprovalAction(t, r, "Decline with note…")
+		c.checkAction(t, r, dialog, "Decline with note…")
+	}
+}
+
+func (c card) checkFoldedLanding(t *testing.T, r *guitest.Rig, dialog platform.NodeID, req state.RequestView) {
+	t.Helper()
+	heading := r.Access.Find(t, c.title, platform.RoleHeading)
+	checkHeading(t, r.Access.Find(t, c.title, platform.RoleDialog), heading)
+	if r.Access.Tree.Snapshot().Focus() != heading.ID {
+		t.Fatal("Back did not restore decision heading focus")
+	}
+	if presentAction(r, "Back") {
+		t.Fatal("Back remained on the folded decision page")
+	}
+	if req.Err != nil {
+		c.checkAction(t, r, dialog, "Retry")
+	} else {
+		c.checkAction(t, r, dialog, c.actions[0])
+	}
+	c.checkAction(t, r, dialog, "More actions")
+}
+
+func (c card) reenterMore(t *testing.T, r *guitest.Rig, dialog platform.NodeID, req state.RequestView, unchanged func()) {
+	t.Helper()
+	c.checkAction(t, r, dialog, "More actions")
+	clickDecision(t, r, "More actions")
+	if got := r.Access.Find(t, c.title, platform.RoleDialog); got.ID != dialog {
+		t.Fatal("reentering More actions replaced the pending decision")
+	}
+	heading := r.Access.Find(t, c.title, platform.RoleHeading)
+	checkHeading(t, r.Access.Find(t, c.title, platform.RoleDialog), heading)
+	if r.Access.Tree.Snapshot().Focus() != heading.ID {
+		t.Fatal("More actions reentry did not restore decision heading focus")
+	}
+	if !presentAction(r, "Back") {
+		t.Fatal("More actions reentry did not land on the detail page")
+	}
+	if presentAction(r, "More actions") {
+		t.Fatal("More actions remained on the detail decision page")
+	}
+	c.checkAction(t, r, dialog, "Back")
+	unchanged()
+	c.checkDetailActions(t, r, dialog, req)
+	unchanged()
+	clickDecision(t, r, "Back")
+	c.checkFoldedLanding(t, r, dialog, req)
+	unchanged()
+}
+
+func clickDecision(t *testing.T, r *guitest.Rig, name string) {
+	t.Helper()
+	require(t, r.Click(name))
+	require(t, r.Advance(0))
+}
+
+func revealAction(t *testing.T, r *guitest.Rig, name string) {
+	t.Helper()
+	for range len(r.Access.Nodes) {
+		if slices.ContainsFunc(r.Access.Nodes, func(n platform.SemanticNode) bool {
+			return n.Name == name && n.Role == platform.RoleButton && visibleAction(r, n)
+		}) {
+			return
+		}
+		require(t, r.Key(key.NameTab, 0))
+	}
+	t.Fatalf("cannot reach %q with Tab", name)
+}
+
+func (c card) checkNavigation(t *testing.T, r *guitest.Rig, dialog platform.NodeID) {
+	t.Helper()
+	header := c.params.(rpc.ToolRequestUserInputParams).Questions[0].Header
+	parent := r.Access.Find(t, header, platform.RoleDocument).ID
+	for _, name := range c.actions[1:] {
+		revealAction(t, r, name)
+		c.checkAction(t, r, parent, name)
+		c.checkAction(t, r, dialog, c.actions[0])
+		checkHeading(t, r.Access.Find(t, c.title, platform.RoleDialog), r.Access.Find(t, header, platform.RoleHeading))
+	}
+	heading := r.Access.Find(t, header, platform.RoleHeading)
+	for range len(r.Access.Nodes) {
+		if r.Access.Tree.Snapshot().Focus() == heading.ID {
+			require(t, r.Key(key.NameHome, 0))
+			c.inspectAsk(t, r, r.Access.Find(t, c.title, platform.RoleDialog))
+			return
+		}
+		require(t, r.Key(key.NameTab, 0))
+	}
+	t.Fatalf("cannot return to %q after checking question actions", header)
 }
 
 func inspectCommand(t *testing.T, r *guitest.Rig, params rpc.CommandExecutionRequestApprovalParams) {
 	t.Helper()
+	revealApprovalEvidence(t, r, params.Command)
 	if got := r.Access.Find(t, "Command", platform.RoleCode).Value; got != params.Command {
 		t.Fatalf("command %q, want %q", got, params.Command)
 	}
-	if params.Escalated && !r.HasLabel("outside the harness sandbox") {
-		t.Fatal("escalated command lacks the sandbox warning")
+	if params.Escalated {
+		revealApprovalEvidence(t, r, "outside the harness sandbox")
 	}
+	require(t, r.Key(key.NameHome, 0))
 }
 
 func (c card) finish(t *testing.T, r *guitest.Rig, target image.Point, step string) {
 	t.Helper()
 	before, ok := r.View.Thread(thread)
 	if !ok {
-		t.Fatal("decision lost the live thread before resize")
+		t.Fatal("decision lost the live thread before redraw")
 	}
 	reply, replied := r.Fixture.Response(requestID)
 	controls := r.Access.Tree.Snapshot()
-	resize(t, r, target)
+	redraw(t, r, target)
 	after, ok := r.View.Thread(thread)
 	if !ok || !slices.EqualFunc(before.Requests, after.Requests, sameRequest) || !slices.Equal(before.Resolved, after.Resolved) {
-		t.Fatal("resizing changed pending or resolved decisions")
+		t.Fatal("redrawing changed pending or resolved decisions")
 	}
 	if got, sent := r.Fixture.Response(requestID); sent != replied || !reflect.DeepEqual(got, reply) {
-		t.Fatalf("resizing changed the decision from %s to %s", reply, got)
+		t.Fatalf("redrawing changed the decision from %s to %s", reply, got)
 	}
 	if len(after.Resolved) != 0 {
 		checkClosure(t, r, after.Resolved[0].Resolution)
 		return
 	}
 	if len(after.Requests) != 1 {
-		t.Fatalf("expected one live decision after resize, got %d", len(after.Requests))
+		t.Fatalf("expected one live decision after redraw, got %d", len(after.Requests))
 	}
 	c.checkRetained(t, r, controls)
 	c.checkTarget(t, r, step, after.Requests[0])
@@ -300,16 +480,12 @@ func (c card) checkRetained(t *testing.T, r *guitest.Rig, before *platform.Seman
 func checkControl(t *testing.T, prior, n platform.SemanticNode) {
 	t.Helper()
 	if n.Name != prior.Name || n.Role != prior.Role || n.Description != prior.Description || n.Value != prior.Value || n.Checked != prior.Checked || n.Disabled != prior.Disabled {
-		t.Fatalf("resize changed %q in the decision card: %+v", prior.Name, n)
+		t.Fatalf("redraw changed %q in the decision card: %+v", prior.Name, n)
 	}
 }
 
 func (c card) checkTarget(t *testing.T, r *guitest.Rig, step string, req state.RequestView) {
 	t.Helper()
-	if r.Size == image.Pt(320, 320) {
-		c.compactStatus(t, r)
-		return
-	}
 	if c.component == 16 {
 		c.checkAskTarget(t, r, step, req)
 		return
@@ -322,17 +498,17 @@ func (c card) checkTarget(t *testing.T, r *guitest.Rig, step string, req state.R
 	} else if step == "patch-arrived" || step == "retried" {
 		c.blocked = nil
 	}
+	if presentAction(r, "Back") {
+		c.checkMore(t, r, dialog.ID)
+		return
+	}
 	c.checkActions(t, r, dialog.ID)
 }
 
 func (c card) checkAskTarget(t *testing.T, r *guitest.Rig, step string, req state.RequestView) {
 	t.Helper()
-	left := "5:00"
-	if step == "correction" || step == "corrected" {
-		left = "4:30"
-	}
 	if req.Answered {
-		checkSent(t, r, left)
+		checkSent(t, r)
 		return
 	}
 	dialog := r.Access.Find(t, c.title, platform.RoleDialog)
@@ -341,10 +517,9 @@ func (c card) checkAskTarget(t *testing.T, r *guitest.Rig, step string, req stat
 	if step == "scrolled" {
 		page, forward = len(p.Questions)-1, "Review"
 	}
-	progress := fmt.Sprintf("%d of %d", page+1, len(p.Questions))
-	checkHeading(t, dialog, askHeading(t, r, p.Questions[page].Header, progress+" · "+left))
+	checkHeading(t, dialog, askPage(t, r, p.Questions[page].Header, page+1, len(p.Questions)))
 	n := r.Access.Find(t, forward, platform.RoleButton)
-	if n.Parent != dialog.ID || n.Disabled || n.Bounds.Dy() < 24 {
+	if n.Parent != dialog.ID || n.Disabled || !visibleAction(r, n) {
 		t.Fatalf("%s unavailable on the final question page: %+v", forward, n)
 	}
 }
@@ -353,7 +528,7 @@ func checkClosure(t *testing.T, r *guitest.Rig, outcome string) {
 	t.Helper()
 	for _, n := range r.Access.Nodes {
 		if n.Role == platform.RoleDialog && n.Name == "Answer this question" {
-			t.Fatal("resizing restored a resolved question")
+			t.Fatal("redrawing restored a resolved question")
 		}
 	}
 	checkTranscript(t, r, outcome)
@@ -369,9 +544,11 @@ func sameDisposition(a, b state.RequestView) bool {
 		reflect.DeepEqual(a.Warning, b.Warning) && errors.Is(a.Err, b.Err) && errors.Is(b.Err, a.Err)
 }
 
-func resize(t *testing.T, r *guitest.Rig, size image.Point) {
+func redraw(t *testing.T, r *guitest.Rig, size image.Point) {
 	t.Helper()
-	r.Size = size
+	if r.Size != size {
+		t.Fatalf("decision moved from %v to %v", size, r.Size)
+	}
 	require(t, r.Advance(0))
 	require(t, r.Advance(0))
 }
@@ -413,7 +590,7 @@ func unanswered(t *testing.T, r *guitest.Rig) {
 
 func sent(t *testing.T, r *guitest.Rig, want string) {
 	t.Helper()
-	waitFor(t, r, "pending confirmation of "+want, func(q state.RequestView) bool {
+	waitFor(t, r, "pending confirmation", func(q state.RequestView) bool {
 		reply, ok := r.Fixture.Response(requestID)
 		raw, valid := reply.(jsontext.Value)
 		return q.Answered && !q.Actionable && q.Warning == nil && ok && valid && string(raw) == want

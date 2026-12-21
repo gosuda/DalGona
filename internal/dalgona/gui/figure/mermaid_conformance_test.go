@@ -240,6 +240,7 @@ func (f mermaidFixture) check(t *testing.T, theme Theme) {
 }
 
 func TestMermaidConformanceFixtures(t *testing.T) {
+	t.Parallel()
 	for _, f := range mermaidConformance {
 		t.Run(f.name, func(t *testing.T) {
 			for _, theme := range []Theme{testTheme, nightTheme} {

@@ -17,12 +17,13 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/unit"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
@@ -33,6 +34,8 @@ type askView struct {
 	dock          *Dock
 	rows          []layout.Widget
 	primary, side layout.Widget
+	skip, dismiss layout.Widget
+	leading       int
 }
 
 func (d *Dock) askPanel(gtx layout.Context, ps paints, f frame) layout.Dimensions {
@@ -61,15 +64,19 @@ func (v *askView) surface(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Max.Y = max(0, gtx.Constraints.Max.Y-action.Size.Y)
 		gaps++
 	}
-	rows := len(v.rows)
 	minBody := chrome.Dp(gtx, theme.FieldHeight) + chrome.Dp(gtx, theme.Space2)
+	if v.skip != nil {
+		minBody = chrome.Dp(gtx, theme.RequestEvidenceHeight+theme.RequestFooterHeight) - action.Size.Y
+	}
 	header, head := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
 		return v.header(gtx, gtx.Constraints.Max.Y-minBody)
 	})
 	room := gtx.Constraints.Max.Y - head.Size.Y
 	pad := min(chrome.Dp(gtx, theme.Space2), max(0, room-minBody)/gaps)
-	gtx.Constraints.Max.Y = room - gaps*pad
-	v.reveal(gtx, len(v.rows)-rows)
+	if v.skip != nil {
+		pad = max(pad, chrome.Dp(gtx, theme.FocusOffset+theme.FocusWidth))
+	}
+	gtx.Constraints.Max.Y = max(0, room-gaps*pad)
 	body, content := chrome.Record(gtx, v.body)
 	chrome.Place(gtx, image.Pt(0, pad), header)
 	chrome.Place(gtx, image.Pt(0, pad+head.Size.Y), body)
@@ -94,7 +101,9 @@ func (v *askView) headingLines(gtx layout.Context, kicker, status string, room i
 	})
 	line, size := chrome.Record(gtx, title)
 	if size.Size.Y+dims.Size.Y > room {
-		v.rows = slices.Insert(v.rows, 0, title, notice)
+		v.rows = slices.Insert(v.rows, 0, title)
+		v.leading = 1
+		v.rows = append(v.rows, notice)
 		clock.Add(gtx.Ops)
 		return dims
 	}
@@ -103,7 +112,7 @@ func (v *askView) headingLines(gtx layout.Context, kicker, status string, room i
 	dims.Size.Y += size.Size.Y
 	line, size = chrome.Record(gtx, notice)
 	if dims.Size.Y+size.Size.Y > room {
-		v.rows = slices.Insert(v.rows, 0, notice)
+		v.rows = append(v.rows, notice)
 	} else {
 		chrome.Place(gtx, image.Pt(0, dims.Size.Y), line)
 		dims.Size.Y += size.Size.Y
@@ -123,7 +132,7 @@ func (v *askView) header(gtx layout.Context, room int) layout.Dimensions {
 			break
 		}
 	}
-	n := platform.SemanticNode{ID: "heading", Role: platform.RoleHeading, Level: 2, Name: c.askTitle(), Description: kicker + ". " + status + ". Recommendations apply at timeout."}
+	n := platform.SemanticNode{ID: "heading", Role: platform.RoleHeading, Level: 2, Name: c.askTitle(), Description: messages.DecisionHeadingDescription(kicker, status)}
 	n.Add(gtx.Ops)
 	access.Add(gtx, image.Rectangle{Max: dims.Size}, n, access.Actions{Tag: &c.title})
 	if gtx.Focused(&c.title) {
@@ -145,19 +154,46 @@ func (v *askView) body(gtx layout.Context) layout.Dimensions {
 }
 
 func (v *askView) scroll(gtx layout.Context) layout.Dimensions {
-	d := v.dock
-	d.items, d.viewport = len(v.rows), gtx.Constraints.Max.Y
 	n := platform.SemanticNode{ID: platform.NodeID(access.Path("page", v.card.progress(v.pending))), Role: platform.RoleDocument, Name: v.card.askTitle()}
 	return access.Group(gtx, n, access.Actions{}, func(gtx layout.Context) layout.Dimensions {
-		return d.detailsBar.LayoutList(gtx, v.palette, &d.details, d.items, func(gtx layout.Context, i int) layout.Dimensions {
-			return layout.Inset{Top: unit.Dp(theme.Space2), Right: unit.Dp(theme.Space3), Left: unit.Dp(theme.Space1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return access.Scrollable(gtx, &d.details, i, v.rows[i])
-			})
-		})
+		if v.skip == nil {
+			return v.evidence(gtx)
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Flexed(1, v.evidence),
+			layout.Rigid(layout.Spacer{Height: unit.Dp(theme.Space2)}.Layout),
+			layout.Rigid(v.navigationRow),
+		)
 	})
 }
 
-func (v *askView) reveal(gtx layout.Context, leading int) {
+func (v *askView) navigationRow(gtx layout.Context) layout.Dimensions {
+	return layout.Flex{}.Layout(gtx,
+		layout.Flexed(1, v.skip),
+		layout.Rigid(layout.Spacer{Width: unit.Dp(theme.Space2)}.Layout),
+		layout.Rigid(v.dismiss),
+	)
+}
+
+func (v *askView) evidence(gtx layout.Context) layout.Dimensions {
+	if s := v.card.ask; s.restorePage {
+		v.dock.details.Position = s.beforeDismiss
+		s.restorePage = false
+	} else if !s.waiting {
+		v.reveal(gtx)
+	}
+	d := v.dock
+	d.items, d.viewport = len(v.rows), gtx.Constraints.Max.Y
+	dims := d.detailsBar.LayoutList(gtx, v.palette, &d.details, d.items, func(gtx layout.Context, i int) layout.Dimensions {
+		return layout.Inset{Top: unit.Dp(theme.Space2), Right: unit.Dp(theme.Space3), Left: unit.Dp(theme.Space1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return access.Scrollable(gtx, &d.details, i, v.rows[i])
+		})
+	})
+	access.Place(gtx, image.Rectangle{Max: dims.Size}, &d.details)
+	return dims
+}
+
+func (v *askView) reveal(gtx layout.Context) {
 	s := v.card.ask
 	target := s.target
 	if target == nil && v.focus && (v.dock.viewport != gtx.Constraints.Max.Y || v.dock.items != len(v.rows)) {
@@ -169,7 +205,7 @@ func (v *askView) reveal(gtx layout.Context, leading int) {
 	}
 	for _, control := range s.controls {
 		if control.tag == target && control.row >= 0 {
-			v.dock.details.ScrollTo(leading + control.row)
+			v.dock.details.ScrollTo(v.leading + control.row)
 			return
 		}
 	}
@@ -190,11 +226,11 @@ func (v *askView) contents(gtx layout.Context) {
 		v.action(&s.confirm, "Confirm dismissal", variantDestructive)
 	case s.page == len(c.answers):
 		v.review()
-		v.navigation()
+		v.navigation(gtx)
 		v.action(&s.submit, "Submit", variantPoint)
 	default:
 		v.question(gtx)
-		v.navigation()
+		v.navigation(gtx)
 		label := "Next"
 		if s.page+1 == len(c.answers) {
 			label = "Review"
@@ -216,18 +252,33 @@ func (v *askView) notices() {
 	}
 }
 
-func (v *askView) navigation() {
+func (v *askView) navigation(gtx layout.Context) {
 	s := v.card.ask
 	if s.page > 0 {
 		v.action(&s.back, "Back", variantQuiet)
 	}
 	if s.page < len(v.card.answers) {
+		if gtx.Constraints.Max.Y >= chrome.Dp(gtx, theme.RequestViewportHeight) {
+			v.skip = v.pinned(decision(&s.skip, "Skip", shortcut{}, variantQuiet))
+			v.dismiss = v.pinned(decision(&s.dismiss, "Dismiss", shortcut{}, variantQuiet))
+			return
+		}
 		v.action(&s.skip, "Skip", variantQuiet)
 	}
 	v.action(&s.dismiss, "Dismiss", variantQuiet)
 }
 
-func (v *askView) action(click *widget.Clickable, name string, kind variant) {
+func (v *askView) pinned(b button) layout.Widget {
+	b.wrap = true
+	if v.card.ask.waiting {
+		b.reason = askWaiting
+	} else {
+		v.control(askControl{tag: b.click.Tag(), row: -1})
+	}
+	return func(gtx layout.Context) layout.Dimensions { return b.layout(gtx, v.paints) }
+}
+
+func (v *askView) action(click *form.Control, name string, kind variant) {
 	b := decision(click, name, shortcut{}, kind)
 	b.stretch = true
 	b.wrap = true
@@ -238,13 +289,13 @@ func (v *askView) action(click *widget.Clickable, name string, kind variant) {
 	}
 	row := len(v.rows)
 	w := func(gtx layout.Context) layout.Dimensions { return b.layout(gtx, v.paints) }
-	if kind == variantPoint {
+	if kind == variantPoint || kind == variantDestructive {
 		row, v.primary = -1, w
 	} else {
 		v.rows = append(v.rows, w)
 	}
 	if b.reason == "" {
-		v.control(askControl{tag: click, row: row})
+		v.control(askControl{tag: click.Tag(), row: row})
 	}
 }
 
@@ -278,8 +329,8 @@ func (v *askView) review() {
 	for i, q := range v.card.asked {
 		a := &v.card.answers[i]
 		v.text(q.ID+"-title", "Question", a.shown.header, label(v.palette.Text))
-		v.text(q.ID, "Draft for "+a.shown.header, a.review(q), prose(v.palette.Text))
-		v.action(&a.edit, "Edit "+a.shown.header, variantSecondary)
+		v.text(q.ID, messages.DecisionDraftFor(a.shown.header), a.review(q), prose(v.palette.Text))
+		v.action(&a.edit, messages.DecisionEditLabel(a.shown.header), variantSecondary)
 	}
 }
 
@@ -298,7 +349,7 @@ func (v *askView) question(gtx layout.Context) {
 	if fieldShown(q) {
 		v.answerEditor(q, a)
 	}
-	v.field("note", &a.note, fieldLook{name: "Note for " + a.shown.header, hint: "Optional note", role: platform.RoleTextField})
+	v.field("note", &a.note, fieldLook{name: messages.DecisionNoteFor(a.shown.header), hint: "Optional note", role: platform.RoleTextField})
 	v.preview(gtx, a)
 }
 
@@ -308,7 +359,7 @@ func (v *askView) choice(q rpc.ToolRequestUserInputQuestion, a *answer, i int) {
 		row.role = platform.RoleCheckBox
 	}
 	if row.editable {
-		v.control(askControl{tag: row.click, row: len(v.rows)})
+		v.control(askControl{tag: row.click.Tag(), row: len(v.rows)})
 	}
 	v.rows = append(v.rows, func(gtx layout.Context) layout.Dimensions { return v.dock.option(gtx, v.paints, row) })
 	if row.picked {
@@ -316,7 +367,7 @@ func (v *askView) choice(q rpc.ToolRequestUserInputQuestion, a *answer, i int) {
 		if e.field == nil {
 			e.prepareAskField("", q.IsSecret)
 		}
-		v.field("optionNotes."+row.source, e, fieldLook{name: "Note for " + row.label, hint: "Optional option note", role: platform.RoleTextField})
+		v.field(messages.DecisionOptionNoteField(row.source), e, fieldLook{name: messages.DecisionNoteFor(row.label), hint: "Optional option note", role: platform.RoleTextField})
 	}
 }
 
@@ -325,13 +376,13 @@ var askInputs = map[string]string{"text": "Text", "textarea": "Long text", "date
 func (v *askView) answerEditor(q rpc.ToolRequestUserInputQuestion, a *answer) {
 	look := fieldLookOf(q, a.shown.header)
 	if name := askInputs[q.Input]; name != "" {
-		look.name = name + " for " + a.shown.header
+		look.name = messages.DecisionInputFor(name, a.shown.header)
 		look.hint = name
 	}
 	look.hint = cmp.Or(textinput.DisplayLine(q.Placeholder), look.hint)
 	v.text("constraints", "Input format", editorFormat(q), small(v.palette.Dim))
 	if q.Default.Text != "" {
-		v.text("recommendation", "Recommended", "Recommended: "+reviewText(q, q.Default.Text), label(v.palette.Text))
+		v.text("recommendation", "Recommended", messages.DecisionRecommendedValue(reviewText(q, q.Default.Text)), label(v.palette.Text))
 	}
 	if q.IsOther && a.text() != "" && !a.useOther {
 		v.status("Other is not selected. Edit it to use it instead.")
@@ -345,10 +396,10 @@ func editorFormat(q rpc.ToolRequestUserInputQuestion) string {
 	}
 	var parts []string
 	if q.Min != nil {
-		parts = append(parts, fmt.Sprintf("Minimum %g", *q.Min))
+		parts = append(parts, messages.DecisionMinimum(*q.Min))
 	}
 	if q.Max != nil {
-		parts = append(parts, fmt.Sprintf("Maximum %g", *q.Max))
+		parts = append(parts, messages.DecisionMaximum(*q.Max))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -365,25 +416,23 @@ func (v *askView) field(id string, e *entry, look fieldLook) {
 	v.text("label-"+id, "Field", look.name, label(v.palette.Text))
 	if editable {
 		v.control(askControl{tag: e.field.Tag(), editor: e, row: len(v.rows)})
-		if e.rejected != "" && e.field.Mask == 0 {
-			v.control(askControl{tag: &e.copy, row: len(v.rows)})
-		}
 	}
 	paint := v.dock.editorField(v.paints, e, look, editable, e.fault)
 	cappedPaint := func(gtx layout.Context) layout.Dimensions {
 		height := max(chrome.Dp(gtx, theme.FieldHeight), v.dock.viewport/2)
-		visible := max(0, v.dock.viewport-3*chrome.Dp(gtx, theme.Space2))
+		visible := max(0, v.dock.viewport-chrome.Dp(gtx, 3*theme.Space2+theme.FocusWidth+theme.FocusOffset))
 		gtx.Constraints.Max.Y = min(gtx.Constraints.Max.Y, height, visible)
 		return paint(gtx)
 	}
 	v.rows = append(v.rows, func(gtx layout.Context) layout.Dimensions {
-		return access.Scope(gtx, access.Path(v.card.asked[v.card.ask.page].ID, id), func(gtx layout.Context) layout.Dimensions {
-			return column(gtx, theme.Space1,
-				cappedPaint,
-				v.dock.problemLine(v.paints, e, e.field.Mask != 0 || !editable, e.fault),
-			)
-		})
+		return access.Scope(gtx, access.Path(v.card.asked[v.card.ask.page].ID, id), cappedPaint)
 	})
+	if e.fault != "" {
+		v.rows = append(v.rows, announced(v.paints, small(v.palette.FailedText), platform.RoleError, e.fault))
+	}
+	if editable && e.rejected != "" && e.field.Mask == 0 {
+		v.action(&e.copy, copyRejectedLabel, variantSecondary)
+	}
 }
 
 func (v *askView) preview(gtx layout.Context, a *answer) {
@@ -392,7 +441,7 @@ func (v *askView) preview(gtx layout.Context, a *answer) {
 	}
 	s := v.card.ask
 	content := cmp.Or(a.shown.previews[a.previewIndex], "No preview")
-	name := "Preview · " + a.shown.labels[a.previewIndex]
+	name := messages.DecisionPreviewName(a.shown.labels[a.previewIndex])
 	if s.selection.Text() != content {
 		s.selection.SetText(content)
 		s.preview.Position = layout.Position{}

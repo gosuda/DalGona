@@ -24,11 +24,7 @@ func submitReview(t *testing.T, r *guitest.Rig, page review) {
 	t.Helper()
 	before, replied := r.Fixture.Response(requestID)
 	activate(t, r, page.action)
-	left := "5:00"
-	if replied {
-		left = "4:30"
-	}
-	askHeading(t, r, "Review", "Review · "+left)
+	askHeading(t, r, "Review", "Review")
 	if got := r.Access.Find(t, "Draft for "+page.header, platform.RoleDocument); got.Value != page.summary || got.Bounds.Empty() {
 		t.Fatalf("review for %s: got %q, want %q", page.header, got.Value, page.summary)
 	}
@@ -37,12 +33,12 @@ func submitReview(t *testing.T, r *guitest.Rig, page review) {
 	}
 	r.Access.Request(t, r.Access.Find(t, "Submit", platform.RoleButton), platform.ActionActivate)
 	sent(t, r, page.reply)
-	checkSent(t, r, left)
+	checkSent(t, r)
 }
 
-func checkSent(t *testing.T, r *guitest.Rig, left string) {
+func checkSent(t *testing.T, r *guitest.Rig) {
 	t.Helper()
-	heading := askHeading(t, r, "Answer sent", "Answer sent · "+left)
+	heading := askHeading(t, r, "Answer sent", "Answer sent")
 	for _, n := range r.Access.Nodes {
 		if strings.HasPrefix(string(n.ID), string(heading.Parent)+"/") && (n.Action != "" || n.Value != "") {
 			t.Fatalf("pending answer still exposes a value or action: %q", n.Name)
@@ -61,7 +57,7 @@ func submitText(t *testing.T, r *guitest.Rig) {
 func skipAnswer(t *testing.T, r *guitest.Rig) {
 	typeAnswer(t, r)
 	activate(t, r, "Dismiss")
-	askHeading(t, r, "Dismiss questions?", "Dismiss · 5:00")
+	askHeading(t, r, "Dismiss questions?", "Dismiss")
 	if r.Access.Find(t, "Confirm dismissal", platform.RoleButton).Disabled {
 		t.Fatal("dirty dismissal cannot be confirmed")
 	}
@@ -77,7 +73,9 @@ func correction(t *testing.T, r *guitest.Rig) {
 	submitText(t, r)
 	v, _ := r.View.Thread(thread)
 	received := v.Requests[0].ReceivedAt
-	require(t, r.Advance(30*time.Second))
+	before := questionSeconds(t, r)
+	const delay = 30 * time.Second
+	require(t, r.Advance(delay))
 	warning := rpc.WarningNotification{
 		ThreadID: guitest.ThreadID, RequestID: requestID, Field: "answers.q1.text",
 		Reason: "invalid_answer", Message: "Remove the line break from the release name.",
@@ -89,12 +87,15 @@ func correction(t *testing.T, r *guitest.Rig) {
 	if !bytes.Equal(req.Params, r.Fixture.Contents[requestID]) || req.Method != questionMethod || !req.ReceivedAt.Equal(received) {
 		t.Fatal("correction changed the request or its deadline")
 	}
+	if after := questionSeconds(t, r); before-after != int64(delay/time.Second) {
+		t.Fatalf("correction moved the countdown from %d to %d seconds after %v", before, after, delay)
+	}
 	checkReopenedField(t, r, warning.Message)
 }
 
 func checkReopenedField(t *testing.T, r *guitest.Rig, message string) {
 	t.Helper()
-	askHeading(t, r, "Release", "1 of 1 · 4:30")
+	askHeading(t, r, "Release", "1 of 1")
 	field := r.Access.Find(t, answerField, platform.RoleTextField)
 	if field.Disabled || field.Value != draft || field.Description != message || r.Access.Tree.Snapshot().Focus() != field.ID || r.Access.Find(t, "Review", platform.RoleButton).Disabled {
 		t.Fatalf("correction did not reopen the invalid field with its answer: %+v", field)
@@ -142,10 +143,11 @@ func confirmAnswer(t *testing.T, r *guitest.Rig) {
 
 func timeout(t *testing.T, r *guitest.Rig) {
 	typeAnswer(t, r)
-	v, _ := r.View.Thread(thread)
-	deadline := v.Requests[0].ReceivedAt.Add(5 * time.Minute)
+	deadline := questionDeadline(t, r)
+	require(t, r.Advance(deadline.Sub(r.Now)-time.Millisecond))
+	askHeading(t, r, "Release", "1 of 1")
 	require(t, r.Advance(deadline.Sub(r.Now)))
-	askHeading(t, r, "Release", "Waiting for dalgona · 0:00")
+	askHeading(t, r, "Release", "Waiting for dalgona")
 	field := r.Access.Find(t, answerField, platform.RoleTextField)
 	if !field.Disabled || field.Value != draft || !r.Access.Find(t, "Review", platform.RoleButton).Disabled {
 		t.Fatal("countdown expiry lost the draft or allowed submission")
@@ -167,7 +169,7 @@ func resolved(outcome, announcement string) func(*testing.T, *guitest.Rig) {
 			Key: state.RequestKey{Thread: thread, Request: requestID}, Method: questionMethod,
 			Turn: turnID, Item: itemID, QuestionCount: 1, Resolution: outcome,
 		}
-		require(t, r.Until("closed question: "+outcome, func() bool {
+		require(t, r.Until("closed question", func() bool {
 			v, ok := r.View.Thread(thread)
 			return ok && len(v.Requests) == 0 && len(v.Resolved) == 1 && v.Resolved[0] == want
 		}))

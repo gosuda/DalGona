@@ -13,6 +13,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
@@ -23,7 +24,7 @@ func (d *Dock) detailItems(ps paints, f frame) []layout.Widget {
 	case p.view.Err != nil:
 		return []layout.Widget{d.note(ps, "The request details are not shown because they did not load.")}
 	case p.view.Params == nil:
-		return []layout.Widget{d.note(ps, "Loading the exact request details from "+p.endpoint+".")}
+		return []layout.Widget{d.note(ps, messages.DecisionLoadingDetails(p.endpoint))}
 	case c.details.kind == kindQuestion && c.details.malformed != nil:
 		return []layout.Widget{d.note(ps, "Question details unavailable.")}
 	case c.details.malformed != nil:
@@ -60,7 +61,7 @@ func (d *Dock) childItem(ps paints, f frame) layout.Widget {
 	if f.pending.child == "" {
 		return nil
 	}
-	return d.note(ps, "From subagent "+f.pending.child)
+	return d.note(ps, messages.DecisionFromSubagent(f.pending.child))
 }
 
 func compact(items ...layout.Widget) []layout.Widget {
@@ -192,7 +193,7 @@ func (d *Dock) commandBlock(ps paints, command, cwd string) layout.Widget {
 				d.directory(ps, cwd),
 			)
 		})
-		size := image.Pt(width, max(chrome.Dp(gtx, theme.CommandMinHeight), dims.Size.Y+2*padB))
+		size := image.Pt(width, dims.Size.Y+2*padB)
 		chrome.FillRect(gtx, ps.palette.Tone, image.Rectangle{Max: size})
 		chrome.FillRect(gtx, ps.palette.Text, image.Rect(0, 0, bar, size.Y))
 		chrome.Place(gtx, image.Pt(bar+padI, (size.Y-dims.Size.Y)/2), call)

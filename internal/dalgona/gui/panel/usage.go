@@ -11,6 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -28,7 +32,7 @@ type usagePanel struct {
 	loaded     bool
 	data       rpc.UsageReadResult
 	readErr    string
-	refreshBtn Button
+	refreshBtn form.Control
 }
 
 func (u *usagePanel) open(r shell.Route) {
@@ -76,7 +80,7 @@ func (u *usagePanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	content := u.body(s)
 	n, row := rows(content)
 	actions := []layout.Widget{func(gtx layout.Context) layout.Dimensions {
-		return u.refreshBtn.Layout(gtx, s.frame, s.env, "Refresh", Secondary)
+		return u.refreshBtn.Button(gtx, s.frame.Focusable, s.env, "Refresh", chrome.ButtonSecondary)
 	}}
 	return s.show(gtx, Content{
 		Title:   titles["usage"],
@@ -90,15 +94,14 @@ func (u *usagePanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 
 func (u *usagePanel) body(s *scene) []layout.Widget {
 	if u.readErr != "" {
-		return []layout.Widget{s.alert("Could not read usage: " + u.readErr)}
+		return []layout.Widget{s.alert(messages.PanelUsageFailed(u.readErr))}
 	}
 	if !u.loaded {
 		return []layout.Widget{s.note("Loading spend and provider quotas…")}
 	}
 	out := []layout.Widget{
 		s.legend("Spend summary"),
-		s.para(fmt.Sprintf("Thread %s · Total %s · Context reserve %d%%",
-			formatUSD(u.data.ThreadCostUSD), formatUSD(u.data.TotalCostUSD), u.data.ReservePct)),
+		s.para(messages.PanelUsage(formatUSD(u.data.ThreadCostUSD), formatUSD(u.data.TotalCostUSD), u.data.ReservePct)),
 	}
 	out = append(out, u.modelRows(s)...)
 	out = append(out, u.quotaRows(s)...)
@@ -119,7 +122,7 @@ func (u *usagePanel) modelRows(s *scene) []layout.Widget {
 }
 
 func (u *usagePanel) quotaRows(s *scene) []layout.Widget {
-	out := []layout.Widget{s.legend(fmt.Sprintf("Provider quotas (%d)", len(u.data.Quotas)))}
+	out := []layout.Widget{s.legend(messages.PanelProviderQuotas(len(u.data.Quotas)))}
 	if len(u.data.Quotas) == 0 {
 		return append(out, s.note("No provider quota snapshots available."))
 	}
@@ -362,7 +365,7 @@ func formatLocalOnlyLine(q rpc.ProviderQuotaSnapshot) string {
 func formatUnavailableLine(q rpc.ProviderQuotaSnapshot, now time.Time) string {
 	parts := []string{quotaHead(q), "unavailable"}
 	if q.Remaining != "" {
-		parts = append(parts, q.Remaining+" remaining")
+		parts = append(parts, messages.PanelQuotaRemaining(q.Remaining))
 	}
 	if reset := formatRelativeReset(q.ResetsAt, now); reset != "" {
 		parts = append(parts, reset)
@@ -424,7 +427,7 @@ func formatLegacyQuotaLine(q rpc.ProviderQuotaSnapshot, now time.Time) string {
 	pct := clampQuotaPct(q.UsedPct)
 	parts := []string{quotaHead(q), quotaStatusWord(q.Status), fmt.Sprintf("%.0f%%", pct)}
 	if q.Remaining != "" {
-		parts = append(parts, q.Remaining+" remaining")
+		parts = append(parts, messages.PanelQuotaRemaining(q.Remaining))
 	}
 	if reset := formatRelativeReset(q.ResetsAt, now); reset != "" {
 		parts = append(parts, reset)
@@ -476,13 +479,13 @@ func formatRelativeReset(raw string, now time.Time) string {
 	}
 	target, err := time.Parse(time.RFC3339Nano, trimmed)
 	if err != nil {
-		return "resets " + trimmed
+		return messages.PanelQuotaResets(trimmed)
 	}
 	d := target.Sub(now)
 	if d <= 0 {
 		return "resets now"
 	}
-	return "resets in " + formatResetSpan(d)
+	return messages.PanelQuotaResetsIn(formatResetSpan(d))
 }
 
 func formatResetSpan(d time.Duration) string {

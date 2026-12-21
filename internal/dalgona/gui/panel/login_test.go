@@ -11,9 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/io/key"
+
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -57,7 +61,7 @@ func TestDeciderLoginKeyHintIsAccessibleBeforeEntryAndClearsOnProviderSwitch(t *
 	if got := h.ax.Find(t, "API key", platform.RoleSecureField); got.Description != hint {
 		t.Fatalf("the secure field did not explain the credential format: %q", got.Description)
 	}
-	h.choose("OpenAI Not signed in")
+	h.choose("OpenAI Not logged in")
 	h.reject(hint)
 	if got := h.ax.Find(t, "API key", platform.RoleSecureField); got.Description != "" {
 		t.Fatalf("provider without a hint retained %q", got.Description)
@@ -68,11 +72,11 @@ func TestDeciderLoginPreselectsOnlyTheRequestedProviderAndAllowsSwitching(t *tes
 	h := newHarness(t)
 	h.open(shell.Route{Panel: "login", Context: "openai"})
 	h.answer(h.call(rpc.MethodAuthProviders), providers())
-	if got := h.selected(); got != "OpenAI Not signed in" {
+	if got := h.selected(); got != "OpenAI Not logged in" {
 		t.Fatalf("login opened on %q instead of OpenAI", got)
 	}
-	h.choose("ChatGPT Signed in")
-	if got := h.selected(); got != "ChatGPT Signed in" {
+	h.choose("ChatGPT Logged in")
+	if got := h.selected(); got != "ChatGPT Logged in" {
 		t.Fatalf("provider switch left %q selected", got)
 	}
 	h.open(shell.Route{Panel: "login"})
@@ -86,7 +90,7 @@ func TestDeciderLoginUnknownProviderDoesNotHideOrSelectOtherTargets(t *testing.T
 	h := newHarness(t)
 	h.open(shell.Route{Panel: "login", Context: "missing"})
 	h.answer(h.call(rpc.MethodAuthProviders), providers())
-	h.want("OpenAI Not signed in", "ChatGPT Signed in")
+	h.want("OpenAI Not logged in", "ChatGPT Logged in")
 	if got := h.selected(); got != "" {
 		t.Fatalf("unknown provider selected %q", got)
 	}
@@ -94,7 +98,7 @@ func TestDeciderLoginUnknownProviderDoesNotHideOrSelectOtherTargets(t *testing.T
 
 func TestAPIKeyFlowStartsWithoutCallbackAndSubmitsTheExactKey(t *testing.T) {
 	h := loginOn(t, endpointOf(local, "local", client.PhaseConnected))
-	h.choose("OpenAI Not signed in")
+	h.choose("OpenAI Not logged in")
 	h.typeInto(&h.panels.login.key, "  sk-test\u00a0 ")
 	h.click("Log in")
 	start := h.call("dalgona/auth/start")
@@ -122,19 +126,19 @@ func TestDeciderLoginSuccessGuidesSelection(t *testing.T) {
 
 func TestAPIKeyFailureStaysBesideTheFieldAndSuccessClearsTheSecret(t *testing.T) {
 	h := loginOn(t, endpointOf(local, "local", client.PhaseConnected))
-	h.choose("OpenAI Not signed in")
+	h.choose("OpenAI Not logged in")
 	h.typeInto(&h.panels.login.key, "sk-bad")
 	h.click("Log in")
 	h.answer(h.call("dalgona/auth/start"), rpc.AuthStatus{TransactionID: "tx-1", State: rpc.AuthStateAwaitingInput})
 	h.fail(h.call("dalgona/auth/submit"), "the key was rejected")
 	h.want("the key was rejected")
-	if h.closed != 0 || h.panels.login.key.text() != "sk-bad" {
-		t.Fatalf("API-key failure closed the panel or lost the field %q", h.panels.login.key.text())
+	if h.closed != 0 || h.panels.login.key.Text() != "sk-bad" {
+		t.Fatalf("API-key failure closed the panel or lost the field %q", h.panels.login.key.Text())
 	}
 	h.click("Log in")
 	h.answer(h.call("dalgona/auth/submit"), rpc.AuthStatus{TransactionID: "tx-1", State: rpc.AuthStateSucceeded})
 	h.want("Logged in to OpenAI.")
-	if h.panels.login.key.text() != "" {
+	if h.panels.login.key.Text() != "" {
 		t.Fatal("the secret field kept the key after the flow ended")
 	}
 	if refresh := submitted[state.RefreshEndpoint](h.intents); len(refresh) != 1 {
@@ -144,7 +148,7 @@ func TestAPIKeyFailureStaysBesideTheFieldAndSuccessClearsTheSecret(t *testing.T)
 
 func TestEmptyAPIKeyIsRefusedLocally(t *testing.T) {
 	h := loginOn(t, endpointOf(local, "local", client.PhaseConnected))
-	h.choose("OpenAI Not signed in")
+	h.choose("OpenAI Not logged in")
 	h.typeInto(&h.panels.login.key, " \t")
 	h.click("Log in")
 	h.want("Enter the API key.")
@@ -155,11 +159,11 @@ func TestEmptyAPIKeyIsRefusedLocally(t *testing.T) {
 
 func TestRemoteEndpointOffersOnlyCallbackFreeFlows(t *testing.T) {
 	remote := loginOn(t, endpointOf(box, "box", client.PhaseConnected))
-	remote.choose("ChatGPT Signed in")
+	remote.choose("ChatGPT Logged in")
 	remote.reject(flowLabels[rpc.AuthFlowBrowserCallback])
 	remote.want(flowLabels[rpc.AuthFlowManualCode], flowLabels[rpc.AuthFlowDeviceCode])
 	home := loginOn(t, endpointOf(local, "local", client.PhaseConnected))
-	home.choose("ChatGPT Signed in")
+	home.choose("ChatGPT Logged in")
 	home.want(flowLabels[rpc.AuthFlowBrowserCallback])
 	home.click("Continue")
 	if p := rawParams(t, home.call("dalgona/auth/start")); p["callbackMode"] != "backendLoopback" {
@@ -169,7 +173,7 @@ func TestRemoteEndpointOffersOnlyCallbackFreeFlows(t *testing.T) {
 
 func TestDeviceFlowShowsCodeAndDropsStatusFromAnotherGeneration(t *testing.T) {
 	h := loginOn(t, endpointOf(box, "box", client.PhaseConnected))
-	h.choose("ChatGPT Signed in")
+	h.choose("ChatGPT Logged in")
 	h.choose(flowLabels[rpc.AuthFlowDeviceCode])
 	h.click("Continue")
 	start := h.call("dalgona/auth/start")
@@ -177,7 +181,7 @@ func TestDeviceFlowShowsCodeAndDropsStatusFromAnotherGeneration(t *testing.T) {
 		t.Fatalf("device start %v", p)
 	}
 	h.answer(start, rpc.AuthStatus{TransactionID: "tx-2", State: "waiting", Challenge: &rpc.AuthChallenge{Kind: rpc.AuthFlowDeviceCode, VerificationURL: "https://example.com/device", UserCode: "WXYZ-1234", ExpiresAt: "2027-01-15T08:00:00.000Z"}})
-	h.want("https://example.com/device", "Enter this code: WXYZ-1234", "Copy link", "Copy code", "Expires at", "Waiting for the sign-in to finish")
+	h.want("https://example.com/device", "Enter this code: WXYZ-1234", "Copy link", "Copy code", "Expires at", "Waiting for login to finish")
 	h.wait(pollEvery)
 	poll := h.call("dalgona/auth/status")
 	h.calls[poll.ID] = state.CallView{ID: poll.ID, Endpoint: box, Generation: 2, State: state.CallSucceeded, Result: []byte(`{"transactionId":"tx-2","state":"succeeded"}`)}
@@ -188,11 +192,11 @@ func TestDeviceFlowShowsCodeAndDropsStatusFromAnotherGeneration(t *testing.T) {
 
 func TestClosingTheLoginPanelCancelsItsFlow(t *testing.T) {
 	h := loginOn(t, endpointOf(box, "box", client.PhaseConnected))
-	h.choose("ChatGPT Signed in")
+	h.choose("ChatGPT Logged in")
 	h.choose(flowLabels[rpc.AuthFlowManualCode])
 	h.click("Continue")
 	h.answer(h.call("dalgona/auth/start"), rpc.AuthStatus{TransactionID: "tx-3", State: "waiting", Challenge: &rpc.AuthChallenge{Kind: rpc.AuthFlowManualCode, AuthorizationURL: "https://auth.example.com/a", Prompt: "Paste the redirect URL or the authorization code"}})
-	h.want("Paste the redirect URL or the authorization code", "Closing this panel stops sign-in.")
+	h.want("Paste the redirect URL or the authorization code", "Closing this panel stops login.")
 	h.take()
 	h.click("Close")
 	cancel := h.call("dalgona/auth/cancel")
@@ -203,7 +207,7 @@ func TestClosingTheLoginPanelCancelsItsFlow(t *testing.T) {
 
 func TestLateStartResponseIsCancelledAfterClose(t *testing.T) {
 	h := loginOn(t, endpointOf(local, "local", client.PhaseConnected))
-	h.choose("ChatGPT Signed in")
+	h.choose("ChatGPT Logged in")
 	h.click("Continue")
 	start := h.call("dalgona/auth/start")
 	h.running(start)
@@ -218,10 +222,10 @@ func TestLateStartResponseIsCancelledAfterClose(t *testing.T) {
 
 func TestOAuthFailureOffersAFreshTryAgain(t *testing.T) {
 	h := loginOn(t, endpointOf(local, "local", client.PhaseConnected))
-	h.choose("ChatGPT Signed in")
+	h.choose("ChatGPT Logged in")
 	h.click("Continue")
 	h.answer(h.call("dalgona/auth/start"), rpc.AuthStatus{TransactionID: "tx-4", State: rpc.AuthStateFailed, Error: "denied by the provider"})
-	h.want("Sign-in failed: denied by the provider")
+	h.want("Login failed: denied by the provider")
 	h.click("Try again")
 	if p := rawParams(t, h.call("dalgona/auth/start")); p["flow"] != rpc.AuthFlowBrowserCallback {
 		t.Fatalf("Try again started %v", p)
@@ -230,8 +234,8 @@ func TestOAuthFailureOffersAFreshTryAgain(t *testing.T) {
 
 func TestProviderDetailsShowAccountAndLogout(t *testing.T) {
 	h := loginOn(t, endpointOf(local, "local", client.PhaseConnected))
-	h.choose("ChatGPT Signed in")
-	h.want("Signed in as me@example.com.")
+	h.choose("ChatGPT Logged in")
+	h.want("Logged in as me@example.com.")
 	h.click("Log out")
 	call := h.call("dalgona/auth/logout")
 	if p := params[rpc.AuthTargetParams](t, call); p.Target != chatTarget || !call.Operation {
@@ -263,12 +267,12 @@ func TestCursorFlowOmitsTheCallbackModeAndHandsOffToTheApplicationOnce(t *testin
 	h.open(shell.Route{Panel: "login", Thread: state.ThreadKey{Endpoint: local}})
 	h.answer(h.call("dalgona/auth/providers"), rpc.AuthProvidersResponse{Targets: []rpc.AuthDescriptor{{Target: cursorTarget, DisplayName: "Cursor", Flows: []string{"cursorDeepLink"}}}})
 	h.take()
-	h.choose("Cursor Not signed in")
+	h.choose("Cursor Not logged in")
 	h.click("Continue")
 	start := h.call("dalgona/auth/start")
 	checkCursorStart(t, start, cursorTarget)
 	h.answer(start, rpc.AuthStatus{TransactionID: "tx-7", Target: cursorTarget, State: "waiting", Challenge: &rpc.AuthChallenge{Kind: "cursorDeepLink", AuthorizationURL: link, Prompt: "Approve the sign-in in the Cursor application."}})
-	h.want("Approve the sign-in in the Cursor application.", link, "Copy link", "Waiting for the sign-in to finish")
+	h.want("Approve the sign-in in the Cursor application.", link, "Copy link", "Waiting for login to finish")
 	h.reject("Open in browser")
 	h.take()
 	h.click("Open Cursor")
@@ -315,7 +319,7 @@ func awaitLaunch(t *testing.T, launches <-chan openedLink) openedLink {
 func manualFlow(t *testing.T) *harness {
 	t.Helper()
 	h := loginOn(t, endpointOf(box, "box", client.PhaseConnected))
-	h.choose("ChatGPT Signed in")
+	h.choose("ChatGPT Logged in")
 	h.choose(flowLabels[rpc.AuthFlowManualCode])
 	h.click("Continue")
 	h.answer(h.call("dalgona/auth/start"), rpc.AuthStatus{TransactionID: "tx-3", State: "waiting", Challenge: &rpc.AuthChallenge{Kind: rpc.AuthFlowManualCode, AuthorizationURL: "https://auth.example.com/a"}})
@@ -347,7 +351,7 @@ func TestManualFlowRefusesBlankAndOversizedPastes(t *testing.T) {
 	h.typeInto(&h.panels.login.paste, " \t")
 	h.click("Submit code")
 	h.want("Paste the redirect URL or the authorization code.")
-	h.panels.login.paste.clear()
+	h.panels.login.paste.Clear()
 	h.typeInto(&h.panels.login.paste, strings.Repeat("a", pastedLimit+1))
 	h.want("This text is over the 16384 byte limit. Shorten it to continue.")
 	h.click("Submit code")
@@ -363,8 +367,8 @@ func TestManualFlowRejectionKeepsThePastedText(t *testing.T) {
 	first := h.call("dalgona/auth/submit")
 	h.calls[first.ID] = state.CallView{ID: first.ID, Endpoint: box, Generation: 1, State: state.CallFailed, Err: rpc.NativeKind(rpc.ErrorInvalidParams)}
 	h.settle()
-	if h.closed != 0 || h.panels.login.paste.text() != "4/0Ab-wrong" {
-		t.Fatalf("an invalid_params reply closed the panel or lost the field %q", h.panels.login.paste.text())
+	if h.closed != 0 || h.panels.login.paste.Text() != "4/0Ab-wrong" {
+		t.Fatalf("an invalid_params reply closed the panel or lost the field %q", h.panels.login.paste.Text())
 	}
 	h.take()
 	h.click("Submit code")
@@ -386,7 +390,7 @@ func count(methods []string, method string) int {
 func loseCall(t *testing.T, stage string) *harness {
 	t.Helper()
 	h := loginOn(t, endpointOf(local, "local", client.PhaseConnected))
-	h.choose("OpenAI Not signed in")
+	h.choose("OpenAI Not logged in")
 	h.typeInto(&h.panels.login.key, "sk-test")
 	h.click("Log in")
 	if stage == "dalgona/auth/submit" {
@@ -406,13 +410,13 @@ func TestUncertainCompletionRefreshesProvidersBeforeAnotherSubmission(t *testing
 			if n := count(h.methods(), "dalgona/auth/providers"); n != 1 {
 				t.Fatalf("an uncertain %s reloaded the providers %d times, want 1", stage, n)
 			}
-			h.want("Checking whether the sign-in finished before offering another attempt.")
-			if n, ok := h.button("Logging in"); !ok || !n.Desc.Disabled {
+			h.want("Checking whether the login finished before offering another attempt.")
+			if n, ok := h.button("Log in"); !ok || !n.Desc.Disabled {
 				t.Fatal("Log in is offered before the provider descriptor is refreshed")
 			}
-			h.click("Logging in")
+			h.click("Log in")
 			h.answer(h.call("dalgona/auth/providers"), providers())
-			h.click("Logging in")
+			h.click("Log in")
 			got := h.methods()
 			if count(got, "dalgona/auth/providers") != 1 || count(got, "dalgona/auth/start")+count(got, "dalgona/auth/submit") != 0 {
 				t.Fatalf("an unsettled %s sent %v, want one provider reload and no credential", stage, got)
@@ -481,23 +485,23 @@ func TestLoginPanelGroupsFiltersBinaryToggleAndSlots(t *testing.T) {
 	h := newHarness(t, endpointOf(local, "local", client.PhaseConnected))
 	h.open(shell.Route{Panel: "login", Thread: state.ThreadKey{Endpoint: local}})
 	h.answer(h.call(rpc.MethodAuthProviders), groupedProviders())
-	h.want("Signed in", "Providers", "Runners", "ChatGPT", "Anthropic", "Cloudflare", "2 slots")
+	h.want("Logged in", "Providers", "Runners", "ChatGPT", "Anthropic", "Cloudflare", "2 slots")
 
 	h.typeInto(&h.panels.login.filter, "claude")
 	h.want("Anthropic")
 	h.reject("Cloudflare")
 
-	h.choose("Anthropic Not signed in")
-	h.want("Sign in", "API key")
-	h.click("Sign in")
+	h.choose("Anthropic Not logged in")
+	h.want("Account", "API key")
+	h.click("Account")
 	h.click("Continue")
 	if got := params[rpc.AuthStartParams](t, h.call(rpc.MethodAuthStart)); got.Flow != rpc.AuthFlowBrowserCallback {
-		t.Fatalf("Sign in started %+v, want browserCallback", got)
+		t.Fatalf("Account started %+v, want browserCallback", got)
 	}
 
 	h.open(shell.Route{Panel: "login", Thread: state.ThreadKey{Endpoint: local}})
 	h.answer(h.call(rpc.MethodAuthProviders), groupedProviders())
-	h.choose("ChatGPT Signed in")
+	h.choose("ChatGPT Logged in")
 	h.want("Slots (2)", "#1 · ada@example.com · oauth · stored · available · Active", "#2 · team@example.com · oauth · stored · cooldown", "Add slot")
 	h.click("Add slot")
 	h.want("Adding another credential slot for ChatGPT.")
@@ -513,7 +517,7 @@ func TestLoginPanelSlotRemoveTargetsSingleSlotAndLogOutWipesAll(t *testing.T) {
 	h := newHarness(t, endpointOf(local, "local", client.PhaseConnected))
 	h.open(shell.Route{Panel: "login", Thread: state.ThreadKey{Endpoint: local}})
 	h.answer(h.call(rpc.MethodAuthProviders), groupedProviders())
-	h.choose("ChatGPT Signed in")
+	h.choose("ChatGPT Logged in")
 	h.take()
 
 	h.click("Remove")
@@ -539,8 +543,8 @@ func TestLoginPanelNarrowLayoutStacksWithoutIdleWakeups(t *testing.T) {
 	h.size = image.Pt(420, 1600)
 	h.open(shell.Route{Panel: "login", Thread: state.ThreadKey{Endpoint: local}})
 	h.answer(h.call(rpc.MethodAuthProviders), groupedProviders())
-	h.choose("Anthropic Not signed in")
-	h.want("Signed in", "Providers", "Runners", "API key")
+	h.choose("Anthropic Not logged in")
+	h.want("Logged in", "Providers", "Runners", "API key")
 	assertZeroIdleWakeups(t, h, 3)
 }
 
@@ -566,7 +570,7 @@ func TestDescriptorGroupMapsUnsetMCPAndReporterToRunners(t *testing.T) {
 			want: rpc.AuthGroupProviders,
 		},
 		{
-			name: "signed in mcp",
+			name: "logged in mcp",
 			desc: rpc.AuthDescriptor{Target: rpc.AuthTarget{Kind: rpc.AuthKindMCP, ID: "linear"}, SignedIn: true},
 			want: rpc.AuthGroupSignedIn,
 		},
@@ -578,4 +582,78 @@ func TestDescriptorGroupMapsUnsetMCPAndReporterToRunners(t *testing.T) {
 			}
 		})
 	}
+}
+
+func seedLoginFieldSelection(t *testing.T, h *harness, f *form.Field, text string, sel textinput.Range) textinput.Draft {
+	t.Helper()
+	if _, data, ok := h.router.WriteClipboard(); ok {
+		t.Fatalf("%s setup left a %d-byte clipboard write", f.Label, len(data))
+	}
+	h.focus(f.Ensure().Tag())
+	h.router.Queue(key.EditEvent{Text: text}, key.SelectionEvent{Start: sel.Start, End: sel.End})
+	h.frame()
+	want := textinput.Draft{Text: text, Selection: sel}
+	if got := f.Ensure().Draft(); got != want {
+		t.Fatalf("%s setup draft is %d bytes at %v, want %d bytes at %v", f.Label, len(got.Text), got.Selection, len(text), sel)
+	}
+	if _, data, ok := h.router.WriteClipboard(); ok {
+		t.Fatalf("%s setup wrote %d bytes to the clipboard", f.Label, len(data))
+	}
+	return want
+}
+
+func requireMaskedCopyCutBlocked(t *testing.T, h *harness, f *form.Field, want textinput.Draft) {
+	t.Helper()
+	for _, name := range []key.Name{"C", "X"} {
+		h.press(name, key.ModShortcut)
+		if mime, data, ok := h.router.WriteClipboard(); ok {
+			t.Fatalf("%s Shortcut+%s wrote %d bytes (%s) to the clipboard, want no write", f.Label, name, len(data), mime)
+		}
+		if got := f.Ensure().Draft(); got != want {
+			t.Fatalf("%s Shortcut+%s changed the draft to %d bytes at %v, want %d bytes at %v", f.Label, name, len(got.Text), got.Selection, len(want.Text), want.Selection)
+		}
+	}
+	if got := h.methods(); len(got) != 0 {
+		t.Fatalf("%s Shortcut+C/X submitted %v, want no call", f.Label, got)
+	}
+}
+
+func TestLoginMaskedCopyAndCutDoNotTouchClipboardOrDraft(t *testing.T) {
+	t.Run("api key", func(t *testing.T) {
+		h := loginOn(t, endpointOf(local, "local", client.PhaseConnected))
+		h.choose("OpenAI Not logged in")
+		h.take()
+		const sample = "synthetic selection"
+		want := seedLoginFieldSelection(t, h, &h.panels.login.key, sample, textinput.Range{Start: 0, End: len(sample)})
+		requireMaskedCopyCutBlocked(t, h, &h.panels.login.key, want)
+	})
+	t.Run("pasted redirect", func(t *testing.T) {
+		h := manualFlow(t)
+		const pasted = "https://app.example.com/cb?code=proof-code&state=s1"
+		want := seedLoginFieldSelection(t, h, &h.panels.login.paste, pasted, textinput.Range{Start: 3, End: len(pasted) - 2})
+		requireMaskedCopyCutBlocked(t, h, &h.panels.login.paste, want)
+	})
+	t.Run("filter positive control", func(t *testing.T) {
+		h := loginOn(t, endpointOf(local, "local", client.PhaseConnected))
+		h.take()
+		filter := &h.panels.login.filter
+		want := seedLoginFieldSelection(t, h, filter, "openai", textinput.Range{Start: 1, End: 5})
+		h.press("C", key.ModShortcut)
+		mime, data, ok := h.router.WriteClipboard()
+		if !ok || mime != "application/text" || string(data) != "pena" {
+			t.Fatalf("filter Copy clipboard = (%q, %d bytes, %v), want application/text with the 4 selected bytes", mime, len(data), ok)
+		}
+		if got := filter.Ensure().Draft(); got != want {
+			t.Fatalf("filter Copy changed the draft to %d bytes at %v, want %d bytes at %v", len(got.Text), got.Selection, len(want.Text), want.Selection)
+		}
+		h.press("X", key.ModShortcut)
+		mime, data, ok = h.router.WriteClipboard()
+		if !ok || mime != "application/text" || string(data) != "pena" {
+			t.Fatalf("filter Cut clipboard = (%q, %d bytes, %v), want application/text with the 4 selected bytes", mime, len(data), ok)
+		}
+		wantCut := textinput.Draft{Text: "oi", Selection: textinput.Range{Start: 1, End: 1}}
+		if got := filter.Ensure().Draft(); got != wantCut {
+			t.Fatalf("filter Cut draft is %d bytes at %v, want 2 bytes at {1 1}", len(got.Text), got.Selection)
+		}
+	})
 }

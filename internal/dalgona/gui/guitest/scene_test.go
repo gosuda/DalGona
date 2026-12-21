@@ -17,13 +17,16 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/cases"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/cases/assistant"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/cases/decisions"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/cases/documents"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/cases/navigation"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/cases/records"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
@@ -75,7 +78,7 @@ func TestSceneKeyboardOpensEndpointsAtIndependentTextScales(t *testing.T) {
 			r, err := guitest.New(t, assets, scene)
 			require(t, err)
 			require(t, r.Key("K", key.ModShortcut))
-			require(t, r.Wait("Command palette"))
+			focusedPaletteQuery(t, r)
 			require(t, r.Input(key.EditEvent{Text: "Endpoints"}))
 			require(t, r.Wait("Endpoints"))
 			require(t, r.Key(key.NameReturn, 0))
@@ -185,6 +188,92 @@ func TestSceneCommandPagesSurviveHeaderClipping(t *testing.T) {
 	}
 }
 
+func focusedPaletteQuery(t *testing.T, r *guitest.Rig) platform.SemanticNode {
+	t.Helper()
+	require(t, r.Until("focused palette", func() bool {
+		s := r.Access.Tree.Snapshot()
+		field, ok := s.Node(s.Focus())
+		return ok && field.Role == platform.RoleTextField && field.Name == "Command palette"
+	}))
+	return r.Access.Find(t, "Command palette", platform.RoleTextField)
+}
+
+func checkRequestPaletteGuard(t *testing.T, r *guitest.Rig, message platform.SemanticNode) {
+	t.Helper()
+	query := focusedPaletteQuery(t, r)
+	require(t, r.Key("A", key.ModShortcut|key.ModShift))
+	if got := r.Access.Tree.Snapshot().Focus(); got != query.ID {
+		t.Fatalf("request shortcut escaped the palette: focus %q", got)
+	}
+	require(t, r.Key(key.NameEscape, 0))
+	require(t, r.Until("return to composer", func() bool { return r.Access.Tree.Snapshot().Focus() == message.ID }))
+}
+
+func checkComposerRequestPending(t *testing.T, r *guitest.Rig, thread state.ThreadKey, id string) {
+	t.Helper()
+	v, ok := r.View.Thread(thread)
+	if !ok || len(v.Requests) != 1 || v.Requests[0].Answered {
+		t.Fatal("request no longer pending before explicit decline")
+	}
+	if reply, sent := r.Fixture.Response(id); sent {
+		t.Fatalf("unsolicited approval reply: %v", reply)
+	}
+}
+
+func TestSceneRequestJumpFromComposer(t *testing.T) {
+	const id, draft = "request-from-composer", "Keep this unsent"
+	assets, err := guitest.LoadAssets()
+	require(t, err)
+	sc := sceneCase(t, decisions.Cases(), "approval/command/arrival").Scene
+	sc.Size, sc.Theme, sc.Draft = image.Pt(1280, 800), theme.Day, draft
+	r, err := guitest.New(t, assets, sc)
+	require(t, err)
+	message := r.Access.Find(t, "Message", platform.RoleTextField)
+	r.Access.Request(t, message, platform.ActionFocus)
+	require(t, r.Until("composer focus", func() bool { return r.Access.Tree.Snapshot().Focus() == message.ID }))
+	thread := state.ThreadKey{Endpoint: guitest.EndpointID, Thread: guitest.ThreadID}
+	require(t, r.Fixture.Request(id, "item/commandExecution/requestApproval", rpc.CommandExecutionRequestApprovalParams{
+		ThreadID: thread.Thread, TurnID: "turn-1", ItemID: "command", StartedAtMs: guitest.BaseUnix * 1000,
+		Command: "go version", Cwd: "/workspace/dalgona",
+	}))
+	require(t, r.Until("verified command", func() bool {
+		v, ok := r.View.Thread(thread)
+		return ok && len(v.Requests) == 1 && v.Requests[0].Actionable
+	}))
+	check := func(focus platform.NodeID) {
+		t.Helper()
+		if got := r.Access.Tree.Snapshot().Focus(); got != focus {
+			t.Fatalf("focus %q, want %q", got, focus)
+		}
+		checkComposerRequestPending(t, r, thread, id)
+		if got := r.Access.Find(t, "Message", platform.RoleTextField).Value; got != draft {
+			t.Fatalf("draft changed to %q", got)
+		}
+	}
+	check(message.ID)
+	const title = "Run this command?"
+	dialog := r.Access.Find(t, title, platform.RoleDialog)
+	heading := r.Access.Find(t, title, platform.RoleHeading)
+	path := access.Path("decision", string(thread.Endpoint), thread.Thread, id) + "/"
+	if heading.Parent != dialog.ID || !strings.Contains(string(dialog.ID), path) || heading.Bounds.Empty() {
+		t.Fatalf("wrong request title: %+v in %q", heading, dialog.ID)
+	}
+	require(t, r.Key("K", key.ModShortcut))
+	checkRequestPaletteGuard(t, r, message)
+	check(message.ID)
+	require(t, r.Key("P", key.ModShortcut|key.ModShift))
+	checkRequestPaletteGuard(t, r, message)
+	check(message.ID)
+	require(t, r.Key("A", key.ModShortcut|key.ModShift))
+	check(heading.ID)
+	require(t, r.Key("N", 0))
+	require(t, r.Until("explicit decline", func() bool {
+		reply, _ := r.Fixture.Response(id)
+		raw, ok := reply.(jsontext.Value)
+		return ok && string(raw) == `{"decision":"decline"}`
+	}))
+}
+
 func TestSceneTabDispatchBeforeFocusTraversal(t *testing.T) {
 	assets, err := guitest.LoadAssets()
 	require(t, err)
@@ -193,6 +282,8 @@ func TestSceneTabDispatchBeforeFocusTraversal(t *testing.T) {
 	sc.Size, sc.Theme = image.Pt(1280, 800), theme.Day
 	r, err := guitest.New(t, assets, sc)
 	require(t, err)
+	require(t, r.Key("B", key.ModShortcut))
+	require(t, r.Wait("Hide sidebar"))
 	first := r.Access.Find(t, r.Fixture.Threads[0].Name, platform.RoleButton)
 	second := r.Access.Find(t, r.Fixture.Threads[1].Name, platform.RoleButton)
 	r.Access.Request(t, second, platform.ActionFocus)
@@ -204,8 +295,8 @@ func TestSceneTabDispatchBeforeFocusTraversal(t *testing.T) {
 
 	c.Exercise(t, r)
 	require(t, r.Key("K", key.ModShortcut))
-	require(t, r.Wait("Command palette", "Model"))
-	field := r.Access.Find(t, "Command palette", platform.RoleTextField)
+	field := focusedPaletteQuery(t, r)
+	require(t, r.Wait("Model"))
 	if !r.Access.Find(t, "Model", platform.RoleMenuItem).Selected {
 		t.Fatal("palette did not start on Model")
 	}

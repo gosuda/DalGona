@@ -40,9 +40,10 @@ func (r *Replica) Search(query string, caseSensitive bool) SearchResult {
 	for line := first; line < end && !result.Limited; line++ {
 		var wrapped bool
 		cells, wrapped, _ = r.AppendLine(cells[:0], line)
-		for x, c := range cells {
-			if !c.Continuation() {
-				logical = append(logical, searchCell{text: c.Text, at: Point{line, x}, width: c.Width})
+		for x := range cells {
+			c := visibleAt(cells, x)
+			if c.width != 0 {
+				logical = append(logical, searchCell{text: c.text, at: Point{line, x}, width: c.width})
 			}
 		}
 		if wrapped && line+1 < end {

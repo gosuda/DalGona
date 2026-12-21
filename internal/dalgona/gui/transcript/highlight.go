@@ -8,6 +8,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document/code"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 type codeHighlight struct {
@@ -15,6 +16,7 @@ type codeHighlight struct {
 	language    string
 	key         string
 	job         uint64
+	seen        uint64
 	spans       []code.Span
 	ready       bool
 	failed      bool
@@ -30,6 +32,7 @@ func (t *Transcript) codeTokens(f *frame, b document.Block) []code.Span {
 		return nil
 	}
 	st := t.codeState(r, b, language)
+	st.seen = t.figureClock
 	if st.ready || st.failed {
 		return st.spans
 	}
@@ -74,7 +77,7 @@ func (t *Transcript) submitHighlight(r *row, st *codeHighlight, language, source
 			return
 		}
 		st.failed = true
-		t.notice = "Code highlighting failed: " + err.Error()
+		t.notice = messages.ReaderHighlightFailed(err.Error())
 	}
 	st.job, st.key = id, key
 }
@@ -86,7 +89,7 @@ func (t *Transcript) pollHighlight(st *codeHighlight) {
 	}
 	if o.Err != nil {
 		st.failed = true
-		t.notice = "Code highlighting failed: " + o.Err.Error()
+		t.notice = messages.ReaderHighlightFailed(o.Err.Error())
 		return
 	}
 	spans := make([]code.Span, 0, len(o.Tokens))
@@ -94,4 +97,29 @@ func (t *Transcript) pollHighlight(st *codeHighlight) {
 		spans = append(spans, code.Span{Start: tok.Start, End: tok.End, Kind: figure.TokenKind(tok)})
 	}
 	st.spans, st.ready = spans, true
+}
+
+func (t *Transcript) sweepHighlights(p *pane) {
+	for _, r := range p.rows {
+		for _, st := range r.highlights {
+			if st.seen != t.figureClock && st.job != 0 && !st.ready && !st.failed {
+				t.pollHighlight(st)
+				if !st.ready && !st.failed {
+					t.deps.Figures.Supervisor.Cancel(st.job)
+					st.job = 0
+				}
+			}
+		}
+	}
+}
+
+func (t *Transcript) cancelHighlights(r *row) {
+	if t.deps.Figures != nil {
+		for _, st := range r.highlights {
+			if st.job != 0 && !st.ready && !st.failed {
+				t.deps.Figures.Supervisor.Cancel(st.job)
+			}
+		}
+	}
+	r.highlights = nil
 }

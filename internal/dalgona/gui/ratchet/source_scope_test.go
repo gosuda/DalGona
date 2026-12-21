@@ -1,6 +1,8 @@
 package ratchet
 
 import (
+	"slices"
+	"strconv"
 	"testing"
 	"testing/fstest"
 )
@@ -83,6 +85,82 @@ func TestJoinedSentencesUseOnlyTheMatchingBuilder(t *testing.T) {
 	}
 }
 
+func TestFormattedBuilderProseCountsOnlyForTrackedBuilders(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{`var b str.Builder; fmt.Fprintf(&b, "Waiting for %s\n", name); return b.String()`, 1},
+		{`var checks str.Builder; fmt.Fprintf(&checks, "Build %02d: verify release notes and install steps.\n", i+1); return checks.String()`, 1},
+		{`b := &str.Builder{}; fmt.Fprintf(b, "Waiting for %s", name); return b.String()`, 1},
+		{`b := new(str.Builder); fmt.Fprintf(b, "Waiting for %s", name); return b.String()`, 1},
+		{`var b str.Builder; fmt.Fprint(&b, "Waiting for ", name); return b.String()`, 1},
+		{`var b str.Builder; fmt.Fprintln(&b, "Waiting for", name); return b.String()`, 1},
+		{`var b str.Builder; b.WriteString("Waiting for "); fmt.Fprintf(&b, "%s today", name); return b.String()`, 1},
+		{`var b str.Builder; fmt.Fprintf(&b, "%s", name); b.WriteString(" is waiting"); return b.String()`, 1},
+		{`var b str.Builder; fmt.Fprintf(&b, "%s", fmt.Sprintf("Waiting for %s", name)); return b.String()`, 1},
+		{`var b str.Builder; fmt.Fprintf(&b, "%s", fmt.Sprintf("Open %s\n", name)); fmt.Fprintf(&b, "Retry %s\n", name); return b.String()`, 2},
+		{`var b str.Builder; fmt.Fprintf(&b, "%s", fmt.Sprintf("Open %s\nRetry %s\n", name, name)); return b.String()`, 2},
+		{`var b str.Builder; fmt.Fprintf(&b, "%s", fmt.Sprintf("op:%s\n", name)); fmt.Fprintf(&b, "Retry %s\n", name); return b.String()`, 1},
+		{`var b str.Builder; fmt.Fprintf(&b, "%s", fmt.Sprintf("q%d:%s\n", i+1, name)); fmt.Fprintf(&b, "Retry %s\n", name); return b.String()`, 1},
+		{`var b str.Builder; fmt.Fprintf(&b, "%s", fmt.Sprintf("org.example.%s\n", name)); return b.String()`, 0},
+		{`var b str.Builder; b.WriteString(fmt.Sprintf("Open %s\n", name)); return b.String()`, 1},
+		{`var b str.Builder; w := &b; fmt.Fprintf(w, "Waiting for %s", name); return b.String()`, 1},
+		{`b := &str.Builder{}; w := b; fmt.Fprintf(w, "Waiting for %s", name); return b.String()`, 1},
+		{`var b str.Builder; w := &b; w.WriteString("Waiting for "); w.WriteString(name); return b.String()`, 1},
+		{`var b, c str.Builder; fmt.Fprintf(&b, "Waiting for %s", name); fmt.Fprintf(&c, "Waiting for %s", name); return name`, 2},
+		{`var b str.Builder; fmt.Fprintf(&b, "Waiting for %s", name); b.Reset(); fmt.Fprintf(&b, "Open settings for %s", name); return b.String()`, 2},
+		{`var b str.Builder; fmt.Fprintf(&b, "q%d:%s\n", i+1, name); return b.String()`, 0},
+		{`var b str.Builder; fmt.Fprintf(&b, "org.example.%s", name); return b.String()`, 0},
+		{`var b str.Builder; fmt.Fprintf(&b, "op:%s", name); return b.String()`, 0},
+		{`var b str.Builder; fmt.Fprintf(&b, "op:%s\n", name); return b.String()`, 0},
+		{`var b str.Builder; fmt.Fprintf(&b, "org.example.%s\r\n", name); return b.String()`, 0},
+		{`var b str.Builder; fmt.Fprintf(&b, "Open settings\n%s\n", name); return b.String()`, 0},
+		{`var b str.Builder; fmt.Fprintf(&b, "Open %s\nRetry %s\n", name, name); return b.String()`, 2},
+		{`var b str.Builder; fmt.Fprint(&b, "Open ", name); b.WriteByte('\n'); fmt.Fprint(&b, "Open ", name); return b.String()`, 2},
+		{`var b str.Builder; fmt.Fprint(&b, "Open ", name); b.WriteRune('\n'); fmt.Fprint(&b, "Open ", name); return b.String()`, 2},
+		{`var b *str.Builder = new(str.Builder); w := b; fmt.Fprintf(w, "Waiting for %s", name); return b.String()`, 1},
+		{`var b *str.Builder = &str.Builder{}; w := b; fmt.Fprintf(w, "Waiting for %s", name); return b.String()`, 1},
+		{`var b str.Builder; fmt.Fprintf(&b, "Waiting for home\n"); return b.String()`, 0},
+		{`var buf bytes.Buffer; fmt.Fprintf(&buf, "Waiting for %s", name); return buf.String()`, 0},
+		{`fmt.Fprintf(os.Stderr, "diagnostic failed: %v\n", name); return name`, 0},
+		{`var b, c str.Builder; b.WriteString("Waiting for "); fmt.Fprintf(&c, "%s", name); return b.String()`, 0},
+		{`var b str.Builder; b.WriteString("Waiting for "); b.Reset(); fmt.Fprintf(&b, "%s", name); return b.String()`, 0},
+		{`var b str.Builder; fmt.Fprint(&b, "q", i); return b.String()`, 0},
+		{`var b str.Builder; b.WriteString("direction: right\n"); fmt.Fprintf(&b, "%s: %s\n", name, name); return b.String()`, 0},
+		{`var b str.Builder; fmt.Fprintf(&b, "First line %s\n", name); fmt.Fprintf(&b, "Second line %s\n", name); return b.String()`, 2},
+		{`var b str.Builder; c := b; b.WriteString("Waiting for "); fmt.Fprint(&c, name); return c.String()`, 0},
+		{`var b str.Builder; fmt.Fprintln(&b, "Open", name); return b.String()`, 1},
+	} {
+		src := `package shell; import ("bytes"; "fmt"; "os"; str "strings"); func label(name string, i int) string { ` + tc.body + ` }`
+		rows, err := scanFile("shell/text.go", []byte(src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != tc.want {
+			t.Errorf("%s: expected %d assembled sentences, got %v", tc.body, tc.want, rows)
+		}
+	}
+	for _, tc := range []struct {
+		src  string
+		want int
+	}{
+		{`package shell; import f "fmt"; import str "strings"; func label(name string) string { var b str.Builder; f.Fprintf(&b, "Waiting for %s", name); return b.String() }`, 1},
+		{`package shell; import . "fmt"; import str "strings"; func label(name string) string { var b str.Builder; Fprintf(&b, "Waiting for %s", name); return b.String() }`, 1},
+		{`package shell; import "fmt"; import str "strings"; func label(b *str.Builder, name string) string { fmt.Fprintf(b, "Waiting for %s", name); return b.String() }`, 0},
+		{`package shell; import ("fmt"; "io"); func label(w io.Writer, name string) string { fmt.Fprintf(w, "Waiting for %s", name); return name }`, 0},
+		{`package shell; import "fmt"; import str "strings"; func label(fmt string) string { var b str.Builder; fmt.Fprintf(&b, "Waiting for %s", fmt); return b.String() }`, 0},
+	} {
+		rows, err := scanFile("shell/text.go", []byte(tc.src))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != tc.want {
+			t.Errorf("%s: expected %d assembled sentences, got %v", tc.src, tc.want, rows)
+		}
+	}
+}
+
 func TestStaticLabelAndQualifiedMemberRemainNonDynamic(t *testing.T) {
 	files := fstest.MapFS{
 		"view/labels.go": {Data: []byte(`package view; const name = "Start thread"; const service = "org.example.Cache"`)},
@@ -121,5 +199,72 @@ func render() {
 }`)
 	if len(rows) != 0 {
 		t.Fatalf("a local method was mistaken for a unit conversion: %v", rows)
+	}
+}
+
+func TestSerializedMachineIdentifiersDoNotCountAsMessages(t *testing.T) {
+	files := fstest.MapFS{
+		"access/frame.go": {Data: []byte(`package access
+import "fmt"
+const boundsMarker = "\x00dalgona.access:"
+func mark(i int, name string) string {
+	_ = fmt.Sprintf("Open %s", name)
+	return fmt.Sprintf(boundsMarker+"%d", i)
+}`)},
+		"shell/notices.go": {Data: []byte(`package shell
+import "fmt"
+func mutationEntry(id, reason string) string {
+	_ = fmt.Sprintf("op:%s", id)
+	return fmt.Sprintf("Interrupt failed: %s", reason)
+}`)},
+	}
+	rows, err := inventory(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"message\taccess/frame.go:mark\t\"fmt.Sprintf(\\\"Open %s\\\", name)\"",
+		"message\tshell/notices.go:mutationEntry\t\"fmt.Sprintf(\\\"Interrupt failed: %s\\\", reason)\"",
+	}
+	if err := compareInventory(want, rows); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestSceneSourcesCannotHideDesktopDebt(t *testing.T) {
+	files := fstest.MapFS{
+		"guitest/cases/case.go":      {Data: []byte(`package cases; import ("fmt"; "os"; str "strings"); func display(name string) string { return "Open " + name }; func longForm(i int) string { var checks str.Builder; fmt.Fprintf(&checks, "Build %02d: verify release notes and install steps.\n", i+1); return checks.String() }; func machine(i int, name string) string { var ids str.Builder; fmt.Fprintf(&ids, "q%d:%s\n", i+1, name); return ids.String() }; func diagnostic(name string) { fmt.Fprintf(os.Stderr, "diagnostic failed: %v\n", name) }`)},
+		"guitest/cases/case_test.go": {Data: []byte(`package cases; func testLabel(name string) string { return "Expected " + name }`)},
+	}
+	rows, err := inventory(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"message\tguitest/cases/case.go:display\t\"\\\"Open \\\" + name\"", "message\tguitest/cases/case.go:longForm\t\"fmt.Fprintf(&checks, \\\"Build %02d: verify release notes and install steps.\\\\n\\\", i+1)\""}
+	if err := compareInventory(want, rows); err != nil {
+		t.Fatal(err)
+	}
+	dup := append(slices.Clone(rows), want[1])
+	if compareInventory(want, dup) == nil {
+		t.Fatalf("duplicate longForm row was accepted: %v", dup)
+	}
+}
+
+func TestReplaceTemplatesOutsideMessageCatalogAreDebt(t *testing.T) {
+	files := fstest.MapFS{
+		"guitest/cases/case.go": {Data: []byte(`package cases; import ("fmt"; str "strings"); func question(header string) string { return str.Replace("What should the plan say about {section}?", "{section}", str.ToLower(header), 1) }; func checks(i int) string { var b str.Builder; b.WriteString(str.ReplaceAll("Build {number}: verify the notes.\n", "{number}", fmt.Sprint(i))); return b.String() }; func ready(name string) string { return str.NewReplacer("{name}", name).Replace("Waiting for {name}") }; func slash(p string) string { return str.ReplaceAll(p, "\\", "/") }; func fixed() string { return str.Replace("Open {target} now", "{target}", "settings", 1) }`)},
+		"messages/catalog.go":   {Data: []byte(`package messages; import "strings"; func Waiting(name string) string { return strings.Replace("Waiting for {name}", "{name}", name, 1) }`)},
+	}
+	rows, err := inventory(files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"message\tguitest/cases/case.go:question\t" + strconv.Quote(`str.Replace("What should the plan say about {section}?", "{section}", str.ToLower(header), 1)`),
+		"message\tguitest/cases/case.go:checks\t" + strconv.Quote(`b.WriteString(str.ReplaceAll("Build {number}: verify the notes.\n", "{number}", fmt.Sprint(i)))`),
+		"message\tguitest/cases/case.go:ready\t" + strconv.Quote(`str.NewReplacer("{name}", name).Replace("Waiting for {name}")`),
+	}
+	if err := compareInventory(want, rows); err != nil {
+		t.Fatal(err)
 	}
 }

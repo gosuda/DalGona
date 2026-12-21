@@ -3,9 +3,9 @@
 package decision
 
 import (
-	"fmt"
 	"slices"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
@@ -30,8 +30,7 @@ func (d *Dock) lock(c *card) {
 	if held < draftLimit {
 		return
 	}
-	c.locked = fmt.Sprintf("This window keeps unsent answers for %d requests. Send, skip, or dismiss one of them to answer here. The oldest is request %s in thread %s on %s.",
-		draftLimit, oldest.key.Request, oldest.key.Thread.Thread, oldest.endpoint)
+	c.locked = messages.DecisionDraftLimit(draftLimit, oldest.key.Request, oldest.key.Thread.Thread, oldest.endpoint)
 }
 
 func (d *Dock) oldestDraft(except *card) (*card, int) {

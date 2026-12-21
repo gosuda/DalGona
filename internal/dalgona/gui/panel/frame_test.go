@@ -4,6 +4,7 @@ package panel
 
 import (
 	"image"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,10 @@ import (
 	"gioui.org/op"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/record"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -31,7 +36,7 @@ func compactHarness(t *testing.T) *harness {
 
 func TestTabAndShiftTabStayInsideThePanel(t *testing.T) {
 	h := compactHarness(t)
-	run, dismiss := &h.panels.context.op.run.Clickable, &h.panels.frame.dismiss.Clickable
+	run, dismiss := h.panels.context.op.run.Tag(), h.panels.frame.dismiss.Tag()
 	if !h.focused(run) {
 		t.Fatalf("opening did not focus the first panel control")
 	}
@@ -49,7 +54,7 @@ func TestTabAndShiftTabStayInsideThePanel(t *testing.T) {
 
 func TestStepMovesFocusAlongTheRingInBothDirections(t *testing.T) {
 	h := compactHarness(t)
-	run, dismiss := &h.panels.context.op.run.Clickable, &h.panels.frame.dismiss.Clickable
+	run, dismiss := h.panels.context.op.run.Tag(), h.panels.frame.dismiss.Tag()
 	for i, move := range []struct {
 		step int
 		want any
@@ -84,10 +89,10 @@ func TestBusyControlShowsProgressAndRejectsDuplicates(t *testing.T) {
 	call := h.call("thread/compact/start")
 	h.running(call)
 	h.settle()
-	if _, ok := h.button("Compacting"); !ok {
+	if n, ok := h.button("Compact"); !ok || !n.Desc.Disabled || !strings.Contains(n.Desc.Description, "Compacting") {
 		t.Fatalf("busy control shows no progress: %q", h.labels())
 	}
-	h.click("Compacting")
+	h.click("Compact")
 	if n := len(submitted[state.Call](h.intents)); n != 1 {
 		t.Fatalf("busy activation sent %d compaction calls, want 1", n)
 	}
@@ -130,6 +135,185 @@ func TestMinimumWindowLargeTextPanels(t *testing.T) {
 		t.Errorf("decider controls did not stack: %v, %v", status.Desc.Bounds, change.Desc.Bounds)
 	}
 	checkModelScroll(t, model)
+}
+
+func TestCompactAdvisorKeyboardActions(t *testing.T) {
+	off := rpc.AdvisorState{Name: "critic", Model: "openai/main", Status: "disabled"}
+	reviewing := rpc.AdvisorState{Name: "reviewer", Model: "openai/main", Status: "reviewing"}
+	for _, tc := range []struct {
+		name     string
+		label    string
+		advisors []rpc.AdvisorState
+		method   string
+		enabled  bool
+	}{
+		{"empty turns on", "Turn advisor on", []rpc.AdvisorState{}, "dalgona/advisor/set", true},
+		{"disabled turns on", "Turn advisor on", []rpc.AdvisorState{off}, "dalgona/advisor/set", true},
+		{"all off turns on", "Turn advisor on", []rpc.AdvisorState{off, {Name: "reviewer", Model: "openai/main", Status: "disabled"}}, "dalgona/advisor/set", true},
+		{"mixed turns off", "Turn advisor off", []rpc.AdvisorState{off, reviewing}, "dalgona/advisor/set", false},
+		{"reviewing turns off", "Turn advisor off", []rpc.AdvisorState{reviewing}, "dalgona/advisor/set", false},
+		{"reviewing resets", "Reset advisor", []rpc.AdvisorState{reviewing}, "dalgona/advisor/reset", false},
+		{"disabled resets", "Reset advisor", []rpc.AdvisorState{off}, "dalgona/advisor/reset", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := threadPanel(t, "advisor", "")
+			h.size, h.textScale = image.Pt(320, 320), 2
+			h.ax = accesstest.New()
+			h.answer(h.call("dalgona/advisor/status"), tc.advisors)
+			h.take()
+			focusAdvisorAction(t, h, tc.label)
+			h.press(key.NameSpace, 0)
+			h.press(key.NameSpace, 0)
+			call := h.call(tc.method)
+			if !call.Operation || call.Endpoint != threadA.Endpoint || len(h.methods()) != 1 {
+				t.Fatalf("keyboard activation dispatched %v to %v", h.methods(), call.Endpoint)
+			}
+			checkAdvisorTarget(t, call, tc.enabled)
+		})
+	}
+}
+
+func checkAdvisorTarget(t *testing.T, call state.Call, wantEnabled bool) {
+	t.Helper()
+	if call.Method == "dalgona/advisor/reset" {
+		if p := params[rpc.DalgonaAdvisorStatusParams](t, call); p.ThreadID != threadA.Thread {
+			t.Fatalf("reset sent to %q", p.ThreadID)
+		}
+		return
+	}
+	p := params[rpc.DalgonaAdvisorSetParams](t, call)
+	if p.ThreadID != threadA.Thread || p.Enabled != wantEnabled {
+		t.Fatalf("advisor toggle sent %+v, want Enabled=%v for %s", p, wantEnabled, threadA.Thread)
+	}
+}
+
+func focusAdvisorAction(t *testing.T, h *harness, label string) {
+	t.Helper()
+	for range 8 {
+		h.press(key.NameTab, 0)
+		button := h.ax.Find(t, label, platform.RoleButton)
+		if h.ax.Tree.Snapshot().Focus() != button.ID {
+			continue
+		}
+		if advisorAction(t, h, label).Disabled {
+			t.Fatalf("Tab focused disabled %q", label)
+		}
+		return
+	}
+	t.Fatalf("Tab never reached %q", label)
+}
+
+func advisorAction(t *testing.T, h *harness, label string) platform.SemanticNode {
+	t.Helper()
+	raw, ok := h.button(label)
+	action := h.ax.Find(t, label, platform.RoleButton)
+	if !ok || raw.Desc.Bounds.Empty() || !raw.Desc.Bounds.In(image.Rectangle{Max: h.size}) {
+		t.Fatalf("missing or clipped advisor action %q: %v", label, raw.Desc.Bounds)
+	}
+	if action.Disabled != raw.Desc.Disabled || action.Bounds.Empty() || !action.Bounds.In(raw.Desc.Bounds) || action.Bounds.Dy() != raw.Desc.Bounds.Dy() {
+		t.Fatalf("different accessible and visible action: %+v vs %+v", action, raw.Desc)
+	}
+	return action
+}
+
+func requireInactiveAdvisor(t *testing.T, h *harness) {
+	t.Helper()
+	for _, label := range []string{"Turn advisor on", "Reset advisor"} {
+		if !advisorAction(t, h, label).Disabled {
+			t.Fatalf("action %q is enabled without a usable status", label)
+		}
+		h.click(label)
+	}
+}
+
+func assertAdvisorDoesNotSubmit(t *testing.T, h *harness) {
+	t.Helper()
+	toggle, reset := h.panels.advisor.toggle.run.Tag(), h.panels.advisor.reset.run.Tag()
+	for range 6 {
+		h.press(key.NameTab, 0)
+		if h.focused(toggle) || h.focused(reset) {
+			h.press(key.NameSpace, 0)
+		}
+	}
+	if methods := h.methods(); len(methods) != 0 {
+		t.Fatalf("disabled advisor actions submitted %v", methods)
+	}
+}
+
+func TestAdvisorLoadingAndUnavailableDoNotSubmit(t *testing.T) {
+	holdStatus := func(h *harness) {}
+	rejectStatus := func(h *harness) {
+		call := h.call("dalgona/advisor/status")
+		h.calls[call.ID] = state.CallView{ID: call.ID, Endpoint: call.Endpoint, Generation: 1, State: state.CallFailed, Err: &rpc.RPCError{Code: rpc.CodeNotAvailable, Message: "Advisor not configured"}}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(*harness)
+		want  string
+	}{
+		{"loading", holdStatus, "Reading advisor status."},
+		{"unavailable", rejectStatus, "The advisor is unavailable on local"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := threadPanel(t, "advisor", "")
+			h.size, h.textScale = image.Pt(320, 320), 2
+			h.ax = accesstest.New()
+			tc.setup(h)
+			h.settle()
+			h.take()
+			h.want(tc.want)
+			if _, ok := h.button("Try again"); ok {
+				t.Fatalf("Try again shown for %s advisor status: %q", tc.name, h.labels())
+			}
+			requireInactiveAdvisor(t, h)
+			assertAdvisorDoesNotSubmit(t, h)
+			if h.closed != 0 {
+				t.Fatalf("%s advisor panel closed %d times, want 0", tc.name, h.closed)
+			}
+		})
+	}
+}
+
+func TestAdvisorUnreadableRetryViaKeyboardAtMinimumWindow(t *testing.T) {
+	h := threadPanel(t, "advisor", "")
+	h.size, h.textScale = image.Pt(320, 320), 2
+	h.ax = accesstest.New()
+	h.settle()
+	h.fail(h.call("dalgona/advisor/status"), "journal unreadable")
+	h.take()
+	h.want("The advisor status could not be read: journal unreadable")
+	requireInactiveAdvisor(t, h)
+	focusAdvisorAction(t, h, "Try again")
+	h.press(key.NameSpace, 0)
+	call := h.call("dalgona/advisor/status")
+	if call.Operation || call.Endpoint != threadA.Endpoint || len(h.methods()) != 1 {
+		t.Fatalf("retry dispatched %v to %v, want sole status call to %v", h.methods(), call.Endpoint, threadA.Endpoint)
+	}
+	if p := params[rpc.DalgonaAdvisorStatusParams](t, call); p.ThreadID != threadA.Thread {
+		t.Fatalf("retry status sent to %q, want %q", p.ThreadID, threadA.Thread)
+	}
+	h.take()
+	h.answer(call, []rpc.AdvisorState{{Name: "critic", Model: "openai/main", Status: "disabled"}})
+	h.want("critic · openai/main", "Off · 0 notes")
+	if _, ok := h.button("Try again"); ok {
+		t.Fatalf("Try again remained after successful retry: %q", h.labels())
+	}
+	if advisorAction(t, h, "Turn advisor on").Disabled {
+		t.Fatal("retry did not restore the advisor control")
+	}
+}
+
+func TestAdvisorPointerActivationWhenAdvisorOff(t *testing.T) {
+	h := threadPanel(t, "advisor", "")
+	h.size, h.textScale = image.Pt(320, 320), 2
+	h.answer(h.call("dalgona/advisor/status"), []rpc.AdvisorState{{Name: "critic", Model: "openai/main", Status: "disabled"}})
+	h.take()
+	h.click("Turn advisor on")
+	call := h.call("dalgona/advisor/set")
+	if !call.Operation || call.Endpoint != threadA.Endpoint || len(h.methods()) != 1 {
+		t.Fatalf("pointer activation dispatched %v to %v", h.methods(), call.Endpoint)
+	}
+	checkAdvisorTarget(t, call, true)
 }
 
 func checkModelScroll(t *testing.T, model *harness) {
@@ -203,7 +387,7 @@ func TestRunningTurnRefusesGuardedPanelsWithInterruptAndClose(t *testing.T) {
 		if len(interrupts) != 1 || interrupts[0] != (state.Interrupt{Window: window, Thread: threadA, Turn: "turn-9"}) {
 			t.Fatalf("%s interrupt %v did not target turn-9 of thread-a", panel, interrupts)
 		}
-		h.click("Interrupting")
+		h.click("Interrupt")
 		if again := submitted[state.Interrupt](h.take()); len(again) != 0 {
 			t.Fatalf("%s busy Interrupt sent again: %v", panel, again)
 		}
@@ -289,7 +473,7 @@ func TestPinnedWayfindingHeaderKeepsContextAndEscAboveOverflowingBody(t *testing
 func TestFocusedFieldEscapeRoutesThroughUnifiedFrameDismissOnce(t *testing.T) {
 	h := newHarness(t)
 	h.open(shell.Route{Panel: "resume"})
-	filter := h.panels.resume.filter.ensure()
+	filter := h.panels.resume.filter.Ensure()
 	if filter == nil {
 		t.Fatal("resume filter editor missing")
 	}
@@ -366,6 +550,42 @@ func TestFrameEnterMotionSettlesToZeroIdleFrames(t *testing.T) {
 	}
 }
 
+func TestFrameScrimPreservesDrafts(t *testing.T) {
+	clickScrim := func(h *harness) {
+		h.wait(theme.MotionEnter)
+		pt := f32.Pt(12, 12)
+		h.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: pt})
+		h.frame()
+		h.router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: pt})
+		h.settle()
+		if h.closed != 0 {
+			h.t.Fatal("scrim discarded unsaved edits")
+		}
+	}
+	t.Run("settings", func(t *testing.T) {
+		h := settingsPanelWith(t, "auto")
+		h.choose("Ask")
+		clickScrim(h)
+	})
+	t.Run("preedit", func(t *testing.T) {
+		h := settingsPanelWithPayload(t, fullSettings(true))
+		roots := &h.panels.settings.roots
+		h.focus(roots.Ensure().Tag())
+		h.router.Queue(key.EditEvent{Text: "ㅇ"}, key.CompositionEvent{Start: 0, End: 1}, key.SelectionEvent{Start: 1, End: 1})
+		h.frame()
+		if !roots.Composing() || roots.Text() != "" {
+			t.Fatal("expected uncommitted roots composition")
+		}
+		clickScrim(h)
+	})
+	t.Run("review", func(t *testing.T) {
+		h := threadPanel(t, "review", "")
+		h.choose("Custom")
+		h.typeInto(&h.panels.review.instructions, "Check error handling")
+		clickScrim(h)
+	})
+}
+
 func TestFrameScrimClickDismissesCleanModalsOnly(t *testing.T) {
 	h := newHarness(t)
 	h.size = image.Pt(1280, 800)
@@ -440,5 +660,108 @@ func TestDockedFrameOmitsScrimAndEnterMotionWithZeroIdleFrames(t *testing.T) {
 	run(false)
 	if dismissed != 1 {
 		t.Fatalf("docked frame without foreground modal dismissed %d times on Escape, want 1", dismissed)
+	}
+}
+
+func closedPanelPaint(t *testing.T, h *harness) (*record.Recorder, *image.RGBA) {
+	t.Helper()
+	rec := record.New(t, image.Pt(1000, 800), 1, 1)
+	rec.Now = h.now
+	gtx := rec.Begin()
+	h.panels.Layout(gtx, h.env())
+	rec.End()
+	img, err := rec.Capture()
+	if err != nil {
+		t.Fatalf("capture closed panel paint: %v", err)
+	}
+	return rec, img
+}
+
+func requireTransparent(t *testing.T, img *image.RGBA, context string) {
+	t.Helper()
+	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
+		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
+			if alpha := img.RGBAAt(x, y).A; alpha != 0 {
+				t.Fatalf("%s painted pixel (%d, %d) with alpha %d", context, x, y, alpha)
+			}
+		}
+	}
+}
+
+func pressAtOldControl(t *testing.T, h *harness, bounds image.Rectangle) {
+	t.Helper()
+	centre := f32.Pt(float32((bounds.Min.X+bounds.Max.X)/2), float32((bounds.Min.Y+bounds.Max.Y)/2))
+	h.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: centre})
+	h.settle()
+	h.router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: centre})
+	h.settle()
+}
+
+func TestLoginEscapeCloseLeavesNoPaintLabelsOrInputSink(t *testing.T) {
+	h := loginOn(t, endpointOf(local, "local", client.PhaseConnected))
+	h.choose("OpenAI Not logged in")
+	loginButton, ok := h.button("Log in")
+	if !ok {
+		t.Fatalf("missing Log in button: %q", h.labels())
+	}
+	bounds := loginButton.Desc.Bounds
+	h.take()
+	h.press(key.NameEscape, 0)
+	if h.closed != 1 {
+		t.Fatalf("Escape closed the login panel %d times, want 1", h.closed)
+	}
+	if _, ok := h.button("Log in"); ok {
+		t.Fatalf("Log in button remained after Escape: %q", h.labels())
+	}
+	h.reject("Log in", "API key")
+	pressAtOldControl(t, h, bounds)
+	if intents := h.take(); len(intents) != 0 {
+		t.Fatalf("closed login panel input sink submitted %v", intents)
+	}
+	if h.closed != 1 {
+		t.Fatalf("closed login panel input sink closed %d times, want 1", h.closed)
+	}
+	rec, img := closedPanelPaint(t, h)
+	if rec.HasLabel("Log in") {
+		t.Fatal("closed login panel still has the Log in label")
+	}
+	requireTransparent(t, img, "closed login panel")
+	if intents := h.take(); len(intents) != 0 {
+		t.Fatalf("closed login panel paint submitted %v", intents)
+	}
+}
+
+func TestCleanPanelCloseButtonReleasesLabelsAndInputSink(t *testing.T) {
+	h := compactHarness(t)
+	compact, ok := h.button("Compact")
+	if !ok {
+		t.Fatalf("missing Compact button: %q", h.labels())
+	}
+	bounds := compact.Desc.Bounds
+	h.take()
+	h.click("Close")
+	if h.closed != 1 {
+		t.Fatalf("Close closed the compact panel %d times, want 1", h.closed)
+	}
+	if _, ok := h.button("Compact"); ok {
+		t.Fatalf("Compact button remained after Close: %q", h.labels())
+	}
+	h.reject("Compact", "Compact the context")
+	pressAtOldControl(t, h, bounds)
+	if intents := h.take(); len(intents) != 0 {
+		t.Fatalf("closed compact panel input sink submitted %v", intents)
+	}
+	if h.closed != 1 {
+		t.Fatalf("closed compact panel input sink closed %d times, want 1", h.closed)
+	}
+	rec, img := closedPanelPaint(t, h)
+	if rec.HasLabel("Compact") {
+		t.Fatal("closed compact panel still has the Compact label")
+	}
+	if paintedHasInk(img, img.Bounds(), theme.Night.Palette().Text) {
+		t.Fatal("closed compact panel still painted text ink")
+	}
+	if intents := h.take(); len(intents) != 0 {
+		t.Fatalf("closed compact panel paint submitted %v", intents)
 	}
 }

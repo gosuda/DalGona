@@ -5,6 +5,7 @@ package access
 import (
 	"fmt"
 	"image"
+	"math"
 	"net/url"
 	"reflect"
 	"strconv"
@@ -41,6 +42,7 @@ type Actions struct {
 	Click          *widget.Clickable
 	Editor         *editor.Editor
 	Activate       func()
+	Adjust         func(layout.Context, platform.AccessibilityIntent)
 	ActivationKey  string
 	Scroll         func()
 	TextPosition   func(int, document.Affinity) (document.Position, error)
@@ -50,6 +52,7 @@ type Actions struct {
 	parent         platform.NodeID
 	bounds         image.Rectangle
 	bounded        bool
+	scrollOnFocus  bool
 	textSince      uint64
 	editorRevision uint64
 }
@@ -59,14 +62,21 @@ type registered struct {
 	actions   Actions
 	placed    bool
 	offscreen bool
+	viewport  *layout.List
+}
+
+type placement struct {
+	image.Rectangle
+	tag    event.Tag
+	height int
 }
 
 type Frame struct {
 	values          map[string]any
 	geometry        input.Router
 	markers         []input.SemanticNode
-	placementTags   []event.Tag
-	placements      map[event.Tag]image.Rectangle
+	placementTags   []placement
+	placements      map[event.Tag]placement
 	entries         []registered
 	previous, next  []platform.SemanticNode
 	active, actions map[platform.NodeID]Actions
@@ -75,9 +85,11 @@ type Frame struct {
 	scroll          func()
 	resume          []platform.AccessibilityIntent
 	logicalFocus    platform.NodeID
+	requestedReveal event.Tag
 }
 
 func (f *Frame) Begin(gtx layout.Context, tree *platform.AccessibilityTree, bounds image.Rectangle) layout.Context {
+	f.requestedReveal = nil
 	f.dispatch(gtx, tree)
 	if f.values == nil {
 		f.values = map[string]any{contextKey: f}
@@ -93,6 +105,13 @@ func (f *Frame) Begin(gtx layout.Context, tree *platform.AccessibilityTree, boun
 	f.entries = append(f.entries[:0], registered{node: platform.SemanticNode{ID: root, Role: platform.RoleDocument, Name: "dalgona", Bounds: bounds}, placed: true})
 	gtx.Values = f.values
 	return gtx
+}
+
+func RequestedReveal(gtx layout.Context) event.Tag {
+	if f := frameFor(gtx); f != nil {
+		return f.requestedReveal
+	}
+	return nil
 }
 
 func Enabled(gtx layout.Context) bool {
@@ -146,8 +165,14 @@ func Scrollable(gtx layout.Context, list *layout.List, row int, w layout.Widget)
 	}
 	previous := f.scroll
 	f.scroll = func() { list.ScrollTo(row) }
+	start := len(f.entries)
 	dims := w(gtx)
 	f.scroll = previous
+	for i := start; i < len(f.entries); i++ {
+		if f.entries[i].viewport == nil {
+			f.entries[i].viewport = list
+		}
+	}
 	return dims
 }
 
@@ -184,10 +209,38 @@ func Group(gtx layout.Context, n platform.SemanticNode, a Actions, w layout.Widg
 	return dims
 }
 
+type LiveRegion struct {
+	frame *Frame
+	index int
+}
+
+func ReserveLiveRegion(gtx layout.Context, node platform.SemanticNode) LiveRegion {
+	f := frameFor(gtx)
+	if f == nil {
+		return LiveRegion{}
+	}
+	return LiveRegion{frame: f, index: f.register(node, Actions{})}
+}
+
+func (r LiveRegion) Place(gtx layout.Context, bounds image.Rectangle, text string) {
+	if r.frame != nil {
+		r.frame.entries[r.index].node.Value = text
+		mark(gtx, bounds, r.index)
+	}
+}
+
 func Add(gtx layout.Context, bounds image.Rectangle, n platform.SemanticNode, a Actions) {
 	a.trackFocus(gtx)
 	if f := frameFor(gtx); f != nil {
-		mark(gtx, bounds, f.register(n, a))
+		i := f.register(n, a)
+		mark(gtx, bounds, i)
+		if n.Role == platform.RoleError && f.requestedReveal == nil {
+			_, known := f.active[f.entries[i].node.ID]
+			target := f.active[n.Target].Tag
+			if !known && target != nil && gtx.Focused(target) {
+				f.requestedReveal = target
+			}
+		}
 	}
 }
 
@@ -200,7 +253,7 @@ func Offscreen(gtx layout.Context, n platform.SemanticNode, a Actions) {
 
 func Place(gtx layout.Context, bounds image.Rectangle, tag event.Tag) {
 	if f := frameFor(gtx); f != nil {
-		f.placementTags = append(f.placementTags, tag)
+		f.placementTags = append(f.placementTags, placement{tag: tag, height: bounds.Dy()})
 		mark(gtx, bounds, -len(f.placementTags))
 	}
 }
@@ -254,7 +307,7 @@ func (a *Actions) bind() {
 
 func mark(gtx layout.Context, bounds image.Rectangle, i int) {
 	defer clip.Rect(bounds).Push(gtx.Ops).Pop()
-	semantic.DescriptionOp(boundsMarker + strconv.Itoa(i)).Add(gtx.Ops)
+	semantic.DescriptionOp(fmt.Sprintf(boundsMarker+"%d", i)).Add(gtx.Ops)
 }
 
 func (f *Frame) Focus(gtx layout.Context) event.Tag {
@@ -309,28 +362,34 @@ func (f *Frame) place(gtx layout.Context) {
 	for i := range f.entries {
 		r := &f.entries[i]
 		if bounds, ok := f.placements[r.actions.Tag]; ok {
-			r.place(bounds, f.bounds)
+			r.place(bounds.Rectangle)
 		}
+		if viewport, ok := f.placements[r.viewport]; ok && r.placed {
+			r.constrainTo(viewport, f.bounds)
+		}
+		r.node.Bounds = r.node.Bounds.Intersect(f.bounds)
 	}
 }
 
 func (f *Frame) placeMarker(index int, bounds image.Rectangle) {
 	if index < 0 && index >= -len(f.placementTags) {
 		if f.placements == nil {
-			f.placements = make(map[event.Tag]image.Rectangle)
+			f.placements = make(map[event.Tag]placement)
 		}
-		f.placements[f.placementTags[-index-1]] = bounds
+		p := f.placementTags[-index-1]
+		p.Rectangle = bounds
+		f.placements[p.tag] = p
 	} else if index > 0 && index < len(f.entries) {
-		f.entries[index].place(bounds, f.bounds)
+		f.entries[index].place(bounds)
 	}
 }
 
-func (r *registered) place(bounds, viewport image.Rectangle) {
+func (r *registered) place(bounds image.Rectangle) {
 	if r.placed {
 		return
 	}
 	r.placed = true
-	r.node.Bounds = bounds.Intersect(viewport)
+	r.node.Bounds = bounds
 	for i := range r.node.Lines {
 		line := &r.node.Lines[i]
 		line.Bounds = line.Bounds.Add(bounds.Min)
@@ -338,6 +397,27 @@ func (r *registered) place(bounds, viewport image.Rectangle) {
 			line.Clusters[j].Left += bounds.Min.X
 			line.Clusters[j].Right += bounds.Min.X
 		}
+	}
+}
+
+func (r *registered) constrainTo(p placement, window image.Rectangle) {
+	viewport := p.Intersect(window)
+	b := r.node.Bounds
+	r.node.Bounds = b.Intersect(viewport)
+	if viewport.Empty() || b.Empty() || b.In(viewport) {
+		return
+	}
+	delta := b.Min.Y - viewport.Min.Y
+	if b.Dy() <= viewport.Dy() && delta > 0 {
+		delta = max(0, b.Max.Y-viewport.Max.Y)
+	}
+	delta = int(math.Round(float64(delta) * float64(p.height) / float64(p.Dy())))
+	list := r.viewport
+	first, offset := list.Position.First, list.Position.Offset+delta
+	r.actions.scrollOnFocus = true
+	r.actions.Scroll = func() {
+		list.ScrollTo(first)
+		list.Position.Offset = offset
 	}
 }
 
@@ -427,12 +507,8 @@ func (f *Frame) dispatch(gtx layout.Context, tree *platform.AccessibilityTree) {
 }
 
 func (f *Frame) handle(gtx layout.Context, s *platform.SemanticSnapshot, i platform.AccessibilityIntent) {
-	if s == nil {
-		return
-	}
-	n, ok := s.Node(i.Node)
-	a := f.active[i.Node]
-	if !ok || !a.accepts(n, i) {
+	n, a, ok := f.currentTarget(s, i)
+	if !ok {
 		return
 	}
 	if i.Action == platform.ActionSelectText && a.TextPosition != nil {
@@ -444,9 +520,27 @@ func (f *Frame) handle(gtx layout.Context, s *platform.SemanticSnapshot, i platf
 		return
 	}
 	if i.Action == platform.ActionFocus {
-		f.logicalFocus = ""
+		f.focusNode(a.Tag, "")
+	}
+	if i.Action == platform.ActionScrollIntoView && a.Scroll != nil {
+		f.requestedReveal = a.Tag
 	}
 	a.perform(gtx, i)
+}
+
+func (f *Frame) focusNode(tag event.Tag, id platform.NodeID) {
+	if tag != nil {
+		f.logicalFocus, f.requestedReveal = id, nil
+	}
+}
+
+func (f *Frame) currentTarget(s *platform.SemanticSnapshot, i platform.AccessibilityIntent) (platform.SemanticNode, Actions, bool) {
+	if s == nil {
+		return platform.SemanticNode{}, Actions{}, false
+	}
+	n, ok := s.Node(i.Node)
+	a := f.active[i.Node]
+	return n, a, ok && (a.Adjust == nil || i.Revision == s.Revision()) && a.accepts(n, i)
 }
 
 func (a Actions) accepts(n platform.SemanticNode, i platform.AccessibilityIntent) bool {
@@ -507,8 +601,14 @@ func (a Actions) stale(i platform.AccessibilityIntent) bool {
 }
 
 func (f *Frame) address(gtx layout.Context, a Actions, i platform.AccessibilityIntent) {
-	if a.Address(i.Action) && i.Action == platform.ActionFocus && a.Tag != nil {
-		f.logicalFocus = i.Node
+	if !a.Address(i.Action) {
+		return
+	}
+	if i.Action == platform.ActionScrollIntoView {
+		f.requestedReveal = nil
+	}
+	if i.Action == platform.ActionFocus && a.Tag != nil {
+		f.focusNode(a.Tag, i.Node)
 		gtx.Execute(key.FocusCmd{Tag: a.Tag})
 	}
 }
@@ -519,15 +619,28 @@ func (a Actions) perform(gtx layout.Context, i platform.AccessibilityIntent) {
 		a.press(gtx)
 	case platform.ActionFocus:
 		if a.Tag != nil {
+			if a.scrollOnFocus {
+				a.Scroll()
+			}
 			gtx.Execute(key.FocusCmd{Tag: a.Tag})
 		}
 	case platform.ActionScrollIntoView:
 		if a.Scroll != nil {
 			a.Scroll()
 		}
-	case platform.ActionSetValue, platform.ActionSelectText:
-		a.performEdit(i)
+	case platform.ActionSetValue, platform.ActionSelectText, platform.ActionIncrement, platform.ActionDecrement:
+		a.applyValue(gtx, i)
 	case platform.ActionLoadText:
+	}
+}
+
+func (a Actions) applyValue(gtx layout.Context, i platform.AccessibilityIntent) {
+	if a.Adjust != nil {
+		a.Adjust(gtx, i)
+		return
+	}
+	if i.Action == platform.ActionSetValue || i.Action == platform.ActionSelectText {
+		a.performEdit(i)
 	}
 }
 

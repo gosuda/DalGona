@@ -156,16 +156,33 @@ func TestPaletteRejectsActivationFromAnEarlierDelivery(t *testing.T) {
 	h := newHarness(t)
 	h.ax = accesstest.New()
 	h.settle(before)
-	searchWaitingCommand(h, before)
-	item := h.ax.Find(t, nextWaitingCommand, platform.RoleMenuItem)
+	typePaletteQuery(h, before, "Next request")
+	item := h.ax.Find(t, "Next request", platform.RoleMenuItem)
 	if item.Disabled || item.Bounds.Empty() {
 		t.Fatal("waiting command was not available before replacement")
 	}
 	h.frame(after, item)
 	h.settle(after)
-	requirePaletteRetry(t, h, state.ThreadKey{}, nextWaitingCommand)
-	fresh := h.ax.Find(t, nextWaitingCommand, platform.RoleMenuItem)
+	requirePaletteRetry(t, h, state.ThreadKey{}, "Next request")
+	fresh := h.ax.Find(t, "Next request", platform.RoleMenuItem)
 	h.ax.Request(t, fresh, platform.ActionActivate)
 	h.settle(after)
+	requireOnlyOpen(t, h, source.Key)
+}
+
+func TestDetourLegacyWaitingQueryRejectsReplacedSource(t *testing.T) {
+	const query = "Next waiting thread"
+	first, _ := waitingRouteSnapshot(0, "same")
+	next, source := waitingRouteSnapshot(1, "same")
+	before, after := first.View(), next.View()
+	h := newHarness(t)
+	typePaletteQuery(h, before, query)
+	row := displayedPaletteRow(h, "Next request", "approval")
+	clickDisplayedRow(h, before, after, row)
+	requirePaletteRetry(t, h, state.ThreadKey{}, query)
+	if got := h.shell.palette.feedback; got != waitingMovedText {
+		t.Fatalf("changed request feedback = %q, want %q", got, waitingMovedText)
+	}
+	clickDisplayedRow(h, after, after, displayedPaletteRow(h, "Next request", "approval"))
 	requireOnlyOpen(t, h, source.Key)
 }

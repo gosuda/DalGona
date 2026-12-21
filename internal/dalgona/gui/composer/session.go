@@ -3,18 +3,17 @@
 package composer
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/textinput"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const (
 	interruptWindow = 2 * time.Second
 	settleDelay     = 120 * time.Millisecond
-	shellOutputCap  = "64 KiB"
 )
 
 type interruptGuard struct{ until time.Time }
@@ -83,15 +82,7 @@ func (r *recall) newer(history []string) (textinput.Draft, bool) {
 func (r *recall) reset() { r.browsing, r.saved = -1, textinput.Draft{} }
 
 func shellChipName(n, exit, lines int, truncated bool) string {
-	unit := "lines"
-	if lines == 1 {
-		unit = "line"
-	}
-	name := fmt.Sprintf("[Shell #%d exit %d, %d %s]", n, exit, lines, unit)
-	if truncated {
-		name += " · output truncated at " + shellOutputCap
-	}
-	return name
+	return messages.ComposerShellChip(n, exit, lines, truncated)
 }
 
 func shellOutput(raw string) (string, int) {
@@ -110,9 +101,8 @@ func shellText(command string, exit int, output string, truncated bool) string {
 		longest = max(longest, run)
 	}
 	fence := strings.Repeat("`", max(3, longest+1))
-	note := ""
 	if truncated {
-		note = ", truncated at " + shellOutputCap
+		return messages.ComposerShellTextTruncated(command, exit, fence, output)
 	}
-	return fmt.Sprintf("Output of `%s` (exit %d%s):\n%s\n%s\n%s", command, exit, note, fence, output, fence)
+	return messages.ComposerShellText(command, exit, fence, output)
 }

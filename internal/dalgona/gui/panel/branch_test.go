@@ -135,7 +135,7 @@ func TestClearRequiresConfirmationAndKeepsTheOriginalThreadAndHistory(t *testing
 	}
 	h.running(call)
 	h.settle()
-	h.click("Clearing")
+	h.click("Clear context")
 	h.answer(call, struct{}{})
 	checkClearPreservedTranscript(t, h)
 	if n := len(h.announced); n == 0 || h.announced[n-1].Text != "Context cleared; thread history kept" {
@@ -161,9 +161,9 @@ func TestClearFailureKeepsTheThreadAndShowsTheCause(t *testing.T) {
 	}
 }
 
-func TestCompactionExplainsTheJournalAndRefreshesOnSuccess(t *testing.T) {
+func TestCompactionExplainsThreadHistoryAndRefreshesOnSuccess(t *testing.T) {
 	h := threadPanel(t, "compact", "")
-	h.want("Compact this thread? Earlier turns stay in the journal.")
+	h.want("Compact this thread? Earlier turns stay in the thread history.")
 	if calls := submitted[state.Call](h.intents); len(calls) != 0 {
 		t.Fatalf("opening compacted without the explicit action: %v", calls)
 	}

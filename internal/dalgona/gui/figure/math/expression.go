@@ -4,8 +4,9 @@ import (
 	"image"
 	stdmath "math"
 	"sort"
-	"strconv"
 	"strings"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 var primeWords = [...]string{"", "prime", "double prime", "triple prime", "quadruple prime"}
@@ -51,7 +52,7 @@ func (l *Layout) Expression() []ExpressionNode {
 	})
 	label := s.list(0, l.formula.Body)
 	if tag := l.formula.Tag; tag != nil {
-		label = words(label, s.leaf(0, "tag", "tag "+tagLabel(tag), tag.Span))
+		label = words(label, s.leaf(0, "tag", messages.FigureMathTag(tagLabel(tag)), tag.Span))
 	}
 	s.nodes[0].Label = label
 	return s.nodes
@@ -183,7 +184,7 @@ func primeName(count int) string {
 	if count < len(primeWords) {
 		return primeWords[count]
 	}
-	return strconv.Itoa(count) + " primes"
+	return messages.FigureMathPrimes(count)
 }
 
 func scriptEnd(limits bool, end string, body []Node) string {
@@ -239,11 +240,11 @@ func (s *speaker) delimiter(parent int, d Delimiter) string {
 func (s *speaker) environment(parent int, n *Environment) string {
 	at := s.open(parent, "table", n.Span)
 	var label strings.Builder
-	spoken(&label, "begin "+n.Name)
+	spoken(&label, messages.FigureMathBegin(n.Name))
 	for i, row := range n.Rows {
 		spoken(&label, s.row(at, i, row))
 	}
-	spoken(&label, "end "+n.Name)
+	spoken(&label, messages.FigureMathEnd(n.Name))
 	return s.close(at, label.String())
 }
 
@@ -257,12 +258,12 @@ func (s *speaker) row(parent, index int, row Row) string {
 	}
 	at := s.open(parent, "row", span)
 	var label strings.Builder
-	spoken(&label, "row "+strconv.Itoa(index+1))
+	spoken(&label, messages.FigureMathRow(index))
 	for _, cell := range row.Cells {
 		spoken(&label, s.field(at, "cell", cell, listSpan(cell)))
 	}
 	if row.Tag != nil {
-		spoken(&label, s.leaf(at, "tag", "tag "+tagLabel(row.Tag), row.Tag.Span))
+		spoken(&label, s.leaf(at, "tag", messages.FigureMathTag(tagLabel(row.Tag)), row.Tag.Span))
 	}
 	return s.close(at, label.String())
 }

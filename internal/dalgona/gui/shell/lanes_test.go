@@ -110,7 +110,7 @@ func TestEmptyConnectedLaneOffersStartOnThatEndpoint(t *testing.T) {
 	h.frame(v)
 	opened := h.panels["new"].opened
 	if len(opened) != 1 || opened[0].Thread.Endpoint != remote {
-		t.Fatalf("lane Start thread opened %v, want one new-thread panel running on %q", opened, remote)
+		t.Fatalf("lane New thread opened %v, want one new-thread panel running on %q", opened, remote)
 	}
 }
 

@@ -12,7 +12,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"gioui.org/f32"
+	"gioui.org/io/input"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
@@ -97,19 +100,11 @@ func (p panel) screen(condition, step, detail string, prepare setup, act exercis
 		Scene: guitest.Scene{Panel: p.route, Label: "Close", Setup: prepare},
 		Exercise: func(t *testing.T, r *guitest.Rig) {
 			viewport := r.Size
-			if height := int(800 * r.Metric.PxPerSp); viewport.Y < height {
-				r.Size.Y = height
-				must(t, r.Wait("Close"))
-			}
 			r.Access.Find(t, p.title, platform.RoleDialog)
 			if act != nil {
 				act(t, r)
 			}
-			must(t, r.Wait(detail))
-			if r.Size != viewport {
-				r.Size = viewport
-				must(t, r.Wait("Close"))
-			}
+			readPanel(t, r, detail)
 			p.checkViewport(t, r, viewport, detail)
 		},
 	}
@@ -126,7 +121,7 @@ func (p panel) checkViewport(t *testing.T, r *guitest.Rig, viewport image.Point,
 		t.Fatalf("wrong panel bounds or thread: %v on %v", dialog.Bounds, r.Shell.Open())
 	}
 	bounds := panelBounds(r, detail)
-	if bounds.Empty() && viewport.Y >= int(800*r.Metric.PxPerSp) {
+	if bounds.Empty() {
 		t.Fatalf("%q is not visible in %v", detail, viewport)
 	}
 	t.Logf("%s: %q bounds %v, Close %v in %v", p.title, detail, bounds, closeButton.Bounds, viewport)
@@ -191,7 +186,7 @@ const (
 
 func button(t *testing.T, r *guitest.Rig, name string, want buttonState) {
 	t.Helper()
-	b := r.Access.Find(t, name, platform.RoleButton)
+	b := control(t, r, name, platform.RoleButton)
 	if b.Disabled != bool(want) || b.Bounds.Empty() || !b.Bounds.In(image.Rectangle{Max: r.Size}) {
 		t.Fatalf("expected %q disabled=%t in %v, got %+v", name, want, r.Size, b)
 	}
@@ -199,7 +194,7 @@ func button(t *testing.T, r *guitest.Rig, name string, want buttonState) {
 
 func edit(t *testing.T, r *guitest.Rig, field, text string) {
 	t.Helper()
-	n := r.Access.Find(t, field, platform.RoleTextField)
+	n := control(t, r, field, platform.RoleTextField)
 	r.Access.Request(t, n, platform.ActionFocus)
 	must(t, r.Until("focus "+field, func() bool { return r.Access.Tree.Snapshot().Focus() == n.ID }))
 	must(t, r.Input(key.EditEvent{Text: text}))
@@ -208,22 +203,156 @@ func edit(t *testing.T, r *guitest.Rig, field, text string) {
 	}
 }
 
-func panelBounds(r *guitest.Rig, fragment string) image.Rectangle {
-	var bounds image.Rectangle
-	for _, n := range r.Nodes {
-		label := n.Desc.Label
-		if strings.HasPrefix(label, "Errors: ") || strings.HasPrefix(label, "Status: ") {
-			continue
-		}
-		if strings.Contains(label, fragment) {
-			bounds = bounds.Union(n.Desc.Bounds.Intersect(image.Rectangle{Max: r.Size}))
+func body(r *guitest.Rig) image.Rectangle {
+	var area image.Rectangle
+	bottom := r.Size.Y
+	for _, n := range r.Access.Nodes {
+		if n.Role == platform.RoleButton && n.Name == "Close" {
+			bottom = n.Bounds.Min.Y
 		}
 	}
-	return bounds
+	for _, n := range r.Nodes {
+		b := n.Desc.Bounds
+		if n.Desc.Gestures&input.ScrollGesture != 0 && b.Min.Y > 0 && b.Max.Y <= bottom && b.Dx()*b.Dy() > area.Dx()*area.Dy() {
+			area = b
+		}
+	}
+	return area
+}
+
+func reveal(t *testing.T, r *guitest.Rig, name string, visible func() bool) {
+	t.Helper()
+	const pages = 24
+	for step := range 2 * pages {
+		if visible() {
+			must(t, r.Advance(0))
+			if visible() {
+				return
+			}
+		}
+		area := body(r)
+		if area.Empty() {
+			t.Fatalf("no panel scroll area for %q in %v", name, r.Size)
+		}
+		delta := max(1, area.Dy()/2)
+		if step%pages == 0 {
+			delta = -pages * area.Dy()
+		}
+		at := area.Min.Add(area.Max).Div(2)
+		must(t, r.Input(pointer.Event{
+			Kind: pointer.Scroll, Source: pointer.Mouse,
+			Position: f32.Pt(float32(at.X), float32(at.Y)), Scroll: f32.Pt(0, float32(delta)),
+		}))
+	}
+	t.Fatalf("%q not visible after scrolling %v in %v", name, body(r), r.Size)
+}
+
+func control(t *testing.T, r *guitest.Rig, name string, role platform.Role) platform.SemanticNode {
+	t.Helper()
+	reveal(t, r, name, func() bool {
+		for _, n := range r.Access.Nodes {
+			if n.Role == role && n.Name == name && !n.Bounds.Empty() && n.Bounds.In(image.Rectangle{Max: r.Size}) {
+				if role == platform.RoleButton {
+					return !panelBounds(r, name).Empty()
+				}
+				return true
+			}
+		}
+		return false
+	})
+	return r.Access.Find(t, name, role)
+}
+
+func click(t *testing.T, r *guitest.Rig, name string) {
+	t.Helper()
+	button(t, r, name, enabled)
+	must(t, r.Click(name))
+}
+
+func readPanel(t *testing.T, r *guitest.Rig, labels ...string) {
+	t.Helper()
+	for _, label := range labels {
+		reveal(t, r, label, func() bool { return !panelBounds(r, label).Empty() })
+	}
+}
+
+func textTop(r *guitest.Rig, detail string) (int, bool) {
+	for _, n := range r.Nodes {
+		if panelLabel(n.Desc.Label, detail) && !n.Desc.Bounds.Empty() {
+			return n.Desc.Bounds.Min.Y, true
+		}
+	}
+	return 0, false
+}
+
+func alignTop(t *testing.T, r *guitest.Rig, detail string) {
+	t.Helper()
+	for range 24 {
+		area := body(r)
+		top, ok := textTop(r, detail)
+		if area.Empty() || !ok {
+			t.Fatalf("cannot align %q in %v", detail, r.Size)
+		}
+		if top == area.Min.Y {
+			must(t, r.Advance(0))
+			if next, visible := textTop(r, detail); visible && next == body(r).Min.Y {
+				return
+			}
+			continue
+		}
+		at := area.Min.Add(area.Max).Div(2)
+		must(t, r.Input(pointer.Event{
+			Kind: pointer.Scroll, Source: pointer.Mouse,
+			Position: f32.Pt(float32(at.X), float32(at.Y)), Scroll: f32.Pt(0, float32(top-area.Min.Y)),
+		}))
+	}
+	t.Fatalf("%q not aligned in %v", detail, r.Size)
+}
+
+func panelLabel(label, fragment string) bool {
+	return !strings.HasPrefix(label, "Errors: ") && !strings.HasPrefix(label, "Status: ") && strings.Contains(label, fragment)
+}
+
+func checkCleared(t *testing.T, r *guitest.Rig, reason string) {
+	t.Helper()
+	for _, n := range r.Nodes {
+		if panelLabel(n.Desc.Label, reason) {
+			t.Fatalf("retry kept panel failure %q at %v", n.Desc.Label, n.Desc.Bounds)
+		}
+	}
+}
+
+func panelButtonBounds(r *guitest.Rig, name string, bounds image.Rectangle) image.Rectangle {
+	b := bounds.Intersect(image.Rectangle{Max: r.Size})
+	center := b.Min.Add(b.Max).Div(2)
+	for _, n := range r.Access.Nodes {
+		if n.Role == platform.RoleButton && n.Name == name && center.In(n.Bounds) {
+			return b.Intersect(n.Bounds)
+		}
+	}
+	return image.Rectangle{}
+}
+
+func panelBounds(r *guitest.Rig, fragment string) image.Rectangle {
+	if button, ok := r.Button(fragment); ok {
+		return panelButtonBounds(r, fragment, button.Desc.Bounds)
+	}
+	area := body(r)
+	for _, n := range r.Nodes {
+		if !panelLabel(n.Desc.Label, fragment) {
+			continue
+		}
+		b := n.Desc.Bounds.Intersect(area)
+		if !b.Empty() && b.Dy() >= min(area.Dy()/2, n.Desc.Bounds.Dy()) {
+			return b
+		}
+	}
+	return image.Rectangle{}
 }
 
 func panelError(t *testing.T, r *guitest.Rig, reason string) {
 	t.Helper()
+	readPanel(t, r, reason)
 	must(t, r.Until("panel error: "+reason, func() bool { return !panelBounds(r, reason).Empty() }))
 	for _, n := range r.View.Notices() {
 		if strings.Contains(n.Text, reason) {

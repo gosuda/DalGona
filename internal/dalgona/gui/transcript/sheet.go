@@ -10,6 +10,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
@@ -81,11 +82,11 @@ func (r reader) count(ft *fieldText, ref rpc.ContentReference) {
 	}
 }
 
-func (r reader) output(field string) fieldText {
+func (r reader) commandOutput() fieldText {
 	if _, ok := refNamed(r.item.Header, fieldSpill); ok {
 		return r.text(fieldSpill)
 	}
-	return r.text(field)
+	return r.text("aggregatedOutput")
 }
 
 type attachment struct {
@@ -372,7 +373,7 @@ func tailSheet(s *sheet, text string, pres Presentation, ft fieldText) {
 	case ft.large:
 		s.note, s.full = largeNote(pres, ft), true
 	case total > pres.Tail:
-		s.note, s.full = "Showing the last "+strconv.Itoa(pres.Tail)+" of "+strconv.Itoa(total)+" lines.", true
+		s.note, s.full = messages.ReaderShowingLast(pres.Tail, strconv.Itoa(total)), true
 	}
 }
 
@@ -385,17 +386,17 @@ func largeNote(pres Presentation, ft fieldText) string {
 	size := byteSize(ft.total)
 	switch {
 	case !ft.counted:
-		return "Showing the end of " + size + " of output; counting its lines."
+		return messages.ReaderShowingEndCounting(size)
 	case pres.Mode == ModeTail:
-		return "Showing the last " + strconv.Itoa(pres.Tail) + " of " + countWord(ft) + " lines."
+		return messages.ReaderShowingLast(pres.Tail, countWord(ft))
 	}
-	return "Showing the end of " + countWord(ft) + " lines (" + size + ") of output; open the full text for all of it."
+	return messages.ReaderShowingEnd(countWord(ft), size)
 }
 
 func countWord(ft fieldText) string {
 	n := strconv.Itoa(ft.lines)
 	if ft.capped {
-		return "more than " + n
+		return messages.ReaderMoreThan(ft.lines)
 	}
 	return n
 }
@@ -419,7 +420,7 @@ func commandSheet(in sheetInput) sheet {
 		s.progress = byteSize(uint64(len(in.entry.Item.Tail)))
 		return s
 	}
-	out := in.read.output("aggregatedOutput")
+	out := in.read.commandOutput()
 	s.outputSummary(in.entry, out)
 	if in.expanded {
 		s.commandDetails(in, out)
@@ -440,13 +441,7 @@ func (s *sheet) commandDetails(in sheetInput, out fieldText) {
 }
 
 func byteSize(n uint64) string {
-	switch {
-	case n >= 1<<20:
-		return strconv.FormatFloat(float64(n)/(1<<20), 'f', 1, 64) + " MiB"
-	case n >= 1<<10:
-		return strconv.FormatFloat(float64(n)/(1<<10), 'f', 1, 64) + " KiB"
-	}
-	return strconv.FormatUint(n, 10) + " bytes"
+	return messages.ReaderByteSize(n)
 }
 
 func toolSheet(in sheetInput) sheet {
@@ -580,14 +575,14 @@ func advisorSheet(in sheetInput) sheet {
 func advisorLabel(name, severity string) string {
 	label := "advisor"
 	if name != toolAdvisor {
-		label += " " + name
+		label = messages.ReaderAdvisorName(name)
 	}
-	return label + " · " + severity + ":"
+	return messages.ReaderAdvisorLabel(label, severity)
 }
 
 func declinedChangeSheet(in sheetInput) sheet {
 	args := in.read.fullText("arguments")
-	reason := in.read.output("aggregatedOutput")
+	reason := in.read.commandOutput()
 	s := sheet{format: document.FormatNotice, failed: args.failed}
 	s.outputSummary(in.entry, reason)
 	var proposal struct {

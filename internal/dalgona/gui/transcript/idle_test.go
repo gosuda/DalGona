@@ -109,7 +109,7 @@ func TestTranscriptPendingLoaderAndCopyScheduleNoPollingFrames(t *testing.T) {
 		h.d.readGate = map[readCall]<-chan struct{}{{content: contentID, offset: 0}: gate}
 		h.d.mu.Unlock()
 
-		h.tap(h.textPoint("row 30000"), 0)
+		h.tap(h.textPoint("row 30000"))
 		h.keyPress("A", key.ModShortcut)
 		h.keyPress("C", key.ModShortcut)
 		if h.tr.pendingCopy == nil {
@@ -183,6 +183,8 @@ func failWakeTimeout(t *testing.T, h *harness, msg string) {
 func driveOnWake(t *testing.T, h *harness, woke <-chan struct{}, done func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
 	for !done() {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
@@ -190,7 +192,7 @@ func driveOnWake(t *testing.T, h *harness, woke <-chan struct{}, done func() boo
 		}
 		select {
 		case <-woke:
-		case <-time.After(remaining):
+		case <-timer.C:
 			failWakeTimeout(t, h, "timed out waiting for Wake signal")
 		}
 		h.frame()
@@ -261,7 +263,7 @@ func testReviewCopyAllWake(t *testing.T) {
 
 func testReviewSpillSelectionWake(t *testing.T) {
 	withWakeTranscript(t, nil, func(t *testing.T, h *harness, woke <-chan struct{}) {
-		h.tap(h.textPoint("row 30000"), 0)
+		h.tap(h.textPoint("row 30000"))
 		h.keyPress("A", key.ModShortcut)
 		drainWakes(woke)
 		h.keyPress("C", key.ModShortcut)

@@ -14,18 +14,28 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"gioui.org/font"
+	"gioui.org/font/gofont"
+	"gioui.org/gpu/headless"
 	"gioui.org/io/input"
 	"gioui.org/io/key"
 	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/text"
+	"gioui.org/unit"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/record"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/terminal"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 	"github.com/gosuda/dalgona/internal/dalgona/vtstate"
 )
@@ -173,15 +183,18 @@ func (p *ptyServer) read(c call) (any, error) {
 		return nil, err
 	}
 	deadline := time.Now().Add(time.Second)
+	poll := time.NewTimer(2 * time.Millisecond)
+	defer poll.Stop()
 	for {
 		page, ready, err := p.page(req)
 		if err != nil || ready || time.Now().After(deadline) {
 			return page, err
 		}
+		poll.Reset(2 * time.Millisecond)
 		select {
 		case <-p.done:
 			return page, nil
-		case <-time.After(2 * time.Millisecond):
+		case <-poll.C:
 		}
 	}
 }
@@ -513,13 +526,13 @@ func TestTerminalCtrlTabLeavesTheViewportWithoutTypingIntoTheProgram(t *testing.
 	r.focus(p, &p.viewport)
 	r.key(p, key.NameTab, key.ModCtrl)
 	r.frame(p)
-	if r.focused(&p.viewport) || !r.focused(&p.pasteBtn) {
+	if r.focused(&p.viewport) || !r.focused(p.pasteBtn.Tag()) {
 		t.Fatal("Ctrl+Tab must move focus from the terminal to the next panel control")
 	}
 	r.focus(p, &p.viewport)
 	r.key(p, key.NameTab, key.ModCtrl|key.ModShift)
 	r.frame(p)
-	if r.focused(&p.viewport) || r.focused(&p.pasteBtn) {
+	if r.focused(&p.viewport) || r.focused(p.pasteBtn.Tag()) {
 		t.Fatal("Ctrl+Shift+Tab must move focus from the terminal to the previous panel control")
 	}
 	r.key(p, key.NameTab, 0)
@@ -588,7 +601,7 @@ func TestTerminalReplayGapRefreshesTheSameAttachmentFromACheckpoint(t *testing.T
 		t.Fatalf("after recovery the replica continues at %d, want the refreshed checkpoint offset", next)
 	}
 	r.frame(p)
-	r.mustShow("Output gap: older output was no longer retained 1 time(s)")
+	r.mustShow("Output gap: older output was no longer retained 1 time")
 	pty.check(t)
 }
 
@@ -837,6 +850,100 @@ func relativeLuminance(c color.NRGBA) float64 {
 	return 0.2126*channel(c.R) + 0.7152*channel(c.G) + 0.0722*channel(c.B)
 }
 
+func ansiGrid() terminal.View {
+	const columns = 18
+	v := terminal.View{Columns: columns, First: -1}
+	for _, attr := range []vtstate.Attributes{0, vtstate.AttrReverse, vtstate.AttrFaint, vtstate.AttrReverse | vtstate.AttrFaint} {
+		for bg := range uint8(16) {
+			line := terminal.Line{ID: int64(len(v.Lines))}
+			for fg := range uint8(16) {
+				line.Cells = append(line.Cells, ansiSample(vtstate.IndexedColor(fg), vtstate.IndexedColor(bg), attr))
+			}
+			line.Cells = append(line.Cells, ansiSample(vtstate.IndexedColor(244), vtstate.IndexedColor(245), attr),
+				ansiSample(vtstate.RGBColor(117, 117, 117), vtstate.RGBColor(118, 118, 118), attr))
+			v.Lines = append(v.Lines, line)
+		}
+	}
+	line := terminal.Line{ID: int64(len(v.Lines))}
+	for fg := range uint8(16) {
+		line.Cells = append(line.Cells, ansiSample(vtstate.IndexedColor(fg), vtstate.Color{}, 0))
+	}
+	line.Cells = append(line.Cells, ansiSample(vtstate.IndexedColor(21), vtstate.IndexedColor(231), 0),
+		ansiSample(vtstate.RGBColor(255, 255, 0), vtstate.RGBColor(0, 0, 0), 0))
+	v.Lines = append(v.Lines, line)
+	return v
+}
+
+func ansiSample(fg, bg vtstate.Color, attr vtstate.Attributes) vtstate.Cell {
+	return vtstate.Cell{Text: "I", Width: 1, Style: vtstate.Style{Foreground: fg, Background: bg, Attributes: attr | vtstate.AttrStrikethrough}}
+}
+
+func checkANSIFrame(t *testing.T, p *terminal.Painter, v *terminal.View) {
+	t.Helper()
+	gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(2000, 2000))}
+	size := p.Layout(gtx, v).Size
+	w, err := headless.NewWindow(size.X, size.Y)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Release()
+	if err := w.Frame(gtx.Ops); err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewRGBA(image.Rectangle{Max: size})
+	if err := w.Screenshot(img); err != nil {
+		t.Fatal(err)
+	}
+	cell := image.Pt(size.X/v.Columns, size.Y/len(v.Lines))
+	for y := range v.Lines {
+		checkANSIRow(t, img, cell, y, v)
+	}
+	if v.HasSelection {
+		if color.NRGBA(img.RGBAAt(0, 1)) != p.Palette.Cursor || color.NRGBA(img.RGBAAt(cell.X, 1)) != p.Palette.Selection {
+			t.Fatal("cursor or selection ground missing after cached frame")
+		}
+	}
+}
+
+func checkANSIRow(t *testing.T, img *image.RGBA, cell image.Point, y int, v *terminal.View) {
+	t.Helper()
+	var inks [18]color.NRGBA
+	for x := range v.Columns {
+		ink := color.NRGBA(img.RGBAAt(x*cell.X, y*cell.Y+cell.Y/2))
+		bg := color.NRGBA(img.RGBAAt(x*cell.X, y*cell.Y+1))
+		a, b := relativeLuminance(ink), relativeLuminance(bg)
+		if ratio := (max(a, b) + 0.05) / (min(a, b) + 0.05); ratio < 4.5 {
+			t.Fatalf("cell %d,%d selected=%t: %v on %v = %.4f", x, y, v.HasSelection, ink, bg, ratio)
+		}
+		inks[x] = ink
+	}
+	if y != len(v.Lines)-1 || v.HasSelection {
+		return
+	}
+	for x := 2; x <= 6; x++ {
+		if slices.Contains(inks[1:x], inks[x]) {
+			t.Fatalf("duplicate ANSI inks: %v", inks[1:7])
+		}
+	}
+	if inks[16] != (color.NRGBA{B: 255, A: 255}) || inks[17] != (color.NRGBA{R: 255, G: 255, A: 255}) {
+		t.Fatalf("readable supplied inks changed: %v", inks[16:])
+	}
+}
+
+func TestTerminalANSIPaintedPairs(t *testing.T) {
+	record.ConfigureHeadlessEnv()
+	p := terminal.Painter{Shaper: text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Collection())), Font: font.Font{Typeface: "Go Mono"}, TextSize: 14}
+	for _, name := range []theme.Name{theme.Night, theme.SoftNight, theme.Day, theme.SoftDay} {
+		p.Palette = terminalPalette(name.Palette())
+		v := ansiGrid()
+		checkANSIFrame(t, &p, &v)
+		v.HasSelection = true
+		v.Selection.End = terminal.Point{Line: int64(len(v.Lines) - 1), Column: v.Columns - 1}
+		v.Cursor = vtstate.CursorState{Visible: true, Shape: vtstate.CursorBlock}
+		checkANSIFrame(t, &p, &v)
+	}
+}
+
 func TestTerminalANSIForegroundsReachTextContrastOnTheCanvas(t *testing.T) {
 	for _, name := range []theme.Name{theme.Night, theme.SoftNight, theme.Day, theme.SoftDay} {
 		p := name.Palette()
@@ -980,4 +1087,167 @@ func TestTerminalScrollAccumulatesFractionalDeltasProportionally(t *testing.T) {
 	p.scroll(-8)
 	p.scroll(16)
 	assertTerminalScroll(t, p, 43, true, "direction reversal after negative carry")
+}
+
+func (r *rig) prepareTransferViewport(p *Terminal, pty *ptyServer, frame func(), width int) int {
+	r.t.Helper()
+	frame()
+	frame()
+	node, ok := r.find(messages.ManageTerminal("term-1"))
+	if !ok {
+		r.t.Fatalf("no viewport at %d: %s", width, r.labels())
+	}
+	r.press(node.Desc.Bounds)
+	frame()
+	frame()
+	if !r.focused(&p.viewport) {
+		r.t.Fatalf("viewport click did not focus at %d", width)
+	}
+	waitSent(r.t, r.daemon, rpc.MethodTerminalResize, 1)
+	resizeBase := len(r.daemon.sent(rpc.MethodTerminalResize))
+	eventually(r.t, "the initial resize is acknowledged", func() bool {
+		pty.mu.Lock()
+		defer pty.mu.Unlock()
+		return len(pty.resizes) >= resizeBase
+	})
+	return resizeBase
+}
+
+func (r *rig) assertTransferCrossing(p *Terminal, s *termSession, w, pointed int) {
+	r.t.Helper()
+	if w >= 1120 && pointed != 0 {
+		r.t.Fatalf("docked width %d painted %d pointed buttons, want none", w, pointed)
+	}
+	if p.session != s || !r.focused(&p.viewport) || len(r.daemon.sent(rpc.MethodTerminalRead)) != 1 {
+		r.t.Fatalf("transfer to width %d replaced the session, focus, or gated read", w)
+	}
+}
+
+func assertTransferGatedReplica(t *testing.T, s *termSession, baseCols, baseRows int) {
+	t.Helper()
+	s.mu.Lock()
+	cols, rows := s.replica.Size()
+	next, ordinal := s.replica.Cursors()
+	s.mu.Unlock()
+	if cols != baseCols || rows != baseRows || next != 0 || ordinal != 0 {
+		t.Fatalf("acknowledged transfer resizes changed the gated replica to %d/%d at (%d,%d) before its read arrived", cols, rows, next, ordinal)
+	}
+}
+
+func assertTransferOrderedRead(t *testing.T, s *termSession, pty *ptyServer, wantNext uint64, resizeBase int) {
+	t.Helper()
+	eventually(t, "the active read applies transfer bytes and resizes in order", func() bool {
+		s.mu.Lock()
+		next, ordinal := s.replica.Cursors()
+		cols, _ := s.replica.Size()
+		s.mu.Unlock()
+		pty.mu.Lock()
+		resizes := len(pty.resizes)
+		last := 0
+		if resizes > 0 {
+			last = pty.resizes[resizes-1].Columns
+		}
+		pty.mu.Unlock()
+		return next == wantNext && uint64(resizes) == ordinal && cols == last && resizes > resizeBase
+	})
+}
+
+func assertTransferMarkersOnce(t *testing.T, s *termSession, markers []string) {
+	t.Helper()
+	for _, marker := range markers {
+		if got := len(s.search(strings.TrimRight(marker, "\r\n")).Matches); got != 1 {
+			t.Fatalf("marker %q matched %d times after transfer, want once", marker, got)
+		}
+	}
+}
+
+func (r *rig) assertTransferTabKeepsFocus(p *Terminal, pty *ptyServer, frame func()) {
+	r.t.Helper()
+	r.router.Queue(
+		input.SystemEvent{Event: key.Event{Name: key.NameTab, State: key.Press}},
+		input.SystemEvent{Event: key.Event{Name: key.NameTab, State: key.Release}},
+	)
+	frame()
+	frame()
+	r.awaitWrites(pty, "\t")
+	if !r.focused(&p.viewport) {
+		r.t.Fatal("ordinary Tab at the final width left the viewport")
+	}
+}
+
+func (r *rig) assertTransferHideCollapses(p *Terminal, s *termSession, window *shell.Shell, frame func()) {
+	r.t.Helper()
+	r.press(r.button("Hide").Desc.Bounds)
+	frame()
+	frame()
+	id, thread, attached := p.AttachedSession()
+	if window.DrawerOpen() || !p.ActiveSession() || p.session != s || !s.snapshot().reading || !attached || id != "term-1" || thread != remoteThread {
+		r.t.Fatal("Hide did not collapse the drawer with its session and reader intact")
+	}
+}
+
+func assertTransferHideKeepsLease(t *testing.T, r *rig, checkpointReads int) {
+	t.Helper()
+	if n := len(r.daemon.sent(rpc.MethodTerminalDetach)); n != 0 {
+		t.Fatalf("Hide detached %d times", n)
+	}
+	if n := len(r.daemon.sent(rpc.MethodCheckpointRead)); n != checkpointReads {
+		t.Fatalf("transfer re-downloaded the checkpoint (%d reads, want %d)", n, checkpointReads)
+	}
+	wantInterests(t, r, 1)
+}
+
+func TestTerminalTransferResizesApplyOnlyThroughTheActiveRead(t *testing.T) {
+	r, p, pty := terminalRig(t)
+	gate := r.daemon.gate(rpc.MethodTerminalRead)
+	s := r.startTerminal(p)
+	waitSent(t, r.daemon, rpc.MethodTerminalRead, 1)
+	checkTerminalStart(t, r)
+	wantCheckpointReads(t, r, pty)
+	points := 0
+	prevHook := pointShown
+	pointShown = func(layout.Context, action) { points++ }
+	defer func() { pointShown = prevHook }()
+	window := newDockedDrawerShell(r)
+	window.Adopt(remoteThread)
+	window.OpenDrawer("terminal")
+	width := 1119
+	frame := func() {
+		renderFilesWindow(r, window, r.owner.View(), image.Pt(width, 900))
+	}
+	resizeBase := r.prepareTransferViewport(p, pty, frame, width)
+	s.mu.Lock()
+	baseCols, baseRows := s.replica.Size()
+	s.mu.Unlock()
+	checkpointReads := len(r.daemon.sent(rpc.MethodCheckpointRead))
+	var wantNext uint64
+	var markers []string
+	emit := func(text string) {
+		pty.emit(text)
+		markers = append(markers, text)
+		wantNext += uint64(len(text))
+	}
+	emit("pre-transfer\r\n")
+	for i, w := range []int{1119, 1120, 1121, 1120, 1119} {
+		width = w
+		before := points
+		frame()
+		frame()
+		r.assertTransferCrossing(p, s, w, points-before)
+		emit(fmt.Sprintf("cross-%d-at-%d\r\n", i, w))
+	}
+	waitSent(t, r.daemon, rpc.MethodTerminalResize, resizeBase+1)
+	eventually(t, "transfer resizes are acknowledged", func() bool {
+		pty.mu.Lock()
+		defer pty.mu.Unlock()
+		return len(pty.resizes) > resizeBase
+	})
+	assertTransferGatedReplica(t, s, baseCols, baseRows)
+	close(gate)
+	assertTransferOrderedRead(t, s, pty, wantNext, resizeBase)
+	assertTransferMarkersOnce(t, s, markers)
+	r.assertTransferTabKeepsFocus(p, pty, frame)
+	r.assertTransferHideCollapses(p, s, window, frame)
+	assertTransferHideKeepsLease(t, r, checkpointReads)
+	pty.check(t)
 }

@@ -5,7 +5,6 @@ package decision
 import (
 	"cmp"
 	"encoding/json/jsontext"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +18,8 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/editor"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -31,9 +32,11 @@ type askPages struct {
 	dirty, confirming, waiting                       bool
 	message                                          string
 	warning                                          *state.AnswerWarning
-	back, skip, dismiss, keep, confirm, next, submit widget.Clickable
+	back, skip, dismiss, keep, confirm, next, submit form.Control
 	target                                           event.Tag
 	controls                                         []askControl
+	beforeDismiss                                    layout.Position
+	restorePage                                      bool
 	preview                                          layout.List
 	previewBar                                       chrome.Scrollbar
 	selection                                        widget.Selectable
@@ -182,7 +185,7 @@ func (c *card) backPage(env shell.Env, p pending) {
 	s := c.ask
 	switch {
 	case s.confirming:
-		s.confirming = false
+		s.confirming, s.restorePage = false, true
 		c.showPage(env, s.page)
 	case s.page > 0:
 		c.showPage(env, s.page-1)
@@ -273,7 +276,7 @@ func (a *answer) review(q rpc.ToolRequestUserInputQuestion) string {
 		lines = append(lines, a.reviewValues(q)...)
 	}
 	if note := a.note.text(); note != "" {
-		lines = append(lines, "Note: "+reviewText(q, note))
+		lines = append(lines, messages.DecisionNoteValue(reviewText(q, note)))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -289,11 +292,11 @@ func (a *answer) reviewValues(q rpc.ToolRequestUserInputQuestion) []string {
 		}
 		lines = append(lines, a.shown.labels[i])
 		if note := a.optionNotes[i].text(); note != "" {
-			lines = append(lines, "Note: "+reviewText(q, note))
+			lines = append(lines, messages.DecisionNoteValue(reviewText(q, note)))
 		}
 	}
 	if a.useOther {
-		lines = append(lines, "Other: "+reviewText(q, a.text()))
+		lines = append(lines, messages.DecisionOtherValue(reviewText(q, a.text())))
 	}
 	return lines
 }
@@ -317,7 +320,7 @@ func (c *card) progress(p pending) string {
 	case s.page == len(c.asked):
 		return "Review"
 	default:
-		return fmt.Sprintf("%d of %d", s.page+1, len(c.asked))
+		return messages.DecisionProgress(s.page+1, len(c.asked))
 	}
 }
 

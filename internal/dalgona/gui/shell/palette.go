@@ -18,6 +18,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/editor"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -52,7 +54,7 @@ type paletteItem struct {
 	recent   bool
 	hits     []completion.Span
 	waiting  *waitingTarget
-	run      func()
+	run      func(overlayEntry)
 }
 
 type paletteTarget struct {
@@ -97,7 +99,6 @@ type commandPalette struct {
 	input     *platform.EditorInput
 	list      layout.List
 	bar       chrome.Scrollbar
-	enter     chrome.EnterMotion
 	scrim     gesture.Click
 	guard     int
 	clicks    []widget.Clickable
@@ -184,7 +185,7 @@ func (s *Shell) openPalette(query string, opener event.Tag) {
 	s.palette.lastQuery = query
 	s.palette.list = layout.List{Axis: layout.Vertical}
 	s.palette.bar = chrome.Scrollbar{}
-	s.palette.enter.Trigger()
+	s.panel.motion.begin(paletteOverlayID, originEntry(opener, s.now))
 	s.palette.scrim = gesture.Click{}
 	s.resetPaletteRows()
 }
@@ -196,8 +197,19 @@ func (s *Shell) resetPaletteRows() {
 }
 
 func (s *Shell) closePalette() {
+	s.closePaletteEntry(entrySettled)
+}
+
+func (s *Shell) closePalettePointer() {
+	s.closePaletteEntry(entryAnimated)
+}
+
+func (s *Shell) closePaletteEntry(entry overlayEntry) {
 	if !s.palette.open {
 		return
+	}
+	if entry == entryAnimated {
+		s.panel.motion.beginExit(paletteOverlayID)
 	}
 	opener := s.palette.opener
 	s.palette.open = false
@@ -209,7 +221,11 @@ func (s *Shell) closePalette() {
 
 func (s *Shell) togglePalette(opener event.Tag) {
 	if s.palette.open {
-		s.closePalette()
+		if opener != nil && PointerOrigin(opener, s.now) {
+			s.closePalettePointer()
+		} else {
+			s.closePalette()
+		}
 		return
 	}
 	s.openPalette("", opener)
@@ -315,7 +331,7 @@ func (s *Shell) pollPaletteScrim(gtx layout.Context) {
 			return
 		}
 		if ev.Kind == gesture.KindClick {
-			s.closePalette()
+			s.closePalettePointer()
 			gtx.Execute(op.InvalidateCmd{})
 			return
 		}
@@ -383,13 +399,25 @@ func (s *Shell) handlePaletteKey(rows []paletteItem, name key.Name) {
 func (s *Shell) pollPaletteClicks(gtx layout.Context, rows []paletteItem) {
 	for i := range s.palette.clicks {
 		if s.palette.clicks[i].Clicked(gtx) {
-			s.runPaletteRow(gtx, rows, s.palette.shown[i].target())
+			if PointerOrigin(&s.palette.clicks[i], gtx.Now) {
+				s.runPaletteRowPointer(gtx, rows, s.palette.shown[i].target())
+			} else {
+				s.runPaletteRow(gtx, rows, s.palette.shown[i].target())
+			}
 			return
 		}
 	}
 }
 
 func (s *Shell) runPaletteRow(gtx layout.Context, rows []paletteItem, shown paletteTarget) {
+	s.runPaletteRowEntry(gtx, rows, shown, entrySettled)
+}
+
+func (s *Shell) runPaletteRowPointer(gtx layout.Context, rows []paletteItem, shown paletteTarget) {
+	s.runPaletteRowEntry(gtx, rows, shown, entryAnimated)
+}
+
+func (s *Shell) runPaletteRowEntry(gtx layout.Context, rows []paletteItem, shown paletteTarget, entry overlayEntry) {
 	if shown.id == "" {
 		return
 	}
@@ -401,9 +429,9 @@ func (s *Shell) runPaletteRow(gtx layout.Context, rows []paletteItem, shown pale
 	}
 	row := rows[idx]
 	s.palette.recordRecent(row.id)
-	s.closePalette()
+	s.closePaletteEntry(entry)
 	if row.run != nil {
-		row.run()
+		row.run(entry)
 	}
 	gtx.Execute(op.InvalidateCmd{})
 }
@@ -485,13 +513,13 @@ func (s *Shell) paletteCandidates(f frame, query string) []paletteItem {
 		}
 		reason := cmd.Needs.Unmet(hasOpen, running)
 		items = append(items, paletteItem{
-			id:       "cmd:" + cmd.Name,
+			id:       fmt.Sprintf("cmd:%s", cmd.Name),
 			label:    cmd.Label,
 			detail:   cmd.Summary,
 			keywords: []string{"/" + cmd.Name, cmd.Name},
 			shortcut: shortcutText(commandShortcuts[cmd.Name]),
 			reason:   reason,
-			run:      func() { s.runPaletteCommand(cmd.Name) },
+			run:      func(entry overlayEntry) { s.runPaletteCommand(cmd.Name, entry) },
 		})
 	}
 	items = append(items, s.paletteShellActions(f, hasOpen)...)
@@ -499,7 +527,7 @@ func (s *Shell) paletteCandidates(f frame, query string) []paletteItem {
 	return items
 }
 
-func (s *Shell) runPaletteCommand(name string) {
+func (s *Shell) runPaletteCommand(name string, entry overlayEntry) {
 	if name == "exit" {
 		s.exit()
 		return
@@ -518,7 +546,7 @@ func (s *Shell) runPaletteCommand(name string) {
 	if name == helpRoute {
 		r.Context = s.appContext()
 	}
-	s.openPanel(r, nil)
+	s.openPanelEntry(r, nil, entry)
 }
 
 func (s *Shell) paletteShellActions(f frame, hasOpen bool) []paletteItem {
@@ -531,31 +559,31 @@ func (s *Shell) paletteShellActions(f frame, hasOpen bool) []paletteItem {
 		{
 			id: "act:sidebar", label: "Toggle sidebar", detail: "Show or hide thread navigation",
 			keywords: []string{"sidebar", "drawer", "panel", "navigation"},
-			shortcut: shortcutText("Mod+B"), run: s.ToggleSidebar,
+			shortcut: shortcutText("Mod+B"), run: func(overlayEntry) { s.ToggleSidebar() },
 		},
 		{
 			id: "act:drawer", label: "Toggle inspection drawer", detail: "Show or hide changes, files, and terminal",
 			keywords: []string{"drawer", "inspect", "changes", "files", "terminal"},
-			shortcut: shortcutText("Mod+Shift+D"), reason: findReason, run: s.ToggleDrawer,
+			shortcut: shortcutText("Mod+Shift+D"), reason: findReason, run: func(entry overlayEntry) { s.toggleDrawer(nil, entry) },
 		},
 		{
-			id: "act:waiting", label: "Next waiting thread", detail: "Jump to the next thread needing approval or an answer",
-			keywords: []string{"approval", "question", "attention", "triage"},
+			id: "act:waiting", label: nextRequestLabel, detail: "Jump to the next thread needing approval or an answer",
+			keywords: []string{"Next waiting thread", "approval", "question", "attention", "triage"},
 			shortcut: shortcutText("Mod+Shift+A"), reason: waitReason, waiting: &next,
-			run: func() { s.jumpNextWaiting(next, waitReason) },
+			run: func(entry overlayEntry) { s.jumpNextWaitingEntry(next, waitReason, entry) },
 		},
 		{
 			id: "act:find", label: "Find in transcript", detail: "Search messages in the open thread",
 			keywords: []string{"search", "find", "transcript"},
-			shortcut: shortcutText("Mod+F"), reason: findReason, run: s.triggerTranscriptFind,
+			shortcut: shortcutText("Mod+F"), reason: findReason, run: func(overlayEntry) { s.triggerTranscriptFind() },
 		},
 		{
 			id: "act:newwin", label: "New window", detail: "Open another desktop window",
-			keywords: []string{"window"}, run: func() { run(s.newWindow) },
+			keywords: []string{"window"}, run: func(overlayEntry) { run(s.newWindow) },
 		},
 		{
 			id: "act:closewin", label: "Close window", detail: "Close this desktop window",
-			keywords: []string{"window", "quit"}, run: func() { run(s.closeWindow) },
+			keywords: []string{"window", "quit"}, run: func(entry overlayEntry) { s.requestCloseWindow(entry) },
 		},
 	}
 }
@@ -573,7 +601,7 @@ func (s *Shell) paletteThreads(f frame) []paletteItem {
 				label:    r.title,
 				detail:   detail,
 				keywords: []string{r.cwd, r.model, r.preview, epName},
-				run:      func() { s.navigate(key, false) },
+				run:      func(entry overlayEntry) { s.showEntry(key, entry) },
 			})
 		}
 	}
@@ -597,12 +625,17 @@ func paletteThreadDetail(r laneRow, epName string, multi bool) string {
 func (s *Shell) layoutPalette(gtx layout.Context, f frame) {
 	size := gtx.Constraints.Max
 	scrim := image.Rectangle{Max: size}
-	chrome.Scrim(gtx, f.theme, f.opaque, scrim)
+	progress := s.panel.motion.sample(gtx, f.still)
+	paintScrimProgress(gtx, f, scrim, progress)
 	scrimStack := clip.Rect(scrim).Push(gtx.Ops)
 	s.palette.scrim.Add(gtx.Ops)
 	scrimStack.Pop()
+	defer paint.PushOpacity(gtx.Ops, progress).Pop()
 	access.Group(gtx, platform.SemanticNode{ID: "palette", Role: platform.RoleDialog, Name: paletteTitleLabel}, access.Actions{}, func(gtx layout.Context) layout.Dimensions {
-		s.layoutPaletteCard(gtx, f)
+		stack := clip.Rect(scrim).Push(gtx.Ops)
+		semantic.LabelOp(paletteTitleLabel).Add(gtx.Ops)
+		stack.Pop()
+		s.layoutPaletteCard(gtx, f, progress)
 		return layout.Dimensions{Size: size}
 	})
 }
@@ -631,7 +664,7 @@ func (s *Shell) displayedPaletteRows(f frame) []paletteItem {
 	return rows
 }
 
-func (s *Shell) layoutPaletteCard(gtx layout.Context, f frame) {
+func (s *Shell) layoutPaletteCard(gtx layout.Context, f frame, progress float32) {
 	p := f.palette
 	size := gtx.Constraints.Max
 	margin := chrome.Dp(gtx, theme.Space4)
@@ -658,8 +691,9 @@ func (s *Shell) layoutPaletteCard(gtx layout.Context, f frame) {
 	origin := image.Pt((size.X-width)/2, top)
 	defer op.Offset(origin).Push(gtx.Ops).Pop()
 	box := image.Rectangle{Max: image.Pt(width, height)}
+	s.panel.motion.capture(image.Rectangle{Min: origin, Max: origin.Add(box.Size())}, image.Rectangle{Max: size})
 	drainPointerGuard(gtx, &s.palette.guard, box)
-	scale := s.palette.enter.Scale(gtx, f.still)
+	scale := theme.EnterScale + (1-theme.EnterScale)*progress
 	chrome.ScaleAround(gtx, box.Size(), scale, func() {
 		chrome.PaintCard(gtx, f.theme, box, chrome.Dp(gtx, theme.RadiusCard))
 		y := 0
@@ -928,7 +962,7 @@ func (s *Shell) paletteFooter(gtx layout.Context, p theme.Palette) layout.Dimens
 func (s *Shell) paletteTriggerButton(gtx layout.Context, p theme.Palette) layout.Dimensions {
 	hint := shortcutText("Mod+K")
 	return s.palette.tip.Layout(gtx, chrome.TooltipSpec{
-		Shaper: s.shaper, Palette: p, Text: "Command palette (" + hint + ")", Hovered: s.palette.trigger.Hovered(),
+		Shaper: s.shaper, Palette: p, Text: messages.CommandPaletteShortcut(hint), Hovered: s.palette.trigger.Hovered(),
 		Focused: gtx.Focused(&s.palette.trigger),
 	}, func(gtx layout.Context) layout.Dimensions {
 		return s.control(gtx, p, button{

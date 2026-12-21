@@ -63,8 +63,8 @@ func TestRenameFailureKeepsTheProposedTitle(t *testing.T) {
 	r.typeInto(p, "New title", "Proposed")
 	r.click(p, "Rename")
 	r.settle(p, &p.work)
-	if r.closed != 0 || p.name.text() != "Proposed" {
-		t.Fatalf("failure closed=%d title=%q; the panel must stay open with the proposed title", r.closed, p.name.text())
+	if r.closed != 0 || p.name.Text() != "Proposed" {
+		t.Fatalf("failure closed=%d title=%q; the panel must stay open with the proposed title", r.closed, p.name.Text())
 	}
 	r.mustShow("The daemon rejected the input. Check the values and try again.")
 }
@@ -280,7 +280,7 @@ func TestRenameRefusedBeforeDispatchIsAFailureNotAnUnknownOutcome(t *testing.T) 
 	r.settle(p, &p.work)
 	r.mustHide("Outcome unknown")
 	r.mustShow(client.ErrStaleLink.Error())
-	if p.op.state != outcomeFailed || p.name.text() != "Later" {
-		t.Fatalf("a refusal before dispatch left state %d and title %q", p.op.state, p.name.text())
+	if p.op.state != outcomeFailed || p.name.Text() != "Later" {
+		t.Fatalf("a refusal before dispatch left state %d and title %q", p.op.state, p.name.Text())
 	}
 }

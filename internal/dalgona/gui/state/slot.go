@@ -3,12 +3,14 @@ package state
 import (
 	"cmp"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const finishedSlotLimit = 64
@@ -76,11 +78,11 @@ func (i Call) settingKey() string {
 	switch p := i.Params.(type) {
 	case rpc.PresetSetParams:
 		if p.Scope == rpc.PresetScopeThread {
-			return "role:" + p.ThreadID
+			return fmt.Sprintf("role:%s", p.ThreadID)
 		}
 	case rpc.RoleSetParams:
 		if p.Scope == rpc.PresetScopeThread && p.Role == rpc.PresetRoleDefault {
-			return "role:" + p.ThreadID
+			return fmt.Sprintf("role:%s", p.ThreadID)
 		}
 	}
 	if i.Selector != nil {
@@ -142,7 +144,7 @@ func (i Call) apply(m *machine) {
 func (m *machine) startSlot(ep *endpointState, s *callSlot) {
 	m.slots[s.view.ID] = s
 	if refusesSend(ep.phase) {
-		m.finishSlot(s, CallFailed, nil, fmt.Errorf("%s is %s; reconnect first", m.label(ep.id), ep.phase))
+		m.finishSlot(s, CallFailed, nil, errors.New(messages.EndpointCallRefused(m.label(ep.id), ep.phase.String())))
 		return
 	}
 	m.use(ep)
@@ -321,7 +323,7 @@ func (m *machine) recordResumedEffort(s *callSlot, result jsontext.Value) {
 }
 
 func (m *machine) abandonSelectors(ep *endpointState) {
-	cause := fmt.Errorf("%s disconnected; reconnect to save", m.label(ep.id))
+	cause := errors.New(messages.EndpointSaveDisconnected(m.label(ep.id)))
 	for _, s := range m.slots {
 		if s.view.Endpoint != ep.id || s.setting == "" || s.finished != 0 {
 			continue

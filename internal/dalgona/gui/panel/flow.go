@@ -3,8 +3,12 @@
 package panel
 
 import (
-	"fmt"
 	"strings"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 
 	"gioui.org/layout"
 
@@ -15,21 +19,21 @@ import (
 
 type flowPanel struct {
 	thread      state.ThreadKey
-	filter      field
+	filter      form.Field
 	pathFilter  string
 	call        pending
 	loaded      bool
 	data        rpc.FlowQueryResult
 	readErr     string
-	refreshBtn  Button
-	quoteClicks []Button
+	refreshBtn  form.Control
+	quoteClicks []form.Control
 }
 
 func (f *flowPanel) open(r shell.Route) {
 	*f = flowPanel{
 		thread:     r.Thread,
 		pathFilter: r.Context,
-		filter:     newField("Symbol filter", linePolicy),
+		filter:     form.Field{Label: "Symbol filter", Policy: linePolicy},
 	}
 }
 
@@ -38,14 +42,14 @@ func (f *flowPanel) release(out *[]state.Intent) {
 }
 
 func (f *flowPanel) textInputFocused(gtx layout.Context) bool {
-	return f.filter.focused(gtx)
+	return f.filter.Focused(gtx)
 }
 
 func (f *flowPanel) load(s *scene) {
 	f.readErr = ""
 	params := rpc.FlowQueryParams{
 		ThreadID: f.thread.Thread,
-		Symbol:   strings.TrimSpace(f.filter.text()),
+		Symbol:   strings.TrimSpace(f.filter.Text()),
 		Path:     f.pathFilter,
 	}
 	f.call.startCall(s, func(id state.CallID) state.Call {
@@ -65,7 +69,7 @@ func (f *flowPanel) settle(s *scene) {
 	}
 	f.loaded = true
 	f.data = res
-	f.quoteClicks = make([]Button, len(res.Untouched))
+	f.quoteClicks = make([]form.Control, len(res.Untouched))
 }
 
 func (f *flowPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
@@ -76,8 +80,8 @@ func (f *flowPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 		f.load(s)
 	}
 	f.settle(s)
-	ev := f.filter.update(gtx, s.frame)
-	if (ev.submit || f.refreshBtn.Clicked(gtx)) && !f.call.running() {
+	ev := f.filter.Update(gtx, s.frame.RequestDismiss)
+	if (ev.Submit || f.refreshBtn.Clicked(gtx)) && !f.call.running() {
 		f.load(s)
 	}
 	f.handleQuotes(gtx, s)
@@ -88,7 +92,7 @@ func (f *flowPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	content := f.body(s)
 	n, row := rows(content)
 	actions := []layout.Widget{func(gtx layout.Context) layout.Dimensions {
-		return f.refreshBtn.Layout(gtx, s.frame, s.env, "Refresh", Secondary)
+		return f.refreshBtn.Button(gtx, s.frame.Focusable, s.env, "Refresh", chrome.ButtonSecondary)
 	}}
 	return s.show(gtx, Content{
 		Title:   titles["flow"],
@@ -97,6 +101,7 @@ func (f *flowPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 		Row:     row,
 		Actions: actions,
 		Wide:    true,
+		Reserve: fieldReserve(gtx),
 	})
 }
 
@@ -107,7 +112,7 @@ func (f *flowPanel) handleQuotes(gtx layout.Context, s *scene) {
 	for i := range min(len(f.quoteClicks), len(f.data.Untouched)) {
 		if f.quoteClicks[i].Clicked(gtx) {
 			c := f.data.Untouched[i]
-			s.env.Quote(fmt.Sprintf("@%s:%d inspect untouched caller of %s", c.Path, c.Line, c.Symbol))
+			s.env.Quote(messages.PanelInspectCaller(c.Path, c.Line, c.Symbol))
 			s.close()
 			return
 		}
@@ -115,18 +120,18 @@ func (f *flowPanel) handleQuotes(gtx layout.Context, s *scene) {
 }
 
 func (f *flowPanel) body(s *scene) []layout.Widget {
-	out := []layout.Widget{func(gtx layout.Context) layout.Dimensions { return f.filter.layout(gtx, s) }}
+	out := []layout.Widget{func(gtx layout.Context) layout.Dimensions { return f.filter.Layout(gtx, s.frame.Focusable, s.env) }}
 	if f.pathFilter != "" {
-		out = append(out, s.note("Scoped to "+f.pathFilter))
+		out = append(out, s.note(messages.PanelCallerScope(f.pathFilter)))
 	}
 	if f.readErr != "" {
-		return append(out, s.alert("Could not inspect callers: "+f.readErr))
+		return append(out, s.alert(messages.PanelInspectCallersFailed(f.readErr)))
 	}
 	if !f.loaded {
 		return append(out, s.note("Inspecting callers across the workspace…"))
 	}
 	if len(f.data.Symbols) > 0 {
-		out = append(out, s.note("Changed symbols: "+strings.Join(f.data.Symbols, ", ")))
+		out = append(out, s.note(messages.PanelChangedSymbols(strings.Join(f.data.Symbols, ", "))))
 	}
 	out = append(out, f.untouchedWidgets(s)...)
 	out = append(out, f.updatedWidgets(s)...)
@@ -134,7 +139,7 @@ func (f *flowPanel) body(s *scene) []layout.Widget {
 }
 
 func (f *flowPanel) untouchedWidgets(s *scene) []layout.Widget {
-	out := []layout.Widget{s.legend(fmt.Sprintf("Untouched callers (%d)", len(f.data.Untouched)))}
+	out := []layout.Widget{s.legend(messages.PanelUntouchedCallers(len(f.data.Untouched)))}
 	if len(f.data.Untouched) == 0 {
 		return append(out, s.note("No untouched callers found."))
 	}
@@ -147,7 +152,7 @@ func (f *flowPanel) untouchedWidgets(s *scene) []layout.Widget {
 }
 
 func (f *flowPanel) updatedWidgets(s *scene) []layout.Widget {
-	out := []layout.Widget{s.legend(fmt.Sprintf("Updated callers (%d)", len(f.data.Updated)))}
+	out := []layout.Widget{s.legend(messages.PanelUpdatedCallers(len(f.data.Updated)))}
 	if len(f.data.Updated) == 0 {
 		return append(out, s.note("No updated callers found."))
 	}
@@ -157,12 +162,12 @@ func (f *flowPanel) updatedWidgets(s *scene) []layout.Widget {
 	return out
 }
 
-func (f *flowPanel) callerRow(s *scene, c rpc.FlowCaller, quoteBtn *Button) layout.Widget {
+func (f *flowPanel) callerRow(s *scene, c rpc.FlowCaller, quoteBtn *form.Control) layout.Widget {
 	status := "Untouched"
 	if c.Updated {
 		status = "Updated"
 	}
-	head := fmt.Sprintf("%s:%d · %s · %s", c.Path, c.Line, c.Symbol, status)
+	head := messages.PanelCaller(c.Path, c.Line, c.Symbol, status)
 	return func(gtx layout.Context) layout.Dimensions {
 		children := []layout.FlexChild{
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
@@ -177,7 +182,7 @@ func (f *flowPanel) callerRow(s *scene, c rpc.FlowCaller, quoteBtn *Button) layo
 		}
 		if quoteBtn != nil && s.env.Quote != nil {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return quoteBtn.Layout(gtx, s.frame, s.env, "Quote", Quiet)
+				return quoteBtn.Button(gtx, s.frame.Focusable, s.env, "Quote", chrome.ButtonQuiet)
 			}))
 		}
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)

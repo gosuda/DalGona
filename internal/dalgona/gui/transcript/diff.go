@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 type lineRole uint8
@@ -338,7 +339,7 @@ func formatASTSymbols(symbols []rpc.ASTSymbolDelta) string {
 	}
 	summary := strings.Join(names, ", ")
 	if len(symbols) > 3 {
-		summary += " +" + strconv.Itoa(len(symbols)-3) + " more"
+		summary = messages.ReaderMoreSymbols(summary, len(symbols)-3)
 	}
 	return summary
 }
@@ -367,7 +368,7 @@ func presentChanges(changes []change, v diffView) presented {
 }
 
 func (p *presented) addChange(c change, v diffView) {
-	p.add(roleFile, "diff "+c.heading())
+	p.add(roleFile, messages.ReaderDiff(c.heading()))
 	if c.ASTSummary != nil {
 		p.add(roleNote, formatASTSummaryHeader(c.ASTSummary))
 	}
@@ -417,7 +418,7 @@ func (p *presented) addFile(lines []diffLine, v diffView) {
 			kept = lines[hidden:]
 		}
 	}
-	note := "… " + strconv.Itoa(hidden) + " more " + plural(hidden, "line", "lines") + " omitted; open the full text to see them"
+	note := messages.ReaderOmittedLines(hidden)
 	if hidden > 0 && v.tail {
 		p.add(roleNote, note)
 	}

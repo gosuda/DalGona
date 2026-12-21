@@ -153,10 +153,11 @@ func newHarness(t *testing.T) *harness {
 	}
 	h.shell = New(Config{
 		Shaper: shaper, Window: testWindow, Parts: parts,
-		Submit:      func(i state.Intent) { h.intents = append(h.intents, i) },
-		Announce:    func(n platform.Announcement) { h.announced = append(h.announced, n) },
-		NewWindow:   func() { h.windows.opened++ },
-		CloseWindow: func() { h.windows.closed++ },
+		SidebarWidth: int(theme.RailDefault),
+		Submit:       func(i state.Intent) { h.intents = append(h.intents, i) },
+		Announce:     func(n platform.Announcement) { h.announced = append(h.announced, n) },
+		NewWindow:    func() { h.windows.opened++ },
+		CloseWindow:  func() { h.windows.closed++ },
 	})
 	return h
 }

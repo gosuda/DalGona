@@ -5,28 +5,27 @@ package composer
 import (
 	"image"
 	"slices"
-	"strconv"
 	"strings"
 
 	"gioui.org/layout"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
 const queueLabel = "Queued follow-ups"
 
-type clickable = widget.Clickable
-
 type followUpQueue struct {
-	steer  map[uint64]*clickable
-	edit   map[uint64]*clickable
-	remove map[uint64]*clickable
+	steer  map[uint64]*form.Control
+	edit   map[uint64]*form.Control
+	remove map[uint64]*form.Control
+	rows   popupList
 }
 
 func firstLine(text string) string {
@@ -35,11 +34,7 @@ func firstLine(text string) string {
 }
 
 func followUpSummary(f state.FollowUp) string {
-	line := firstLine(f.Text)
-	if n := len(f.Attachments); n > 0 {
-		line += " · " + strconv.Itoa(n) + " attachments"
-	}
-	return line
+	return messages.ComposerFollowUpSummary(firstLine(f.Text), len(f.Attachments))
 }
 
 func (q *followUpQueue) update(gtx layout.Context, d *Dock, env frame) {
@@ -48,13 +43,17 @@ func (q *followUpQueue) update(gtx layout.Context, d *Dock, env frame) {
 	active := running(env)
 	for _, f := range items {
 		live[f.ID] = true
-		if c := q.steer[f.ID]; active && c != nil && c.Clicked(gtx) {
-			env.Submit(state.RemoveFollowUp{Key: d.key, ID: f.ID})
-			env.Submit(state.Steer{Key: d.key, Draft: state.Draft{Text: f.Text, Attachments: slices.Clone(f.Attachments)}})
+		if c := q.steer[f.ID]; c != nil {
+			c.Disabled = !active
+			if c.Clicked(gtx) {
+				env.Submit(state.RemoveFollowUp{Key: d.key, ID: f.ID})
+				env.Submit(state.Steer{Key: d.key, Draft: state.Draft{Text: f.Text, Attachments: slices.Clone(f.Attachments)}})
+			}
 		}
 		if c := q.edit[f.ID]; c != nil && c.Clicked(gtx) {
 			env.Submit(state.EditFollowUp{Key: d.key, ID: f.ID})
 			d.palette.reopen()
+			gtx.Execute(focusEditor(d))
 		}
 		if c := q.remove[f.ID]; c != nil && c.Clicked(gtx) {
 			env.Submit(state.RemoveFollowUp{Key: d.key, ID: f.ID})
@@ -73,10 +72,10 @@ func (q *followUpQueue) prune(live map[uint64]bool) {
 	}
 }
 
-func (q *followUpQueue) click(m map[uint64]*clickable, id uint64) *clickable {
+func (q *followUpQueue) click(m map[uint64]*form.Control, id uint64) *form.Control {
 	c := m[id]
 	if c == nil {
-		c = new(clickable)
+		c = new(form.Control)
 		m[id] = c
 	}
 	return c
@@ -87,21 +86,17 @@ func (q *followUpQueue) layout(gtx layout.Context, d *Dock, env frame, look dock
 	if len(items) == 0 {
 		return layout.Dimensions{}
 	}
-	rows := make([]layout.Widget, 0, len(items)+1)
-	rows = append(rows, func(gtx layout.Context) layout.Dimensions {
-		st := caption(look.palette.Dim)
-		st.Weight = theme.WeightControl
-		return chrome.PaintText(gtx, env.Shaper, st, queueLabel+" · "+strconv.Itoa(len(items)))
-	})
-	for _, f := range items {
-		rows = append(rows, func(gtx layout.Context) layout.Dimensions {
-			return q.item(gtx, env, look, f)
-		})
-	}
-	padX, padY := unit.Dp(theme.Space4), unit.Dp(theme.Space2)
+	gtx.Constraints.Max.Y = min(gtx.Constraints.Max.Y, max(chrome.Dp(gtx, theme.FieldActionHeight), env.ComposerHeight/2))
 	call, dims := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Inset{Top: padY, Bottom: padY, Left: padX, Right: padX}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return column(gtx, theme.Space1, rows...)
+		return q.rows.layout(gtx, look, len(items)+1, func(gtx layout.Context, i int) layout.Dimensions {
+			return layout.Inset{Left: unit.Dp(theme.Space4), Right: unit.Dp(theme.Space4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				if i > 0 {
+					return q.item(gtx, env, look, items[i-1])
+				}
+				st := caption(look.palette.Dim)
+				st.Weight = theme.WeightControl
+				return chrome.PaintText(gtx, env.Shaper, st, messages.ComposerQueueLabel(len(items)))
+			})
 		})
 	})
 	size := image.Pt(gtx.Constraints.Max.X, dims.Size.Y)
@@ -119,22 +114,21 @@ func (q *followUpQueue) item(gtx layout.Context, env frame, look dockLook, f sta
 	summary := followUpSummary(f)
 	var controls []layout.Widget
 	if running(env) {
-		steer := control{click: q.click(q.steer, f.ID), label: "Steer now", describe: summary, variant: variantQuiet, height: theme.TagHeight}
+		steer := control{ctl: q.click(q.steer, f.ID), label: "Steer now", describe: summary, variant: variantQuiet, height: theme.TagHeight}
 		controls = append(controls, func(gtx layout.Context) layout.Dimensions { return steer.layout(gtx, look) })
 	}
-	edit := control{click: q.click(q.edit, f.ID), label: "Edit", describe: summary, variant: variantQuiet, height: theme.TagHeight}
-	remove := control{click: q.click(q.remove, f.ID), label: "Remove", describe: summary, variant: variantQuiet, height: theme.TagHeight}
+	edit := control{ctl: q.click(q.edit, f.ID), label: "Edit", describe: summary, variant: variantQuiet, height: theme.TagHeight}
+	remove := control{ctl: q.click(q.remove, f.ID), label: "Remove", describe: summary, variant: variantQuiet, height: theme.TagHeight}
 	controls = append(controls,
 		func(gtx layout.Context) layout.Dimensions { return edit.layout(gtx, look) },
 		func(gtx layout.Context) layout.Dimensions { return remove.layout(gtx, look) },
 	)
 	items := append([]layout.Widget{
 		func(gtx layout.Context) layout.Dimensions {
-			st := small(look.palette.Text)
+			st := caption(look.palette.Text)
 			st.MaxLines = 1
-			gtx.Constraints.Max.X = max(0, gtx.Constraints.Max.X-chrome.Dp(gtx, theme.TagMinWidth)*3)
 			return chrome.PaintText(gtx, env.Shaper, st, summary)
 		},
 	}, controls...)
-	return flow(gtx, theme.Space2, items...)
+	return flow(gtx, theme.Space1, items...)
 }

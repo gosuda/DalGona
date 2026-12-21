@@ -14,10 +14,10 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/unit"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
@@ -25,10 +25,10 @@ import (
 const panelFork = "fork"
 
 type turnActions struct {
-	copy        widget.Clickable
-	save        widget.Clickable
-	fork        widget.Clickable
-	rewind      widget.Clickable
+	copy        form.Control
+	save        form.Control
+	fork        form.Control
+	rewind      form.Control
 	copyTip     chrome.Tooltip
 	saveTip     chrome.Tooltip
 	forkTip     chrome.Tooltip
@@ -42,8 +42,7 @@ func (a *turnActions) copiedActive(now time.Time) bool {
 
 func (a *turnActions) active(gtx layout.Context) bool {
 	return a.copiedActive(gtx.Now) ||
-		a.copy.Hovered() || a.save.Hovered() || a.fork.Hovered() || a.rewind.Hovered() ||
-		gtx.Focused(&a.copy) || gtx.Focused(&a.save) || gtx.Focused(&a.fork) || gtx.Focused(&a.rewind)
+		gtx.Focused(a.copy.Tag()) || gtx.Focused(a.save.Tag()) || gtx.Focused(a.fork.Tag()) || gtx.Focused(a.rewind.Tag())
 }
 
 func isMessageRow(r *row) bool {
@@ -76,16 +75,40 @@ func registerRowHover(gtx layout.Context, r *row, area image.Rectangle) {
 
 func (t *Transcript) messageHeader(gtx layout.Context, env shell.Env, r *row, title string) layout.Dimensions {
 	revealed := syncTurnActionReveal(gtx, r)
-	children := []layout.FlexChild{
-		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints.Min.X = 0
-			return chrome.DrawText(gtx, env.Shaper, caption(t.palette.Dim), title)
-		}),
-	}
-	children = append(children, t.turnActionButtons(gtx, env, r, !revealed)...)
-	return layout.Inset{Bottom: unit.Dp(theme.Space1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
+	label, speaker := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
+		return chrome.DrawText(gtx, env.Shaper, caption(t.palette.Text), title)
 	})
+	width := gtx.Constraints.Max.X
+	actions := op.Record(gtx.Ops)
+	x, y, height := 0, 0, 0
+	for _, button := range t.turnActionButtons(env, r, !revealed) {
+		call, dims := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Flex{}.Layout(gtx, button)
+		})
+		if x+dims.Size.X > width {
+			y += height
+			x, height = 0, 0
+		}
+		chrome.Place(gtx, image.Pt(x, y), call)
+		x += dims.Size.X
+		height = max(height, dims.Size.Y)
+	}
+	buttons := actions.Stop()
+	actionSize := image.Pt(x, y+height)
+	if y > 0 {
+		actionSize.X = width
+	}
+	labelAt, actionsAt := image.Point{}, image.Pt(width-actionSize.X, 0)
+	if speaker.Size.X > actionsAt.X {
+		actionsAt.Y = speaker.Size.Y
+	} else {
+		labelAt.Y = max(0, (actionSize.Y-speaker.Size.Y)/2)
+		actionsAt.Y = max(0, (speaker.Size.Y-actionSize.Y)/2)
+	}
+	chrome.Place(gtx, labelAt, label)
+	chrome.Place(gtx, actionsAt, buttons)
+	total := max(labelAt.Y+speaker.Size.Y, actionsAt.Y+actionSize.Y)
+	return layout.Dimensions{Size: image.Pt(width, total+chrome.Dp(gtx, theme.Space1))}
 }
 
 func syncTurnActionReveal(gtx layout.Context, r *row) bool {
@@ -98,15 +121,15 @@ func syncTurnActionReveal(gtx layout.Context, r *row) bool {
 	return revealed
 }
 
-func (t *Transcript) turnActionButtons(gtx layout.Context, env shell.Env, r *row, hidden bool) []layout.FlexChild {
+func (t *Transcript) turnActionButtons(env shell.Env, r *row, hidden bool) []layout.FlexChild {
 	act := &r.turnAct
-	out := []layout.FlexChild{t.turnCopyAction(gtx, r, hidden)}
+	out := []layout.FlexChild{t.turnCopyAction(r, hidden)}
 	if r.entry.Kind == KindAssistant && r.doc.Format() == document.FormatMarkdown {
-		out = append(out, t.turnSaveAction(gtx, r, hidden))
+		out = append(out, t.turnSaveAction(r, hidden))
 	}
 	if r.entry.Turn != "" {
 		out = append(out,
-			t.turnRouteAction(gtx, env, r, turnRouteSpec{
+			t.turnRouteAction(env, r, turnRouteSpec{
 				click:    &act.fork,
 				tip:      &act.forkTip,
 				label:    "Fork",
@@ -115,7 +138,7 @@ func (t *Transcript) turnActionButtons(gtx layout.Context, env shell.Env, r *row
 				panel:    panelFork,
 				hidden:   hidden,
 			}),
-			t.turnRouteAction(gtx, env, r, turnRouteSpec{
+			t.turnRouteAction(env, r, turnRouteSpec{
 				click:    &act.rewind,
 				tip:      &act.rewindTip,
 				label:    "Rewind",
@@ -130,7 +153,7 @@ func (t *Transcript) turnActionButtons(gtx layout.Context, env shell.Env, r *row
 }
 
 type turnRouteSpec struct {
-	click    *widget.Clickable
+	click    *form.Control
 	tip      *chrome.Tooltip
 	label    string
 	semantic string
@@ -139,7 +162,7 @@ type turnRouteSpec struct {
 	hidden   bool
 }
 
-func (t *Transcript) turnCopyAction(gtx layout.Context, r *row, hidden bool) layout.FlexChild {
+func (t *Transcript) turnCopyAction(r *row, hidden bool) layout.FlexChild {
 	act := &r.turnAct
 	semName, tooltip := "Copy message", "Copy message"
 	if r.entry.Kind == KindAssistant && r.doc.Format() == document.FormatMarkdown {
@@ -171,7 +194,7 @@ func (t *Transcript) turnCopyAction(gtx layout.Context, r *row, hidden bool) lay
 	})
 }
 
-func (t *Transcript) turnSaveAction(gtx layout.Context, r *row, hidden bool) layout.FlexChild {
+func (t *Transcript) turnSaveAction(r *row, hidden bool) layout.FlexChild {
 	act := &r.turnAct
 	return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		if act.save.Clicked(gtx) {
@@ -191,7 +214,7 @@ func (t *Transcript) turnSaveAction(gtx layout.Context, r *row, hidden bool) lay
 	})
 }
 
-func (t *Transcript) turnRouteAction(gtx layout.Context, env shell.Env, r *row, spec turnRouteSpec) layout.FlexChild {
+func (t *Transcript) turnRouteAction(env shell.Env, r *row, spec turnRouteSpec) layout.FlexChild {
 	return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		if spec.click.Clicked(gtx) {
 			env.Open(shell.Route{Panel: spec.panel, Thread: env.Thread, Turn: r.entry.Turn})

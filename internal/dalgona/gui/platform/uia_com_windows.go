@@ -5,6 +5,7 @@ package platform
 import (
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
 	"sync"
 	"syscall"
@@ -46,6 +47,7 @@ var (
 	uiaIIDFragmentRoot   = windows.GUID{Data1: 0x620ce2a5, Data2: 0xab8f, Data3: 0x40a9, Data4: [8]byte{0x86, 0xcb, 0xde, 0x3c, 0x75, 0x59, 0x9b, 0x58}}
 	uiaIIDInvoke         = windows.GUID{Data1: 0x54fcb24b, Data2: 0xe18e, Data3: 0x47a2, Data4: [8]byte{0xb4, 0xd3, 0xec, 0xcb, 0xe7, 0x75, 0x99, 0xa2}}
 	uiaIIDValue          = windows.GUID{Data1: 0xc7935180, Data2: 0x6fb3, Data3: 0x4201, Data4: [8]byte{0xb1, 0x74, 0x7d, 0xf7, 0x3a, 0xdb, 0xf6, 0x4a}}
+	uiaIIDRangeValue     = windows.GUID{Data1: 0x36dc7aef, Data2: 0x33e6, Data3: 0x4691, Data4: [8]byte{0xaf, 0xe1, 0x2b, 0xe7, 0x27, 0x4b, 0x3d, 0x33}}
 	uiaIIDToggle         = windows.GUID{Data1: 0x56d00bd0, Data2: 0xc4f4, Data3: 0x433c, Data4: [8]byte{0xa8, 0x36, 0x1a, 0x52, 0xa5, 0x7e, 0x08, 0x92}}
 	uiaIIDSelectionItem  = windows.GUID{Data1: 0x2acad808, Data2: 0xb2d4, Data3: 0x452d, Data4: [8]byte{0xa4, 0x07, 0x91, 0xff, 0x1a, 0xd1, 0x67, 0xb2}}
 	uiaIIDExpandCollapse = windows.GUID{Data1: 0xd847d3a5, Data2: 0xcab0, Data3: 0x4a98, Data4: [8]byte{0x8c, 0x32, 0xec, 0xb4, 0x5c, 0x59, 0xad, 0x24}}
@@ -198,6 +200,11 @@ func (v *uiaVariant) setBool(b bool) {
 	}
 }
 
+func (v *uiaVariant) setDouble(amount float64) {
+	v.kind = uiaVTR8
+	v.value = uintptr(math.Float64bits(amount))
+}
+
 func (v *uiaVariant) setString(s string) uintptr {
 	text := uiaBSTR(s)
 	if text == 0 {
@@ -216,6 +223,8 @@ func (v *uiaVariant) set(value uiaValue) uintptr {
 		v.setBool(value.flag)
 	case uiaInt:
 		v.setInt(value.number)
+	case uiaDouble:
+		v.setDouble(value.amount)
 	}
 	return uiaOK
 }
@@ -326,23 +335,24 @@ var uiaReady = sync.OnceValue(func() error {
 })
 
 var uiaCallbacks struct {
-	unknown   [3]uintptr
-	simple    [7]uintptr
-	fragment  [9]uintptr
-	root      [5]uintptr
-	invoke    [4]uintptr
-	value     [6]uintptr
-	toggle    [5]uintptr
-	selection [8]uintptr
-	expand    [6]uintptr
-	scroll    [4]uintptr
-	text      [9]uintptr
-	textRange [21]uintptr
-	grid      [6]uintptr
-	gridItem  [8]uintptr
-	table     [6]uintptr
-	tableItem [5]uintptr
-	subclass  uintptr
+	unknown    [3]uintptr
+	simple     [7]uintptr
+	fragment   [9]uintptr
+	root       [5]uintptr
+	invoke     [4]uintptr
+	value      [6]uintptr
+	rangeValue [10]uintptr
+	toggle     [5]uintptr
+	selection  [8]uintptr
+	expand     [6]uintptr
+	scroll     [4]uintptr
+	text       [9]uintptr
+	textRange  [21]uintptr
+	grid       [6]uintptr
+	gridItem   [8]uintptr
+	table      [6]uintptr
+	tableItem  [5]uintptr
+	subclass   uintptr
 }
 
 func uiaBuildVtables() {
@@ -357,6 +367,9 @@ func uiaBuildVtables() {
 	v.root[3] = elementFromPoint
 	uiaFillVtable(v.invoke[:], v.unknown, uiaInvoke)
 	uiaFillVtable(v.value[:], v.unknown, uiaSetValue, uiaGetValue, uiaIsReadOnly)
+	uiaRangeValueCallback = syscall.NewCallback(uiaRangeSetValue)
+	uiaFillVtable(v.rangeValue[:], v.unknown, nil, uiaRangeGetValue, uiaRangeIsReadOnly, uiaRangeMaximum, uiaRangeMinimum, uiaRangeLargeChange, uiaRangeSmallChange)
+	v.rangeValue[3] = uiaRangeValueThunk()
 	uiaFillVtable(v.toggle[:], v.unknown, uiaToggle, uiaGetToggleState)
 	uiaFillVtable(v.selection[:], v.unknown, uiaSelect, uiaAddToSelection, uiaRemoveFromSelection, uiaIsSelected, uiaSelectionContainer)
 	uiaFillVtable(v.expand[:], v.unknown, uiaExpandNode, uiaCollapseNode, uiaGetExpandState)
@@ -385,6 +398,8 @@ func uiaFillVtable(slots []uintptr, unknown [3]uintptr, methods ...any) {
 var (
 	uiaElementFromPointCallback uintptr //nolint:unused // loaded by the native UIA point thunk in assembly
 	uiaRangeFromPointCallback   uintptr //nolint:unused // loaded by the native UIA point thunk in assembly
+	uiaRangeValueCallback       uintptr
 )
 
 func uiaPointThunks() (element, rangeFrom uintptr)
+func uiaRangeValueThunk() (setValue uintptr)

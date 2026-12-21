@@ -22,6 +22,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/editor"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -101,8 +102,15 @@ type frame struct {
 	opaque   bool
 	lanes    []lane
 	open     *state.ThreadView
+	request  dockRequest
 	endpoint state.EndpointView
 	env      Env
+}
+
+type composerPlacement struct {
+	viewport image.Rectangle
+	thread   state.ThreadKey
+	queued   int
 }
 
 type Shell struct {
@@ -122,9 +130,10 @@ type Shell struct {
 	parts         Parts
 	view          *state.View
 
-	open      state.ThreadKey
-	back      state.ThreadKey
-	switching switching
+	open        state.ThreadKey
+	back        returnPoint
+	switching   switching
+	nextRequest requestControl
 
 	nav         navigator
 	sidebar     sidebarState
@@ -138,28 +147,35 @@ type Shell struct {
 	channels    channels
 	pendingFind bool
 
-	dock        layout.List
-	panelBody   layout.List
-	emptyMark   *figure.Canvas
-	titleBtn    widget.Clickable
-	titleTip    chrome.Tooltip
-	renaming    bool
-	renameEd    *editor.Editor
-	renameInput *platform.EditorInput
-	renameFor   state.ThreadKey
-	renameSeq   uint64
-	backTo      widget.Clickable
-	skip        widget.Clickable
-	start       widget.Clickable
-	archived    widget.Clickable
-	menu        threadMenu
-	apps        appMenu
-	context     string
-	connects    map[client.EndpointID]*widget.Clickable
-	now         time.Time
-	still       bool
+	headerList       layout.List
+	headerBar        chrome.Scrollbar
+	dock             layout.List
+	dockOwner        dockRequest
+	composerPosition composerPlacement
+	composerDelta    int
+	panelBody        layout.List
+	noteList         layout.List
+	emptyMark        *figure.Canvas
+	titleBtn         widget.Clickable
+	titleTip         chrome.Tooltip
+	renaming         bool
+	renameEd         *editor.Editor
+	renameInput      *platform.EditorInput
+	renameFor        state.ThreadKey
+	renameSeq        uint64
+	backTo           widget.Clickable
+	skip             widget.Clickable
+	start            widget.Clickable
+	archived         widget.Clickable
+	menu             threadMenu
+	apps             appMenu
+	context          string
+	connects         map[client.EndpointID]*widget.Clickable
+	now              time.Time
+	still            bool
 
 	composerUsable bool
+	inspectW       int
 
 	close       closeFlow
 	keepOpen    widget.Clickable
@@ -182,15 +198,17 @@ func New(c Config) *Shell {
 		drawer:      newDrawerState(c.DrawerWidth, c.OnDrawerChange),
 		notices:     newNoticeStack(),
 		focus:       newFocusTrack(),
+		headerList:  layout.List{Axis: layout.Vertical},
 		dock:        layout.List{Axis: layout.Vertical},
 		panelBody:   layout.List{Axis: layout.Vertical},
+		noteList:    layout.List{Axis: layout.Vertical},
 		connects:    map[client.EndpointID]*widget.Clickable{},
 	}
 }
 
 func (s *Shell) Open() state.ThreadKey { return s.open }
 
-func (s *Shell) Show(key state.ThreadKey) { s.navigate(key, false) }
+func (s *Shell) Show(key state.ThreadKey) { s.beginSwitch(switchPlan{to: key}) }
 
 func (s *Shell) Adopt(key state.ThreadKey) { s.open = key }
 
@@ -214,15 +232,25 @@ func (s *Shell) prepare(fr Frame) frame {
 		s.nav.prepared = projectLanes(fr.View)
 		s.nav.prune()
 	}
+	return s.workspaceFrame(fr)
+}
+
+func (s *Shell) workspaceFrame(fr Frame) frame {
 	f := frame{theme: fr.Theme, palette: fr.Theme.Palette(), view: fr.View, still: fr.Still, inactive: fr.Inactive, opaque: fr.Opaque, lanes: s.nav.prepared}
 	s.clearMissing(f)
 	if s.open.Thread != "" {
+		if s.sidebar.firstThread {
+			s.sidebar.firstThread = false
+			s.sidebar.collapsed = true
+			s.sidebar.wideSlide.Jump(0)
+		}
 		f.open, _ = fr.View.Thread(s.open)
-		f.endpoint, _ = endpointOf(fr.View, s.open.Endpoint)
+		f.endpoint = endpointOf(fr.View, s.open.Endpoint)
 	}
+	f.request = s.currentRequest()
 	f.env = Env{
 		Theme: fr.Theme, Shaper: s.shaper, View: fr.View, Submit: s.submit, Window: s.window, Thread: s.open,
-		Navigate:    func(k state.ThreadKey) { s.navigate(k, true) },
+		Navigate:    func(k state.ThreadKey) { s.beginSwitch(switchPlan{to: k, child: true}) },
 		Open:        func(r Route) { s.openPanel(r, nil) },
 		Close:       s.closePanel,
 		CloseWindow: s.exit,
@@ -233,7 +261,7 @@ func (s *Shell) prepare(fr Frame) frame {
 		Still:       fr.Still,
 		Opaque:      fr.Opaque,
 		Inactive:    fr.Inactive,
-		Deciding:    s.requestShowing(),
+		Deciding:    f.request.key.Request != "",
 	}
 	s.composerUsable = usableComposer(f)
 	return f
@@ -257,11 +285,8 @@ func (s *Shell) withWindowCommands(gtx layout.Context) layout.Context {
 
 func (s *Shell) Layout(gtx layout.Context, fr Frame) bool {
 	s.now = gtx.Now
-	s.sidebar.narrow = gtx.Constraints.Max.X <= chrome.Dp(gtx, theme.ShellStackWidth)
-	if !s.sidebar.narrow {
-		s.sidebar.drawerOpen = false
-	}
 	s.syncDrawerViewport(gtx)
+	s.syncSidebarViewport(gtx)
 	f := s.prepare(fr)
 	gtx = s.withWindowCommands(gtx)
 	s.focus.begin(gtx)
@@ -269,6 +294,12 @@ func (s *Shell) Layout(gtx layout.Context, fr Frame) bool {
 		p.Settle(f.env)
 	}
 	confirmed := s.update(gtx, f)
+	if s.open != f.env.Thread {
+		f = s.workspaceFrame(fr)
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	s.syncSidebarViewport(gtx)
+	s.inspectW = s.inspectionWidth(gtx)
 	if s.pendingFind {
 		f.env.FindRequested = true
 		s.pendingFind = false
@@ -280,17 +311,13 @@ func (s *Shell) Layout(gtx layout.Context, fr Frame) bool {
 		background = access.Hide(gtx)
 	}
 	chrome.FillRect(gtx, f.palette.Canvas, image.Rectangle{Max: gtx.Constraints.Max})
-	if !s.sidebar.narrow {
-		s.layoutColumns(background, f)
-	} else {
-		s.layoutNarrow(background, f)
-	}
+	s.layoutWorkspace(background, f)
 	s.drawerEscape(gtx)
 	s.overlay(gtx, f)
 	if len(s.tooltips) > 0 {
 		s.dismissTooltips(gtx)
 	}
-	s.focus.end(gtx, s.restoreTarget(), f.env.Modal)
+	s.focus.end(gtx, s.restoreTarget(), f.env.Modal || s.waitForDestination(&f))
 	s.flushAnnouncements()
 	if due := s.nextWakeup(gtx.Now); due.After(gtx.Now) {
 		gtx.Execute(op.InvalidateCmd{At: due})
@@ -334,12 +361,13 @@ func (s *Shell) update(gtx layout.Context, f frame) bool {
 	s.updateLanes(gtx, f.lanes)
 	s.updateHeader(gtx, f)
 	s.updateAppMenu(gtx)
-	s.updateWorkspace(gtx, f)
+	s.updateWorkspace(gtx)
+	s.updateRequestControl(gtx, f)
 	confirmed := s.updateModals(gtx)
 	s.updateKeys(gtx, f)
 	s.notices.update(gtx, s, f)
 	s.subagents.update(gtx, s, f)
-	if s.parts.Request != nil && s.parts.Request.FocusReleased() {
+	if s.parts.Request != nil && s.parts.Request.FocusReleased() && !s.focus.restoring && s.open == f.env.Thread {
 		s.focus.request(s.restoreTarget())
 	}
 	return confirmed
@@ -423,7 +451,7 @@ func (s *Shell) composerFocused(gtx layout.Context) bool {
 }
 
 func (s *Shell) modal() bool {
-	return s.panel.active() || s.drawerModal() || s.palette.open || s.switching.asking() || s.close.asking()
+	return s.liveModal(s.drawer.wide)
 }
 
 func (s *Shell) transcriptModal() bool {
@@ -431,11 +459,35 @@ func (s *Shell) transcriptModal() bool {
 	return ok && owner.ModalActive()
 }
 
+func (s *Shell) inspectionWidth(gtx layout.Context) int {
+	if !s.transcriptModal() || !s.drawer.wide {
+		return 0
+	}
+	return s.liveDividerLimits(gtx).inspectionFull
+}
+
+func (s *Shell) reviewInspection() int {
+	return s.inspectW
+}
+
+func (s *Shell) nextRequestWidget(f frame) func(layout.Context) (layout.Dimensions, event.Tag) {
+	if s.parts.Request == nil {
+		return nil
+	}
+	return func(gtx layout.Context) (layout.Dimensions, event.Tag) {
+		dims := s.nextRequestButton(gtx, f)
+		if s.nextRequest.click == nil || dims.Size.X <= 0 || dims.Size.Y <= 0 || !gtx.Enabled() {
+			return dims, nil
+		}
+		return dims, s.nextRequest.click
+	}
+}
+
 func (s *Shell) anyModal() bool {
 	return s.modal() || s.transcriptModal()
 }
 
-func (s *Shell) updateWorkspace(gtx layout.Context, f frame) {
+func (s *Shell) updateWorkspace(gtx layout.Context) {
 	if pressed(gtx, &s.skip, false) && s.parts.Transcript != nil {
 		gtx.Execute(key.FocusCmd{Tag: s.parts.Transcript.FocusTag()})
 	}
@@ -451,15 +503,9 @@ func (s *Shell) updateWorkspace(gtx layout.Context, f frame) {
 
 func (s *Shell) layoutColumns(gtx layout.Context, f frame) {
 	size := gtx.Constraints.Max
-	target := float32(1)
-	if s.sidebar.collapsed {
-		target = 0
-	}
-	s.sidebar.wideSlide.Set(target, f.still)
+	s.sidebar.wideSlide.Set(s.sidebarTarget(), f.still)
 	progress := s.sidebar.wideSlide.Value(gtx, f.still)
-	fullW := min(chrome.Dp(gtx, theme.Dp(s.sidebar.width)), size.X)
-	w := s.drawerLayoutWidths(gtx, size.X, fullW, progress, f.still)
-	s.apps.ground, s.apps.window = 0, size
+	w := s.drawerLayoutWidths(gtx, progress)
 	layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return s.sidebarColumn(gtx, f, w.sidebarFull, w.sidebarShown, size.Y)
@@ -493,19 +539,71 @@ func (s *Shell) sidebarColumn(gtx layout.Context, f frame, fullW, shownW, height
 	return layout.Dimensions{Size: image.Pt(shownW, height)}
 }
 
+func (s *Shell) workspaceHeader(gtx layout.Context, f frame, limit int, call op.CallOp, header layout.Dimensions) layout.Dimensions {
+	if header.Size.Y <= limit {
+		s.headerList.Position = layout.Position{}
+		call.Add(gtx.Ops)
+		return header
+	}
+	gtx.Constraints.Max.Y = limit
+	return s.headerBar.LayoutList(gtx, f.palette, &s.headerList, 1, func(gtx layout.Context, _ int) layout.Dimensions {
+		call.Add(gtx.Ops)
+		return header
+	})
+}
+
+func (s *Shell) readerInset(gtx layout.Context, f frame) int {
+	if f.env.Deciding {
+		return 0
+	}
+	if reader, ok := s.parts.Transcript.(ReaderControls); ok && s.open.Thread != "" {
+		return reader.ReaderInset(gtx)
+	}
+	return 0
+}
+
+func (s *Shell) reviewColumn(gtx layout.Context, f frame) layout.Dimensions {
+	if s.parts.Request != nil {
+		env := f.env
+		env.Modal = true
+		_, _ = chrome.Record(access.Hide(gtx.Disabled()), func(gtx layout.Context) layout.Dimensions { return s.parts.Request.Layout(gtx, env) })
+	}
+	env := f.env
+	env.Docked, env.InspectionWidth = false, 0
+	env.NextRequest = s.nextRequestWidget(f)
+	if s.parts.Transcript == nil {
+		return layout.Dimensions{}
+	}
+	return s.parts.Transcript.Layout(gtx, env)
+}
+
 func (s *Shell) workspaceColumn(gtx layout.Context, f frame) layout.Dimensions {
 	size := gtx.Constraints.Max
-	headerGtx := gtx
-	headerGtx.Constraints = layout.Constraints{Min: image.Pt(size.X, 0), Max: size}
-	headerCall, header := chrome.Record(headerGtx, func(gtx layout.Context) layout.Dimensions { return s.header(gtx, f) })
+	readerW := max(0, size.X-s.reviewInspection())
+	slots := f.slots(gtx)
+	head := gtx
+	head.Constraints.Min = image.Pt(readerW, 0)
+	head.Constraints.Max.X = readerW
+	if s.open.Thread != "" && readerW <= chrome.Dp(gtx, theme.WindowMinWidth) && size.Y <= chrome.Dp(gtx, theme.WindowMinHeight) {
+		head.Constraints.Min.Y = slots.header
+	}
+	if f.env.Deciding {
+		head.Constraints.Max.Y = slots.header
+	}
+	call, natural := chrome.Record(head, func(gtx layout.Context) layout.Dimensions { return s.header(gtx, f) })
+	limit := min(slots.header, natural.Size.Y)
+	inset := s.readerInset(gtx, f)
 	dockGtx := gtx
-	dockGtx.Constraints = layout.Constraints{Max: image.Pt(size.X, max(0, size.Y-header.Size.Y-chrome.Dp(gtx, theme.IdleDockClearance)))}
+	available := max(0, size.Y-limit-slots.reader)
+	dockHeight := min(available, max(chrome.Dp(gtx, theme.ControlHeight), available-inset))
+	dockGtx.Constraints = layout.Constraints{Max: image.Pt(readerW, dockHeight)}
 	dockCall, dock := chrome.Record(dockGtx, func(gtx layout.Context) layout.Dimensions {
 		return chrome.FrostedBar(gtx, chrome.BarStyle{Theme: f.theme, Edge: chrome.BarTop, Opaque: f.opaque}, func(gtx layout.Context) layout.Dimensions {
 			return s.dockRegion(gtx, f, color.NRGBA{})
 		})
 	})
-	headerCall.Add(gtx.Ops)
+	limit = min(limit, max(chrome.Dp(gtx, theme.ControlHeight), size.Y-slots.reader-dock.Size.Y-inset))
+	header := s.workspaceHeader(head, f, limit, call, natural)
 	surface := gtx
 	surface.Constraints = layout.Exact(image.Pt(size.X, max(0, size.Y-header.Size.Y-dock.Size.Y)))
 	func() {
@@ -515,34 +613,26 @@ func (s *Shell) workspaceColumn(gtx layout.Context, f frame) layout.Dimensions {
 		})
 	}()
 	chrome.Place(gtx, image.Pt(0, size.Y-dock.Size.Y), dockCall)
+	if s.readerInset(gtx, f) != inset {
+		gtx.Execute(op.InvalidateCmd{})
+	}
 	return layout.Dimensions{Size: size}
 }
 
-func (s *Shell) layoutNarrow(gtx layout.Context, f frame) {
-	size := gtx.Constraints.Max
-	s.apps.ground, s.apps.window = 0, size
-	headerGtx := gtx
-	headerGtx.Constraints = layout.Constraints{Min: image.Pt(size.X, 0), Max: size}
-	headerCall, header := chrome.Record(headerGtx, func(gtx layout.Context) layout.Dimensions { return s.header(gtx, f) })
-	dockGtx := gtx
-	dockGtx.Constraints = layout.Constraints{Max: image.Pt(size.X, max(0, size.Y-header.Size.Y-chrome.Dp(gtx, theme.IdleDockClearance)))}
-	dockCall, dockDims := chrome.Record(dockGtx, func(gtx layout.Context) layout.Dimensions {
-		return chrome.FrostedBar(gtx, chrome.BarStyle{Theme: f.theme, Edge: chrome.BarTop, Opaque: f.opaque}, func(gtx layout.Context) layout.Dimensions {
-			return s.dockRegion(gtx, f, color.NRGBA{})
-		})
-	})
-	headerCall.Add(gtx.Ops)
-	bodyH := max(0, size.Y-header.Size.Y-dockDims.Size.Y)
-	surfaceGtx := gtx
-	surfaceGtx.Constraints = layout.Exact(image.Pt(size.X, bodyH))
-	func() {
-		defer op.Offset(image.Pt(0, header.Size.Y)).Push(gtx.Ops).Pop()
-		landmark(surfaceGtx, transcriptLabel, f.palette.Canvas, func(gtx layout.Context) layout.Dimensions {
-			return s.transcript(gtx, f)
-		})
-	}()
-	chrome.Place(gtx, image.Pt(0, size.Y-dockDims.Size.Y), dockCall)
-	s.layoutNarrowDrawer(gtx, f)
+func (s *Shell) layoutWorkspace(gtx layout.Context, f frame) {
+	s.apps.ground, s.apps.window = 0, gtx.Constraints.Max
+	if s.transcriptModal() && !s.drawer.wide {
+		s.reviewColumn(gtx, f)
+		return
+	}
+	if s.sidebar.narrow && !s.drawer.wide {
+		s.workspaceColumn(gtx, f)
+	} else {
+		s.layoutColumns(gtx, f)
+	}
+	if s.sidebar.narrow {
+		s.layoutNarrowDrawer(gtx, f)
+	}
 }
 
 func (s *Shell) transcript(gtx layout.Context, f frame) layout.Dimensions {
@@ -550,7 +640,7 @@ func (s *Shell) transcript(gtx layout.Context, f frame) layout.Dimensions {
 	call, _ := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions { return s.skipLink(gtx, f) })
 	defer call.Add(gtx.Ops)
 	if stalled(f.open) && f.open.HistoryID == "" {
-		dims := s.workspaceText(gtx, f, workspaceNote{kicker: "THREAD NOT OPEN", title: textinput.Escaped(s.openTitle(f)) + " did not open"})
+		dims := s.workspaceText(gtx, f, workspaceNote{kicker: "THREAD NOT OPEN", title: messages.CommandThreadDidNotOpen(textinput.Escaped(s.openTitle(f)))})
 		dims.Size = gtx.Constraints.Constrain(dims.Size)
 		return dims
 	}
@@ -558,13 +648,19 @@ func (s *Shell) transcript(gtx layout.Context, f frame) layout.Dimensions {
 		if !f.env.Modal {
 			s.focus.drawn(gtx, s.parts.Transcript.FocusTag())
 		}
-		dims := s.parts.Transcript.Layout(gtx, f.env)
+		env := f.env
+		if iw := s.reviewInspection(); iw > 0 && !f.env.Modal {
+			env.Docked = true
+			env.InspectionWidth = iw
+			env.Modal = false
+		}
+		dims := s.parts.Transcript.Layout(gtx, env)
 		dims.Size = gtx.Constraints.Constrain(dims.Size)
 		return dims
 	}
-	dims := s.workspaceText(gtx, f, workspaceNote{kicker: "NO THREAD OPEN", title: "Pick a thread or start a new one", explanation: emptyExplanation(f), showMark: true, actions: func(gtx layout.Context) layout.Dimensions { return s.emptyActions(gtx, f) }})
-	dims.Size = gtx.Constraints.Constrain(dims.Size)
-	return dims
+	return s.noteList.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
+		return s.workspaceText(gtx, f, workspaceNote{kicker: "NO THREAD OPEN", title: "Pick a thread or start a new one", explanation: emptyExplanation(f), showMark: true, actions: func(gtx layout.Context) layout.Dimensions { return s.emptyActions(gtx, f) }})
+	})
 }
 
 func (s *Shell) skipLink(gtx layout.Context, f frame) layout.Dimensions {
@@ -593,13 +689,13 @@ type workspaceNote struct {
 
 func (s *Shell) workspaceText(gtx layout.Context, f frame, n workspaceNote) layout.Dimensions {
 	p := f.palette
-	kicker := chrome.TextStyle{Face: platform.TitleFace, Weight: theme.WeightControl, Size: theme.SizeCaption, Leading: theme.LeadingLabel, Tracking: theme.TrackingCaption, Color: p.AccentText}
+	kicker := chrome.TextStyle{Face: platform.TitleFace, Weight: theme.WeightControl, Size: theme.SizeCaption, Leading: theme.LeadingLabel, Tracking: theme.TrackingCaption, Color: p.Dim}
 	heading := chrome.TextStyle{Face: platform.TitleFace, Weight: theme.WeightTitle, Size: theme.SizeTitle, Leading: theme.LeadingCardTitle, Tracking: theme.TrackingDisplay, Color: p.Text}
 	note := chrome.TextStyle{Face: platform.ProseFace, Weight: theme.WeightText, Size: theme.SizeBody, Leading: theme.LeadingBody, Tracking: theme.TrackingBody, Color: p.Dim}
-	inline := logical(theme.Space6)
-	return layout.Inset{Top: logical(theme.Space8), Left: inline, Right: inline}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, chrome.Dp(gtx, theme.TranscriptMaxWidth))
-		gtx.Constraints.Min.X = min(gtx.Constraints.Min.X, gtx.Constraints.Max.X)
+	laneX, laneW := s.workspaceLane(gtx)
+	defer op.Offset(image.Pt(laneX, 0)).Push(gtx.Ops).Pop()
+	gtx.Constraints.Min.X, gtx.Constraints.Max.X = laneW, laneW
+	return layout.Inset{Top: logical(theme.Space8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		var children []layout.FlexChild
 		if n.showMark {
 			children = append(children,
@@ -680,7 +776,7 @@ func (s *Shell) connectButtons(f frame) []layout.Widget {
 			c = new(widget.Clickable)
 			s.connects[ep.ID] = c
 		}
-		label := connectLabel + " " + ep.Label
+		label := messages.CommandConnectEndpoint(ep.Label)
 		items = append(items, func(gtx layout.Context) layout.Dimensions {
 			return s.control(gtx, f.palette, button{click: c, label: label, variant: secondary})
 		})
@@ -689,54 +785,146 @@ func (s *Shell) connectButtons(f frame) []layout.Widget {
 }
 
 func (s *Shell) dockRegion(gtx layout.Context, f frame, ground color.NRGBA) layout.Dimensions {
+	if s.dockOwner != f.request {
+		s.dockOwner = f.request
+		s.dock.Position = layout.Position{}
+	}
 	return landmark(gtx, dockLabel, ground, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		budget := gtx.Constraints.Max.Y
-		return s.dock.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions { return s.dockContent(gtx, f, budget) })
+		s.composerDelta = 0
+		before := s.dock.Position.Offset
+		dims := s.dock.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions { return s.dockContent(gtx, f, budget) })
+		pos := &s.dock.Position
+		if s.composerDelta != 0 && before == pos.Offset {
+			delta := max(-pos.Offset, min(s.composerDelta, max(0, -pos.OffsetLast)))
+			if delta != 0 {
+				pos.Offset += delta
+				pos.BeforeEnd = true
+				gtx.Execute(op.InvalidateCmd{})
+			}
+		}
+		return dims
 	})
+}
+
+func (s *Shell) dockPaddingX(gtx layout.Context) int {
+	if s.sidebar.narrow {
+		return chrome.Dp(gtx, theme.Space3)
+	}
+	return chrome.Dp(gtx, theme.Space6)
+}
+
+func (s *Shell) workspaceLane(gtx layout.Context) (int, int) {
+	width := gtx.Constraints.Max.X
+	lane := min(max(0, width-2*s.dockPaddingX(gtx)), chrome.Dp(gtx, theme.TranscriptMaxWidth))
+	return (width - lane) / 2, lane
+}
+
+type dockBudget struct {
+	padTop, padBottom int
+	above, gap        int
+	requestHeight     int
+	requestFirst      bool
+}
+
+func (s *Shell) sizeDock(gtx layout.Context, env *Env, b *dockBudget, budget, subHeight int) {
+	if subHeight > 0 {
+		b.above += subHeight + chrome.Dp(gtx, theme.Space2)
+	}
+	env.Modal = s.anyModal()
+	env.CompletionHeight = max(0, s.apps.window.Y-budget)
+	b.gap = chrome.Dp(gtx, theme.Space3)
+	if !env.Deciding {
+		env.ComposerHeight = max(0, budget-b.padTop-b.padBottom)
+		b.requestHeight = max(0, env.ComposerHeight-b.above)
+		return
+	}
+	env.ComposerHeight = max(0, minimumDockHeight(gtx)-b.padTop-b.padBottom)
+	if s.parts.Composer == nil {
+		env.ComposerHeight, b.gap = 0, 0
+	}
+	var padding int
+	b.requestHeight, padding, b.requestFirst = requestSpace(gtx, budget, b.above, env.ComposerHeight+b.gap)
+	if !b.requestFirst {
+		b.padTop = min(b.padTop, padding/2)
+		b.padBottom = padding - b.padTop
+	}
+}
+
+func (b dockBudget) composerGap(requestHeight, composerHeight int) int {
+	if requestHeight > 0 && composerHeight > 0 && !b.requestFirst {
+		return b.gap
+	}
+	return 0
 }
 
 func (s *Shell) dockContent(gtx layout.Context, f frame, budget int) layout.Dimensions {
 	width := gtx.Constraints.Max.X
-	padX := chrome.Dp(gtx, theme.Space6)
-	if s.sidebar.narrow {
-		padX = chrome.Dp(gtx, theme.Space4)
+	laneX, laneW := s.workspaceLane(gtx)
+	b := dockBudget{
+		padTop:    chrome.Dp(gtx, theme.Space3),
+		padBottom: chrome.Dp(gtx, theme.Space4),
 	}
-	padTop := chrome.Dp(gtx, theme.Space3)
-	padBottom := chrome.Dp(gtx, theme.Space4)
-	laneW := min(max(0, width-2*padX), chrome.Dp(gtx, theme.TranscriptMaxWidth))
-	laneX := (width - laneW) / 2
-	laneMaxY := max(0, gtx.Constraints.Max.Y-padTop-padBottom)
+	laneMaxY := max(0, gtx.Constraints.Max.Y-b.padTop-b.padBottom)
 	laneGtx := gtx
 	laneGtx.Constraints = layout.Constraints{Min: image.Pt(laneW, 0), Max: image.Pt(laneW, laneMaxY)}
-	noticesCall, notices := chrome.Record(laneGtx, func(gtx layout.Context) layout.Dimensions { return s.notices.layout(gtx, s, f) })
+	alerts := s.notices.measure(laneGtx, s, f, platform.RoleAlert)
+	statusGtx := laneGtx
+	statusGtx.Constraints.Max.Y = max(0, laneMaxY-alerts.size.Y)
+	status := s.notices.measure(statusGtx, s, f, platform.RoleStatus)
 	subCall, sub := chrome.Record(laneGtx, func(gtx layout.Context) layout.Dimensions { return s.subagents.layout(gtx, s, f) })
-	y := padTop
-	chrome.Place(gtx, image.Pt(laneX, y), noticesCall)
-	y += notices.Size.Y
-	if sub.Size.Y > 0 {
-		chrome.Place(gtx, image.Pt(laneX, y), subCall)
-		y += sub.Size.Y + chrome.Dp(gtx, theme.Space2)
-	}
-	requestGtx := laneGtx
-	requestGtx.Constraints.Max.Y = max(0, budget-y-padBottom)
+	notices := alerts.size.Y + status.size.Y
 	dockEnv := f.env
-	dockEnv.Modal = s.anyModal()
+	b.above = notices
+	s.sizeDock(gtx, &dockEnv, &b, budget, sub.Size.Y)
+	requestGtx := laneGtx
+	requestGtx.Constraints.Max.Y = b.requestHeight
+	subTop := b.padTop + notices
+	y := b.padTop + b.above
 	requestCall, request := chrome.Record(requestGtx, func(gtx layout.Context) layout.Dimensions { return s.layoutPart(gtx, dockEnv, s.parts.Request) })
+	if dockEnv.Deciding {
+		dockEnv.ComposerHeight = max(dockEnv.ComposerHeight, budget-y-b.padBottom-request.Size.Y-b.gap)
+	}
 	composerCall, composer := chrome.Record(laneGtx, func(gtx layout.Context) layout.Dimensions { return s.layoutPart(gtx, dockEnv, s.parts.Composer) })
+	s.flushAnnouncements()
+	requestTop := y
+	if b.requestFirst {
+		requestTop = 0
+		b.padTop += request.Size.Y
+		subTop += request.Size.Y
+	}
+	alerts.place(gtx, image.Pt(laneX, b.padTop), s.channels.alert)
+	status.place(gtx, image.Pt(laneX, b.padTop+alerts.size.Y), s.channels.status)
+	if sub.Size.Y > 0 {
+		chrome.Place(gtx, image.Pt(laneX, subTop), subCall)
+	}
 	if s.parts.Composer != nil && !dockEnv.Modal {
 		s.focus.drawn(gtx, s.parts.Composer.FocusTag())
 	}
 	if request.Size.Y > 0 {
-		chrome.Place(gtx, image.Pt(laneX, y), requestCall)
+		chrome.Place(gtx, image.Pt(laneX, requestTop), requestCall)
 		y += request.Size.Y
-		if composer.Size.Y > 0 {
-			y += chrome.Dp(gtx, theme.Space3)
-		}
 	}
+	y += b.composerGap(request.Size.Y, composer.Size.Y)
+	s.revealComposer(gtx, dockEnv, composerCall, image.Rect(0, -y, laneW, budget-y))
 	chrome.Place(gtx, image.Pt(laneX, y), composerCall)
-	y += composer.Size.Y + padBottom
+	y += composer.Size.Y + b.padBottom
 	return layout.Dimensions{Size: image.Pt(width, y)}
+}
+
+func (s *Shell) revealComposer(gtx layout.Context, env Env, call op.CallOp, viewport image.Rectangle) {
+	if env.Modal || env.Deciding || s.notices.dismissing != "" || !s.composerFocused(gtx) {
+		s.composerPosition = composerPlacement{}
+		return
+	}
+	current := composerPlacement{viewport: viewport, thread: env.Thread, queued: s.queued(env.Thread)}
+	if current == s.composerPosition {
+		return
+	}
+	s.composerPosition = current
+	visible := viewport.Add(image.Pt(0, s.dock.Position.Offset))
+	s.composerDelta = chrome.FocusScroll(call, visible.Inset(chrome.FocusOutset(gtx)), chrome.FocusBoundsTag(s.parts.Composer.FocusTag()))
 }
 
 func (s *Shell) layoutPart(gtx layout.Context, env Env, w Widget) layout.Dimensions {

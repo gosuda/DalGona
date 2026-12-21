@@ -390,6 +390,22 @@ func TestShellTextFenceExceedsEveryBacktickRun(t *testing.T) {
 	}
 }
 
+func TestShellAttachmentPreservesTemplateArguments(t *testing.T) {
+	const command = "printf '{output} {exit} {note} {fence} %s' '$1'"
+	const output = "첫 줄 {command}\n````\n{output} {exit} {fence} %s $1"
+	for _, truncated := range []bool{false, true} {
+		attachment := shellText(command, 17, output, truncated)
+		header, block, ok := strings.Cut(attachment, "\n")
+		if !ok || !strings.Contains(header, command) || strings.Contains(header, "truncated") != truncated {
+			t.Fatalf("command or truncation lost from %q", header)
+		}
+		fence, body, ok := strings.Cut(block, "\n")
+		if !ok || len(fence) <= 4 || strings.Trim(fence, "`") != "" || body != output+"\n"+fence {
+			t.Fatalf("shell output changed or escaped its fence: %q", block)
+		}
+	}
+}
+
 func TestCommandPartsAndRunArgParsing(t *testing.T) {
 	name, args, hasSpace := parseEntry("/run boost fix all tests").commandParts()
 	if name != "run" || args != "boost fix all tests" || !hasSpace {

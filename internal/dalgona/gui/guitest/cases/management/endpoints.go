@@ -32,7 +32,7 @@ func endpointCases() []cases.Case {
 		row := phase.word + " · Remote daemon · lab"
 		out = append(out, remote.at(phase.phase.String(), "daemon", row, labDaemon, func(t *testing.T, r *guitest.Rig) {
 			setLabPhase(t, r, phase.phase)
-			must(t, r.Wait(row, "Connected · Local daemon · local"))
+			show(t, r, row, "Connected · Local daemon · local")
 			if button(t, r, "Connect lab").Disabled != phase.live || button(t, r, "Disconnect lab").Disabled == phase.live || button(t, r, "Disconnect Local").Disabled {
 				t.Fatalf("%s: wrong connection actions for lab or the independent local daemon", phase.word)
 			}
@@ -45,7 +45,7 @@ func endpointCases() []cases.Case {
 			}
 		}),
 		remote.at("dirty", "add-box", "Save writes [remotes.staging]", nil, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Click("Add remote"))
+			click(t, r, "Add remote")
 			edit(t, r, "Remote name", "staging")
 			edit(t, r, "Box service", "docker")
 			if !button(t, r, "Add remote").Disabled || button(t, r, "Discard changes").Disabled {
@@ -64,12 +64,14 @@ func endpointCases() []cases.Case {
 
 func setLabPhase(t *testing.T, r *guitest.Rig, phase client.Phase) {
 	if phase == client.PhaseConnected || phase == client.PhaseOffline {
-		must(t, r.Click("Connect lab"))
+		click(t, r, "Connect lab")
+		must(t, r.Until("lab connected and loaded", func() bool { return r.View.Lane("lab").Loaded }))
+		show(t, r, "Connected · Remote daemon · lab")
 		must(t, r.Until("lab connected and loaded", func() bool {
 			return r.HasLabel("Connected · Remote daemon · lab") && r.View.Lane("lab").Loaded
 		}))
 		if phase == client.PhaseOffline {
-			must(t, r.Click("Disconnect lab"))
+			click(t, r, "Disconnect lab")
 		}
 	} else {
 		must(t, r.Fixture.Phase("lab", phase))
@@ -77,23 +79,27 @@ func setLabPhase(t *testing.T, r *guitest.Rig, phase client.Phase) {
 }
 
 func failedRestart(t *testing.T, r *guitest.Rig) {
-	must(t, r.Click("Restart Local"))
-	must(t, r.Wait("desktop-fixture as process 24", "Keep the daemon running"))
-	must(t, r.Click("Interrupt turns and restart Local"))
-	must(t, r.Wait("Restart failed:", "Connected · Local daemon · local"))
+	click(t, r, "Restart Local")
+	show(t, r, "desktop-fixture as process 24", "Keep the daemon running")
+	click(t, r, "Interrupt turns and restart Local")
+	show(t, r, "Restart failed:", "Connected · Local daemon · local")
 	if button(t, r, "Restart Local").Disabled {
 		t.Fatal("the failed restart blocked recovery")
 	}
 }
 
 func saveLabDaemon(t *testing.T, r *guitest.Rig) {
-	must(t, r.Click("Edit lab"))
-	if !r.Access.Find(t, "Remote name", platform.RoleTextField).Disabled {
+	click(t, r, "Edit lab")
+	if !control(t, r, "Remote name", platform.RoleTextField).Disabled {
 		t.Fatal("editing a daemon must not retarget it")
 	}
 	edit(t, r, "Daemon URL (https or wss)", "wss://build.example.invalid")
-	must(t, r.Click("Save remote"))
-	must(t, r.Wait("Saved remote lab.", "Idle · Remote daemon · lab"))
+	click(t, r, "Save remote")
+	must(t, r.Until("lab daemon saved", func() bool {
+		spec, err := r.Fixture.Remote("lab")
+		return err == nil && spec.URL == "wss://build.example.invalid"
+	}))
+	show(t, r, "Saved remote lab.", "Idle · Remote daemon · lab")
 	spec, err := r.Fixture.Remote("lab")
 	must(t, err)
 	if spec.Kind != client.RemoteDaemon || spec.URL != "wss://build.example.invalid" || spec.TokenFile != "/fixture/lab" {
@@ -102,45 +108,45 @@ func saveLabDaemon(t *testing.T, r *guitest.Rig) {
 }
 
 func confirmBoxRemoval(t *testing.T, r *guitest.Rig) {
-	must(t, r.Click("Remove box of build"))
-	must(t, r.Wait("Remove box ci-17 on docker for build?"))
+	click(t, r, "Remove box of build")
+	show(t, r, "Remove box ci-17 on docker for build?")
 	if button(t, r, "Keep box").Disabled || button(t, r, "Remove box ci-17").Disabled {
 		t.Fatal("box confirmation must offer both choices for the selected box")
 	}
 }
 
 func requireBoxFolder(t *testing.T, r *guitest.Rig) {
-	must(t, r.Click("Cloud up build"))
-	copyAuth := r.Access.Find(t, "Copy this computer's provider credentials into the box", platform.RoleCheckBox)
+	click(t, r, "Cloud up build")
+	copyAuth := control(t, r, "Copy this computer's provider credentials into the box", platform.RoleCheckBox)
 	if copyAuth.Checked || !button(t, r, "Start box").Disabled {
 		t.Fatal("box creation defaulted to copying credentials or bypassed the folder choice")
 	}
 }
 
 func missingPullFolder(t *testing.T, r *guitest.Rig) {
-	must(t, r.Click("Cloud pull build"))
-	must(t, r.Click("Choose folder"))
-	must(t, r.Wait("this build has no native folder dialog"))
+	click(t, r, "Cloud pull build")
+	click(t, r, "Choose folder")
+	show(t, r, "this build has no native folder dialog")
 	if !button(t, r, "Pull into folder").Disabled || button(t, r, "Back").Disabled {
 		t.Fatal("missing chooser must leave a way back and prevent pulling to an unknown folder")
 	}
 }
 
 func selectPullFolder(t *testing.T, r *guitest.Rig) {
-	must(t, r.Click("Cloud pull build"))
-	must(t, r.Click("Choose folder"))
-	must(t, r.Wait("Folder: /workspace/dalgona"))
-	if button(t, r, "Pull into folder").Disabled || r.HasLabel("No folder chosen") {
+	click(t, r, "Cloud pull build")
+	click(t, r, "Choose folder")
+	show(t, r, "Folder: /workspace/dalgona")
+	if button(t, r, "Pull into folder").Disabled || has(t, r, "No folder chosen") {
 		t.Fatal("selected destination did not enable confirmation")
 	}
 }
 
 func backFromPull(t *testing.T, r *guitest.Rig) {
-	must(t, r.Click("Cloud pull build"))
-	must(t, r.Click("Choose folder"))
-	must(t, r.Wait("this build has no native folder dialog"))
-	must(t, r.Click("Back"))
-	if r.HasLabel("Pull into folder") || r.HasLabel("Choose folder") || button(t, r, "Cloud pull build").Disabled {
+	click(t, r, "Cloud pull build")
+	click(t, r, "Choose folder")
+	show(t, r, "this build has no native folder dialog")
+	click(t, r, "Back")
+	if has(t, r, "Pull into folder") || has(t, r, "Choose folder") || button(t, r, "Cloud pull build").Disabled {
 		t.Fatal("Back did not leave the failed folder choice and restore the pull action")
 	}
 }

@@ -5,6 +5,11 @@ package panel
 import (
 	"slices"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -14,9 +19,9 @@ import (
 )
 
 const (
-	noThreadText  = "Open a thread first. This panel acts on the thread on screen."
-	chooseTurn    = "Choose a turn first."
-	observeOnly   = "Closing stops watching; the daemon finishes the operation."
+	noThreadText = "Open a thread first. This panel acts on the thread on screen."
+	chooseTurn   = "Choose a turn first."
+
 	unknownResult = "The connection dropped before the daemon answered. The outcome is checked when the endpoint reconnects."
 )
 
@@ -27,7 +32,7 @@ func noThread(gtx layout.Context, s *scene, panel string) layout.Dimensions {
 
 type operation struct {
 	call   pending
-	run    Button
+	run    form.Control
 	err    string
 	failed string
 }
@@ -55,7 +60,7 @@ func (o *operation) settle(s *scene) (state.CallView, bool) {
 func (o *operation) status(s *scene, busy string) []layout.Widget {
 	var out []layout.Widget
 	if o.call.running() {
-		out = append(out, s.note(busy+". "+observeOnly))
+		out = append(out, s.note(messages.PanelOperationRunning(busy)))
 	}
 	if o.call.unknown(s) {
 		out = append(out, s.alert(unknownResult))
@@ -66,12 +71,14 @@ func (o *operation) status(s *scene, busy string) []layout.Widget {
 	return out
 }
 
-func (o *operation) button(s *scene, label, busy string, kind Kind) layout.Widget {
+func (o *operation) button(s *scene, label, busy string, kind chrome.ButtonKind) layout.Widget {
 	o.run.Busy = ""
 	if o.call.running() {
 		o.run.Busy = busy
 	}
-	return func(gtx layout.Context) layout.Dimensions { return o.run.Layout(gtx, s.frame, s.env, label, kind) }
+	return func(gtx layout.Context) layout.Dimensions {
+		return o.run.Button(gtx, s.frame.Focusable, s.env, label, kind)
+	}
 }
 
 var contextActions = map[string]struct {
@@ -79,7 +86,7 @@ var contextActions = map[string]struct {
 }{
 	"compact": {
 		method: "thread/compact/start", label: "Compact", busy: "Compacting", done: "Context compacted",
-		prompt: "Compact this thread? Earlier turns stay in the journal.",
+		prompt: "Compact this thread? Earlier turns stay in the thread history.",
 	},
 	"clear": {
 		method: rpc.MethodThreadClear, label: "Clear context", busy: "Clearing", done: "Context cleared; thread history kept",
@@ -119,7 +126,7 @@ func (c *contextPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	n, row := rows(content)
 	return s.show(gtx, Content{
 		Title: titles[name], Context: ThreadContext(s.env.View, thread), Rows: n, Row: row, Dismiss: "Close",
-		Actions: []layout.Widget{c.op.button(s, action.label, action.busy, Point)},
+		Actions: []layout.Widget{c.op.button(s, action.label, action.busy, chrome.ButtonPoint)},
 	})
 }
 
@@ -165,7 +172,7 @@ func (f *forkPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	n, row := rows(content)
 	return s.show(gtx, Content{
 		Title: titles["fork"], Context: ThreadContext(s.env.View, thread), Rows: n, Row: row, Dismiss: "Close",
-		Actions: []layout.Widget{f.op.button(s, "Fork here", "Forking", Point)},
+		Actions: []layout.Widget{f.op.button(s, "Fork here", "Forking", chrome.ButtonPoint)},
 	})
 }
 
@@ -217,10 +224,12 @@ func (t *treePanel) release(out *[]state.Intent) {
 }
 
 func activeLeaf(turns []rpc.TreeTurn) string {
-	for i := len(turns) - 1; i >= 0; i-- {
-		turn := turns[i]
+	for _, turn := range slices.Backward(turns) {
+		if !turn.Active {
+			continue
+		}
 		extended := slices.ContainsFunc(turns, func(c rpc.TreeTurn) bool { return c.Active && c.ParentTurnID == turn.TurnID })
-		if turn.Active && !extended {
+		if !extended {
 			return turn.TurnID
 		}
 	}
@@ -261,7 +270,7 @@ func (t *treePanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	n, row := rows(content)
 	return s.show(gtx, Content{
 		Title: titles["tree"], Context: ThreadContext(s.env.View, thread), Rows: n, Row: row, Dismiss: "Close",
-		Actions: []layout.Widget{t.op.button(s, "Switch branch", "Switching", Point)},
+		Actions: []layout.Widget{t.op.button(s, "Switch branch", "Switching", chrome.ButtonPoint)},
 	})
 }
 
@@ -290,10 +299,10 @@ func (t *treePanel) branches(s *scene) []layout.Widget {
 func parentNote(turns []rpc.TreeTurn, turn rpc.TreeTurn, leaf string) string {
 	relation := "Starts the thread"
 	if at := slices.IndexFunc(turns, func(p rpc.TreeTurn) bool { return p.TurnID == turn.ParentTurnID }); at >= 0 {
-		relation = "Follows " + turnLabel(turns[at])
+		relation = messages.PanelFollows(turnLabel(turns[at]))
 	}
 	if turn.TurnID == leaf {
-		relation += " · Current leaf"
+		relation = messages.PanelCurrentLeaf(relation)
 	}
 	return relation
 }
@@ -364,7 +373,7 @@ func (r *rewindPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	n, row := rows(content)
 	return s.show(gtx, Content{
 		Title: titles["revert"], Context: ThreadContext(s.env.View, thread), Rows: n, Row: row, Dismiss: "Keep",
-		Actions: []layout.Widget{r.op.button(s, "Rewind", "Rewinding", Point)},
+		Actions: []layout.Widget{r.op.button(s, "Rewind", "Rewinding", chrome.ButtonPoint)},
 	})
 }
 
@@ -373,7 +382,7 @@ func (r *rewindPanel) target(s *scene, path []rpc.TreeTurn) []layout.Widget {
 	if at < 0 {
 		return nil
 	}
-	return []layout.Widget{s.legend("Rewind to before: " + turnLabel(path[at]))}
+	return []layout.Widget{s.legend(messages.PanelRewindTarget(turnLabel(path[at])))}
 }
 
 func (r *rewindPanel) confirm(s *scene, path []rpc.TreeTurn) {

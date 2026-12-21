@@ -46,7 +46,7 @@ type target struct {
 }
 
 var workflows = []workflow{
-	{28, "new", "Start a new thread?", "Start thread", "Starting", "thread/start", "", target{Model: "claude-sonnet-4", Cwd: createdAt}},
+	{28, "new", "Start a new thread?", "New thread", "Starting", "thread/start", "", target{Model: "claude-sonnet-4", Cwd: createdAt}},
 	{29, "compact", "Compact the context", "Compact", "Compacting", "thread/compact/start", "", target{Thread: guitest.ThreadID}},
 	{29, "clear", "Clear the model context?", "Clear context", "Clearing", rpc.MethodThreadClear, "", target{Thread: guitest.ThreadID}},
 	{30, "fork", "Fork at a turn", "Fork here", "Forking", "thread/fork", firstTurn, target{Thread: guitest.ThreadID, Last: "turn-0"}},
@@ -123,11 +123,8 @@ func (a workflow) operationCase(outcome string) cases.Case {
 			require(t, r.Click(a.action))
 			switch outcome {
 			case "busy":
-				require(t, r.Wait(a.busy))
-				button(t, r, a.busy, true)
-				if n, ok := r.Button(a.busy); !ok || n.Desc.Description != "Working" {
-					t.Fatalf("%s does not report work in progress", a.route)
-				}
+				require(t, r.WaitBusy(a.action, a.busy))
+				button(t, r, a.action, true)
 			case "failed":
 				a.checkFailure(t, r)
 			case "success":
@@ -279,6 +276,22 @@ func (a workflow) checkSuccess(t *testing.T, r *guitest.Rig, result *operationRe
 	}
 	a.checkPath(t, v)
 	readyQuestions(t, r, want)
+	checkDestinationFocus(t, r, want)
+}
+
+func checkDestinationFocus(t *testing.T, r *guitest.Rig, want state.ThreadKey) {
+	t.Helper()
+	if want == source {
+		return
+	}
+	require(t, r.Until("message focus in the newly opened thread", func() bool {
+		for _, n := range r.Access.Nodes {
+			if n.Role == platform.RoleTextField && n.Name == "Message" {
+				return r.Access.Tree.Snapshot().Focus() == n.ID
+			}
+		}
+		return false
+	}))
 }
 
 func (a workflow) checkPath(t *testing.T, v *state.ThreadView) {

@@ -91,7 +91,7 @@ func TestRunnerGarbageCollectionRemovesThePreviewedBoxesAndReportsTheDaemonResul
 	if gcs[1].operation == "" || gcs[1].operation == gcs[0].operation {
 		t.Fatal("the confirmed removal must carry its own operation identifier")
 	}
-	r.mustShow("The daemon removed 1 boxes: box-a.")
+	r.mustShow("The daemon removed 1 box: box-a.")
 	r.mustShow("Box box-b was not removed (unavailable).")
 	r.mustHide("Confirming removes")
 }
@@ -110,11 +110,11 @@ func TestRunnerGarbageCollectionStopsWhenTheLedgerChangedSinceThePreview(t *test
 	r.settle(p, &p.work)
 	r.click(p, "Preview removable boxes")
 	r.settle(p, &p.work)
-	r.click(p, "Remove 1 boxes on builder")
+	r.click(p, "Remove 1 box on builder")
 	r.settle(p, &p.work)
 	r.mustShow("The box ledger changed since the preview; nothing was removed. Preview again.")
 	r.mustHide("The daemon removed")
-	if _, ok := r.find("Remove 1 boxes on builder"); ok {
+	if _, ok := r.find("Remove 1 box on builder"); ok {
 		t.Fatal("a stale preview must not stay confirmable")
 	}
 }

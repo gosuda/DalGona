@@ -30,6 +30,7 @@ const (
 	Break
 	Generated
 	Formula
+	Escaped
 )
 
 type Run struct {
@@ -86,7 +87,7 @@ func (p *projector) verbatim(source Span, style Style, link int) {
 		i := source.Start + offset
 		p.add(Span{Start: start, End: i}, p.source[start:i], Verbatim, style, link)
 		start = i + utf8.RuneLen(r)
-		p.add(Span{Start: i, End: start}, textinput.Visible(r), Decoded, style, link)
+		p.add(Span{Start: i, End: start}, textinput.Visible(r), Escaped, style, link)
 	}
 	p.add(Span{Start: start, End: source.End}, p.source[start:source.End], Verbatim, style, link)
 }

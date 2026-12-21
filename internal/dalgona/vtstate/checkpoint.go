@@ -14,7 +14,7 @@ import (
 const (
 	Version            = 1
 	MaxCheckpointBytes = 8 << 20
-	engineRevision     = "x/vt@43427fdbad12+vtstate.1"
+	engineRevision     = "x/vt@43427fdbad12+vtstate.2"
 )
 
 var (

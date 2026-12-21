@@ -208,8 +208,11 @@ func TestClipboardRoundTripIsExact(t *testing.T) {
 			if e.Err != nil {
 				t.Fatal(e.Err)
 			}
-			if probe.err != nil || probe.text != exactSample {
-				t.Fatalf("clipboard returned %q, error %v; want %q", probe.text, probe.err, exactSample)
+			if probe.err != nil {
+				t.Fatalf("read clipboard sample: %v", probe.err)
+			}
+			if probe.text != exactSample {
+				t.Errorf("clipboard sample mismatch: received %d bytes, expected %d", len(probe.text), len(exactSample))
 			}
 			return
 		}

@@ -4,6 +4,8 @@ package transcript
 
 import (
 	"image"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,11 +13,11 @@ import (
 	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/textinput"
-	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -31,12 +33,14 @@ const (
 )
 
 type turnRail struct {
-	markers []railMarker
+	markers map[string]*railMarker
 }
 
 type railMarker struct {
-	click widget.Clickable
-	tip   chrome.Tooltip
+	id      string
+	frame   uint64
+	control form.Control
+	tip     chrome.Tooltip
 }
 
 type railTurn struct {
@@ -47,10 +51,6 @@ type railTurn struct {
 }
 
 func (t *Transcript) layoutTurnRail(gtx layout.Context, env shell.Env, p *pane) {
-	turns := collectRailTurns(p.order)
-	if len(turns) <= 1 {
-		return
-	}
 	size := gtx.Constraints.Max
 	stripW := chrome.Dp(gtx, theme.TurnRailWidth)
 	edgeX := chrome.Dp(gtx, turnRailEdgeMargin)
@@ -58,17 +58,22 @@ func (t *Transcript) layoutTurnRail(gtx layout.Context, env shell.Env, p *pane) 
 	availH := size.Y - 2*padY
 	stepH := chrome.Dp(gtx, turnRailMarkerHeight)
 	if availH < 2*stepH || size.X < 2*stripW {
+		clear(p.rail.markers)
+		return
+	}
+	shown := collectRailTurns(p.order, min(turnRailMaxMarkers, availH/stepH))
+	if len(shown) <= 1 {
+		clear(p.rail.markers)
 		return
 	}
 	activeID := activeRailTurnID(p)
-	shown := sampleRailTurns(turns, min(turnRailMaxMarkers, availH/stepH))
-	p.rail.ensure(len(shown))
+	p.rail.bind(shown, p.frame)
 	totalH := len(shown) * stepH
 	topY := padY + max(0, (availH-totalH)/2)
 	for i, turn := range shown {
 		y := topY + i*stepH
 		active := turn.id == activeID
-		t.paintRailMarker(gtx, env, p, &p.rail.markers[i], railMarkerDraw{
+		t.paintRailMarker(gtx, env, p, p.rail.markers[turn.id], railMarkerDraw{
 			turn:   turn,
 			at:     image.Pt(edgeX, y),
 			size:   image.Pt(stripW, stepH),
@@ -86,40 +91,54 @@ type railMarkerDraw struct {
 	above  bool
 }
 
-func (r *turnRail) ensure(n int) {
-	if len(r.markers) < n {
-		r.markers = append(r.markers, make([]railMarker, n-len(r.markers))...)
+func (r *turnRail) bind(shown []railTurn, frame uint64) {
+	if r.markers == nil {
+		r.markers = make(map[string]*railMarker, len(shown))
+	}
+	for _, turn := range shown {
+		m := r.markers[turn.id]
+		if m == nil {
+			m = &railMarker{id: turn.id}
+			r.markers[turn.id] = m
+		}
+		m.frame = frame
+	}
+	if len(r.markers) > len(shown) {
+		maps.DeleteFunc(r.markers, func(_ string, m *railMarker) bool { return m.frame != frame })
 	}
 }
 
 func (t *Transcript) paintRailMarker(gtx layout.Context, env shell.Env, p *pane, m *railMarker, d railMarkerDraw) {
-	if m.click.Clicked(gtx) {
+	if m.control.Clicked(gtx) {
 		jumpToTurn(gtx, p, d.turn.firstEntry)
 	}
 	mgtx := gtx
 	mgtx.Constraints = layout.Exact(d.size)
-	name := "Jump to turn " + strconv.Itoa(d.turn.index) + ": " + d.turn.preview
+	name := messages.ReaderJumpToTurn(d.turn.index, d.turn.preview)
 	draw := func(gtx layout.Context) layout.Dimensions {
-		return chrome.Clickable(gtx, &m.click, t.palette.Text, chrome.Dp(gtx, theme.RadiusEdit), func(gtx layout.Context) layout.Dimensions {
-			semantic.Button.Add(gtx.Ops)
-			semantic.LabelOp(name).Add(gtx.Ops)
+		return m.control.Custom(gtx, form.CustomFace{
+			Ring:   t.palette.Text,
+			Radius: chrome.Dp(gtx, theme.RadiusEdit),
+			Node:   platform.SemanticNode{Role: platform.RoleButton, Name: name, Selected: d.active, Action: "activate"},
+		}, func(gtx layout.Context, hovered bool) layout.Dimensions {
 			semantic.SelectedOp(d.active).Add(gtx.Ops)
-			t.paintRailTick(gtx, d.size, d.active, m.click.Hovered())
-			bounds := image.Rectangle{Max: d.size}
-			chrome.Cursor(gtx, bounds, pointer.CursorPointer)
-			access.Add(gtx, bounds, platform.SemanticNode{Role: platform.RoleButton, Name: name, Selected: d.active, Action: "activate"}, access.Actions{Click: &m.click})
-			return layout.Dimensions{Size: d.size}
+			return m.tip.Layout(gtx, chrome.TooltipSpec{
+				Shaper:  env.Shaper,
+				Palette: t.palette,
+				Text:    d.turn.preview,
+				Hovered: hovered,
+				Focused: gtx.Focused(m.control.Tag()),
+				Above:   d.above,
+			}, func(gtx layout.Context) layout.Dimensions {
+				t.paintRailTick(gtx, d.size, d.active, hovered)
+				bounds := image.Rectangle{Max: d.size}
+				chrome.Cursor(gtx, bounds, pointer.CursorPointer)
+				return layout.Dimensions{Size: d.size}
+			})
 		})
 	}
 	defer op.Offset(d.at).Push(gtx.Ops).Pop()
-	m.tip.Layout(mgtx, chrome.TooltipSpec{
-		Shaper:  env.Shaper,
-		Palette: t.palette,
-		Text:    d.turn.preview,
-		Hovered: m.click.Hovered(),
-		Focused: mgtx.Focused(&m.click),
-		Above:   d.above,
-	}, draw)
+	draw(mgtx)
 }
 
 func (t *Transcript) paintRailTick(gtx layout.Context, size image.Point, active, hovered bool) {
@@ -152,47 +171,65 @@ func jumpToTurn(gtx layout.Context, p *pane, entry int) {
 	gtx.Execute(op.InvalidateCmd{})
 }
 
-func collectRailTurns(order []*row) []railTurn {
+func collectRailTurns(order []*row, limit int) []railTurn {
 	var turns []railTurn
-	byID := map[string]int{}
+	seen := make(map[string]struct{})
 	for i, r := range order {
 		if r.synth != synthNone || r.entry.Turn == "" {
 			continue
 		}
-		idx, seen := byID[r.entry.Turn]
-		if !seen {
-			idx = len(turns)
-			byID[r.entry.Turn] = idx
-			turns = append(turns, railTurn{id: r.entry.Turn, index: idx + 1, firstEntry: i})
+		id := r.entry.Turn
+		if _, ok := seen[id]; ok {
+			continue
 		}
-		assignRailPreview(&turns[idx], r)
+		seen[id] = struct{}{}
+		turns = append(turns, railTurn{id: id, index: len(turns) + 1, firstEntry: i})
 	}
-	for i := range turns {
-		if turns[i].preview == "" {
-			turns[i].preview = "Turn " + strconv.Itoa(i+1)
+	shown := sampleRailTurns(turns, limit)
+	if len(shown) > 1 {
+		fillRailPreviews(order, shown)
+	}
+	return shown
+}
+
+func fillRailPreviews(order []*row, shown []railTurn) {
+	byID := make(map[string]*railTurn, len(shown))
+	for i := range shown {
+		byID[shown[i].id] = &shown[i]
+	}
+	for _, r := range order {
+		if r.synth != synthNone {
+			continue
+		}
+		if turn := byID[r.entry.Turn]; turn != nil {
+			assignRailPreview(turn, r)
 		}
 	}
-	return turns
+	for i := range shown {
+		turn := &shown[i]
+		if turn.preview == "" {
+			turn.preview = messages.ReaderTurn(turn.index)
+		} else {
+			turn.preview = strconv.Itoa(turn.index) + " · " + railPreviewText(turn.preview)
+		}
+	}
 }
 
 func assignRailPreview(turn *railTurn, r *row) {
 	if turn.preview != "" && r.entry.Kind != KindUser {
 		return
 	}
-	if p := railPreviewText(r); p != "" {
-		turn.preview = strconv.Itoa(turn.index) + " · " + p
-	}
-}
-
-func railPreviewText(r *row) string {
 	raw := r.sheet.source
 	if toolKind(r.entry.Kind) {
 		raw = entryHeaderTitle(r)
 	}
-	clean := strings.Join(strings.Fields(raw), " ")
-	if clean == "" {
-		return ""
+	if text := strings.TrimSpace(raw); text != "" {
+		turn.preview = text
 	}
+}
+
+func railPreviewText(raw string) string {
+	clean := strings.Join(strings.Fields(raw), " ")
 	runes := []rune(clean)
 	if len(runes) <= turnRailPreviewRunes {
 		return textinput.Escaped(clean)
@@ -219,9 +256,9 @@ func activeRailTurnID(p *pane) string {
 }
 
 func lastRealTurnID(order []*row) string {
-	for i := len(order) - 1; i >= 0; i-- {
-		if order[i].synth == synthNone && order[i].entry.Turn != "" {
-			return order[i].entry.Turn
+	for _, r := range slices.Backward(order) {
+		if r.synth == synthNone && r.entry.Turn != "" {
+			return r.entry.Turn
 		}
 	}
 	return ""

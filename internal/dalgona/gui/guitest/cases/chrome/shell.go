@@ -20,7 +20,6 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
-	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
 const (
@@ -129,11 +128,7 @@ func loading(t *testing.T, r *guitest.Rig) {
 }
 
 func menu(t *testing.T, r *guitest.Rig) {
-	connected(t, r)
-	if r.Size.X <= int(theme.ShellStackWidth) {
-		require(t, r.Click("Show sidebar"))
-		require(t, r.Wait("Menu"))
-	}
+	visibleSidebar(t, r)
 	require(t, r.Click("Menu"))
 	require(t, r.Wait("Settings"))
 	trigger := r.Access.Find(t, "Menu", platform.RoleButton)
@@ -197,27 +192,22 @@ func closeGuard(t *testing.T, r *guitest.Rig) {
 	}
 }
 
-func clippedDock(t *testing.T, r *guitest.Rig) bool {
+func dockBounds(t *testing.T, r *guitest.Rig) image.Rectangle {
 	t.Helper()
 	for _, n := range r.Nodes {
-		if n.Desc.Label == "Composer dock" {
-			hidden := n.Desc.Bounds.Empty()
-			want := r.Size.Y == int(theme.WindowMinHeight) && r.Metric.PxPerSp == 2
-			if hidden != want {
-				t.Fatalf("composer dock %v, want clipped=%t", n.Desc.Bounds, want)
-			}
-			return hidden
+		if n.Desc.Label == "Composer dock" && !n.Desc.Bounds.Empty() && n.Desc.Bounds.In(image.Rectangle{Max: r.Size}) {
+			return n.Desc.Bounds
 		}
 	}
-	t.Fatal("missing composer dock landmark")
-	return false
+	t.Fatal("missing visible composer dock")
+	return image.Rectangle{}
 }
 
 func keepOpen(t *testing.T, r *guitest.Rig) {
 	closeGuard(t, r)
 	require(t, r.Key(key.NameEscape, 0))
-	wantFocus := !clippedDock(t, r)
-	if r.HasLabel("Keep open") || r.Shell.Open() != thread || r.View.Draft(keyForDraft).Text != draft || r.Router.Source().Focused(r.Composer.FocusTag()) != wantFocus {
+	field := r.Access.Find(t, "Message", platform.RoleTextField)
+	if r.HasLabel("Keep open") || r.Shell.Open() != thread || r.View.Draft(keyForDraft).Text != draft || field.Value != draft || field.Bounds.Empty() || !field.Bounds.In(dockBounds(t, r)) || !r.Router.Source().Focused(r.Composer.FocusTag()) {
 		t.Fatal("Escape did not retain the draft and focus the visible composer")
 	}
 }

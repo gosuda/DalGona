@@ -45,11 +45,11 @@ func galleryScenes() []galleryScene {
 		{name: "palette-dark.png", width: 1280, height: 820, theme: theme.Night, paletteQuery: "se"},
 		{name: "drawer-dark.png", width: 1280, height: 820, theme: theme.Night, drawer: "changes"},
 		{name: "narrow-drawer-dark.png", width: 640, height: 820, theme: theme.Night, narrowSidebar: true},
-		{name: "login-dark.png", width: 1280, height: 820, theme: theme.Night, panel: "login", panelLabel: "Signed in"},
+		{name: "login-dark.png", width: 1280, height: 820, theme: theme.Night, panel: "login", panelLabel: "Logged in"},
 		{name: "preset-dark.png", width: 1280, height: 820, theme: theme.Night, panel: "preset", panelLabel: "This thread"},
 		{name: "usage-dark.png", width: 1280, height: 820, theme: theme.Night, panel: "usage", panelLabel: "Provider quotas (4)"},
 		{name: "agents-topology-dark.png", width: 1280, height: 820, theme: theme.Night, panel: "agents", panelLabel: "Wave 1 (2)"},
-		{name: "btw-dark.png", width: 1280, height: 820, theme: theme.Night, panel: "btw", panelLabel: "Answers stay outside the thread journal."},
+		{name: "btw-dark.png", width: 1280, height: 820, theme: theme.Night, panel: "btw", panelLabel: "Answers stay out of the thread history."},
 	}
 }
 

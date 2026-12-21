@@ -15,6 +15,21 @@ const (
 
 const LongCodeRows = 10
 
+const quoteKeyKind Kind = 255
+
+func foldKey(kind FoldKind, b Block) Key {
+	key := b.Key
+	if kind == FoldQuote && (b.Kind == KindCode || b.Kind == KindDiff) {
+		key.Kind = quoteKeyKind
+	}
+	return key
+}
+
+func quoteKey(key Key) Key {
+	key.Kind = quoteKeyKind
+	return key
+}
+
 type Fold struct {
 	Kind   FoldKind
 	Key    Key
@@ -74,7 +89,7 @@ func (d *Document) fold(kind FoldKind, first, end int) Fold {
 	}
 	return Fold{
 		Kind:   kind,
-		Key:    d.blocks[first].Key,
+		Key:    foldKey(kind, d.blocks[first]),
 		Blocks: Span{Start: first, End: end},
 		Rows:   rows,
 		Start:  d.at(first, 0, After),
@@ -124,10 +139,15 @@ func (st *State) ToggleFold(v *Viewport, fold Fold) {
 func remapKeys[V any](m map[Key]V, changes []KeyChange) map[Key]V {
 	out := maps.Clone(m)
 	for _, change := range changes {
-		if value, ok := m[change.From]; ok {
-			delete(out, change.From)
-			out[change.To] = value
-		}
+		remapKey(out, m, change.From, change.To)
+		remapKey(out, m, quoteKey(change.From), quoteKey(change.To))
 	}
 	return out
+}
+
+func remapKey[V any](out, m map[Key]V, from, to Key) {
+	if value, ok := m[from]; ok {
+		delete(out, from)
+		out[to] = value
+	}
 }

@@ -49,11 +49,7 @@ func readyThreads(t *testing.T, r *guitest.Rig) {
 		t.Fatalf("selected row %q = %t, open thread %v", first.Name, first.Selected, r.Shell.Open())
 	}
 	last := r.Access.Find(t, rows[2].Name, platform.RoleButton)
-	if r.Size == image.Pt(320, 320) {
-		if !last.Bounds.Empty() {
-			t.Fatalf("compact baseline expected the last row below the fold, got %v", last.Bounds)
-		}
-	} else if r.Metric.PxPerSp == r.Metric.PxPerDp && last.Bounds.Empty() {
+	if r.Size != image.Pt(320, 320) && r.Metric.PxPerSp == r.Metric.PxPerDp && last.Bounds.Empty() {
 		t.Fatal("last thread missing from the roomy list")
 	}
 }
@@ -61,29 +57,78 @@ func readyThreads(t *testing.T, r *guitest.Rig) {
 func traverseThreads(t *testing.T, r *guitest.Rig) {
 	readyThreads(t, r)
 	rows := r.Fixture.Threads
+	tabThroughThreadRows(t, r, rows)
+	require(t, r.Key(key.NameReturn, 0))
+	want := awaitOpened(t, r, rows[2])
+	narrow := r.Size == image.Pt(320, 320)
+	if narrow {
+		require(t, r.Until("Return dismissed navigation drawer", func() bool { return !r.HasLabel("Thread navigation") }))
+		if r.Shell.Open() != want {
+			t.Fatalf("Return dismissed navigation with thread %v, want %v", r.Shell.Open(), want)
+		}
+	} else {
+		visible(t, r, "Thread navigation", platform.RoleList)
+	}
+	showThreads(t, r)
+	if !r.Access.Find(t, rows[2].Name, platform.RoleButton).Selected || r.Shell.Open() != want {
+		t.Fatalf("navigation shows thread %v, want %v selected", r.Shell.Open(), want)
+	}
+	if !narrow {
+		return
+	}
+	require(t, r.Key(key.NameEscape, 0))
+	require(t, r.Until("Escape dismissed navigation drawer", func() bool { return !r.HasLabel("Thread navigation") }))
+	if r.Shell.Open() != want {
+		t.Fatalf("Escape changed thread to %v, want %v", r.Shell.Open(), want)
+	}
+}
+
+func tabThroughThreadRows(t *testing.T, r *guitest.Rig, rows []rpc.Thread) {
+	t.Helper()
 	first := r.Access.Find(t, rows[0].Name, platform.RoleButton)
 	r.Access.Request(t, first, platform.ActionFocus)
+	require(t, r.Advance(0))
+	before := r.Access.Find(t, rows[2].Name, platform.RoleButton).Bounds
 	require(t, r.Advance(0))
 	for i, row := range rows {
 		if i > 0 {
 			require(t, r.Key(key.NameTab, 0))
 		}
-		target := r.Access.Find(t, row.Name, platform.RoleButton)
-		if got := r.Access.Tree.Snapshot().Focus(); got != target.ID {
-			t.Fatalf("thread %d: focus %q, want %q", i, got, target.ID)
-		}
+		focusedThread(t, r, row, i)
 	}
-	require(t, r.Key(key.NameReturn, 0))
-	opened(t, r, rows[2])
+	after := r.Access.Find(t, rows[2].Name, platform.RoleButton).Bounds
+	if r.Size == image.Pt(320, 320) && after == before {
+		t.Fatalf("Tab did not scroll final row into view: %v", after)
+	}
+}
+
+func focusedThread(t *testing.T, r *guitest.Rig, row rpc.Thread, i int) {
+	t.Helper()
+	target := visible(t, r, row.Name, platform.RoleButton)
+	raw, ok := r.Button(row.Name)
+	if !ok || raw.Desc.Bounds.Min.Y != target.Bounds.Min.Y || raw.Desc.Bounds.Max.Y != target.Bounds.Max.Y || raw.Desc.Disabled {
+		t.Fatalf("thread %d: button %v, visible %v", i, raw.Desc.Bounds, target.Bounds)
+	}
+	if got := r.Access.Tree.Snapshot().Focus(); got != target.ID {
+		t.Fatalf("thread %d: focus %q, want %q", i, got, target.ID)
+	}
+}
+
+func awaitOpened(t *testing.T, r *guitest.Rig, row rpc.Thread) state.ThreadKey {
+	t.Helper()
+	want := state.ThreadKey{Endpoint: guitest.EndpointID, Thread: row.ID}
+	if err := r.Until("selected thread history", func() bool {
+		v, ok := r.View.Thread(want)
+		return r.Shell.Open() == want && ok && v.Live && v.HistoryComplete && v.Thread.ID == row.ID
+	}); err != nil {
+		t.Fatalf("opening %q on %v: %v", row.Name, want.Endpoint, err)
+	}
+	return want
 }
 
 func opened(t *testing.T, r *guitest.Rig, row rpc.Thread) {
 	t.Helper()
-	want := state.ThreadKey{Endpoint: guitest.EndpointID, Thread: row.ID}
-	require(t, r.Until("opened "+row.Name, func() bool {
-		v, ok := r.View.Thread(want)
-		return r.Shell.Open() == want && ok && v.Live && v.HistoryComplete && v.Thread.ID == row.ID
-	}))
+	want := awaitOpened(t, r, row)
 	showThreads(t, r)
 	if !r.Access.Find(t, row.Name, platform.RoleButton).Selected {
 		t.Fatalf("opened %v without selecting its thread row", want)

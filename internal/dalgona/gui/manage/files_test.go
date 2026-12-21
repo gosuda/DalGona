@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"gioui.org/io/key"
 
@@ -386,7 +387,7 @@ func TestFilesOpenTheThreadWorkspaceAndReadEveryChunkAtTheFirstRevision(t *testi
 	r.click(p, "File a.txt")
 	r.settle(p, &p.work)
 	wantReads(t, r.daemon.sent(rpc.MethodWorkspaceRead), "a.txt")
-	if got := p.doc.text.text(); got != "hello world" {
+	if got := p.doc.text.Text(); got != "hello world" {
 		t.Fatalf("loaded text %q, want the exact file bytes", got)
 	}
 	r.mustShow("builder: /work/remote/a.txt")
@@ -402,7 +403,7 @@ func TestFilesSaveDetectsAConcurrentChangeAndKeepsTheBufferUntilTheUserChooses(t
 	r.settle(p, &p.work)
 	r.mustShow("The file changed since you loaded it. Choose which version to keep")
 	r.mustShow("Current version on the endpoint:\ntheirs")
-	if got := p.doc.text.text(); got != "mine\n" || server.content("a.txt") != "theirs" {
+	if got := p.doc.text.Text(); got != "mine\n" || server.content("a.txt") != "theirs" {
 		t.Fatalf("after the conflict the buffer is %q and the file %q; both must stay unchanged", got, server.content("a.txt"))
 	}
 	r.click(p, "Keep my version")
@@ -428,11 +429,63 @@ func TestFilesTheirVersionReplacesTheBufferWithoutWriting(t *testing.T) {
 	r.settle(p, &p.work)
 	r.click(p, "Use their version")
 	r.settle(p, &p.work)
-	if got := p.doc.text.text(); got != "theirs" || p.doc.dirty() || p.doc.loaded.Revision != "r2" {
+	if got := p.doc.text.Text(); got != "theirs" || p.doc.dirty() || p.doc.loaded.Revision != "r2" {
 		t.Fatalf("buffer %q dirty=%v revision=%q; want their clean text at r2", got, p.doc.dirty(), p.doc.loaded.Revision)
 	}
 	if n := len(writeStages(t, r.daemon, "begin")); n != 1 {
 		t.Fatalf("choosing their version wrote %d times; only the refused save may write", n)
+	}
+}
+
+func TestFilesSaveFirstConflictTheirVersionStillCompletesTheLeave(t *testing.T) {
+	r, p, server := filesRig(t)
+	r.click(p, "File a.txt")
+	r.settle(p, &p.work)
+	r.typeInto(p, "File text", "mine")
+	server.replace("a.txt", "r2", "theirs")
+	next := shell.Route{Panel: "changes", Thread: remoteThread}
+	if !p.RequestLeave(next) {
+		t.Fatalf("RequestLeave to changes returned false, want true to begin the save-first leave")
+	}
+	r.frame(p)
+	r.click(p, "Save changes")
+	r.settle(p, &p.work)
+	r.mustShow("The file changed since you loaded it. Choose which version to keep")
+	r.click(p, "Use their version")
+	r.settle(p, &p.work)
+	r.frame(p)
+	if !slices.Equal(r.opened, []shell.Route{next}) {
+		t.Fatalf("opened %v, want exactly [%v]", r.opened, next)
+	}
+	if p.doc.path != "" || p.phase != grantClosed {
+		t.Fatalf("after the completed leave doc path %q and phase %v, want a closed document at grantClosed", p.doc.path, p.phase)
+	}
+}
+
+func TestFilesLeaveDuringSaveStillCompletesWhenTheSaveLands(t *testing.T) {
+	r, p, server := filesRig(t)
+	r.click(p, "File a.txt")
+	r.settle(p, &p.work)
+	r.typeInto(p, "File text", "mine")
+	gate := make(chan struct{})
+	r.daemon.onAt(remoteEndpoint, rpc.MethodWorkspaceWrite, func(c call) (any, error) {
+		<-gate
+		return server.write(c)
+	})
+	r.click(p, "Save")
+	waitSent(t, r.daemon, rpc.MethodWorkspaceWrite, 1)
+	next := shell.Route{Panel: "changes", Thread: remoteThread}
+	if !p.RequestLeave(next) {
+		t.Fatalf("RequestLeave to changes during the save returned false, want true")
+	}
+	close(gate)
+	r.settle(p, &p.work)
+	r.frame(p)
+	if !slices.Equal(r.opened, []shell.Route{next}) {
+		t.Fatalf("opened %v, want exactly [%v]", r.opened, next)
+	}
+	if got := server.content("a.txt"); got != "mine" {
+		t.Fatalf("file holds %q after the save landed, want %q", got, "mine")
 	}
 }
 
@@ -491,7 +544,7 @@ func TestFilesWatchRefreshesOnlyForItsEndpointAndKeepsAnUnsavedBuffer(t *testing
 	r.settle(p, &p.work)
 	r.settle(p, &p.work)
 	r.mustShow("This file changed on its endpoint since you loaded it")
-	if got := p.doc.text.text(); got != "draft" {
+	if got := p.doc.text.Text(); got != "draft" {
 		t.Fatalf("a watch update replaced the unsaved buffer with %q", got)
 	}
 	if n := len(r.daemon.sent(rpc.MethodWorkspaceRead)); n != reads {
@@ -499,11 +552,11 @@ func TestFilesWatchRefreshesOnlyForItsEndpointAndKeepsAnUnsavedBuffer(t *testing
 	}
 }
 
-func (w *workspaces) record(endpoint client.EndpointID) (workspaceRecord, bool) {
+func (w *workspaces) remoteRecord() (workspaceRecord, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for key, rec := range w.records {
-		if key.endpoint == endpoint {
+		if key.endpoint == remoteEndpoint {
 			return *rec, true
 		}
 	}
@@ -519,7 +572,7 @@ func TestFilesKeepABusyWorkspaceHandleAndReuseItUntilCloseSucceeds(t *testing.T)
 	}
 	waitSent(t, r.daemon, rpc.MethodWorkspaceClose, 1)
 	eventually(t, "the busy close settles", func() bool {
-		rec, ok := r.hub.workspaces.record(remoteEndpoint)
+		rec, ok := r.hub.workspaces.remoteRecord()
 		return ok && !rec.closing && rec.grant.WorkspaceID == "w-1"
 	})
 	p.Opened(shell.Route{Panel: "files", Thread: remoteThread})
@@ -532,7 +585,7 @@ func TestFilesKeepABusyWorkspaceHandleAndReuseItUntilCloseSucceeds(t *testing.T)
 	r.click(p, "Close")
 	waitSent(t, r.daemon, rpc.MethodWorkspaceClose, 2)
 	eventually(t, "the second close releases the handle", func() bool {
-		_, ok := r.hub.workspaces.record(remoteEndpoint)
+		_, ok := r.hub.workspaces.remoteRecord()
 		return !ok
 	})
 	p.Opened(shell.Route{Panel: "files", Thread: remoteThread})
@@ -551,12 +604,208 @@ func TestFilesHoldTheWorkspaceWhileAMutationOutcomeIsUnknown(t *testing.T) {
 	r.settle(p, &p.work)
 	r.mustShow("Outcome unknown on builder")
 	r.click(p, "Close")
-	rec, ok := r.hub.workspaces.record(remoteEndpoint)
+	rec, ok := r.hub.workspaces.remoteRecord()
 	if !ok || rec.closing || rec.owned != 1 || rec.interests != 0 {
 		t.Fatalf("record %+v present=%v; the unknown mkdir must keep owning the handle", rec, ok)
 	}
 	if n := len(r.daemon.sent(rpc.MethodWorkspaceClose)); n != 0 {
 		t.Fatalf("workspace/close sent %d times before the mutation was reconciled", n)
+	}
+}
+
+func TestFilesHeldMkdirSurvivesRouteResetUntilTerminalReceipt(t *testing.T) {
+	r, p, server := filesRig(t)
+	r.daemon.thread(localThread, "Local name", "", "/work/local")
+	r.open(localThread)
+	now := r.now
+	p.hub.deps.Now = func() time.Time { return now }
+	r.daemon.on(rpc.MethodOperationRead, func(call) (any, error) {
+		return rpc.OperationRecord{State: "running", Method: rpc.MethodWorkspaceMkdir}, nil
+	})
+	server.mkdirErr = errTransportLost
+	r.typeInto(p, "New name", "docs")
+	r.click(p, "Create folder")
+	r.settle(p, &p.work)
+	r.mustShow("Outcome unknown on builder")
+	writes := r.daemon.sent(rpc.MethodWorkspaceMkdir)
+	id := params[rpc.WorkspaceMkdirParams](t, writes[0]).OperationID
+	requireWorkspaceReads(t, r, id, 1)
+	r.daemon.on(rpc.MethodOperationRead, func(call) (any, error) {
+		return rpc.OperationRecord{State: "succeeded", Method: rpc.MethodWorkspaceMkdir}, nil
+	})
+	gate := r.daemon.gate(rpc.MethodOperationRead)
+	r.click(p, "Check outcome")
+	waitSent(t, r.daemon, rpc.MethodOperationRead, 2)
+	lists := len(r.daemon.sent(rpc.MethodWorkspaceList))
+	p.Opened(shell.Route{Panel: "files", Thread: localThread})
+	r.frame(p)
+	requireRetainedWorkspace(t, r)
+	close(gate)
+	r.settle(p, &p.work)
+	requireRetainedWorkspace(t, r)
+	if n := len(r.daemon.sent(rpc.MethodWorkspaceList)); n != lists {
+		t.Fatalf("the stale check reloaded the original endpoint: %d lists, want %d", n, lists)
+	}
+	now = now.Add(heldRetry)
+	r.frame(p)
+	r.settle(p, &p.work)
+	requireWorkspaceReads(t, r, id, 3)
+	requireOriginalWorkspaceClosed(t, r)
+}
+
+func requireRetainedWorkspace(t *testing.T, r *rig) {
+	t.Helper()
+	rec, ok := r.hub.workspaces.remoteRecord()
+	if !ok || rec.owned != 1 || rec.closing || rec.interests != 0 {
+		t.Fatalf("a nonterminal receipt lost its original workspace: %+v, present=%v", rec, ok)
+	}
+	if len(r.daemon.sent(rpc.MethodWorkspaceClose)) != 0 {
+		t.Fatal("an unresolved mkdir closed its workspace")
+	}
+}
+
+func requireWorkspaceReads(t *testing.T, r *rig, id string, want int) {
+	t.Helper()
+	reads := r.daemon.sent(rpc.MethodOperationRead)
+	if id == "" || len(reads) != want {
+		t.Fatalf("got %d checks for %q, want %d checks of a named operation", len(reads), id, want)
+	}
+	for _, read := range reads {
+		if read.link.Endpoint != remoteEndpoint || params[rpc.OperationParams](t, read).OperationID != id {
+			t.Fatalf("expected the original operation %s on builder, got %+v", id, read)
+		}
+	}
+}
+
+func requireOriginalWorkspaceClosed(t *testing.T, r *rig) {
+	t.Helper()
+	eventually(t, "the terminal receipt releases the handle", func() bool {
+		_, ok := r.hub.workspaces.remoteRecord()
+		return !ok
+	})
+	closes := r.daemon.sent(rpc.MethodWorkspaceClose)
+	if len(closes) != 1 || closes[0].link.Endpoint != remoteEndpoint || params[rpc.WorkspaceCloseParams](t, closes[0]).WorkspaceID != "w-1" {
+		t.Fatalf("workspace/close %+v; want only the original w-1 handle on builder", closes)
+	}
+}
+
+func TestFilesLateMkdirUsesTheDispatchedIDAfterChangingWorkspace(t *testing.T) {
+	r, p, server := filesRig(t)
+	server.mkdirErr = errTransportLost
+	newWorkspaceServer().installAt(r.daemon, localEndpoint)
+	r.daemon.thread(localThread, "Local name", "", "/work/local")
+	r.open(localThread)
+	r.daemon.on(rpc.MethodOperationRead, func(call) (any, error) {
+		return rpc.OperationRecord{State: "succeeded", Method: rpc.MethodWorkspaceMkdir}, nil
+	})
+	first := r.daemon.gate(rpc.MethodWorkspaceMkdir)
+	r.typeInto(p, "New name", "old")
+	r.click(p, "Create folder")
+	writes := waitSent(t, r.daemon, rpc.MethodWorkspaceMkdir, 1)
+	id := params[rpc.WorkspaceMkdirParams](t, writes[0]).OperationID
+	p.Opened(shell.Route{Panel: "files", Thread: localThread})
+	r.frame(p)
+	r.click(p, "Open workspace")
+	eventually(t, "the replacement workspace accepts input", func() bool {
+		r.frame(p)
+		return p.phase == grantOpen && r.shows("New name")
+	})
+	close(r.daemon.gate(rpc.MethodWorkspaceMkdir))
+	r.typeInto(p, "New name", "new")
+	r.click(p, "Create folder")
+	waitSent(t, r.daemon, rpc.MethodWorkspaceMkdir, 2)
+	close(first)
+	r.settle(p, &p.work)
+	r.settle(p, &p.work)
+	requireWorkspaceReads(t, r, id, 1)
+	requireOriginalWorkspaceClosed(t, r)
+	r.mustHide("Outcome unknown on builder")
+}
+
+func (w *workspaceServer) dropCommitReply(c call) (any, error) {
+	var stage struct {
+		Stage string `json:"stage"`
+	}
+	if err := decodeParams(c, &stage); err != nil {
+		return nil, err
+	}
+	result, err := w.write(c)
+	if err == nil && stage.Stage == "commit" {
+		return nil, errTransportLost
+	}
+	return result, err
+}
+
+func TestFilesSaveOutcomeReleasesHeldWorkspaceBeforeReload(t *testing.T) {
+	r, p, server := filesRig(t)
+	now := r.now
+	p.hub.deps.Now = func() time.Time { return now }
+	r.daemon.onAt(remoteEndpoint, rpc.MethodWorkspaceWrite, server.dropCommitReply)
+	r.daemon.on(rpc.MethodOperationRead, func(call) (any, error) {
+		return rpc.OperationRecord{State: "running", Method: rpc.MethodWorkspaceWrite}, nil
+	})
+	r.click(p, "File a.txt")
+	r.settle(p, &p.work)
+	r.typeInto(p, "File text", "saved mine")
+	r.click(p, "Save")
+	r.settle(p, &p.work)
+	if got := server.content("a.txt"); got != "saved mine" {
+		t.Fatalf("file holds %q, want the committed %q even though its reply was lost", got, "saved mine")
+	}
+	commits := writeStages(t, r.daemon, "commit")
+	if len(commits) != 1 {
+		t.Fatalf("sent %d commits, want 1", len(commits))
+	}
+	id := params[rpc.WorkspaceWriteCommitParams](t, commits[0]).OperationID
+	if id == "" {
+		t.Fatal("commit carries no operation id")
+	}
+	requireWorkspaceReads(t, r, id, 1)
+	requireWorkspaceOwnership(t, r, 1)
+	reads := len(r.daemon.sent(rpc.MethodWorkspaceRead))
+	gate := r.daemon.gate(rpc.MethodWorkspaceRead)
+	releaseGate := sync.OnceFunc(func() { close(gate) })
+	defer releaseGate()
+	r.daemon.on(rpc.MethodOperationRead, func(call) (any, error) {
+		return rpc.OperationRecord{State: "succeeded", Method: rpc.MethodWorkspaceWrite}, nil
+	})
+	r.mustShow("Outcome unknown on builder")
+	r.click(p, "Check outcome")
+	eventually(t, "the verified save starts reloading from the workspace", func() bool {
+		r.frame(p)
+		return len(r.daemon.sent(rpc.MethodWorkspaceRead)) > reads
+	})
+	requireWorkspaceOwnership(t, r, 0)
+	releaseGate()
+	r.settle(p, &p.work)
+	if got := p.doc.text.Text(); got != "saved mine" || p.doc.dirty() {
+		t.Fatalf("after the succeeded outcome buffer %q dirty=%v; want the reloaded saved text clean", got, p.doc.dirty())
+	}
+	requireWorkspaceReads(t, r, id, 2)
+	checkSavedWorkspaceRelease(t, r, p)
+}
+
+func requireWorkspaceOwnership(t *testing.T, r *rig, owned int) {
+	t.Helper()
+	rec, ok := r.hub.workspaces.remoteRecord()
+	if !ok || rec.owned != owned || rec.interests != 1 {
+		t.Fatalf("record %+v present=%v; want owned %d while the open panel keeps its interest (1)", rec, ok, owned)
+	}
+}
+
+func checkSavedWorkspaceRelease(t *testing.T, r *rig, p *Files) {
+	t.Helper()
+	requireWorkspaceOwnership(t, r, 0)
+	r.click(p, "Close")
+	waitSent(t, r.daemon, rpc.MethodWorkspaceClose, 1)
+	requireOriginalWorkspaceClosed(t, r)
+	r.frame(p)
+	r.frame(p)
+	if n := len(r.daemon.sent(rpc.MethodOperationRead)); n != 2 {
+		t.Fatalf("after close got %d operation reads, want 2", n)
+	}
+	if n := len(r.daemon.sent(rpc.MethodWorkspaceClose)); n != 1 {
+		t.Fatalf("after close got %d workspace closes, want 1", n)
 	}
 }
 
@@ -620,8 +869,8 @@ func TestFilesReadFailsWhenItsEndpointGoesOfflineAndNeverReadsTheLocalDisk(t *te
 	r.settle(p, &p.work)
 	r.await(func(v *state.View) bool { return !bind(v, remoteEndpoint).live && bind(v, localEndpoint).live })
 	r.settle(p, &p.work)
-	if p.doc.loading || p.doc.err == nil || p.doc.text.text() != "" {
-		t.Fatalf("after the endpoint went offline the read left loading=%v err=%v text=%q; want a failed read with no bytes", p.doc.loading, p.doc.err, p.doc.text.text())
+	if p.doc.loading || p.doc.err == nil || p.doc.text.Text() != "" {
+		t.Fatalf("after the endpoint went offline the read left loading=%v err=%v text=%q; want a failed read with no bytes", p.doc.loading, p.doc.err, p.doc.text.Text())
 	}
 	r.mustShow("builder is Offline")
 	r.mustHide("local disk bytes")
@@ -639,7 +888,7 @@ func TestManageWayfindingAndFocusedEditorEscapeUseUnifiedDismiss(t *testing.T) {
 	r.click(p, "File a.txt")
 	r.settle(p, &p.work)
 	r.typeInto(p, "File text", "changed text")
-	editor := p.doc.text.ensure()
+	editor := p.doc.text.Ensure()
 	if editor == nil {
 		t.Fatal("file editor missing")
 	}

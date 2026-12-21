@@ -18,14 +18,15 @@ type idleCase struct {
 	phase    client.Phase
 	offline  bool
 	open     bool
+	outcome  string
 }
 
-func TestQuiescentShellRequestsNoIdleFrames(t *testing.T) {
+func TestIdleShellRequestsNoFrames(t *testing.T) {
 	cases := []idleCase{
 		{name: "empty connected", moving: true, phase: client.PhaseConnected},
-		{name: "done turn", moving: true, turn: state.TurnView{ID: "t1", Status: "completed", StartedAt: 1_799_999_990}, phase: client.PhaseConnected, open: true},
-		{name: "failed turn", moving: true, turn: state.TurnView{ID: "t1", Status: "failed"}, phase: client.PhaseConnected, open: true},
-		{name: "stopped turn", moving: true, turn: state.TurnView{ID: "t1", Status: "interrupted"}, phase: client.PhaseConnected, open: true},
+		{name: "done turn", outcome: "Done", moving: true, turn: state.TurnView{ID: "t1", Status: "completed", StartedAt: 1_799_999_990}, phase: client.PhaseConnected, open: true},
+		{name: "failed turn", outcome: "Failed", moving: true, turn: state.TurnView{ID: "t1", Status: "failed"}, phase: client.PhaseConnected, open: true},
+		{name: "stopped turn", outcome: "Stopped", moving: true, turn: state.TurnView{ID: "t1", Status: "interrupted"}, phase: client.PhaseConnected, open: true},
 		{name: "offline turn", moving: true, turn: state.TurnView{ID: "t1", Status: "inProgress"}, phase: client.PhaseOffline, offline: true, open: true},
 		{name: "working reduced motion without clock", moving: false, turn: state.TurnView{ID: "t1", Status: "inProgress"}, active: "t1", phase: client.PhaseConnected, open: true},
 		{name: "inactive working without clock", moving: true, inactive: true, turn: state.TurnView{ID: "t1", Status: "inProgress"}, active: "t1", phase: client.PhaseConnected, open: true},
@@ -62,6 +63,9 @@ func runIdleCase(t *testing.T, tc idleCase) {
 	}
 	for i := range 4 {
 		h.frame(v)
+		if tc.outcome != "" && !h.has(tc.outcome) {
+			t.Fatalf("quiescent frame %d lost %q: %v", i, tc.outcome, h.labels())
+		}
 		if h.woke {
 			t.Fatalf("quiescent frame %d requested unexpected wakeup at %v (now=%v)", i, h.wake, h.now)
 		}

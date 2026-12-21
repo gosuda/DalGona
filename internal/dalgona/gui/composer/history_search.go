@@ -3,10 +3,11 @@
 package composer
 
 import (
-	"fmt"
 	"image"
 	"slices"
 	"strings"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 
 	giofont "gioui.org/font"
 	"gioui.org/io/key"
@@ -195,11 +196,11 @@ func (h *historySearch) layout(gtx layout.Context, look dockLook) layout.Dimensi
 		return layout.Dimensions{}
 	}
 	p := look.palette
-	status := "No matching prompts"
+	match := 0
 	preview := ""
 	if len(h.matches) > 0 {
 		idx := min(h.index, len(h.matches)-1)
-		status = fmt.Sprintf("Match %d/%d", idx+1, len(h.matches))
+		match = idx + 1
 		preview = strings.ReplaceAll(h.matches[idx], "\n", " ")
 	}
 	return layout.Inset{Top: unit.Dp(theme.Space2), Left: unit.Dp(theme.Space4), Right: unit.Dp(theme.Space4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -207,7 +208,7 @@ func (h *historySearch) layout(gtx layout.Context, look dockLook) layout.Dimensi
 			func(gtx layout.Context) layout.Dimensions {
 				st := caption(p.AccentText)
 				st.Weight = theme.WeightStrong
-				return chrome.PaintText(gtx, look.shaper, st, "Reverse history search (Ctrl+R) · "+status)
+				return chrome.PaintText(gtx, look.shaper, st, messages.ComposerHistorySearch(match, len(h.matches)))
 			},
 			func(gtx layout.Context) layout.Dimensions {
 				return h.layoutInput(gtx, ed, look)

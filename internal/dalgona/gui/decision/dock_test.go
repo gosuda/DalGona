@@ -6,19 +6,348 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"image/color"
 	"strings"
 	"testing"
 
 	"gioui.org/io/key"
 	"gioui.org/io/semantic"
 	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
+
+func (h *harness) detourFrame(env shell.Env) {
+	ops := new(op.Ops)
+	gtx := layout.Context{Ops: ops, Now: h.now, Source: h.router.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Constraints{Max: h.size}}
+	h.dock.Layout(gtx, env)
+	h.router.Frame(ops)
+}
+
+func detourView(tv *state.ThreadView) *state.View {
+	return state.Snapshot{
+		Endpoints: []state.EndpointView{{ID: tv.Key.Endpoint, Label: "box", Link: tv.Link, Phase: client.PhaseConnected, Live: true}},
+		Threads:   []*state.ThreadView{tv},
+	}.View()
+}
+
+func TestDetourTitle(t *testing.T) {
+	h := newHarness(t)
+	for _, rv := range []state.RequestView{
+		request("command", methodCommand, 1, commandParams),
+		request("question", methodQuestion, 2, freeParams),
+		h.offer(clientBatch(t)),
+	} {
+		t.Run(rv.Key.Request, func(t *testing.T) {
+			h := newHarness(t)
+			env := h.env()
+			env.View, env.TextInputFocused = detourView(thread(rv)), true
+			h.detourFrame(env)
+			h.detourFrame(env)
+			c := h.dock.cards[rv.Key]
+			if c.holds(layout.Context{Source: h.router.Source()}) {
+				t.Fatal("arrival stole editor focus")
+			}
+			h.dock.FocusRequest(rv.Key, liveLink, rv.Arrival)
+			h.detourFrame(env)
+			h.detourFrame(env)
+			if !h.router.Source().Focused(&c.title) || len(h.submitted) != 0 {
+				t.Fatalf("jump did not focus only the heading; intents %v", h.submitted)
+			}
+		})
+	}
+}
+
+func TestDetourRelease(t *testing.T) {
+	for _, kind := range []string{"command", "question", "ask"} {
+		t.Run(kind, func(t *testing.T) {
+			h := newHarness(t)
+			rv := request("command", methodCommand, 1, commandParams)
+			switch kind {
+			case "question":
+				rv = request("question", methodQuestion, 2, freeParams)
+			case "ask":
+				rv = h.offer(clientBatch(t))
+			}
+			env := h.env()
+			env.View, env.TextInputFocused = detourView(thread(rv)), true
+			h.detourFrame(env)
+			h.detourFrame(env)
+			c := h.dock.cards[rv.Key]
+			if c.holds(layout.Context{Source: h.router.Source()}) {
+				t.Fatal("arrival stole editor focus")
+			}
+			env.TextInputFocused = false
+			h.detourFrame(env)
+			h.detourFrame(env)
+			if !h.router.Source().Focused(&c.title) || len(h.submitted) != 0 || len(h.announced) != 1 {
+				t.Fatalf("release did not focus only the heading: announcements %v, intents %v", h.announced, h.submitted)
+			}
+		})
+	}
+}
+
+func TestDetourReleaseFreshHead(t *testing.T) {
+	h := newHarness(t)
+	h.textInputFocused = true
+	h.frame(sceneWith(thread(request("old", methodCommand, 1, commandParams))))
+	h.textInputFocused = false
+	next := request("next", methodCommand, 2, commandParams)
+	sc := sceneWith(thread(next))
+	h.frame(sc)
+	h.frame(sc)
+	if !h.router.Source().Focused(&h.dock.cards[next.Key].title) {
+		t.Fatal("the previous arrival prevented the new heading from taking focus")
+	}
+}
+
+func TestDetourReleaseInitiallyLoading(t *testing.T) {
+	h := newHarness(t)
+	rv := request("command", methodCommand, 1, commandParams)
+	loading := rv
+	loading.Params, loading.Loading, loading.Actionable = nil, true, false
+	h.textInputFocused = true
+	h.frame(sceneWith(thread(loading)))
+	sc := sceneWith(thread(rv))
+	h.frame(sc)
+	h.frame(sc)
+	title := &h.dock.cards[rv.Key].title
+	if h.router.Source().Focused(title) {
+		t.Fatal("loaded details took focus from the editor")
+	}
+	h.textInputFocused = false
+	h.frame(sc)
+	h.frame(sc)
+	if !h.router.Source().Focused(title) {
+		t.Fatal("the loaded heading missed editor release")
+	}
+}
+
+func TestDetourReleaseChild(t *testing.T) {
+	h := newHarness(t)
+	rv := request("child", methodCommand, 1, commandParams)
+	rv.Key.Thread.Thread = "t1-child"
+	sc := sceneWith(thread(rv))
+	h.textInputFocused = true
+	h.frame(sc)
+	h.frame(sc)
+	title := &h.dock.cards[rv.Key].title
+	if h.router.Source().Focused(title) {
+		t.Fatal("the child request stole editor focus")
+	}
+	h.textInputFocused = false
+	h.frame(sc)
+	h.frame(sc)
+	if !h.router.Source().Focused(title) {
+		t.Fatal("the child heading missed editor release in the parent dock")
+	}
+}
+
+func TestCompactBackDuringComposition(t *testing.T) {
+	h, sc := openCompactNote(t)
+	h.ime.composition("하")
+	h.frame(sc)
+	if !h.dock.Composing() {
+		t.Fatal("note did not start composition")
+	}
+	h.click("Back", semantic.Button)
+	h.frame(sc)
+	h.must("Back", semantic.Button)
+	h.ime.commitHangul()
+	h.frame(sc)
+	if h.dock.Composing() || h.dock.cards[h.dock.shownID].declineNote() != "한" {
+		t.Fatal("Back interrupted the decline note commit")
+	}
+	h.click("Back", semantic.Button)
+	h.frame(sc)
+	h.must("More actions", semantic.Button)
+}
+
+func detourDiscardThread(rv state.RequestView, reason string) *state.ThreadView {
+	tv := thread(rv)
+	switch reason {
+	case "arrival":
+		tv = nextArrival(rv)
+	case "link":
+		tv = nextLink(rv)
+	case "disabled":
+		tv.Requests[0].Actionable = false
+	case "sent":
+		tv.Requests[0].Answered = true
+	case "loading":
+		tv.Requests[0].Loading = true
+	case "key":
+		tv.Requests[0].Key.Request = "other"
+	}
+	return tv
+}
+
+func TestDetourReleaseAfterCardField(t *testing.T) {
+	h := newHarness(t)
+	h.textInputFocused = true
+	rv := request("command", methodCommand, 1, commandParams)
+	sc := sceneWith(thread(rv))
+	h.frame(sc)
+	h.frame(sc)
+	c := h.dock.cards[rv.Key]
+	if c.holds(layout.Context{Source: h.router.Source()}) {
+		t.Fatal("arrival stole editor focus")
+	}
+	h.click(declineToggleLabel, semantic.Button)
+	h.frame(sc)
+	h.frame(sc)
+	if !c.declineFieldFocused(layout.Context{Source: h.router.Source()}) {
+		t.Fatal("the decline note field did not take focus")
+	}
+	h.textInputFocused = false
+	accept := c.clicks[0].Tag()
+	h.router.Source().Execute(key.FocusCmd{Tag: accept})
+	h.press("Y")
+	h.frame(sc)
+	if !h.router.Source().Focused(accept) {
+		t.Fatal("a deferred arrival pulled focus off the control the user moved to")
+	}
+	h.frame(sc)
+	if got := decisionOf(t, h.onlyAnswer().Result); got != "accept" {
+		t.Fatalf("the shortcut decided %q, want accept", got)
+	}
+}
+
+func TestDetourReleaseDiscard(t *testing.T) {
+	for _, reason := range []string{"modal", "inactive", "window", "arrival", "link", "disabled", "sent", "loading", "key"} {
+		t.Run(reason, func(t *testing.T) {
+			h := newHarness(t)
+			rv := request("command", methodCommand, 1, commandParams)
+			env := h.env()
+			env.View, env.TextInputFocused = detourView(thread(rv)), true
+			h.detourFrame(env)
+			tv := detourDiscardThread(rv, reason)
+			switch reason {
+			case "modal":
+				env.Modal = true
+			case "inactive":
+				env.Inactive = true
+			case "window":
+				env.Window = "w2"
+			}
+			env.View = detourView(tv)
+			h.detourFrame(env)
+			env.Modal, env.Inactive, env.TextInputFocused = false, false, false
+			tv.Requests[0].Actionable, tv.Requests[0].Answered, tv.Requests[0].Loading = true, false, false
+			env.View = detourView(tv)
+			h.detourFrame(env)
+			h.detourFrame(env)
+			c := h.dock.cards[tv.Requests[0].Key]
+			if c.holds(layout.Context{Source: h.router.Source()}) || len(h.submitted) != 0 {
+				t.Fatal("discarded arrival took focus or submitted")
+			}
+			h.dock.FocusRequest(c.key, c.link, c.arrival)
+			h.detourFrame(env)
+			h.detourFrame(env)
+			if !h.router.Source().Focused(&c.title) || len(h.submitted) != 0 {
+				t.Fatal("explicit jump failed after discard")
+			}
+		})
+	}
+}
+
+func TestDetourDiscard(t *testing.T) {
+	rv := request("command", methodCommand, 4, commandParams)
+	loading, sent := rv, rv
+	loading.Loading, sent.Answered = true, true
+	for _, tc := range []struct {
+		name string
+		tv   *state.ThreadView
+	}{
+		{"idle", thread()},
+		{"loading", thread(loading)},
+		{"sent", thread(sent)},
+		{"arrival", nextArrival(rv)},
+		{"link", nextLink(rv)},
+		{"not-head", thread(request("first", methodPermission, 1, permissionParams), rv)},
+		{"modal", thread(rv)},
+		{"inactive", thread(rv)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			env := h.env()
+			env.TextInputFocused = true
+			env.View = detourView(tc.tv)
+			env.Modal, env.Inactive = tc.name == "modal", tc.name == "inactive"
+			h.dock.FocusRequest(rv.Key, liveLink, rv.Arrival)
+			h.detourFrame(env)
+			if c := h.dock.cards[h.dock.shownID]; c != nil && c.holds(layout.Context{Source: h.router.Source()}) {
+				t.Fatal("stale jump took focus")
+			}
+			env.Modal, env.Inactive = false, false
+			env.View = detourView(thread(rv))
+			h.detourFrame(env)
+			h.detourFrame(env)
+			if h.dock.cards[rv.Key].holds(layout.Context{Source: h.router.Source()}) || len(h.submitted) != 0 {
+				t.Fatal("discarded jump replayed")
+			}
+		})
+	}
+}
+
+func TestDetourPinnedCard(t *testing.T) {
+	h := newHarness(t)
+	late := request("late", methodCommand, 9, commandParams)
+	early := request("early", methodPermission, 4, permissionParams)
+	env := h.env()
+	env.TextInputFocused = true
+	env.View = detourView(thread(late))
+	h.detourFrame(env)
+	env.View = detourView(thread(early, late))
+	h.dock.FocusRequest(late.Key, liveLink, late.Arrival)
+	h.detourFrame(env)
+	if h.router.Source().Focused(&h.dock.cards[late.Key].title) {
+		t.Fatal("pinned non-head took focus")
+	}
+	h.dock.FocusRequest(early.Key, liveLink, early.Arrival)
+	h.detourFrame(env)
+	h.detourFrame(env)
+	if h.dock.shownID != early.Key || !h.router.Source().Focused(&h.dock.cards[early.Key].title) || len(h.submitted) != 0 {
+		t.Fatal("explicit jump did not select the current head")
+	}
+}
+
+func TestDetourComposition(t *testing.T) {
+	h := newHarness(t)
+	sc, rv := questionScene(freeParams)
+	h.frame(sc)
+	h.click("Answer for Name", semantic.Editor)
+	h.frame(sc)
+	h.ime.composition("하")
+	h.frame(sc)
+	if !h.dock.Composing() {
+		t.Fatal("active preedit not reported")
+	}
+	h.textInputFocused = true
+	h.dock.FocusRequest(rv.Key, liveLink, rv.Arrival)
+	h.frame(sc)
+	h.ime.commitHangul()
+	h.frame(sc)
+	h.frame(sc)
+	if h.dock.Composing() || !h.dock.TextInputFocused(layout.Context{Source: h.router.Source()}) || len(h.submitted) != 0 {
+		t.Fatal("jump interrupted composition or replayed after commit")
+	}
+	h.dock.FocusRequest(rv.Key, liveLink, rv.Arrival)
+	h.frame(sc)
+	h.frame(sc)
+	if !h.router.Source().Focused(&h.dock.cards[rv.Key].title) || len(h.submitted) != 0 {
+		t.Fatal("explicit jump after commit did not focus only the heading")
+	}
+}
 
 func TestChildRequestsJoinTheOpenThreadQueueInArrivalOrder(t *testing.T) {
 	child := state.ThreadKey{Endpoint: openThread.Endpoint, Thread: "t1-child"}
@@ -222,7 +551,7 @@ func TestDockSentQuestionAnnouncesOnceWhenReopened(t *testing.T) {
 	}
 	h.click("Skip", semantic.Button)
 	h.frame(reopened)
-	if h.onlyAnswer().Request != ask.Key {
+	if got := h.onlyAnswer(); got.Request != ask.Key || got.Link != liveLink || got.Arrival != ask.Arrival {
 		t.Fatal("the correction did not reach the original question")
 	}
 }
@@ -731,5 +1060,138 @@ func TestShownIDPinsActiveRequestOnNewArrivalAndAdvancesOnResolve(t *testing.T) 
 	h.frame(sceneWith(afterAll))
 	if h.dock.shownID != (state.RequestKey{}) || h.dock.Showing() {
 		t.Fatalf("shownID = %+v showing=%v after all resolved, want empty and hidden", h.dock.shownID, h.dock.Showing())
+	}
+}
+
+func (h *harness) paintedArrival(env shell.Env) (layout.Context, layout.Dimensions) {
+	h.t.Helper()
+	ops := new(op.Ops)
+	gtx := layout.Context{Ops: ops, Now: h.now, Source: h.router.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Constraints{Max: h.size}}
+	chrome.FillRect(gtx, env.Theme.Palette().Canvas, image.Rectangle{Max: h.size})
+	dims := h.dock.Layout(gtx, env)
+	h.router.Frame(ops)
+	return gtx, dims
+}
+
+func (h *harness) arrivalEnv(rv state.RequestView) shell.Env {
+	h.t.Helper()
+	env := h.env()
+	env.Theme = theme.Day
+	env.View = detourView(thread(rv))
+	return env
+}
+
+func arrivalShade(img *image.RGBA, pt image.Point, want color.NRGBA) int {
+	got := color.NRGBA(img.RGBAAt(pt.X, pt.Y))
+	dist := func(a, b uint8) int {
+		d := int(a) - int(b)
+		if d < 0 {
+			return -d
+		}
+		return d
+	}
+	return max(dist(got.R, want.R), dist(got.G, want.G), dist(got.B, want.B))
+}
+
+func requireMidArrival(t *testing.T, img *image.RGBA, pt, edge image.Point, palette theme.Palette) {
+	t.Helper()
+	if d := arrivalShade(img, pt, palette.Surface); d < 4 {
+		t.Fatalf("mid-arrival sample distance to surface = %d, want opacity below settled", d)
+	}
+	if d := arrivalShade(img, pt, palette.Canvas); d < 4 {
+		t.Fatalf("mid-arrival sample distance to canvas = %d, want opacity above arrival", d)
+	}
+	if d := arrivalShade(img, edge, palette.Canvas); d > 2 {
+		t.Fatalf("mid-arrival edge sample distance to canvas = %d, want point outside scaled card", d)
+	}
+}
+
+func TestForegroundDecisionArrivalOpacityMatchesScale(t *testing.T) {
+	t.Setenv("EGL_PLATFORM", "surfaceless")
+	h := newHarness(t)
+	h.size = image.Pt(720, 900)
+	rv := request("r1", methodCommand, 1, commandParams)
+	env := h.arrivalEnv(rv)
+	palette := theme.Day.Palette()
+	gtx, dims := h.paintedArrival(env)
+	if dims.Size.X != h.size.X || dims.Size.Y <= 16 {
+		t.Fatalf("decision dims = %v, want full-width card", dims.Size)
+	}
+	pt := image.Pt(dims.Size.X/2, dims.Size.Y-12)
+	edge := image.Pt(dims.Size.X-4, dims.Size.Y/2)
+	start := commandPixels(t, gtx, h.size)
+	if d := arrivalShade(start, pt, palette.Canvas); d > 2 {
+		t.Fatalf("arrival frame sample distance to canvas = %d, want transparent card over canvas", d)
+	}
+	h.now = h.now.Add(theme.MotionEnter / 10)
+	gtx, _ = h.paintedArrival(env)
+	mid := commandPixels(t, gtx, h.size)
+	requireMidArrival(t, mid, pt, edge, palette)
+	h.now = h.now.Add(theme.MotionEnter)
+	gtx, _ = h.paintedArrival(env)
+	settled := commandPixels(t, gtx, h.size)
+	if d := arrivalShade(settled, pt, palette.Surface); d > 2 {
+		t.Fatalf("settled sample distance to surface = %d, want opaque card", d)
+	}
+	if d := arrivalShade(settled, edge, palette.Surface); d > 2 {
+		t.Fatalf("settled edge sample distance to surface = %d, want point inside settled card", d)
+	}
+	_, _ = h.router.WakeupTime()
+	h.paintedArrival(env)
+	if wake, woke := h.router.WakeupTime(); woke {
+		t.Fatalf("settled decision requested wakeup at %v", wake)
+	}
+}
+
+type immediateArrivalCase struct {
+	name        string
+	modal, jump bool
+}
+
+func requireSettledArrival(t *testing.T, name string, img *image.RGBA, pt image.Point) {
+	t.Helper()
+	if d := arrivalShade(img, pt, theme.Day.Palette().Surface); d > 2 {
+		t.Fatalf("%s sample distance to surface = %d, want settled immediately", name, d)
+	}
+}
+
+func checkImmediateArrival(t *testing.T, tc immediateArrivalCase) {
+	t.Helper()
+	h := newHarness(t)
+	h.size = image.Pt(720, 900)
+	rv := request("r1", methodCommand, 1, commandParams)
+	env := h.arrivalEnv(rv)
+	env.Modal = tc.modal
+	if tc.jump {
+		h.dock.FocusRequest(rv.Key, liveLink, rv.Arrival)
+	}
+	gtx, dims := h.paintedArrival(env)
+	pt := image.Pt(dims.Size.X/2, dims.Size.Y-12)
+	requireSettledArrival(t, tc.name, commandPixels(t, gtx, h.size), pt)
+	_, _ = h.router.WakeupTime()
+	if tc.modal {
+		env.Modal = false
+	}
+	h.now = h.now.Add(theme.MotionEnter / 10)
+	gtx, _ = h.paintedArrival(env)
+	requireSettledArrival(t, tc.name, commandPixels(t, gtx, h.size), pt)
+	_, _ = h.router.WakeupTime()
+	h.now = h.now.Add(theme.MotionEnter / 10)
+	gtx, _ = h.paintedArrival(env)
+	requireSettledArrival(t, tc.name, commandPixels(t, gtx, h.size), pt)
+	if wake, woke := h.router.WakeupTime(); woke {
+		t.Fatalf("%s unchanged follow-up requested wakeup at %v", tc.name, wake)
+	}
+}
+
+func TestDecisionArrivalStaysImmediateWhenModalOrJumped(t *testing.T) {
+	t.Setenv("EGL_PLATFORM", "surfaceless")
+	for _, tc := range []immediateArrivalCase{
+		{name: "modal", modal: true},
+		{name: "jump", jump: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkImmediateArrival(t, tc)
+		})
 	}
 }

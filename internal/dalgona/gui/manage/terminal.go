@@ -6,29 +6,26 @@ import (
 	"cmp"
 	"context"
 	"encoding/json/jsontext"
-	"fmt"
 	"image"
 	"image/color"
 	"io"
 	"strings"
 
-	"gioui.org/f32"
 	"gioui.org/font"
 	"gioui.org/io/clipboard"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
-	"gioui.org/io/pointer"
 	"gioui.org/io/semantic"
-	"gioui.org/io/transfer"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
 	"gioui.org/unit"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/panel"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
@@ -71,34 +68,34 @@ type Terminal struct {
 	phase       grantPhase
 	lease       lease
 	openErr     error
-	openBtn     widget.Clickable
+	openBtn     form.Control
 	listing     []rpc.TerminalListing
 	listBusy    bool
 	listErr     error
-	listBtn     widget.Clickable
-	attach      choice
-	startBtn    widget.Clickable
+	listBtn     form.Control
+	attach      []form.Control
+	startBtn    form.Control
 	starting    mutation
 	startGen    uint64
 	session     *termSession
 	rejoin      *rejoinState
 	startErr    error
-	stopBtn     widget.Clickable
+	stopBtn     form.Control
 	stopping    mutation
-	detachBtn   widget.Clickable
-	hideBtn     widget.Clickable
+	detachBtn   form.Control
+	hideBtn     form.Control
 	detaching   bool
 	detachErr   error
-	newBtn      widget.Clickable
-	copyBtn     widget.Clickable
-	pasteBtn    widget.Clickable
-	search      *field
+	newBtn      form.Control
+	copyBtn     form.Control
+	pasteBtn    form.Control
+	search      form.Field
 	searchQuery string
 	searchFound terminal.SearchResult
 	searchAt    int
-	findNext    widget.Clickable
+	findNext    form.Control
 	selMode     terminal.SelectionMode
-	modePick    choice
+	modePick    []form.Control
 	painter     terminal.Painter
 	view        terminal.View
 	top         int64
@@ -122,7 +119,7 @@ type rejoinState struct {
 }
 
 func newTerminal(h *Hub) *Terminal {
-	t := &Terminal{follow: true, search: newField(pathPolicy, false)}
+	t := &Terminal{follow: true, search: form.Field{Policy: pathPolicy}}
 	t.init(h)
 	return t
 }
@@ -132,7 +129,7 @@ func (t *Terminal) ActiveSession() bool {
 }
 
 func (t *Terminal) TextInputFocused(gtx layout.Context) bool {
-	return gtx.Focused(&t.viewport) || fieldFocused(gtx, t.search)
+	return gtx.Focused(&t.viewport) || fieldFocused(gtx, &t.search)
 }
 
 func (t *Terminal) Opened(route shell.Route) {
@@ -141,10 +138,11 @@ func (t *Terminal) Opened(route shell.Route) {
 		return
 	}
 	if t.session != nil {
-		t.notice = fmt.Sprintf("Terminal %s on %s is still attached; detach it before switching threads.", t.session.identity.TerminalID, t.target.Endpoint)
+		t.notice = messages.ManageStillAttached(t.session.identity.TerminalID, string(t.target.Endpoint))
 		return
 	}
 	t.releaseLease()
+	t.detachErr = nil
 	t.startGen++
 	t.target, t.phase, t.openErr, t.listing, t.listErr, t.startErr, t.notice = route.Thread, grantClosed, nil, nil, nil, nil, ""
 	t.scrollCarry = 0
@@ -196,22 +194,22 @@ func (t *Terminal) dismiss(env scene) {
 func (t *Terminal) footer(gate string) []action {
 	if t.session != nil {
 		return []action{
-			{click: &t.detachBtn, label: "Detach and close", variant: secondary, off: t.detaching},
-			{click: &t.hideBtn, label: "Hide", variant: quiet},
+			{ctl: &t.detachBtn, label: "Detach and close", kind: chrome.ButtonSecondary, off: t.detaching},
+			{ctl: &t.hideBtn, label: "Hide", kind: chrome.ButtonQuiet},
 		}
 	}
 	actions := []action{{
-		click:   &t.startBtn,
-		label:   "Start terminal",
-		variant: pointed,
-		off:     gate != "" || t.phase == grantOpening || t.starting.running(),
+		ctl:   &t.startBtn,
+		label: "Start terminal",
+		kind:  chrome.ButtonPoint,
+		off:   gate != "" || t.phase == grantOpening || t.starting.running(),
 	}}
 	if t.phase != grantOpen {
 		actions = append(actions, action{
-			click:   &t.openBtn,
-			label:   "Browse running terminals",
-			variant: quiet,
-			off:     gate != "" || t.phase == grantOpening,
+			ctl:   &t.openBtn,
+			label: "Browse running terminals",
+			kind:  chrome.ButtonQuiet,
+			off:   gate != "" || t.phase == grantOpening,
 		})
 	}
 	return actions
@@ -252,7 +250,8 @@ func (t *Terminal) launchStart(gtx layout.Context, b binding, gate string) {
 }
 
 func (t *Terminal) launchAttach(gtx layout.Context, b binding) {
-	if at := t.attach.picked(gtx, len(t.listing)); at >= 0 && t.session == nil && !t.starting.running() {
+	at := pickedControl(gtx, t.attach, len(t.listing))
+	if at >= 0 && t.session == nil && !t.starting.running() {
 		t.attachTo(b, t.listing[at], "", true)
 	}
 }
@@ -268,24 +267,28 @@ func (t *Terminal) acquire(b binding, then func()) {
 	gen := t.startGen
 	t.hub.workspaces.acquire(b, t.target.Thread, terminalRights, func(l lease, err error) {
 		t.work.post(func() {
-			if t.startGen != gen || t.phase != grantOpening {
-				if err == nil {
-					t.hub.workspaces.release(l)
-				}
-				return
-			}
-			if err != nil {
-				t.phase, t.openErr = grantFailed, err
-				return
-			}
-			t.phase, t.lease = grantOpen, l
-			if then != nil {
-				then()
-				return
-			}
-			t.list(b)
+			t.acquired(b, gen, then, l, err)
 		})
 	})
+}
+
+func (t *Terminal) acquired(b binding, gen uint64, then func(), l lease, err error) {
+	if t.startGen != gen || t.phase != grantOpening {
+		if err == nil {
+			t.hub.workspaces.release(l)
+		}
+		return
+	}
+	if err != nil {
+		t.phase, t.openErr = grantFailed, err
+		return
+	}
+	t.phase, t.lease = grantOpen, l
+	if then != nil {
+		then()
+		return
+	}
+	t.list(b)
 }
 
 func (t *Terminal) list(b binding) {
@@ -350,8 +353,9 @@ func (t *Terminal) started(gen uint64, id string, s *termSession, err error) {
 		})
 	}
 	t.adoptRejoin(s)
+	t.detachErr = nil
 	t.session, t.follow, t.scrollCarry, t.sel, t.asked, t.stopping.state = s, true, 0, nil, image.Point{}, outcomeIdle
-	t.announce(platform.AnnounceCompletion, "Terminal attached on "+string(t.target.Endpoint))
+	t.announce(platform.AnnounceCompletion, messages.ManageTerminalAttached(string(t.target.Endpoint)))
 }
 
 func (t *Terminal) discardStale(s *termSession) {
@@ -480,7 +484,7 @@ func (t *Terminal) stop(b binding) {
 				s.mu.Lock()
 				s.status = res.Status
 				s.mu.Unlock()
-				t.announce(platform.AnnounceCompletion, "Terminal stopped on "+string(t.target.Endpoint))
+				t.announce(platform.AnnounceCompletion, messages.ManageTerminalStopped(string(t.target.Endpoint)))
 			}
 		}
 	})
@@ -488,6 +492,9 @@ func (t *Terminal) stop(b binding) {
 
 func (t *Terminal) detachAndClose() {
 	s := t.session
+	if s == nil || t.detaching {
+		return
+	}
 	t.detaching = true
 	t.work.spawn(func() func() {
 		err := s.detach()
@@ -498,7 +505,11 @@ func (t *Terminal) detachAndClose() {
 			}
 			t.phase = grantClosed
 			t.closeAfter = err == nil
-			t.announce(platform.AnnounceCompletion, "Terminal detached; the process keeps running until it exits or its lease ends")
+			if err == nil {
+				t.announce(platform.AnnounceCompletion, "Terminal detached; the process keeps running until it exits or its lease ends")
+			} else {
+				t.announce(platform.AnnounceFailure, messages.ManageDetachFailed(explain(err)))
+			}
 		}
 	})
 }
@@ -567,6 +578,9 @@ func (t *Terminal) body(env scene, b binding, gate string) []layout.Widget {
 	if t.notice != "" {
 		body = append(body, sayer(env, toneDim, t.notice))
 	}
+	if t.detachErr != nil {
+		body = append(body, sayer(env, toneFailed, messages.ManageDetachFailed(explain(t.detachErr))))
+	}
 	if t.session != nil {
 		return append(body, t.sessionWidgets(env, b)...)
 	}
@@ -583,10 +597,10 @@ func (t *Terminal) launchInfo(env scene) []layout.Widget {
 		sandbox = tv.EffectiveSandbox
 	}
 	return []layout.Widget{
-		sayer(env, toneBody, "Endpoint: "+string(t.target.Endpoint)),
+		sayer(env, toneBody, messages.ManageEndpoint(string(t.target.Endpoint))),
 		sayer(env, toneBody, "Shell: "+terminalTarget),
-		sayer(env, toneCode, "Workspace root: "+cmp.Or(t.lease.grant.Root, threadCwd(env.View, t.target), "unknown")),
-		sayer(env, toneBody, "Sandbox: "+sandbox),
+		sayer(env, toneCode, messages.ManageWorkspaceRoot(cmp.Or(t.lease.grant.Root, threadCwd(env.View, t.target), "unknown"))),
+		sayer(env, toneBody, messages.ManageSandbox(sandbox)),
 		sayer(env, toneDim, "Terminal input and output are raw and unmasked; they never enter the transcript."),
 	}
 }
@@ -603,13 +617,13 @@ func (t *Terminal) launchState(env scene) []layout.Widget {
 	}
 	out := []layout.Widget{t.starting.line(env)}
 	if t.startErr != nil {
-		out = append(out, sayer(env, toneFailed, "The terminal did not start: "+explain(t.startErr)))
+		out = append(out, sayer(env, toneFailed, messages.ManageTerminalStartFailed(explain(t.startErr))))
 	}
-	out = append(out, buttons(env, action{click: &t.listBtn, label: "Refresh running terminals", variant: quiet, off: t.listBusy}))
+	out = append(out, buttons(env, action{ctl: &t.listBtn, label: "Refresh running terminals", kind: chrome.ButtonQuiet, off: t.listBusy}))
 	if t.listErr != nil {
-		out = append(out, sayer(env, toneFailed, "Running terminals did not list: "+explain(t.listErr)))
+		out = append(out, sayer(env, toneFailed, messages.ManageTerminalsFailed(explain(t.listErr))))
 	}
-	t.attach.grow(len(t.listing))
+	t.attach = fitControls(t.attach, len(t.listing))
 	for i, entry := range t.listing {
 		out = append(out, t.listingRow(env, i, entry))
 	}
@@ -621,11 +635,11 @@ func (t *Terminal) listingRow(env scene, i int, entry rpc.TerminalListing) layou
 	if entry.WriterPresent {
 		access = "read only; another attachment is typing"
 	}
-	label := "Attach to terminal " + entry.Identity.TerminalID
+	label := messages.ManageAttach(entry.Identity.TerminalID)
 	return func(gtx layout.Context) layout.Dimensions {
 		return stack(gtx, theme.Space1,
-			sayer(env, toneBody, fmt.Sprintf("Terminal %s · %s · %s", entry.Identity.TerminalID, statusWord(entry.Status), access)),
-			buttons(env, action{click: &t.attach.clicks[i], label: label, variant: secondary, off: t.starting.running()}))
+			sayer(env, toneBody, messages.ManageTerminalListing(entry.Identity.TerminalID, statusWord(entry.Status), access)),
+			buttons(env, action{ctl: &t.attach[i], label: label, kind: chrome.ButtonSecondary, off: t.starting.running()}))
 	}
 }
 
@@ -633,7 +647,7 @@ func statusWord(s rpc.TerminalStatus) string {
 	switch s.State {
 	case terminalStateExit:
 		if s.ExitCode != nil {
-			return fmt.Sprintf("exited with code %d", *s.ExitCode)
+			return messages.ManageExited(*s.ExitCode)
 		}
 		return "exited without an exit code"
 	case terminalStateClose:
@@ -646,21 +660,18 @@ func (t *Terminal) sessionWidgets(env scene, b binding) []layout.Widget {
 	s := t.session
 	snap := s.snapshot()
 	out := []layout.Widget{
-		sayer(env, toneCode, fmt.Sprintf("Terminal %s · runner %s · %s", snap.identity.TerminalID, cmp.Or(snap.identity.RunnerID, "local"), snap.identity.Root)),
-		sayer(env, toneCode, "Shell: "+snap.launch.Shell),
+		sayer(env, toneCode, messages.ManageTerminalSession(snap.identity.TerminalID, cmp.Or(snap.identity.RunnerID, "local"), snap.identity.Root)),
+		sayer(env, toneCode, messages.ManageShell(snap.launch.Shell)),
 		appliedSandbox(env, snap.launch.Sandbox),
 	}
 	out = append(out, t.statusLines(env, b, snap)...)
 	if t.startErr != nil {
-		out = append(out, sayer(env, toneFailed, "The terminal did not start: "+explain(t.startErr)))
+		out = append(out, sayer(env, toneFailed, messages.ManageTerminalStartFailed(explain(t.startErr))))
 	}
 	out = append(out, func(gtx layout.Context) layout.Dimensions { return t.viewportWidget(gtx, env, s, snap) })
 	out = append(out, buttons(env, t.sessionActions(snap)...), t.stopping.line(env))
 	out = append(out, t.searchWidgets(env, s)...)
 	out = append(out, t.modeWidgets(env))
-	if t.detachErr != nil {
-		out = append(out, sayer(env, toneFailed, "Detach failed: "+explain(t.detachErr)))
-	}
 	return out
 }
 
@@ -673,14 +684,14 @@ func appliedSandbox(env scene, mode string) layout.Widget {
 
 func (t *Terminal) sessionActions(snap termSnapshot) []action {
 	actions := []action{
-		{click: &t.copyBtn, label: "Copy selection", variant: quiet, off: t.sel == nil},
-		{click: &t.pasteBtn, label: "Paste", variant: quiet, off: !snap.writer || snap.uncertain},
+		{ctl: &t.copyBtn, label: "Copy selection", kind: chrome.ButtonQuiet, off: t.sel == nil},
+		{ctl: &t.pasteBtn, label: "Paste", kind: chrome.ButtonQuiet, off: !snap.writer || snap.uncertain},
 	}
 	if snap.status.State == "running" || snap.status.State == "" {
-		actions = append(actions, action{click: &t.stopBtn, label: "Stop terminal", variant: destructive, off: t.stopping.running()})
+		actions = append(actions, action{ctl: &t.stopBtn, label: "Stop terminal", kind: chrome.ButtonDestructive, off: t.stopping.running()})
 	}
 	if snap.uncertain || snap.end != endNone || snap.status.State != "running" {
-		actions = append(actions, action{click: &t.newBtn, label: "New terminal", variant: secondary, off: t.starting.running() || snap.reading && !snap.uncertain})
+		actions = append(actions, action{ctl: &t.newBtn, label: "New terminal", kind: chrome.ButtonSecondary, off: t.starting.running() || snap.reading && !snap.uncertain})
 	}
 	return actions
 }
@@ -692,13 +703,13 @@ func (t *Terminal) statusLines(env scene, b binding, snap termSnapshot) []layout
 		out = append(out, sayer(env, toneWarning, "Output is truncated: draining stopped before the process's last output arrived."))
 	}
 	if snap.gaps > 0 {
-		out = append(out, sayer(env, toneWarning, fmt.Sprintf("Output gap: older output was no longer retained %d time(s); the screen continues from a fresh checkpoint.", snap.gaps)))
+		out = append(out, sayer(env, toneWarning, messages.ManageOutputGap(snap.gaps)))
 	}
 	if snap.dropped > 0 {
-		out = append(out, sayer(env, toneDim, fmt.Sprintf("%d oldest scrollback rows were dropped to fit the checkpoint.", snap.dropped)))
+		out = append(out, sayer(env, toneDim, messages.ManageDroppedRows(snap.dropped)))
 	}
 	if snap.pending > 0 {
-		out = append(out, sayer(env, toneDim, fmt.Sprintf("%d input writes waiting for acknowledgment.", snap.pending)))
+		out = append(out, sayer(env, toneDim, messages.ManagePendingWrites(snap.pending)))
 	}
 	return out
 }
@@ -708,14 +719,14 @@ func (t *Terminal) inputLines(env scene, snap termSnapshot) []layout.Widget {
 		return []layout.Widget{sayer(env, toneWarning, errInputUncertain.Error())}
 	}
 	if snap.inputErr != nil {
-		return []layout.Widget{sayer(env, toneFailed, "Input failed: "+explain(snap.inputErr))}
+		return []layout.Widget{sayer(env, toneFailed, messages.ManageInputFailed(explain(snap.inputErr)))}
 	}
 	return nil
 }
 
 func (t *Terminal) updateSearch(gtx layout.Context, s *termSession) {
-	t.search.update(gtx, &t.frame)
-	q := t.search.text()
+	t.search.Update(gtx, t.frame.RequestDismiss)
+	q := t.search.Text()
 	if q != t.searchQuery {
 		t.searchQuery = q
 		t.searchFound, t.searchAt = s.search(q), 0
@@ -733,16 +744,17 @@ func (t *Terminal) searchWidgets(env scene, s *termSession) []layout.Widget {
 	first, end := s.history()
 	matches := len(t.searchFound.Matches)
 	return []layout.Widget{
-		sayer(env, toneDim, fmt.Sprintf("Search covers retained history: lines %d to %d.", first, end)),
+		sayer(env, toneDim, messages.ManageHistory(first, end)),
 		func(gtx layout.Context) layout.Dimensions {
-			return t.search.layout(gtx, env, "Search terminal output", false)
+			return fieldLayout(gtx, env, &t.search, "Search terminal output")
 		},
-		buttons(env, action{click: &t.findNext, label: fmt.Sprintf("Find next (%d matches)", matches), variant: quiet, off: t.searchQuery == "" || matches == 0}),
+		buttons(env, action{ctl: &t.findNext, label: messages.FindNext(matches), kind: chrome.ButtonQuiet, off: t.searchQuery == "" || matches == 0}),
 	}
 }
 
 func (t *Terminal) updateMode(gtx layout.Context) {
-	if at := t.modePick.picked(gtx, len(selModes)); at >= 0 {
+	at := pickedControl(gtx, t.modePick, len(selModes))
+	if at >= 0 {
 		t.selMode = selModes[at].mode
 		t.sel = nil
 	}
@@ -750,15 +762,14 @@ func (t *Terminal) updateMode(gtx layout.Context) {
 
 func (t *Terminal) modeWidgets(env scene) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
-		t.modePick.grow(len(selModes))
+		t.modePick = fitControls(t.modePick, len(selModes))
 		items := make([]layout.Widget, len(selModes))
 		for i, m := range selModes {
-			i, m := i, m
 			items[i] = func(gtx layout.Context) layout.Dimensions {
-				return option(gtx, env, optionSpec{click: &t.modePick.clicks[i], label: "Select by " + m.label, selected: t.selMode == m.mode, content: sayer(env, toneBody, "Select by "+m.label)})
+				return t.modePick[i].Item(gtx, env.owner.frame.Focusable, env.Env, form.Option{Label: messages.ManageSelectBy(m.label), Selected: t.selMode == m.mode, Content: sayer(env, toneBody, messages.ManageSelectBy(m.label))})
 			}
 		}
-		return stack(gtx, theme.Space2, sayer(env, toneDim, "Selection:"), func(gtx layout.Context) layout.Dimensions { return flow(gtx, theme.Space2, items...) })
+		return stack(gtx, theme.Space2, sayer(env, toneDim, "Selection:"), func(gtx layout.Context) layout.Dimensions { return form.Flow(gtx, theme.Space2, items...) })
 	}
 }
 
@@ -779,7 +790,7 @@ func terminalState(snap termSnapshot, b binding) string {
 		return text
 	}
 	if snap.status.State == terminalStateExit || snap.status.State == terminalStateClose {
-		return "Finished: " + statusWord(snap.status) + ". Collecting the last output…"
+		return messages.ManageCollecting(statusWord(snap.status))
 	}
 	if !snap.writer {
 		return "Running · read only"
@@ -790,13 +801,13 @@ func terminalState(snap termSnapshot, b binding) string {
 func endStateText(snap termSnapshot, b binding) (string, bool) {
 	switch snap.end {
 	case endLost:
-		return fmt.Sprintf("Disconnected from %s; input stopped. The terminal reattaches when %s reconnects within its lease.", b.endpoint, b.endpoint), true
+		return messages.ManageDisconnected(string(b.endpoint)), true
 	case endExpired:
 		return "Output retention expired; later output is unavailable. Collected output stays here.", true
 	case endFailed:
-		return "Reading stopped: " + explain(snap.endErr), true
+		return messages.ManageReadingStopped(explain(snap.endErr)), true
 	case endCollected:
-		return "Finished: " + statusWord(snap.status) + ". All output is collected.", true
+		return messages.ManageCollected(statusWord(snap.status)), true
 	case endReleased:
 		return "Detached.", true
 	case endNone:
@@ -816,7 +827,7 @@ func (t *Terminal) viewportWidget(gtx layout.Context, env scene, s *termSession,
 	}
 	t.resizeTo(s, snap)
 	area := clip.Rect{Max: dims.Size}.Push(gtx.Ops)
-	semantic.LabelOp("Terminal " + snap.identity.TerminalID).Add(gtx.Ops)
+	semantic.LabelOp(messages.ManageTerminal(snap.identity.TerminalID)).Add(gtx.Ops)
 	event.Op(gtx.Ops, &t.viewport)
 	call.Add(gtx.Ops)
 	area.Pop()
@@ -841,8 +852,8 @@ func terminalPalette(p theme.Palette) terminal.Palette {
 	return terminal.Palette{
 		Foreground: p.Text, Background: p.Canvas, Cursor: p.Text, Selection: p.Tone, Boundary: p.Line,
 		ANSI: [16]color.NRGBA{
-			p.Canvas, p.FailedText, p.AddedText, p.WarningText, p.Dim, p.AccentText, p.Dim, p.Text,
-			p.Dim, p.FailedText, p.AddedText, p.WarningText, p.Dim, p.AccentText, p.Dim, p.Text,
+			p.Canvas, p.FailedText, p.AddedText, p.WarningText, p.Dim, p.AccentText, p.Text, p.Text,
+			p.Dim, p.FailedText, p.AddedText, p.WarningText, p.Dim, p.AccentText, p.Text, p.Text,
 		},
 	}
 }
@@ -857,252 +868,13 @@ func (t *Terminal) resizeTo(s *termSession, snap termSnapshot) {
 	s.resize(columns, rows)
 }
 
-func (t *Terminal) handleInput(gtx layout.Context, s *termSession) {
-	tag := &t.viewport
-	mods := key.ModCtrl | key.ModShift | key.ModAlt | key.ModCommand
-	filters := []event.Filter{
-		key.FocusFilter{Target: tag},
-		key.Filter{Focus: tag, Optional: mods},
-		key.Filter{Focus: tag, Name: key.NameTab, Optional: key.ModShift},
-		key.Filter{Focus: tag, Name: key.NameEscape, Optional: mods},
-		transfer.TargetFilter{Target: tag, Type: "application/text"},
-		pointer.Filter{Target: tag, Kinds: pointer.Press | pointer.Drag | pointer.Release | pointer.Scroll, ScrollY: pointer.ScrollRange{Min: -1 << 16, Max: 1 << 16}},
-	}
-	for {
-		ev, ok := gtx.Event(filters...)
-		if !ok {
-			return
-		}
-		t.dispatch(gtx, s, ev)
-	}
-}
-
-func (t *Terminal) dispatch(gtx layout.Context, s *termSession, ev event.Event) {
-	switch e := ev.(type) {
-	case key.FocusEvent:
-		t.input(s, s.encodeFocus(e.Focus))
-	case key.EditEvent:
-		t.input(s, terminal.EncodeText(nil, e.Text, 0))
-	case key.Event:
-		if !t.leave(gtx, e) {
-			t.keyPress(s, e)
-		}
-	case transfer.DataEvent:
-		t.paste(s, e)
-	case pointer.Event:
-		t.pointer(gtx, s, e)
-	}
-}
-
-func (t *Terminal) leave(gtx layout.Context, e key.Event) bool {
-	if e.Name != key.NameTab || !e.Modifiers.Contain(key.ModCtrl) {
-		return false
-	}
-	step := 1
-	if e.Modifiers.Contain(key.ModShift) {
-		step = -1
-	}
-	if e.State == key.Press {
-		t.frame.Step(gtx, step)
-	}
-	return true
-}
-
-func (t *Terminal) input(s *termSession, data []byte) {
-	if len(data) == 0 {
-		return
-	}
-	if err := s.send(data); err != nil {
-		t.notice = err.Error()
-	}
-}
-
-func (t *Terminal) keyPress(s *termSession, e key.Event) {
-	if e.State != key.Press {
-		return
-	}
-	if t.keyShortcut(s, e) {
-		return
-	}
-	mods := terminalModifiers(e.Modifiers)
-	if k, ok := keyMap[e.Name]; ok {
-		t.follow = true
-		t.input(s, s.encodeKey(k, mods))
-		return
-	}
-	if text := keyText(e); text != "" && mods&(terminal.ModCtrl|terminal.ModAlt) != 0 {
-		t.follow = true
-		t.input(s, terminal.EncodeText(nil, text, mods))
-	}
-}
-
-func (t *Terminal) keyShortcut(s *termSession, e key.Event) bool {
-	switch {
-	case e.Modifiers.Contain(key.ModCtrl|key.ModShift) && e.Name == "C":
-		if t.sel != nil {
-			t.copied = s.selected(*t.sel)
-		}
-		return true
-	case e.Modifiers.Contain(key.ModCtrl|key.ModShift) && e.Name == "V":
-		t.pasteAsked = true
-		return true
-	}
-	return false
-}
-
-func keyText(e key.Event) string {
-	if e.Name == key.NameSpace {
-		return " "
-	}
-	if len([]rune(string(e.Name))) != 1 {
-		return ""
-	}
-	return strings.ToLower(string(e.Name))
-}
-
-func terminalModifiers(m key.Modifiers) terminal.Modifiers {
-	var out terminal.Modifiers
-	if m.Contain(key.ModShift) {
-		out |= terminal.ModShift
-	}
-	if m.Contain(key.ModAlt) {
-		out |= terminal.ModAlt
-	}
-	if m.Contain(key.ModCtrl) {
-		out |= terminal.ModCtrl
-	}
-	return out
-}
-
-func (t *Terminal) paste(s *termSession, e transfer.DataEvent) {
-	r := e.Open()
-	defer r.Close()
-	data, err := io.ReadAll(io.LimitReader(r, pasteLimit+1))
-	t.pasteText(s, string(data), err)
-}
-
 func (t *Terminal) pasteText(s *termSession, text string, err error) {
 	switch {
 	case err != nil:
-		t.notice = "Paste failed: " + err.Error()
+		t.notice = messages.ManagePasteFailed(err.Error())
 	case len(text) > pasteLimit:
 		t.notice = "Paste refused: the clipboard holds more than 1 MiB of text."
 	default:
 		t.input(s, s.encodePaste(text))
-	}
-}
-
-func (t *Terminal) pointer(gtx layout.Context, s *termSession, e pointer.Event) {
-	if e.Kind == pointer.Scroll {
-		if s.reportsMouse() {
-			at := t.cellAt(e.Position)
-			t.input(s, s.encodeMouse(wheelEvent(e, at, s.screenTop())))
-			return
-		}
-		t.scroll(e.Scroll.Y)
-		return
-	}
-	at := t.cellAt(e.Position)
-	if s.reportsMouse() {
-		t.input(s, s.encodeMouse(mouseEvent(e, at, s.screenTop())))
-		return
-	}
-	t.selectAt(gtx, at, e.Kind)
-}
-
-func (t *Terminal) selectAt(gtx layout.Context, at terminal.Point, kind pointer.Kind) {
-	switch kind {
-	case pointer.Press:
-		gtx.Execute(key.FocusCmd{Tag: &t.viewport})
-		t.sel = &terminal.Selection{Anchor: at, Head: at, Mode: t.selMode}
-	case pointer.Drag:
-		if t.sel != nil {
-			t.sel.Head = at
-		}
-	case pointer.Release:
-		if t.sel != nil && t.sel.Anchor == t.sel.Head {
-			t.sel = nil
-		}
-	case pointer.Cancel, pointer.Move, pointer.Enter, pointer.Leave, pointer.Scroll:
-	}
-}
-
-func (t *Terminal) scrollRowHeight() float32 {
-	if t.cell.Y > 0 {
-		return float32(t.cell.Y)
-	}
-	return float32(theme.SizeSmall)
-}
-
-func (t *Terminal) scroll(dy float32) {
-	if dy == 0 {
-		return
-	}
-	if (dy < 0 && t.scrollCarry > 0) || (dy > 0 && t.scrollCarry < 0) {
-		t.scrollCarry = 0
-	}
-	t.scrollCarry += dy / t.scrollRowHeight()
-	steps := int64(t.scrollCarry)
-	if steps == 0 {
-		return
-	}
-	t.scrollCarry -= float32(steps)
-	t.top += steps
-	if t.session != nil {
-		first, end := t.session.history()
-		maxTop := max(first, end-int64(len(t.view.Lines)))
-		t.top = min(max(t.top, first), maxTop)
-	}
-	if steps < 0 {
-		t.follow = false
-	} else {
-		t.follow = t.atBottom()
-	}
-}
-
-func (t *Terminal) atBottom() bool {
-	if t.session == nil {
-		return true
-	}
-	return t.top+int64(len(t.view.Lines)) >= t.session.lineEnd()
-}
-
-func (t *Terminal) cellAt(pos f32.Point) terminal.Point {
-	if t.cell.X <= 0 || t.cell.Y <= 0 || len(t.view.Lines) == 0 {
-		return terminal.Point{}
-	}
-	row := max(0, min(int(pos.Y)/t.cell.Y, len(t.view.Lines)-1))
-	return terminal.Point{Line: t.view.Lines[row].ID, Column: max(0, int(pos.X)/t.cell.X)}
-}
-
-func mouseEvent(e pointer.Event, at terminal.Point, screenTop int64) terminal.MouseEvent {
-	ev := terminal.MouseEvent{Column: at.Column, Row: max(0, int(at.Line-screenTop)), Button: mouseButton(e.Buttons), Modifiers: terminalModifiers(e.Modifiers)}
-	switch e.Kind {
-	case pointer.Release:
-		ev.Action = terminal.MouseRelease
-	case pointer.Drag:
-		ev.Action = terminal.MouseMotion
-	case pointer.Press, pointer.Cancel, pointer.Move, pointer.Enter, pointer.Leave, pointer.Scroll:
-		ev.Action = terminal.MousePress
-	}
-	return ev
-}
-
-func wheelEvent(e pointer.Event, at terminal.Point, screenTop int64) terminal.MouseEvent {
-	button := terminal.MouseWheelDown
-	if e.Scroll.Y < 0 {
-		button = terminal.MouseWheelUp
-	}
-	return terminal.MouseEvent{Column: at.Column, Row: max(0, int(at.Line-screenTop)), Button: button, Action: terminal.MousePress, Modifiers: terminalModifiers(e.Modifiers)}
-}
-
-func mouseButton(b pointer.Buttons) terminal.MouseButton {
-	switch {
-	case b.Contain(pointer.ButtonSecondary):
-		return terminal.MouseRight
-	case b.Contain(pointer.ButtonTertiary):
-		return terminal.MouseMiddle
-	default:
-		return terminal.MouseLeft
 	}
 }

@@ -48,7 +48,7 @@ var Commands = [...]Command{
 	{Name: "usage", Label: "Usage", Summary: "Inspect thread spend and provider quotas"},
 	{Name: "flow", Label: "Callers", Summary: "Inspect updated and untouched callers", Needs: NeedsThread},
 	{Name: "agents", Label: "Agents", Summary: "Inspect subagent topology and status", Needs: NeedsThread},
-	{Name: "btw", Label: "Side question", Summary: "Ask a side question without writing to the journal", Needs: NeedsThread},
+	{Name: "btw", Label: "Side question", Summary: "Ask a side question without adding to the thread history", Needs: NeedsThread},
 	{Name: "undo-files", Label: "Undo files", Summary: "Restore files changed in the latest turn", Needs: NeedsThread | NeedsIdle},
 	{Name: "bug", Label: "Report a bug", Summary: "Generate a masked diagnostic bundle or report an issue"},
 	{Name: "handoff", Label: "Handoff", Summary: "Create a fresh thread with a compact handoff brief", Needs: NeedsThread | NeedsIdle},

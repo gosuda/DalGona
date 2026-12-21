@@ -8,9 +8,10 @@ import (
 	"unicode/utf8"
 
 	"gioui.org/layout"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -19,8 +20,8 @@ import (
 const chipsLabel = "Attachments"
 
 type chipRows struct {
-	show   map[string]*widget.Clickable
-	remove map[string]*widget.Clickable
+	show   map[string]*form.Control
+	remove map[string]*form.Control
 }
 
 func byteSize(n int) string {
@@ -36,7 +37,7 @@ func byteSize(n int) string {
 func chipLabel(c state.Attachment) string {
 	if c.Kind == state.AttachmentImage {
 		media, _, _ := strings.Cut(strings.TrimPrefix(c.URL, "data:image/"), ";")
-		return "Image · " + c.Name + " · " + strings.ToUpper(media) + " · " + byteSize(imageSize(c))
+		return messages.ComposerImageLabel(c.Name, strings.ToUpper(media), byteSize(imageSize(c)))
 	}
 	return c.Name
 }
@@ -60,16 +61,16 @@ func previewLines(text string, limit int) string {
 	if cut == len(text) {
 		return text
 	}
-	return fmt.Sprintf("%s… %d more bytes in the attachment", text[:cut], len(text)-cut)
+	return messages.ComposerAttachmentPreview(text[:cut], len(text)-cut)
 }
 
-func (r *chipRows) clicker(m *map[string]*widget.Clickable, id string) *widget.Clickable {
+func (r *chipRows) clicker(m *map[string]*form.Control, id string) *form.Control {
 	if *m == nil {
-		*m = map[string]*widget.Clickable{}
+		*m = map[string]*form.Control{}
 	}
 	c := (*m)[id]
 	if c == nil {
-		c = new(widget.Clickable)
+		c = new(form.Control)
 		(*m)[id] = c
 	}
 	return c
@@ -109,8 +110,8 @@ func (r *chipRows) chip(gtx layout.Context, d *Dock, env frame, look dockLook, c
 	if open {
 		toggle = "Hide"
 	}
-	show := control{click: r.clicker(&r.show, c.ID), label: toggle, describe: label, variant: variantQuiet}
-	remove := control{click: r.clicker(&r.remove, c.ID), label: "Remove", describe: label, variant: variantQuiet}
+	show := control{ctl: r.clicker(&r.show, c.ID), label: toggle, describe: label, variant: variantQuiet}
+	remove := control{ctl: r.clicker(&r.remove, c.ID), label: "Remove", describe: label, variant: variantQuiet}
 	head := func(gtx layout.Context) layout.Dimensions {
 		var thumb layout.Widget
 		if img != nil {
@@ -150,7 +151,7 @@ func (img *chipImage) below(env frame, look dockLook, name string, open bool) (n
 	switch {
 	case img.err != nil:
 		return func(gtx layout.Context) layout.Dimensions {
-			return chrome.PaintText(gtx, env.Shaper, small(look.palette.FailedText), "This image cannot be shown: "+img.err.Error())
+			return chrome.PaintText(gtx, env.Shaper, small(look.palette.FailedText), messages.ComposerImageError(img.err.Error()))
 		}, nil
 	case open || img.thumb.paint == nil:
 		if open && img.full.paint != nil {

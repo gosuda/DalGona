@@ -16,7 +16,7 @@ import (
 
 const inputSize = "unit.Sp(theme.InputTextSize)"
 
-var formPackages = []string{"composer", "decision", "manage", "panel"}
+var editorStyleOwners = []string{"chrome", "composer", "decision"}
 
 func editorStyleSize(n ast.Node) (string, bool) {
 	lit, ok := n.(*ast.CompositeLit)
@@ -62,7 +62,7 @@ func TestV05EditableFormTextUsesInputTextSize(t *testing.T) {
 	if theme.InputTextSize != 16 {
 		t.Fatalf("inputTextSize is %v sp, want 16", theme.InputTextSize)
 	}
-	for _, dir := range formPackages {
+	for _, dir := range editorStyleOwners {
 		sizes := editorSizes(t, dir)
 		if len(sizes) == 0 {
 			t.Errorf("%s lays out no editor.Style; the scan proves nothing there", dir)
@@ -71,6 +71,11 @@ func TestV05EditableFormTextUsesInputTextSize(t *testing.T) {
 			if size != inputSize {
 				t.Errorf("%s sets the editor text size to %q, want %s", at, size, inputSize)
 			}
+		}
+	}
+	for _, dir := range []string{"form", "manage", "panel"} {
+		for at := range editorSizes(t, dir) {
+			t.Errorf("%s bypasses the shared chrome field style", at)
 		}
 	}
 }
