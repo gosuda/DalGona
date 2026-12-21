@@ -156,7 +156,7 @@ func runWithRoot(root, source, out string) (summary, error) {
 	if err != nil {
 		return summary{}, err
 	}
-	counts, err := captureRecords(root, transcripts, expected, paths.out)
+	counts, err := captureRecords(paths.root, transcripts, expected, paths.out)
 	if err != nil {
 		return summary{}, err
 	}
@@ -713,6 +713,9 @@ func (s shard) widths() []int {
 
 func (c laneCost) nextWindow(s shard) answerRange {
 	r := c.window(s)
+	if r.Last < r.First && s.Client == "terminal" && s.Mode == "resumed" {
+		return answerRange{s.First, s.First}
+	}
 	if r.Last < r.First && s.Mode == "live" && !c.prefixKnown && s.First > 1 &&
 		c.capture <= c.budget(s.Client)-c.launch {
 		return answerRange{s.First, s.First}
@@ -1406,27 +1409,7 @@ type cleanedPaths struct {
 }
 
 func validatePaths(root, source, out string) (cleanedPaths, error) {
-	paths, err := cleanPaths(root, source, out)
-	if err != nil {
-		return cleanedPaths{}, err
-	}
-	err = inspectSource(paths.source)
-	if err != nil {
-		return cleanedPaths{}, err
-	}
-	resolvedRoot, resolvedSource, err := resolveSourcePath(paths.root, paths.source)
-	if err != nil {
-		return cleanedPaths{}, err
-	}
-	resolvedOut, err := resolveOutputPath(resolvedRoot, resolvedSource, paths.out)
-	if err != nil {
-		return cleanedPaths{}, err
-	}
-	return cleanedPaths{root: resolvedRoot, source: resolvedSource, out: resolvedOut}, nil
-}
-
-func cleanPaths(root, source, out string) (cleanedPaths, error) {
-	if root == "" || !filepath.IsAbs(root) {
+	if !filepath.IsAbs(root) {
 		return cleanedPaths{}, fmt.Errorf("invalid repository root")
 	}
 	if !filepath.IsAbs(source) {
@@ -1435,14 +1418,18 @@ func cleanPaths(root, source, out string) (cleanedPaths, error) {
 	if !filepath.IsAbs(out) {
 		return cleanedPaths{}, fmt.Errorf("output path must be absolute")
 	}
-	paths := cleanedPaths{root: filepath.Clean(root), source: filepath.Clean(source), out: filepath.Clean(out)}
-	if paths.out == paths.root || within(paths.root, paths.out) {
-		return cleanedPaths{}, fmt.Errorf("output path must be outside the checkout")
+	if err := inspectSource(source); err != nil {
+		return cleanedPaths{}, err
 	}
-	if paths.source == paths.out {
-		return cleanedPaths{}, fmt.Errorf("source and output paths must differ")
+	resolvedRoot, resolvedSource, err := resolveSourcePath(root, source)
+	if err != nil {
+		return cleanedPaths{}, err
 	}
-	return paths, nil
+	resolvedOut, err := resolveOutputPath(resolvedRoot, resolvedSource, out)
+	if err != nil {
+		return cleanedPaths{}, err
+	}
+	return cleanedPaths{root: resolvedRoot, source: resolvedSource, out: resolvedOut}, nil
 }
 
 func inspectSource(path string) error {
@@ -1490,17 +1477,35 @@ func resolveSourcePath(root, source string) (string, string, error) {
 	return resolvedRoot, resolvedSource, nil
 }
 
-func resolveOutputPath(resolvedRoot, resolvedSource, out string) (string, error) {
-	if _, err := os.Lstat(out); err == nil {
-		return "", fmt.Errorf("output path already exists")
+func checkOutputAbsent(path string) error {
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("output path already exists")
 	} else if !os.IsNotExist(err) {
-		return "", fmt.Errorf("inspect output path: %w", err)
+		return fmt.Errorf("inspect output path: %w", err)
 	}
-	resolvedParent, err := filepath.EvalSymlinks(filepath.Dir(out))
+	return nil
+}
+
+func trimTrailingSeparators(path string) string {
+	for len(path) > 0 && os.IsPathSeparator(path[len(path)-1]) {
+		path = path[:len(path)-1]
+	}
+	return path
+}
+
+func resolveOutputPath(resolvedRoot, resolvedSource, out string) (string, error) {
+	parent, name := filepath.Split(trimTrailingSeparators(out))
+	if parent == "" {
+		return "", fmt.Errorf("output path already exists")
+	}
+	resolvedParent, err := filepath.EvalSymlinks(parent)
 	if err != nil {
 		return "", fmt.Errorf("output parent does not exist")
 	}
-	resolvedOut := filepath.Join(resolvedParent, filepath.Base(out))
+	resolvedOut := filepath.Join(resolvedParent, name)
+	if err := checkOutputAbsent(resolvedOut); err != nil {
+		return "", err
+	}
 	if resolvedOut == resolvedRoot || within(resolvedRoot, resolvedOut) {
 		return "", fmt.Errorf("output path must be outside the checkout")
 	}

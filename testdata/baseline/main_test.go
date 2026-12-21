@@ -586,6 +586,57 @@ func TestValidatePathsResolvesSymlinkedOutputParentBeforeReplacement(t *testing.
 	}
 }
 
+func TestResolveOutputPathTrimsOnlyTrailingSeparators(t *testing.T) {
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	source := filepath.Join(parent, "input")
+	out := filepath.Join(parent, "output")
+	for _, suffix := range []string{"/", string(os.PathSeparator), "/" + string(os.PathSeparator)} {
+		got, resolveErr := resolveOutputPath(root, source, out+suffix)
+		if resolveErr != nil || got != out {
+			t.Errorf("output %q resolved to %q, want %q: %v", out+suffix, got, out, resolveErr)
+		}
+	}
+	if os.PathSeparator == '/' {
+		literal := out + `\`
+		got, resolveErr := resolveOutputPath(root, source, literal)
+		if resolveErr != nil || got != literal {
+			t.Errorf("output %q resolved to %q: %v", literal, got, resolveErr)
+		}
+	}
+}
+
+func TestValidatePathsTraversesSymlinkBeforeParent(t *testing.T) {
+	decoy, intended := t.TempDir(), t.TempDir()
+	batch := filepath.Join(intended, "batch")
+	makeTestDir(t, batch, 0o700)
+	link := filepath.Join(decoy, "link")
+	makeSymlink(t, batch, link)
+	writeTestFile(t, filepath.Join(decoy, "input"), []byte("decoy"))
+	writeTestFile(t, filepath.Join(intended, "input"), validInput())
+	parent := link + "/.."
+	paths, err := validatePaths(t.TempDir(), parent+"/input", parent+"/output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := readInputOnce(paths.source)
+	if err != nil || !bytes.Equal(data, validInput()) {
+		t.Errorf("read wrong transcript from %s: %v", paths.source, err)
+	}
+	writeTestFile(t, paths.out, []byte("baseline"))
+	assertPathAbsent(t, filepath.Join(decoy, "output"))
+	got, err := os.ReadFile(filepath.Join(intended, "output"))
+	if err != nil || string(got) != "baseline" {
+		t.Errorf("missing baseline in intended directory: %v", err)
+	}
+	if _, err := validatePaths(parent, filepath.Join(intended, "input"), filepath.Join(t.TempDir(), "out")); err == nil {
+		t.Error("accepted input inside resolved checkout")
+	}
+}
+
 func TestMeasuredShardPlan(t *testing.T) {
 	p := threadPlan{}
 	for i := range 201 {
@@ -675,6 +726,9 @@ func deadlineOutput(t *testing.T, first, last int) ([]byte, []byte) {
 	launch := start.UnixNano() - epoch
 	fmt.Fprintf(&stats, `{"kind":"launch","launch_ns":%d}`+"\n", launch)
 	prefix := time.Since(start)
+	if lane := os.Getenv("DALGONA_REPLAY_LANE"); lane != "live" {
+		return terminalSingletonOutput(t, &stats, answerRange{first, last}, stamp{Lane: lane, Launch: time.Duration(launch), Elapsed: prefix})
+	}
 	for i := first; i <= last; i++ {
 		if first == 1 && i == 324 || os.Getenv(envSource) == "blocked" {
 			fmt.Fprintf(&stats, `{"kind":"gap","answer":%d,"lane":"live","width":0,"reason":"deadline"}`+"\n", i)
@@ -735,6 +789,57 @@ func TestMeasuredShutdownReserve(t *testing.T) {
 	a, err := rec.run(t.Context(), threadPlan{source: "reserve"}, s, wallCap(s.Client, 0))
 	if err != nil || a.failed {
 		t.Fatalf("reserved capture failed: %v, %v", a.failed, err)
+	}
+}
+
+func terminalSingletonOutput(t *testing.T, stats *bytes.Buffer, window answerRange, timing stamp) ([]byte, []byte) {
+	t.Helper()
+	first, last, lane := window.First, window.Last, timing.Lane
+	if first != last {
+		t.Fatalf("expected one answer, got %d-%d", first, last)
+	}
+	var records bytes.Buffer
+	kind, feeds := "sizing", 1
+	if lane == "resumed" {
+		kind, feeds = "capture", last
+		r := outputRecord{ID: "2", Mode: lane, Index: last - 1, Copy: "answer", View: jsontext.Value(`{"rows100":["answer"],"rows60":["answer"]}`)}
+		if err := writeRecord(&records, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, width := range []int{100, 60} {
+		fmt.Fprintf(stats, `{"kind":"%s","answer":%d,"lane":"%s","width":%d,"elapsed_ns":%d,"prefix_ns":0,"launch_ns":%d,"feeds":%d,"entries":{"%d":1},"dropped":{"%d":0}}`+"\n",
+			kind, last, lane, width, timing.Elapsed, timing.Launch, feeds, last-1, last-1)
+	}
+	return records.Bytes(), stats.Bytes()
+}
+
+func TestCaptureLaneMeasuresPessimisticTerminalResume(t *testing.T) {
+	t.Setenv("BASELINE_DEADLINE_TEST", "yes")
+	dir := t.TempDir()
+	file, err := os.CreateTemp(dir, "ledger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	cost := laneCost{launch: 10 * time.Second, prefix: 3 * time.Second, capture: time.Second, calibrated: true, prefixKnown: true}
+	rec := recorder{root: dir, workDir: dir, args: []string{os.Args[0], "-test.run=^TestDeadlineRecorder$"}, ledger: file, costs: map[string]laneCost{"resumed": cost}}
+	p := threadPlan{answers: make([]int, 158), turns: make([]turnInput, 158)}
+	for i := range p.answers {
+		p.answers[i] = i
+		p.turns[i] = turnInput{Role: "assistant", Text: "answer"}
+	}
+	s := shard{2, "terminal", "resumed", answerRange{158, 158}}
+	if err = rec.captureLane(t.Context(), p, s); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, ok := decodeLedger(bytes.TrimSpace(raw))
+	if !ok || entry.Shard != s || entry.Record.Index != 157 || entry.Record.Copy != "answer" {
+		t.Fatalf("missing resumed answer 158: %s", raw)
 	}
 }
 
