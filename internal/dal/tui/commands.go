@@ -283,6 +283,13 @@ func (m *model) interruptTurn(threadID, turnID string) tea.Cmd {
 		return nil
 	}
 	params := rpc.TurnInterruptParams{ThreadID: threadID, TurnID: turnID}
+	if threadID == m.thread.id && turnID == m.thread.turnID {
+		if m.thread.interruptSent == params {
+			return nil
+		}
+		m.thread.interruptAcked = false
+		m.thread.interruptSent = params
+	}
 	return m.callRPC("turn/interrupt", params, resultMsg{op: "interrupt", text: threadID, turnID: turnID})
 }
 
@@ -571,9 +578,24 @@ func (m *model) applyInterrupt(msg resultMsg) tea.Cmd {
 	if msg.text != m.thread.id || msg.turnID != m.thread.turnID {
 		return nil
 	}
+	m.thread.interruptSent = rpc.TurnInterruptParams{ThreadID: msg.text, TurnID: msg.turnID}
+	m.thread.interruptAcked = true
 	m.setState(stateInterrupted)
 	m.noticef(interruptNotice)
 	return nil
+}
+
+func (m *model) interruptFailed(msg resultMsg) {
+	if msg.text != "" && msg.text != m.thread.id || msg.turnID != "" && msg.turnID != m.thread.turnID {
+		return
+	}
+	if msg.turnID == m.thread.interruptSent.TurnID {
+		if m.thread.interruptAcked {
+			return
+		}
+		m.thread.interruptSent = rpc.TurnInterruptParams{}
+	}
+	m.errorf("Interrupt failed: %s. If the turn is still running, press Esc twice.", failureCause(msg.err))
 }
 
 func (m *model) applyRewind(prompt string) {
@@ -593,9 +615,7 @@ func (m *model) applyResultError(msg resultMsg) tea.Cmd {
 		return nil
 	}
 	if msg.op == "interrupt" {
-		if msg.turnID == "" || msg.turnID == m.thread.turnID {
-			m.errorf("Interrupt failed: %s. If the turn is still running, press Esc twice.", failureCause(msg.err))
-		}
+		m.interruptFailed(msg)
 		return nil
 	}
 	if m.panelFailed(msg) || m.uncertainPrompt(msg) {
