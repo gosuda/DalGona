@@ -1,5 +1,6 @@
 <script lang="ts">
-import { untrack } from "svelte";
+import { getAbortSignal, tick, untrack } from "svelte";
+import { on } from "svelte/events";
 import {
 	formatAstDiffHeader,
 	formatSymbolDelta,
@@ -9,6 +10,7 @@ import {
 import { quoteText } from "#lib/attachments.ts";
 import {
 	type DiffLine,
+	hunkLineIndexes,
 	numberDigits,
 	parseDiff,
 	type QuoteSide,
@@ -25,6 +27,7 @@ interface Props {
 	readonly limit?: number;
 	readonly tail?: boolean;
 	readonly view?: "unified" | "split";
+	readonly activeHunk?: number | undefined;
 	readonly onQuote?: ((text: string) => void) | undefined;
 	readonly onInspectFlow?:
 		| ((symbol?: string, path?: string) => void)
@@ -46,6 +49,7 @@ let {
 	limit = diffLines,
 	tail = false,
 	view = "unified",
+	activeHunk,
 	onQuote,
 	onInspectFlow,
 }: Props = $props();
@@ -55,6 +59,14 @@ let disclosed = $state(untrack(() => open));
 $effect(() => {
 	disclosed = open;
 });
+
+function revealDiff(node: HTMLDetailsElement): () => void {
+	return on(node, "reveal-diff", () => {
+		disclosed = true;
+		expandedOverride = true;
+	});
+}
+
 const astSummary = $derived(change.astSummary);
 const showAstHeader = $derived(hasStructuralDelta(astSummary));
 const astCollapsedByDefault = $derived(shouldCollapseAstDiff(astSummary));
@@ -87,7 +99,32 @@ const rows = $derived.by((): readonly DiffRow[] => {
 	return tail ? [more, ...kept] : [...kept, more];
 });
 const splitRows = $derived(view === "split" ? toSplitDiff(rows) : []);
-const counted = $derived(change.additions !== undefined);
+const hunkRows = $derived.by((): readonly number[] => {
+	if (view === "split") {
+		const starts: number[] = [];
+		splitRows.forEach((row, index) => {
+			if (row.kind === "wide" && row.lineKind === "hunk") starts.push(index);
+		});
+		return starts;
+	}
+	const starts = hunkLineIndexes(kept);
+	return tail && hidden > 0 ? starts.map((index) => index + 1) : starts;
+});
+const hunkByRow = $derived.by(
+	() => new Map(hunkRows.map((rowIndex, hunk) => [rowIndex, hunk] as const)),
+);
+const copyable = $derived(
+	Boolean(change.diff) && !change.diffOmitted && showDiffBody && disclosed,
+);
+const copyTarget = $derived.by(() => {
+	const signal = getAbortSignal();
+	return { signal, text: change.diff };
+});
+let copyNotice = $state.raw<{ signal: AbortSignal; message: string }>();
+let root: HTMLDetailsElement | undefined;
+const hasCounts = $derived(
+	change.additions !== undefined || change.deletions !== undefined,
+);
 let anchor = $state.raw<{ line: DiffLine; side: QuoteSide } | null>(null);
 let endpoint = $state.raw<DiffLine | null>(null);
 const selection = $derived(
@@ -101,6 +138,44 @@ const selection = $derived(
 		: null,
 );
 const marked = $derived(selection && new Set(selection.lines));
+
+let lastActiveHunk: number | undefined = untrack(() => activeHunk);
+let pendingHunk: number | undefined =
+	lastActiveHunk === undefined || lastActiveHunk === 0
+		? undefined
+		: lastActiveHunk;
+$effect(() => {
+	const currentHunk = activeHunk;
+	const changed = currentHunk !== lastActiveHunk;
+	lastActiveHunk = currentHunk;
+	if (changed) pendingHunk = currentHunk;
+	if (pendingHunk === undefined) return;
+	const targetHunk = pendingHunk;
+	const rowIndex = hunkRows[targetHunk];
+	if (rowIndex === undefined) return;
+	pendingHunk = undefined;
+	void tick().then(() => {
+		root
+			?.querySelector("pre.diff")
+			?.children[rowIndex]?.scrollIntoView?.({ block: "start" });
+	});
+});
+
+async function copyPatch(): Promise<void> {
+	if (!copyable) return;
+	const target = copyTarget;
+	try {
+		await navigator.clipboard.writeText(target.text);
+		if (target.signal.aborted || copyTarget !== target) return;
+		copyNotice = { signal: target.signal, message: "Patch copied" };
+	} catch {
+		if (target.signal.aborted || copyTarget !== target) return;
+		copyNotice = {
+			signal: target.signal,
+			message: "Unable to copy. Select the patch text and copy it manually.",
+		};
+	}
+}
 
 function selectLine(line: DiffLine, side: QuoteSide, event: MouseEvent): void {
 	if (!event.shiftKey || !anchor || !kept.includes(anchor.line)) {
@@ -141,12 +216,14 @@ function insertQuote(): void {
 	{/if}
 {/snippet}
 
-<details class="file-change" class:wide-card={view === "split"} bind:open={disclosed}>
+<details class="file-change" class:wide-card={view === "split"} bind:open={disclosed} bind:this={root} {@attach revealDiff}>
 	<summary>
 		<span class="file-path">{change.path}</span>
 		<span class="kind">{kindWord}</span>
-		{#if counted}
-			<span class="counts"><span class="added">+{change.additions}</span>{#if change.deletions !== undefined}{" "}<span class="removed">−{change.deletions}</span>{/if}</span>
+		{#if hasCounts}
+			<span class="counts">{#if change.additions !== undefined}<span class="added">+{change.additions}</span>{/if}{#if change.additions !== undefined && change.deletions !== undefined}{" "}{/if}{#if change.deletions !== undefined}<span class="removed">−{change.deletions}</span>{/if}</span>
+		{:else}
+			<span class="counts-unavailable">Counts unavailable</span>
 		{/if}
 	</summary>
 	{#if showAstHeader && astSummary !== undefined}
@@ -185,10 +262,11 @@ function insertQuote(): void {
 	{:else if !showDiffBody}
 		<p class="omitted">Structural summary shown. Expand diff for raw lines.</p>
 	{:else if disclosed && view === "split"}
-		<pre class="diff split" class:numbered={digits > 0} style:--diff-digits={digits}>{#each splitRows as row, index (index)}{#if row.kind === "wide"}<span class="line wide {row.lineKind}">{row.text}</span>{:else}<span class="split-row"><span class="split-cell {row.left?.kind ?? 'empty'}">{#if row.left !== null}{#if digits > 0}{@render numberCell(row.left, "old")}{/if}<svelte:element this={tags[row.left.kind] ?? "span"} class="body"><span class="sign">{row.left.text.slice(0, 1)}</span><span class="code">{row.left.text.slice(1)}</span></svelte:element>{/if}</span><span class="split-cell {row.right?.kind ?? 'empty'}">{#if row.right !== null}{#if digits > 0}{@render numberCell(row.right, "new")}{/if}<svelte:element this={tags[row.right.kind] ?? "span"} class="body"><span class="sign">{row.right.text.slice(0, 1)}</span><span class="code">{row.right.text.slice(1)}</span></svelte:element>{/if}</span></span>{/if}{/each}</pre>
+		<pre class="diff split" class:numbered={digits > 0} style:--diff-digits={digits}>{#each splitRows as row, index (index)}{#if row.kind === "wide"}<span class="line wide {row.lineKind}" data-hunk={row.lineKind === "hunk" ? hunkByRow.get(index) : undefined} class:active-hunk={row.lineKind === "hunk" && hunkByRow.get(index) === activeHunk}>{row.text}</span>{:else}<span class="split-row"><span class="split-cell {row.left?.kind ?? 'empty'}">{#if row.left !== null}{#if digits > 0}{@render numberCell(row.left, "old")}{/if}<svelte:element this={tags[row.left.kind] ?? "span"} class="body"><span class="sign">{row.left.text.slice(0, 1)}</span><span class="code">{row.left.text.slice(1)}</span></svelte:element>{/if}</span><span class="split-cell {row.right?.kind ?? 'empty'}">{#if row.right !== null}{#if digits > 0}{@render numberCell(row.right, "new")}{/if}<svelte:element this={tags[row.right.kind] ?? "span"} class="body"><span class="sign">{row.right.text.slice(0, 1)}</span><span class="code">{row.right.text.slice(1)}</span></svelte:element>{/if}</span></span>{/if}{/each}</pre>
 	{:else if disclosed}
-		<pre class="diff" class:numbered={digits > 0} style:--diff-digits={digits}>{#each rows as row, index (index)}{#if row.kind === "hunk" || row.kind === "meta" || row.kind === "more"}<span class="line wide {row.kind}">{row.text}</span>{:else}<span class="line {row.kind}">{#if digits > 0}{@render numberCell(row, "old")}{@render numberCell(row, "new")}{/if}<svelte:element this={tags[row.kind] ?? "span"} class="body"><span class="sign">{row.text.slice(0, 1)}</span><span class="code">{row.text.slice(1)}</span></svelte:element></span>{/if}{/each}</pre>
+		<pre class="diff" class:numbered={digits > 0} style:--diff-digits={digits}>{#each rows as row, index (index)}{#if row.kind === "hunk" || row.kind === "meta" || row.kind === "more"}<span class="line wide {row.kind}" data-hunk={row.kind === "hunk" ? hunkByRow.get(index) : undefined} class:active-hunk={row.kind === "hunk" && hunkByRow.get(index) === activeHunk}>{row.text}</span>{:else}<span class="line {row.kind}">{#if digits > 0}{@render numberCell(row, "old")}{@render numberCell(row, "new")}{/if}<svelte:element this={tags[row.kind] ?? "span"} class="body"><span class="sign">{row.text.slice(0, 1)}</span><span class="code">{row.text.slice(1)}</span></svelte:element></span>{/if}{/each}</pre>
 	{/if}
+	{#if copyable}<div class="patch-copy"><button type="button" onclick={copyPatch}>Copy patch</button>{#if copyNotice?.signal === copyTarget.signal}<span role="status">{copyNotice.message}</span>{/if}</div>{/if}
 	{#if onQuote && selection}<button type="button" onclick={insertQuote}>Quote lines</button>{/if}
 </details>
 
@@ -227,10 +305,14 @@ function insertQuote(): void {
 		font-size: var(--size-caption);
 	}
 
-	.counts {
+	.counts, .counts-unavailable {
 		font-family: var(--face-mono);
 		font-size: var(--size-caption);
 		font-variant-numeric: tabular-nums;
+	}
+
+	.counts-unavailable {
+		color: var(--dim);
 	}
 
 	.added {
@@ -310,6 +392,7 @@ function insertQuote(): void {
 		font-family: var(--face-mono);
 		font-size: var(--size-caption);
 		line-height: var(--leading-code);
+		white-space: pre-wrap;
 	}
 
 	.line {
@@ -325,6 +408,8 @@ function insertQuote(): void {
 
 	.line.wide {
 		display: block;
+		overflow-wrap: anywhere;
+		min-width: 0;
 	}
 
 	.number {
@@ -360,6 +445,30 @@ function insertQuote(): void {
 	.body {
 		display: contents;
 		text-decoration: none;
+	}
+
+	.code {
+		min-width: 0;
+		overflow-wrap: anywhere;
+	}
+
+	.line.active-hunk {
+		background: var(--tone);
+		color: var(--text);
+	}
+
+	.line[data-hunk] {
+		scroll-margin-block-start: calc((var(--control-height-coarse) + var(--space-2)) * 2 + var(--space-4));
+	}
+
+	.patch-copy {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+		margin-block-start: var(--space-2);
+		color: var(--dim);
+		font-size: var(--size-caption);
 	}
 
 	.diff ins {

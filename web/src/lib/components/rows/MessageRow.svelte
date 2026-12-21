@@ -91,10 +91,9 @@ async function copyMessage(text: string): Promise<void> {
 	.message-head {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
 		flex-wrap: wrap;
 		gap: var(--space-2);
-		margin-block-end: var(--space-2);
+		margin-block-end: var(--space-1);
 	}
 
 	.item-label {
@@ -102,8 +101,6 @@ async function copyMessage(text: string): Promise<void> {
 		color: var(--dim);
 		font-size: var(--size-caption);
 		font-weight: var(--weight-control);
-		letter-spacing: var(--tracking-caption);
-		text-transform: uppercase;
 	}
 
 	.turn-actions {
@@ -123,37 +120,39 @@ async function copyMessage(text: string): Promise<void> {
 		article:focus-within .turn-actions {
 			opacity: 1;
 		}
+
+		article:focus-within .turn-actions {
+			transition: none;
+		}
 	}
 
 	.user-message {
-		border-inline-start: var(--selection-bar-width) solid var(--accent-text);
-		padding: var(--space-2) var(--space-4);
-		background: var(--tone);
+		border-inline-start: var(--selection-bar-width) solid var(--strong);
+		margin-inline-start: calc(-1 * (var(--space-2) + var(--selection-bar-width)));
+		padding-inline-start: var(--space-2);
+	}
+
+	.prose {
+		letter-spacing: var(--tracking-body);
+		line-height: var(--leading-body);
+		text-wrap-style: stable;
+		overflow-wrap: anywhere;
+	}
+
+	.user-message .prose,
+	.agent-message .prose :global(p) {
+		max-width: 70ch;
 	}
 
 	.user-message .prose {
-		max-width: 70ch;
 		margin: 0;
-		letter-spacing: var(--tracking-body);
-		line-height: var(--leading-body);
 		white-space: pre-wrap;
-		text-wrap-style: stable;
-	}
-
-	.agent-message {
-		padding-block: var(--space-2);
-	}
-
-	.agent-message .prose {
-		max-width: 70ch;
-		letter-spacing: var(--tracking-body);
-		line-height: var(--leading-body);
-		text-wrap-style: stable;
 	}
 
 	.keywords {
 		margin: var(--space-2) 0 0;
 		color: var(--dim);
 		font-size: var(--size-caption);
+		overflow-wrap: anywhere;
 	}
 </style>

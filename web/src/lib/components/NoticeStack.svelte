@@ -1,4 +1,5 @@
 <script lang="ts">
+import { MediaQuery } from "svelte/reactivity";
 import { handoffFocus, messageOrTranscript } from "#lib/focus.ts";
 import { countLabel } from "#lib/labels.ts";
 import type { Notice, WaitingElsewhere } from "#lib/types.ts";
@@ -9,6 +10,7 @@ interface Props {
 	onDismiss: (id: number) => void;
 	onOpenWaiting: (threadId: string) => void;
 	announcement?: string;
+	inMore?: boolean;
 }
 
 let {
@@ -17,25 +19,38 @@ let {
 	onDismiss,
 	onOpenWaiting,
 	announcement = "",
+	inMore = false,
 }: Props = $props();
+const compact = new MediaQuery("(max-width: 52rem)");
 let errors = $derived(notices.filter((notice) => notice.tone === "error"));
 let others = $derived(notices.filter((notice) => notice.tone !== "error"));
 let waitingText = $derived(
 	`${countLabel(waiting.count, "request", "requests")} waiting on another thread.`,
 );
+let showAll = $derived(inMore || !compact.current);
+let announcementText = $derived(
+	announcement === "" ||
+		errors.some((notice) => notice.text === announcement) ||
+		others.some((notice) => notice.text === announcement) ||
+		(waiting.count > 0 && waitingText === announcement)
+		? ""
+		: announcement,
+);
 </script>
 
-<div class="notices" role="alert" aria-atomic="false">
+<div class="notices" role={inMore ? undefined : "alert"} aria-atomic="false">
 	{#each errors as notice (notice.id)}
 		{@render row(notice)}
 	{/each}
 </div>
-<div class="notices" role="status" aria-atomic="false">
-	<p class="sr-only">{announcement}</p>
+<div class="notices" role={inMore ? undefined : "status"} aria-atomic="false">
+	{#if !inMore}
+		<p class="sr-only">{announcementText}</p>
+	{/if}
 	{#if waiting.count > 0}
-		<div class="notice notice-info">
-			<p>{waitingText}</p>
-			{#if waiting.threadId}
+		<div class="notice notice-info" class:sr-only={!showAll}>
+			<p class:sr-only={!showAll}>{waitingText}</p>
+			{#if showAll && waiting.threadId}
 				{@const threadId = waiting.threadId}
 				<button class="quiet" onclick={() => onOpenWaiting(threadId)}>Open thread</button>
 			{/if}
@@ -47,12 +62,15 @@ let waitingText = $derived(
 </div>
 
 {#snippet row(notice: Notice)}
-	<div class="notice notice-{notice.tone}">
-		<p>{notice.text}</p>
-		{#each notice.actions as action}
-			<button class="quiet" onclick={action.run} {@attach handoffFocus(messageOrTranscript, { preventScroll: true })}>{action.label}</button>
-		{/each}
-		<button class="quiet" onclick={() => onDismiss(notice.id)} {@attach handoffFocus(messageOrTranscript, { preventScroll: true })}>Dismiss</button>
+	{@const hidden = !showAll}
+	<div class="notice notice-{notice.tone}" class:sr-only={hidden}>
+		<p class:sr-only={hidden}>{notice.text}</p>
+		{#if !hidden}
+			{#each notice.actions as action}
+				<button class="quiet" onclick={action.run} {@attach handoffFocus(messageOrTranscript, { preventScroll: true })}>{action.label}</button>
+			{/each}
+			<button class="quiet" onclick={() => onDismiss(notice.id)} {@attach handoffFocus(messageOrTranscript, { preventScroll: true })}>Dismiss</button>
+		{/if}
 	</div>
 {/snippet}
 
@@ -72,6 +90,12 @@ let waitingText = $derived(
 		border-inline-start: var(--selection-bar-width) solid currentColor;
 		padding: var(--space-3);
 		font-size: var(--size-small);
+	}
+
+	.notice.sr-only {
+		margin: 0;
+		padding: 0;
+		border: 0;
 	}
 
 	.notice p {
@@ -98,9 +122,13 @@ let waitingText = $derived(
 		padding: var(--space-1) var(--space-3);
 	}
 
-	@media (max-width: 40rem) {
+	@media (max-width: 52rem) {
 		.notice {
-			margin-inline: var(--space-4);
+			margin-inline: 0;
+		}
+
+		.notice button {
+			min-height: var(--control-height-coarse);
 		}
 	}
 </style>

@@ -370,6 +370,11 @@ dialog.panel[open]:not(.instant)::backdrop {
 		transition: opacity var(--motion-fade) var(--ease);
 		transform: none;
 	}
+
+	:root[data-keyboard] dialog.panel[open]:not(.instant),
+	:root[data-keyboard] dialog.panel[open]:not(.instant)::backdrop {
+		transition: none;
+	}
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more),
@@ -468,6 +473,18 @@ dialog.panel[open]:not(.instant)::backdrop {
 	vertical-align: top;
 }
 
+.markdown :is(th, td)[align="left"] {
+	text-align: left;
+}
+
+.markdown :is(th, td)[align="center"] {
+	text-align: center;
+}
+
+.markdown :is(th, td)[align="right"] {
+	text-align: right;
+}
+
 .markdown th {
 	color: var(--dim);
 	font-weight: var(--weight-strong);
@@ -477,6 +494,22 @@ dialog.panel[open]:not(.instant)::backdrop {
 	border: 0;
 	border-block-start: var(--border-width) solid var(--line);
 	margin-block: var(--space-4);
+}
+
+:is(.diagram-rendered, .diagram-canvas) svg {
+	--bg: var(--canvas);
+	--_text: var(--text);
+	--_text-sec: var(--dim);
+	--_text-muted: var(--dim);
+	--_text-faint: var(--dim);
+	--_line: var(--dim);
+	--_arrow: var(--text);
+	--_node-fill: var(--surface);
+	--_node-stroke: var(--strong);
+	--_group-fill: var(--canvas);
+	--_group-hdr: var(--tone);
+	--_inner-stroke: var(--line);
+	--_key-badge: var(--tone);
 }
 
 .markdown .diagram-rendered {

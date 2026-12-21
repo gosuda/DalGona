@@ -11,7 +11,7 @@ import batch from "../../../internal/dal/tool/ask/testdata/transitions/client-ba
 import { RpcError } from "./protocol";
 import { parseQuestionRequest } from "./question";
 import { newOperationId } from "./session/turns";
-import { type RpcPort, Session } from "./session.svelte";
+import { type CapturedOffer, type RpcPort, Session } from "./session.svelte";
 import type {
 	AppNotification,
 	ApprovalRequest,
@@ -205,8 +205,9 @@ class FakePort implements RpcPort {
 	}
 	readonly responses: [RequestId, JsonValue][] = [];
 
-	respond(id: RequestId, result: JsonValue): void {
+	respond(id: RequestId, result: JsonValue): boolean {
 		this.responses.push([id, result]);
+		return true;
 	}
 
 	close(): void {}
@@ -475,6 +476,8 @@ describe("session", () => {
 				preview: "two",
 				snippet: "two",
 				matches: 1,
+				cwd: "/work",
+				updatedAt: 1,
 			},
 		]);
 		dropDuringSearch = true;
@@ -1340,6 +1343,10 @@ describe("session", () => {
 		port.question(question("req-2"));
 		const typed = [{ picked: ["Postgres"], other: "bad\u0000" }];
 		session.answerQuestion(request, typed);
+		const conflict = approval("req-1");
+		port.request(conflict);
+		expect(session.respondApproval(conflict, "accept")).toBe(false);
+		expect(session.currentRequest).toBe(request);
 		session.answerQuestion(request, [{ picked: [], other: "again" }]);
 		session.cancelQuestion(request);
 		expect(port.responses).toEqual([
@@ -3383,6 +3390,628 @@ describe("request pinning", () => {
 	});
 });
 
+describe("offer dispatch", () => {
+	beforeEach(() => {
+		vi.stubGlobal("history", { replaceState: vi.fn() });
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	test("a reviewed grandchild stays foreground through parent and child arrivals", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		port.deliver({ type: "childSpawned", threadId: "t1", childId: "child" });
+		port.deliver({ type: "childSpawned", threadId: "child", childId: "leaf" });
+		const leaf = { ...approval("first"), threadId: "leaf" };
+		port.request(leaf);
+		expect(session.currentRequest).toBe(leaf);
+		session.pinReview(leaf);
+		const offer = session.captureOffer(leaf);
+		if (!offer) throw new Error("missing leaf offer");
+		const parent = approval("second");
+		port.request(parent);
+		const child = { ...approval("third"), threadId: "child" };
+		port.request(child);
+		expect(session.waitingElsewhere).toEqual({ count: 0, threadId: null });
+		expect(session.openRequests).toEqual([leaf, parent, child]);
+		expect(session.decisionHeads).toEqual([leaf]);
+		expect(session.currentRequest).toBe(leaf);
+		expect(session.respondToOffer(offer, "accept")).toBe(true);
+		expect(session.currentRequest).toBe(parent);
+		session.stop();
+	});
+
+	test.each([true, false])(
+		"review after a family merge, back before resolution: %s",
+		async (back) => {
+			const { dial, ports } = fakeDial("t1");
+			const session = new Session(dial);
+			session.start(location);
+			await openThread(session, "t1");
+			const port = portAt(ports, 0);
+			const parent = approval("parent");
+			const child = { ...approval("child"), threadId: "t2" };
+			port.request(parent);
+			port.request(child);
+			session.pinReview(child);
+			expect(session.currentRequest).toBe(parent);
+			port.deliver({ type: "childSpawned", threadId: "t1", childId: "t2" });
+			expect(session.currentRequest).toBe(child);
+			expect(session.decisionHeads).toEqual([child]);
+			if (back) {
+				session.pinReview(null);
+				expect(session.currentRequest).toBe(parent);
+			}
+			port.deliver(resolvedNotice("t2", "child", "responded"));
+			expect(session.currentRequest).toBe(parent);
+			session.stop();
+		},
+	);
+
+	test("a basic question keeps its answer target when a same-thread approval reuses its ID", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const first = question("shared");
+		port.question(first);
+		const conflict = approval("shared");
+		port.request(conflict);
+		expect(session.currentRequest).toBe(first);
+		expect(session.respondApproval(conflict, "accept")).toBe(false);
+		session.answerQuestion(first, [{ picked: ["Postgres"], other: "" }]);
+		expect(port.responses).toEqual([
+			["shared", { answers: { q1: { answers: ["Postgres"] } } }],
+		]);
+		session.stop();
+	});
+
+	test("a live typed ID keeps its first thread and captured offer", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const first = { ...approval("first"), id: 7 };
+		const duplicate = { ...first, threadId: "t2" };
+		port.request(first);
+		const offer = session.captureOffer(first);
+		if (!offer) throw new Error("missing first offer");
+		port.request(duplicate);
+		expect(session.requests).toEqual([first]);
+		expect(session.captureOffer(duplicate)).toBeNull();
+		expect(session.respondToOffer(offer, "accept")).toBe(true);
+		expect(port.responses).toEqual([[7, { decision: "accept" }]]);
+		session.stop();
+	});
+
+	test("a dispatched approval reserves its ID against questions until resolution", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const request = approval("reserved");
+		port.request(request);
+		session.respondApproval(request, "accept");
+		const next = question("reserved");
+		port.question(next);
+		expect(session.currentRequest).toBeNull();
+		port.deliver(resolvedNotice("t1", "reserved", "responded"));
+		port.question(next);
+		expect(session.currentRequest).toBe(next);
+		session.stop();
+	});
+
+	test("a refused reply leaves the same approval available for retry", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const request = approval("retry");
+		port.request(request);
+		const offer = session.captureOffer(request);
+		if (!offer) throw new Error("missing retry offer");
+		vi.spyOn(port, "respond").mockReturnValueOnce(false);
+		expect(session.respondToOffer(offer, "accept")).toBe(false);
+		expect(session.currentRequest).toBe(request);
+		expect(session.respondToOffer(offer, "accept")).toBe(true);
+		expect(port.responses).toEqual([["retry", { decision: "accept" }]]);
+		session.stop();
+	});
+
+	test("heads keep a numeric active A and a string-ID child B on another family, and B answers exactly once with its own ID", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const active = { ...approval("7"), id: 7 };
+		const child = {
+			...approval("7"),
+			threadId: "child-b",
+			itemId: "call-b",
+			detail: "touch b",
+		};
+		port.deliver({
+			type: "childSpawned",
+			threadId: "t2",
+			childId: "child-b",
+		});
+		port.request(active);
+		port.request(child);
+		expect(session.requests.map((entry) => entry.id)).toEqual([7, "7"]);
+		expect(session.decisionHeads.map((entry) => entry.id)).toEqual([7, "7"]);
+		expect(session.currentRequest?.id).toBe(7);
+		expect(session.captureOffer(approval("ghost"))).toBeNull();
+		const offer = session.captureOffer(child);
+		if (offer === null) throw new Error("child offer was not captured");
+		expect(offer.request).toBe(child);
+		expect(offer.changes).toBeNull();
+		expect(Object.isFrozen(offer)).toBe(true);
+		const forged: CapturedOffer = {
+			request: child,
+			generation: offer.generation,
+			changes: null,
+		};
+		expect(session.respondToOffer(forged, "accept")).toBe(false);
+		expect(port.responses).toEqual([]);
+		expect(session.respondToOffer(offer, "accept")).toBe(true);
+		expect(session.respondToOffer(offer, "accept")).toBe(false);
+		session.respondApproval(child, "accept");
+		expect(port.responses).toEqual([["7", { decision: "accept" }]]);
+		expect(session.activeThreadId).toBe("t1");
+		expect(session.requests.map((entry) => entry.id)).toEqual([7]);
+		expect(session.decisionHeads.map((entry) => entry.id)).toEqual([7]);
+		expect(session.currentRequest?.id).toBe(7);
+		session.stop();
+	});
+
+	test("a request resolved after capture cannot be answered and does not grant its same-family successor", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const active = approval("req-a");
+		const successor = {
+			...approval("req-b"),
+			itemId: "call-2",
+			detail: "ls b",
+		};
+		port.request(active);
+		port.request(successor);
+		expect(session.decisionHeads.map((entry) => entry.id)).toEqual(["req-a"]);
+		const stale = session.captureOffer(active);
+		if (stale === null) throw new Error("active offer was not captured");
+		port.deliver(resolvedNotice("t1", "req-a", "responded"));
+		expect(session.requests.map((entry) => entry.id)).toEqual(["req-b"]);
+		expect(session.decisionHeads.map((entry) => entry.id)).toEqual(["req-b"]);
+		expect(session.respondToOffer(stale, "accept")).toBe(false);
+		expect(port.responses).toEqual([]);
+		expect(session.requests.map((entry) => entry.id)).toEqual(["req-b"]);
+		const fresh = session.captureOffer(successor);
+		if (fresh === null) throw new Error("successor offer was not captured");
+		expect(session.respondToOffer(fresh, "decline")).toBe(true);
+		expect(session.respondToOffer(fresh, "decline")).toBe(false);
+		expect(port.responses).toEqual([["req-b", { decision: "decline" }]]);
+		expect(session.requests).toEqual([]);
+		session.stop();
+	});
+
+	test("a captured offer from a previous connection cannot answer a same-ID redelivery, but a fresh capture can", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const request = approval("req-conn");
+		port.request(request);
+		const stale = session.captureOffer(request);
+		if (stale === null) throw new Error("offer was not captured");
+		port.drop();
+		expect(session.captureOffer(request)).toBeNull();
+		expect(session.respondToOffer(stale, "accept")).toBe(false);
+		expect(port.responses).toEqual([]);
+		await session.connect();
+		const reconnected = portAt(ports, 1);
+		expect(session.requests).toEqual([]);
+		expect(session.respondToOffer(stale, "accept")).toBe(false);
+		reconnected.request(request);
+		expect(session.requests).toEqual([request]);
+		expect(session.respondToOffer(stale, "accept")).toBe(false);
+		expect(reconnected.responses).toEqual([]);
+		const fresh = session.captureOffer(request);
+		if (fresh === null) {
+			throw new Error("redelivered offer was not captured");
+		}
+		expect(fresh.generation).not.toBe(stale.generation);
+		expect(session.respondToOffer(fresh, "accept")).toBe(true);
+		expect(session.respondToOffer(fresh, "accept")).toBe(false);
+		expect(reconnected.responses).toEqual([
+			["req-conn", { decision: "accept" }],
+		]);
+		expect(port.responses).toEqual([]);
+		expect(session.activeThreadId).toBe("t1");
+		session.stop();
+	});
+
+	test("a remote resolution for the wrong thread does not settle a captured child offer", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const active = approval("req-a");
+		const child = {
+			...approval("req-b"),
+			threadId: "child-b",
+			itemId: "call-b",
+			detail: "touch b",
+		};
+		port.deliver({
+			type: "childSpawned",
+			threadId: "t2",
+			childId: "child-b",
+		});
+		port.request(active);
+		port.request(child);
+		const offer = session.captureOffer(child);
+		if (offer === null) throw new Error("child offer was not captured");
+		port.deliver(resolvedNotice("t1", "req-b", "responded"));
+		expect(session.requests.map((entry) => entry.id)).toEqual([
+			"req-a",
+			"req-b",
+		]);
+		expect(session.decisionHeads.map((entry) => entry.id)).toEqual([
+			"req-a",
+			"req-b",
+		]);
+		expect(session.respondToOffer(offer, "accept")).toBe(true);
+		expect(session.respondToOffer(offer, "accept")).toBe(false);
+		expect(port.responses).toEqual([["req-b", { decision: "accept" }]]);
+		expect(session.requests.map((entry) => entry.id)).toEqual(["req-a"]);
+		session.stop();
+	});
+
+	test("a missing command blocks positive grants but permits decline", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const missing = { ...approval("req-nocmd"), detail: "   " };
+		port.request(missing);
+		const missingOffer = session.captureOffer(missing);
+		if (missingOffer === null) {
+			throw new Error("missing-command offer was not captured");
+		}
+		expect(session.respondToOffer(missingOffer, "accept")).toBe(false);
+		expect(session.respondToOffer(missingOffer, "acceptForSession")).toBe(
+			false,
+		);
+		expect(port.responses).toEqual([]);
+		expect(session.requests.map((entry) => entry.id)).toEqual(["req-nocmd"]);
+		expect(session.respondToOffer(missingOffer, "decline")).toBe(true);
+		expect(port.responses).toEqual([["req-nocmd", { decision: "decline" }]]);
+		expect(session.requests).toEqual([]);
+		session.stop();
+	});
+
+	test("a raw command detail can be accepted while its transcript item shows the masked command", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const parsed = parseNotification({
+			method: "item/completed",
+			params: {
+				completedAtMs: 1,
+				item: {
+					id: "call-1",
+					type: "commandExecution",
+					command: "curl -H 'Authorization: [redacted]'",
+					aggregatedOutput: "",
+					status: "completed",
+					exitCode: 0,
+				},
+				threadId: "t1",
+				turnId: "turn-1",
+			},
+		});
+		if (parsed === null) throw new Error("command item did not parse");
+		port.deliver(parsed);
+		const raw = {
+			...approval("req-secret"),
+			detail: "curl -H 'Authorization: Bearer sk-live-0123456789'",
+		};
+		port.request(raw);
+		expect(session.respondApproval(raw, "accept")).toBe(true);
+		expect(port.responses).toEqual([["req-secret", { decision: "accept" }]]);
+		expect(session.requests).toEqual([]);
+		session.stop();
+	});
+
+	test("a missing matching patch blocks positive grants but permits decline", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const request = fileApproval("req-nopatch", "t1", "fc-9");
+		port.request(request);
+		const offer = session.captureOffer(request);
+		if (offer === null) throw new Error("patch offer was not captured");
+		expect(offer.changes).toBeNull();
+		expect(session.respondToOffer(offer, "accept")).toBe(false);
+		expect(session.respondToOffer(offer, "acceptForSession")).toBe(false);
+		expect(port.responses).toEqual([]);
+		expect(session.requests.map((entry) => entry.id)).toEqual(["req-nopatch"]);
+		expect(session.respondToOffer(offer, "decline")).toBe(true);
+		expect(port.responses).toEqual([["req-nopatch", { decision: "decline" }]]);
+		expect(session.requests).toEqual([]);
+		session.stop();
+	});
+
+	test("patch evidence from another thread or turn does not fill a capture, and later matching evidence needs a fresh capture", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		port.deliver(patchNotice("t2", "fc-9", "wrong-thread.txt"));
+		port.deliver(patchNotice("t1", "fc-9", "old-turn.txt"));
+		const request = {
+			...fileApproval("req-patch", "t1", "fc-9"),
+			turnId: "turn-2",
+		};
+		port.request(request);
+		const stale = session.captureOffer(request);
+		if (stale === null) throw new Error("patch offer was not captured");
+		expect(stale.changes).toBeNull();
+		expect(session.respondToOffer(stale, "accept")).toBe(false);
+		const parsed = parseNotification({
+			method: "item/completed",
+			params: {
+				completedAtMs: 1,
+				item: {
+					id: "fc-9",
+					type: "fileChange",
+					status: "inProgress",
+					changes: [
+						{
+							path: "new.txt",
+							kind: { type: "update" },
+							diff: "@@\n+x\n",
+						},
+					],
+				},
+				threadId: "t1",
+				turnId: "turn-2",
+			},
+		});
+		if (parsed === null) throw new Error("file change did not parse");
+		port.deliver(parsed);
+		expect(session.respondToOffer(stale, "accept")).toBe(false);
+		expect(port.responses).toEqual([]);
+		const fresh = session.captureOffer(request);
+		if (fresh === null) {
+			throw new Error("fresh patch offer was not captured");
+		}
+		expect(paths(fresh.changes ?? [])).toEqual(["new.txt"]);
+		expect(session.respondToOffer(fresh, "accept")).toBe(true);
+		expect(session.respondToOffer(fresh, "accept")).toBe(false);
+		expect(port.responses).toEqual([["req-patch", { decision: "accept" }]]);
+		session.stop();
+	});
+
+	test.each([false, true])(
+		"resume pins only the current snapshot before dock activation (reconnect: %s)",
+		async (reconnect) => {
+			const request = fileApproval("snapshot", "t1", "fc-9");
+			const { dial, ports } = fakeDial("t1", {
+				"thread/resume": (params) => {
+					const previous = reconnect && ports.length === 1;
+					if (!previous) portAt(ports, ports.length - 1).request(request);
+					const item = {
+						id: "fc-9",
+						type: "fileChange",
+						status: "inProgress",
+						changes: [
+							{
+								path: previous ? "previous.txt" : "current.txt",
+								kind: { type: "update" },
+								diff: "@@\n+x\n",
+							},
+						],
+					};
+					return {
+						...resumeAnswer("t1")(params),
+						thread: thread("t1", [
+							{
+								id: "turn-1",
+								status: "inProgress",
+								items: [
+									{ id: item.id, type: "agentMessage", text: "Preparing" },
+									{ ...item, changes: [] },
+									item,
+								],
+							},
+						]),
+					};
+				},
+			});
+			const session = new Session(dial);
+			session.start(location);
+			await openThread(session, "t1");
+			if (reconnect) {
+				portAt(ports, 0).drop();
+				await session.connect();
+				await waitForThread(session, "t1");
+			}
+			expect(paths(session.approvalChanges)).toEqual(["current.txt"]);
+			const port = portAt(ports, reconnect ? 1 : 0);
+			port.deliver(patchNotice("t1", "fc-9", "replacement.txt"));
+			expect(paths(session.approvalChanges)).toEqual(["current.txt"]);
+			expect(paths(session.captureOffer(request)?.changes ?? [])).toEqual([
+				"current.txt",
+			]);
+			session.stop();
+		},
+	);
+
+	test("later patch edits do not replace evidence frozen in a captured offer", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		port.deliver(patchNotice("t1", "fc-9", "a.txt"));
+		const request = fileApproval("req-frozen", "t1", "fc-9");
+		port.request(request);
+		const offer = session.captureOffer(request);
+		if (offer === null) throw new Error("patch offer was not captured");
+		expect(paths(offer.changes ?? [])).toEqual(["a.txt"]);
+		port.deliver(patchNotice("t1", "fc-9", "b.txt"));
+		expect(paths(offer.changes ?? [])).toEqual(["a.txt"]);
+		expect(paths(session.approvalChanges)).toEqual(["a.txt"]);
+		expect(session.respondToOffer(offer, "accept")).toBe(true);
+		expect(session.respondToOffer(offer, "accept")).toBe(false);
+		expect(port.responses).toEqual([["req-frozen", { decision: "accept" }]]);
+		session.stop();
+	});
+
+	test("late matching patch for a request on another thread, after no evidence or an empty patch update, needs a fresh capture and answers without opening that thread", async () => {
+		for (const initiallyEmpty of [false, true]) {
+			const { dial, ports } = fakeDial("t1");
+			const session = new Session(dial);
+			session.start(location);
+			await openThread(session, "t1");
+			const port = portAt(ports, 0);
+			const countResumes = (): number =>
+				port.calls.filter((call) => call === "thread/resume").length;
+			const resumesBefore = countResumes();
+			if (initiallyEmpty) {
+				const parsed = parseNotification({
+					method: "item/fileChange/patchUpdated",
+					params: {
+						threadId: "t2",
+						turnId: "turn-1",
+						itemId: "fc-9",
+						changes: [],
+					},
+				});
+				if (parsed === null) {
+					throw new Error("empty patch notice did not parse");
+				}
+				port.deliver(parsed);
+			}
+			const request = fileApproval("req-other-thread", "t2", "fc-9");
+			port.request(request);
+			expect(session.decisionHeads.map((entry) => entry.id)).toEqual([
+				"req-other-thread",
+			]);
+			expect(session.currentRequest).toBeNull();
+			expect(session.activeThreadId).toBe("t1");
+			const stale = session.captureOffer(request);
+			if (stale === null) {
+				throw new Error("other-thread offer was not captured");
+			}
+			expect(stale.changes).toBeNull();
+			expect(session.respondToOffer(stale, "accept")).toBe(false);
+			expect(session.respondToOffer(stale, "acceptForSession")).toBe(false);
+			expect(port.responses).toEqual([]);
+			port.deliver(patchNotice("t2", "fc-9", "other-thread.txt"));
+			expect(session.respondToOffer(stale, "accept")).toBe(false);
+			expect(port.responses).toEqual([]);
+			const fresh = session.captureOffer(request);
+			if (fresh === null) {
+				throw new Error("fresh other-thread offer was not captured");
+			}
+			expect(paths(fresh.changes ?? [])).toEqual(["other-thread.txt"]);
+			expect(countResumes()).toBe(resumesBefore);
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.respondToOffer(fresh, "accept")).toBe(true);
+			expect(session.respondToOffer(fresh, "accept")).toBe(false);
+			session.respondApproval(request, "accept");
+			expect(port.responses).toEqual([
+				["req-other-thread", { decision: "accept" }],
+			]);
+			expect(countResumes()).toBe(resumesBefore);
+			expect(session.activeThreadId).toBe("t1");
+			session.stop();
+		}
+	});
+
+	test.each(["item/started", "item/completed"])(
+		"%s pins the first displayed patch before dock activation",
+		async (method) => {
+			const { dial, ports } = fakeDial("t1");
+			const session = new Session(dial);
+			session.start(location);
+			await openThread(session, "t1");
+			const port = portAt(ports, 0);
+			const request = fileApproval("late", "t1", "fc-9");
+			port.request(request);
+			const notice = parseNotification({
+				method,
+				params: {
+					threadId: "t1",
+					turnId: "turn-1",
+					startedAtMs: 1,
+					completedAtMs: 2,
+					item: {
+						id: "fc-9",
+						type: "fileChange",
+						status: "inProgress",
+						changes: [
+							{ path: "first.txt", kind: { type: "update" }, diff: "@@\n+x\n" },
+						],
+					},
+				},
+			});
+			if (notice === null) throw new Error("file change did not parse");
+			port.deliver(notice);
+			expect(paths(session.approvalChanges)).toEqual(["first.txt"]);
+			port.deliver(patchNotice("t1", "fc-9", "replacement.txt"));
+			expect(paths(session.approvalChanges)).toEqual(["first.txt"]);
+			expect(session.respondApproval(request, "accept")).toBe(true);
+			session.stop();
+		},
+	);
+
+	test("approvalChanges keeps the displayed patch when a later patch updates the same triple", async () => {
+		const { dial, ports } = fakeDial("t1");
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		port.deliver(patchNotice("t1", "fc-9", "displayed.txt"));
+		const request = fileApproval("req-display", "t1", "fc-9");
+		port.request(request);
+		expect(session.currentRequest?.id).toBe("req-display");
+		expect(paths(session.approvalChanges)).toEqual(["displayed.txt"]);
+		const offer = session.captureOffer(request);
+		if (offer === null) throw new Error("display offer was not captured");
+		expect(paths(offer.changes ?? [])).toEqual(["displayed.txt"]);
+		port.deliver(patchNotice("t1", "fc-9", "replaced.txt"));
+		expect(paths(session.approvalChanges)).toEqual(["displayed.txt"]);
+		expect(paths(offer.changes ?? [])).toEqual(["displayed.txt"]);
+		expect(session.respondToOffer(offer, "accept")).toBe(true);
+		expect(session.respondToOffer(offer, "accept")).toBe(false);
+		expect(port.responses).toEqual([["req-display", { decision: "accept" }]]);
+		session.stop();
+	});
+});
+
 function approval(id: string): ApprovalRequest {
 	return {
 		id,
@@ -3475,7 +4104,7 @@ describe("Stage 2B session RPCs and live topology", () => {
 		await session.selectThread("t1");
 		expect(session.running).toBe(true);
 
-		await session.runRecipe("review", "audit auth");
+		expect(await session.runRecipe("review", "audit auth")).toBe(false);
 		expect(calls).toHaveLength(0);
 		expect(
 			session.notices.some(
@@ -3488,7 +4117,7 @@ describe("Stage 2B session RPCs and live topology", () => {
 		portAt(ports, 0).deliver(completion("t1", "turn-1"));
 		expect(session.running).toBe(false);
 
-		await session.runRecipe("review", "  audit auth  ");
+		expect(await session.runRecipe("review", "  audit auth  ")).toBe(true);
 		expect(calls).toHaveLength(1);
 		expect(calls[0]?.params).toMatchObject({
 			target: "review",
@@ -3506,6 +4135,28 @@ describe("Stage 2B session RPCs and live topology", () => {
 		session.stop();
 	});
 
+	test("runRecipe reports a resolved failed run and keeps the draft eligible for retry", async () => {
+		const { dial } = fakeDial("none", {
+			"dalgona/recipe/run": () => ({
+				runId: "run-1",
+				threadId: "t2",
+				target: "review",
+				status: "failed",
+			}),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		try {
+			await expect(session.runRecipe("review", "audit")).resolves.toBe(false);
+			expect(session.notices.at(-1)).toMatchObject({
+				tone: "error",
+				text: expect.stringMatching(/review failed/i),
+			});
+		} finally {
+			session.stop();
+		}
+	});
+
 	test("runRecipe catches RPC failures and reports an error notice without rejecting", async () => {
 		const { dial, ports } = fakeDial("t1", {
 			"dalgona/recipe/run": () => {
@@ -3520,7 +4171,7 @@ describe("Stage 2B session RPCs and live topology", () => {
 
 		await expect(
 			session.runRecipe("workflows/check.star", "audit"),
-		).resolves.toBeUndefined();
+		).resolves.toBe(false);
 		expect(
 			session.notices.some(
 				(entry) =>

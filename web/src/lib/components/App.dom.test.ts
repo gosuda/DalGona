@@ -25,7 +25,7 @@ function idlePort(): RpcPort {
 	return {
 		call: () => Promise.reject(new Error("no call in this test")),
 		notify: (): void => undefined,
-		respond: (): void => undefined,
+		respond: () => true,
 		open: () => Promise.resolve(),
 		close: (): void => undefined,
 	};
@@ -369,7 +369,7 @@ describe("elapsed counter under reduced motion", () => {
 		beforeResponse = () => undefined;
 		await session.sendMessage("again");
 		await tick();
-		expect(elapsed()).toBe("");
+		expect(elapsed()).toBeUndefined();
 
 		handlers.onNotification(
 			parsed("turn/started", {
@@ -415,6 +415,52 @@ describe("thread header state", () => {
 		);
 		return session;
 	}
+
+	test("keeps the open header and sidebar on the same delivered causes", () => {
+		const { session, handlers } = connectedSession();
+		session.threads = [threadSummary("active", ["waitingOnUserInput"])];
+		handlers.onRequest(commandApproval("first", "cmd-1"));
+		handlers.onRequest(commandApproval("second", "cmd-2"));
+		const { container } = render(App, { props: { session } });
+		for (const selector of [".thread-head", ".sidebar .thread"]) {
+			const text = container.querySelector(selector)?.textContent;
+			expect(text).toContain("needs approval");
+			expect(text).toContain("2 more reasons");
+		}
+		session.stop();
+	});
+
+	test.each([
+		["Review approval", commandApproval("approval", "cmd"), "ls"],
+		[
+			"Answer question",
+			sandboxQuestion("question", "ask"),
+			"How should commands in this thread run?",
+		],
+	] as const)(
+		"opens %s without switching threads or replying",
+		async (label, request, detail) => {
+			const { session, handlers } = connectedSession();
+			session.activeThreadId = "reading";
+			if (request.method === "item/tool/requestUserInput") {
+				handlers.onQuestion(request);
+			} else {
+				handlers.onRequest(request);
+			}
+			const select = vi.spyOn(session, "selectThread");
+			render(App, { props: { session } });
+			await fireEvent.click(screen.getByRole("button", { name: label }));
+			expect(dialog().textContent).toContain(detail);
+			expect(select).not.toHaveBeenCalled();
+			expect(session.requests).toEqual([request]);
+			await userEvent
+				.setup()
+				.click(within(dialog()).getByRole("button", { name: /Back/ }));
+			expect(openDialogs()).toBe(0);
+			expect(session.activeThreadId).toBe("reading");
+			session.stop();
+		},
+	);
 
 	test("shows Waiting while the open thread waits on an approval", () => {
 		const { container } = render(App, {
@@ -905,6 +951,12 @@ describe("keyboard paths", () => {
 		);
 		handlers.onRequest(commandApproval("req-1", "cmd-1"));
 		await tick();
+		const newThread = within(
+			screen.getByRole("complementary", { name: "Thread navigation" }),
+		).getByRole("button", { name: "New thread" });
+		const threadRow = within(
+			screen.getByRole("navigation", { name: "Conversation threads" }),
+		).getByRole("button", { name: /^Untitled thread\b/ });
 		await fireEvent.scroll(stubTranscriptScroll());
 		await tick();
 		const user = userEvent.setup();
@@ -917,8 +969,8 @@ describe("keyboard paths", () => {
 		}
 		const expected: readonly [string, (el: HTMLElement) => boolean][] = [
 			["skip link", (el) => el.classList.contains("skip-link")],
-			["Start thread", (el) => el.textContent?.trim() === "Start thread"],
-			["thread", (el) => el.closest("nav") !== null && el.tagName === "BUTTON"],
+			["New thread", (el) => el === newThread],
+			["thread", (el) => el === threadRow],
 			[
 				"transcript",
 				(el) =>
@@ -967,11 +1019,44 @@ describe("keyboard paths", () => {
 		expect(send.mock.calls[0]?.[0]).toBe("ship it");
 	});
 
+	test("declining a foreground approval restores focus to Commands", async () => {
+		const { session, handlers } = connectedSession();
+		render(App, { props: { session } });
+		const opener = screen.getByRole("button", { name: "Commands" });
+		opener.focus();
+		handlers.onRequest(commandApproval("req-1", "cmd-1"));
+		await tick();
+		expect(document.activeElement).toBe(
+			screen.getByRole("heading", { name: "Run this command?" }),
+		);
+		await userEvent.setup().keyboard("n");
+		await tick();
+		expect(session.currentRequest).toBeNull();
+		expect(document.activeElement).toBe(opener);
+		session.stop();
+	});
+
+	test("declining queued approvals restores focus to Commands", async () => {
+		const { session, handlers } = connectedSession();
+		render(App, { props: { session } });
+		const opener = screen.getByRole("button", { name: "Commands" });
+		opener.focus();
+		handlers.onRequest(commandApproval("req-1", "cmd-1"));
+		handlers.onRequest(commandApproval("req-2", "cmd-2"));
+		await tick();
+		const user = userEvent.setup();
+		await user.keyboard("n");
+		expect(session.currentRequest?.id).toBe("req-2");
+		await user.keyboard("n");
+		await tick();
+		expect(session.currentRequest).toBeNull();
+		expect(document.activeElement).toBe(opener);
+		session.stop();
+	});
+
 	test("accepts an approval with Tab and Enter", async () => {
 		const { session, handlers } = connectedSession();
-		const respond = vi
-			.spyOn(session, "respondApproval")
-			.mockImplementation(() => undefined);
+		const respond = vi.spyOn(session, "respondApproval").mockReturnValue(true);
 		render(App, { props: { session } });
 		const request = commandApproval("req-1", "cmd-1");
 		handlers.onRequest(request);
@@ -1000,6 +1085,21 @@ describe("keyboard paths", () => {
 		session.activeThreadId = "thread-1";
 		await tick();
 		expect(document.querySelectorAll("img.mark")).toHaveLength(1);
+	});
+
+	test.each([
+		["/keys", "Keys"],
+		["/keywords", "Prompt keywords"],
+		["/help", "Keys"],
+	] as const)("opens %s from the composer", (command, title) => {
+		const { session } = connectedSession();
+		render(App, { props: { session } });
+		promptField().focus();
+		typeInPrompt(command);
+		fireEvent.keyDown(promptField(), { key: "Enter" });
+		expect(dialog().querySelector(".panel-head h2")?.textContent?.trim()).toBe(
+			title,
+		);
 	});
 
 	test("opens and closes every panel from the keyboard", () => {
@@ -1492,6 +1592,722 @@ function stubTranscriptScroll(): HTMLElement {
 	return transcript;
 }
 
+describe("return to reading", () => {
+	afterEach(() => {
+		cleanup();
+		vi.unstubAllGlobals();
+		localStorage.clear();
+	});
+
+	test.each(["Back", "Escape", "Accept"])(
+		"%s restores the detached parent and its file hunk",
+		async (action) => {
+			vi.stubGlobal("matchMedia", (media: string) => ({
+				media,
+				matches: false,
+				addEventListener: () => undefined,
+				removeEventListener: () => undefined,
+			}));
+			const respond = vi.fn<RpcPort["respond"]>(() => true);
+			const { session, handlers } = sessionWithHandler(() => ({
+				...pendingPort(),
+				respond,
+			}));
+			session.connection = "connected";
+			session.activeThreadId = "thread-1";
+			session.threads = Array.from({ length: 10 }, (_, index) => ({
+				...threadSummary("idle", []),
+				id: `thread-${index + 1}`,
+				title: `Reader ${index + 1}`,
+			}));
+			session.knownChildren = { "thread-1": ["thread-2"] };
+			session.transcript = {
+				...session.transcript,
+				threadId: "thread-1",
+				childThreadIds: ["thread-2"],
+				items: [
+					{
+						kind: "agentMessage",
+						id: "line",
+						text: "Read this sentence.",
+						complete: true,
+					},
+					{
+						kind: "fileChange",
+						id: "edit",
+						turnId: "turn-1",
+						status: "completed",
+						review: null,
+						changes: [
+							{
+								path: "src/a.ts",
+								kind: "update",
+								diffOmitted: false,
+								diff: "@@ -1 +1 @@\n-old\n+one\n@@ -9 +9 @@\n-old\n+two\n",
+							},
+						],
+					},
+				],
+			};
+			const select = vi.spyOn(session, "selectThread");
+			render(App, { props: { session } });
+			typeInPrompt("remember my draft");
+			await tick();
+			const field = promptField();
+			field.setSelectionRange(2, 8, "backward");
+			const viewport = stubTranscriptScroll();
+			viewport.scrollTop = 300;
+			const sentence = within(viewport).getAllByRole("listitem")[0];
+			if (!sentence) throw new Error("missing sentence");
+			let line = 320;
+			vi.spyOn(sentence, "getBoundingClientRect").mockImplementation(
+				() => new DOMRect(0, line - viewport.scrollTop, 300, 64),
+			);
+			await fireEvent.wheel(viewport, { deltaY: -90 });
+			expect(
+				screen.getByRole("button", { name: /Jump to latest/ }),
+			).toBeTruthy();
+			await fireEvent.click(screen.getByRole("button", { name: "Files · 1" }));
+			const files = screen.getByRole("complementary", {
+				name: "Changed files",
+			});
+			await fireEvent.click(
+				within(files).getByRole("button", { name: "Next hunk" }),
+			);
+			const filter = within(files).getByRole("searchbox");
+			await fireEvent.input(filter, { target: { value: "a.ts" } });
+			filter.focus();
+			handlers.onRequest({
+				...commandApproval("child-request", "run"),
+				threadId: "thread-2",
+			});
+			await tick();
+			expect(document.activeElement).toBe(filter);
+			expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+			await fireEvent.click(
+				screen.getByRole("button", { name: "Hide sidebar" }),
+			);
+			await fireEvent.keyDown(filter, { key: "b", ctrlKey: true });
+			await tick();
+			const review = dialog();
+			expect(review.textContent).toContain("Reader 2");
+			expect(respond).not.toHaveBeenCalled();
+			line += 75;
+			field.setSelectionRange(0, 0);
+			if (action === "Escape")
+				await fireEvent.keyDown(review, { key: "Escape" });
+			else
+				await userEvent
+					.setup()
+					.click(within(review).getByRole("button", { name: action }));
+			await tick();
+			if (action === "Accept") {
+				expect(respond).toHaveBeenCalledExactlyOnceWith("child-request", {
+					decision: "accept",
+				});
+			} else {
+				expect(respond).not.toHaveBeenCalled();
+				expect(session.requests.map((entry) => entry.id)).toEqual([
+					"child-request",
+				]);
+			}
+			expect(openDialogs()).toBe(0);
+			expect(select).not.toHaveBeenCalled();
+			expect(session.activeThreadId).toBe("thread-1");
+			expect(sentence.getBoundingClientRect().top).toBe(20);
+			expect(field.value).toBe("remember my draft");
+			expect([
+				field.selectionStart,
+				field.selectionEnd,
+				field.selectionDirection,
+			]).toEqual([2, 8, "backward"]);
+			expect(files.textContent).toContain("Hunk 2 of 2");
+			expect(document.activeElement).toBe(filter);
+			expect(within(files).getByDisplayValue("a.ts")).toBe(filter);
+			session.stop();
+		},
+	);
+
+	test.each(["Threads", "Ctrl+B"])(
+		"%s leaves a choice of waiting decisions open",
+		async (action) => {
+			vi.stubGlobal("matchMedia", (media: string) => ({
+				media,
+				matches: media.includes("max-width: 52rem"),
+				addEventListener: () => undefined,
+				removeEventListener: () => undefined,
+			}));
+			const { session, handlers } = connectedSession();
+			session.threads = ["thread-1", "thread-2"].map((id) => ({
+				...threadSummary("idle", []),
+				id,
+				title: id,
+			}));
+			for (const threadId of ["thread-1", "thread-2"])
+				handlers.onRequest({
+					...commandApproval(threadId, threadId),
+					threadId,
+				});
+			render(App, { props: { session } });
+			const threads = screen.getByRole("button", {
+				name: "Threads · Waiting 2",
+			});
+			if (action === "Threads") await userEvent.setup().click(threads);
+			else await fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+			await tick();
+			expect(threads.getAttribute("aria-expanded")).toBe("true");
+			expect(document.activeElement).toBe(
+				within(
+					screen.getByRole("dialog", { name: "Thread navigation" }),
+				).getByText("Close", { selector: "button" }),
+			);
+			expect(
+				screen.queryByRole("dialog", { name: "Review request" }),
+			).toBeNull();
+			const child = document.querySelector<HTMLElement>(
+				'li[data-thread-id="thread-2"]',
+			);
+			if (!child) throw new Error("Missing waiting child");
+			await fireEvent.click(
+				within(child).getByRole("button", { name: /Review approval/ }),
+			);
+			session.knownChildren = { "thread-1": ["thread-2"] };
+			await tick();
+			expect(session.decisionHeads.map((head) => head.id)).toEqual([
+				"thread-2",
+			]);
+			await fireEvent.click(
+				within(dialog()).getByRole("button", { name: "Back" }),
+			);
+			await tick();
+			expect(session.decisionHeads.map((head) => head.id)).toEqual([
+				"thread-1",
+			]);
+			expect(document.querySelector(".dock .request-card")).not.toBeNull();
+			session.stop();
+		},
+	);
+
+	test("reviewing a string ID does not clear a numeric dock answer", async () => {
+		const { session, handlers } = connectedSession();
+		session.activeThreadId = "reading";
+		handlers.onQuestion({
+			...sandboxQuestion("7", "dock"),
+			id: 7,
+			threadId: "reading",
+		});
+		handlers.onQuestion(sandboxQuestion("7", "review"));
+		render(App, { props: { session } });
+		await fireEvent.click(screen.getByRole("radio", { name: /^Accept/ }));
+		const open = screen
+			.getAllByRole("button", { name: "Answer question" })
+			.find(
+				(button) =>
+					button.closest("li")?.getAttribute("data-thread-id") === "thread-1",
+			);
+		if (!open) throw new Error("No review action for thread-1");
+		await fireEvent.click(open);
+		const review = within(dialog());
+		await fireEvent.click(review.getByRole("radio", { name: /^Dangerously/ }));
+		await fireEvent.click(
+			review.getByRole("button", { name: "Back to reading" }),
+		);
+		expect(
+			screen.getByRole("radio", { name: /^Accept/, checked: true }),
+		).toBeTruthy();
+		session.stop();
+	});
+
+	test("ending composition in Message does not reactivate approval shortcuts", async () => {
+		const { session, handlers } = connectedSession();
+		const respond = vi.spyOn(session, "respondApproval").mockReturnValue(true);
+		handlers.onRequest(commandApproval("one", "command"));
+		render(App, { props: { session } });
+		await tick();
+		expect(document.activeElement).toBe(
+			screen.getByRole("heading", { name: "Run this command?" }),
+		);
+		const field = screen.getByRole("textbox", { name: "Message" });
+		field.focus();
+		await fireEvent.compositionStart(field);
+		await fireEvent.compositionEnd(field);
+		await fireEvent.keyDown(document.activeElement ?? document.body, {
+			key: "y",
+		});
+		expect(respond).not.toHaveBeenCalled();
+		expect(document.activeElement).toBe(field);
+		session.stop();
+	});
+
+	test.each(["Run this command?", "Answer this question"])(
+		"resolving a composing dock question releases focus for %s",
+		async (name) => {
+			const { session, handlers } = connectedSession();
+			const request = sandboxQuestion("question", "ask");
+			handlers.onQuestion({
+				...request,
+				questions: request.questions.map((q) => ({ ...q, options: [] })),
+			});
+			render(App, { props: { session } });
+			const field = screen.getByRole("textbox", { name: /^Sandbox/ });
+			field.focus();
+			await fireEvent.compositionStart(field);
+			handlers.onNotification(
+				parsed("serverRequest/resolved", {
+					threadId: request.threadId,
+					requestId: request.id,
+				}),
+			);
+			if (name === "Run this command?") {
+				handlers.onRequest(commandApproval("one", "command"));
+			} else {
+				handlers.onQuestion(sandboxQuestion("next", "choice"));
+			}
+			await tick();
+			const title = screen.getByRole("heading", { name });
+			await vi.waitFor(() => expect(document.activeElement).toBe(title));
+			session.stop();
+		},
+	);
+
+	test("a resolved review waits for the composing field to leave before focusing the outcome", async () => {
+		const { session, handlers } = connectedSession();
+		session.activeThreadId = "reading";
+		const request = sandboxQuestion("question", "ask");
+		handlers.onQuestion({
+			...request,
+			questions: request.questions.map((q) => ({ ...q, options: [] })),
+		});
+		render(App, { props: { session } });
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Answer question" }),
+		);
+		const review = within(dialog());
+		const field = review.getByRole("textbox", { name: /^Sandbox/ });
+		field.focus();
+		await fireEvent.compositionStart(field);
+		handlers.onNotification(
+			parsed("serverRequest/resolved", {
+				threadId: request.threadId,
+				requestId: request.id,
+			}),
+		);
+		await tick();
+		await tick();
+		const outcome = review.getByRole("heading", { name: "Already resolved" });
+		expect(document.activeElement).not.toBe(outcome);
+		await vi.waitFor(() => expect(document.activeElement).toBe(outcome));
+		session.stop();
+	});
+
+	test("reviewed editors own Escape and held Escape cannot close review", async () => {
+		const { session, handlers } = connectedSession();
+		session.activeThreadId = "reading";
+		const request = sandboxQuestion("question", "ask");
+		const serverTime = Date.now();
+		handlers.onQuestion({
+			...request,
+			serverTime,
+			expiresAt: serverTime + 60_000,
+			receivedAt: performance.now(),
+			questions: request.questions.map((q) => ({
+				...q,
+				id: "q1",
+				options: [],
+				input: "text" as const,
+				context: "",
+				placeholder: "",
+				min: undefined,
+				max: undefined,
+				default: { picks: [], text: "" },
+			})),
+		});
+		render(App, { props: { session } });
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Answer question" }),
+		);
+		const review = within(dialog());
+		const field = review.getByRole("textbox", { name: "Sandbox" });
+		field.focus();
+		await fireEvent.input(field, { target: { value: "keep this" } });
+		await fireEvent.keyDown(field, { key: "Escape" });
+		const heading = review.getByRole("heading", { name: "Sandbox" });
+		expect(document.activeElement).toBe(heading);
+		await fireEvent.keyDown(heading, { key: "Escape", repeat: true });
+		expect(document.activeElement).toBe(heading);
+		await fireEvent.click(review.getByRole("button", { name: "Review" }));
+		await fireEvent.keyDown(review.getByRole("button", { name: "Submit" }), {
+			key: "Escape",
+		});
+		expect(review.getByDisplayValue("keep this")).toBeTruthy();
+		session.stop();
+	});
+
+	test("a held Dismiss cannot answer the next sibling question", async () => {
+		const { session, handlers } = connectedSession();
+		session.activeThreadId = "child";
+		session.knownChildren = { "thread-1": ["child", "sibling"] };
+		for (const threadId of ["child", "sibling"]) {
+			const request = sandboxQuestion(threadId, threadId);
+			handlers.onQuestion({
+				...request,
+				threadId,
+				questions: request.questions.map((q) => ({ ...q, options: [] })),
+			});
+		}
+		const dismiss = vi.spyOn(session, "cancelQuestion");
+		render(App, { props: { session } });
+		const user = userEvent.setup();
+		const target = screen.getByRole("button", { name: "Dismiss" });
+		await user.pointer({ target, keys: "[MouseLeft>]" });
+		handlers.onNotification(
+			parsed("serverRequest/resolved", {
+				threadId: "child",
+				requestId: "child",
+			}),
+		);
+		await tick();
+		expect(session.currentRequest?.id).toBe("sibling");
+		await user.pointer({
+			target: screen.getByRole("button", { name: "Dismiss" }),
+			keys: "[/MouseLeft]",
+		});
+		expect(dismiss).not.toHaveBeenCalled();
+		session.stop();
+	});
+
+	test("basic question edits survive entering review and returning to the dock", async () => {
+		const { session, handlers } = connectedSession();
+		const request = sandboxQuestion("question", "ask");
+		handlers.onQuestion({
+			...request,
+			questions: request.questions.map((q) => ({ ...q, options: [] })),
+		});
+		render(App, { props: { session } });
+		const field = screen.getByRole("textbox", { name: /^Sandbox/ });
+		await fireEvent.input(field, { target: { value: "draft" } });
+		await fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
+		await fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+		await tick();
+		const review = dialog();
+		await fireEvent.input(within(review).getByDisplayValue("draft"), {
+			target: { value: "revised" },
+		});
+		await fireEvent.click(
+			within(review).getByRole("button", { name: "Back to reading" }),
+		);
+		await tick();
+		expect(screen.getByRole("textbox", { name: /^Sandbox/ })).toBe(
+			screen.getByDisplayValue("revised"),
+		);
+		session.stop();
+	});
+
+	test("closed Threads names one waiting child and opens the only eligible decision", async () => {
+		vi.stubGlobal("matchMedia", (media: string) => ({
+			media,
+			matches: media.includes("max-width: 52rem"),
+			addEventListener: () => undefined,
+			removeEventListener: () => undefined,
+		}));
+		const { session, handlers } = connectedSession();
+		session.knownChildren = { "thread-1": ["child"] };
+		handlers.onRequest({
+			...commandApproval("child-req", "child-run"),
+			threadId: "child",
+		});
+		render(App, { props: { session } });
+		const threads = screen.getByRole("button", { name: "Threads · Waiting 1" });
+		await userEvent.setup().click(threads);
+		expect(
+			within(dialog()).getByRole("button", { name: "Accept" }),
+		).toBeTruthy();
+		await fireEvent.click(
+			within(dialog()).getByRole("button", { name: "Back" }),
+		);
+		await tick();
+		expect(document.activeElement).toBe(threads);
+		expect(threads.getAttribute("aria-expanded")).toBe("false");
+		expect(session.requests.map((entry) => entry.id)).toEqual(["child-req"]);
+		await userEvent.setup().click(threads);
+		await userEvent
+			.setup()
+			.click(within(dialog()).getByRole("button", { name: "Show threads" }));
+		expect(
+			screen.getByRole("dialog", { name: "Thread navigation" }),
+		).toBeTruthy();
+		expect(threads.getAttribute("aria-expanded")).toBe("true");
+		expect(session.requests.map((entry) => entry.id)).toEqual(["child-req"]);
+		session.stop();
+	});
+
+	async function openFileSheet(
+		width: number,
+		variant?: "collapsed" | "duplicate",
+	) {
+		vi.stubGlobal("matchMedia", (media: string) => ({
+			media,
+			matches:
+				media.includes("max-width: 70rem") ||
+				(width <= 52 && media.includes("max-width: 52rem")),
+			addEventListener: () => undefined,
+			removeEventListener: () => undefined,
+		}));
+		const { session, handlers } = connectedSession();
+		session.transcript = {
+			...session.transcript,
+			threadId: "thread-1",
+			items: ["first", "second"].map((turnId) => ({
+				kind: "fileChange" as const,
+				id: "edit",
+				turnId,
+				status: "completed",
+				review: null,
+				changes: [
+					...(variant === "duplicate"
+						? [
+								{
+									path: `${turnId}.ts`,
+									kind: "update",
+									diffOmitted: false,
+									diff: "@@ -1 +1 @@\n-old\n+earlier\n",
+								},
+							]
+						: []),
+					{
+						path: `${turnId}.ts`,
+						kind: "update",
+						diffOmitted: false,
+						...(variant === "collapsed"
+							? {
+									astSummary: {
+										path: `${turnId}.ts`,
+										language: "typescript",
+										changedLines: 44,
+										collapseBody: true,
+										symbols: [],
+										importsAdded: ["fs"],
+										importsRemoved: [],
+										callsChanged: [],
+									},
+								}
+							: {}),
+						diff: "@@ -1 +1 @@\n-old\n+one\n@@ -9 +9 @@\n-old\n+two\n",
+					},
+				],
+			})),
+		};
+		render(App, { props: { session } });
+		await fireEvent.click(screen.getByRole("button", { name: "Files · 2" }));
+		const sheet = dialog();
+		return { session, handlers, sheet };
+	}
+
+	test.each(["collapsed", "duplicate"] as const)(
+		"Open source centers the selected raw hunk for a %s change",
+		async (variant) => {
+			const { session, sheet } = await openFileSheet(48, variant);
+			await fireEvent.input(within(sheet).getByRole("searchbox"), {
+				target: { value: "second" },
+			});
+			await fireEvent.click(
+				within(sheet).getByRole("button", { name: "Next hunk" }),
+			);
+			const center = vi
+				.spyOn(Element.prototype, "scrollIntoView")
+				.mockImplementation(() => {});
+			await userEvent
+				.setup()
+				.click(within(sheet).getByRole("button", { name: "Open source" }));
+			await tick();
+			const row = within(
+				screen.getByRole("region", { name: "Transcript" }),
+			).getAllByRole("listitem")[1];
+			const hunk = row?.querySelector('details[open] [data-hunk="1"]');
+			expect(hunk?.textContent).toContain("@@ -9 +9 @@");
+			expect(
+				center.mock.contexts[
+					center.mock.calls.findIndex(
+						([options]) =>
+							typeof options === "object" && options.block === "center",
+					)
+				],
+			).toBe(hunk);
+			const file = hunk?.closest("details");
+			if (!file) throw new Error("Missing source file");
+			file.open = false;
+			await fireEvent(file, new Event("toggle"));
+			expect(file.querySelector("[data-hunk]")).toBeNull();
+			await fireEvent.click(
+				screen.getByRole("button", { name: "Back to changed files" }),
+			);
+			center.mockClear();
+			await userEvent
+				.setup()
+				.click(within(sheet).getByRole("button", { name: "Open source" }));
+			await tick();
+			expect(file.open).toBe(true);
+			expect(center.mock.contexts).toContain(
+				file.querySelector('[data-hunk="1"]'),
+			);
+			session.stop();
+		},
+	);
+
+	test("exit clears suspended Files navigation on reconnect", async () => {
+		vi.spyOn(window, "close").mockImplementation(() => {});
+		const { session, sheet } = await openFileSheet(48);
+		const user = userEvent.setup();
+		await user.type(within(sheet).getByRole("searchbox"), "second");
+		await user.click(
+			within(sheet).getByRole("button", { name: "Open source" }),
+		);
+		expect(
+			screen.getByRole("button", { name: "Back to changed files" }),
+		).toBeTruthy();
+		await user.type(promptField(), "/exit{Enter}");
+		await user.click(screen.getByRole("button", { name: "Reconnect" }));
+		expect(
+			screen.queryByRole("button", { name: "Back to changed files" }),
+		).toBeNull();
+		session.stop();
+	});
+
+	test.each([48, 60])(
+		"Open source suspends the file sheet and restores its selected hunk at %irem",
+		async (width) => {
+			const { session, handlers, sheet } = await openFileSheet(width);
+			const filter = within(sheet).getByRole("searchbox");
+			await fireEvent.input(filter, { target: { value: "second" } });
+			await fireEvent.click(
+				within(sheet).getByRole("button", { name: "Next hunk" }),
+			);
+			const previous = session.transcript.items[1];
+			if (previous?.kind !== "fileChange")
+				throw new Error("Missing file change");
+			session.transcript = {
+				...session.transcript,
+				items: [
+					...session.transcript.items,
+					{
+						...previous,
+						changes: previous.changes.map((change) => ({
+							...change,
+							diff: "@@ -1 +1 @@\n-old\n+newer\n",
+						})),
+					},
+				],
+			};
+			await tick();
+			const source = within(sheet).getByRole("button", { name: "Open source" });
+			await userEvent.setup().click(source);
+			expect(sheet.open).toBe(false);
+			const transcript = screen.getByRole("region", { name: "Transcript" });
+			expect(document.activeElement).toBe(
+				within(transcript).getAllByRole("listitem")[1],
+			);
+			const selected = within(transcript).getByText("second.ts", {
+				selector: "summary span",
+			});
+			expect(selected.closest("details")?.open).toBe(true);
+			expect(selected.closest("details")?.textContent).toContain("+two");
+			await fireEvent.click(
+				screen.getByRole("button", { name: "Back to changed files" }),
+			);
+			await tick();
+			expect(sheet.open).toBe(true);
+			expect(document.activeElement).toBe(source);
+			expect(within(sheet).getByDisplayValue("second")).toBe(filter);
+			expect(sheet.textContent).toContain("Hunk 2 of 2");
+			await userEvent.setup().click(source);
+			handlers.onRequest(commandApproval("one", "command"));
+			await tick();
+			expect(document.activeElement).toBe(
+				screen.getByRole("heading", { name: "Run this command?" }),
+			);
+			await userEvent.setup().keyboard(width === 48 ? "{Escape}" : "n");
+			await tick();
+			if (width === 48)
+				await fireEvent.keyDown(document.activeElement ?? document.body, {
+					key: "Escape",
+					repeat: true,
+				});
+			expect(sheet.open).toBe(false);
+			const files = screen.getByRole("button", { name: "Files · 2" });
+			expect(files.getAttribute("aria-expanded")).toBe("false");
+			await fireEvent.click(files);
+			await tick();
+			expect(sheet.open).toBe(true);
+			expect(document.activeElement).toBe(source);
+			expect(within(sheet).getByDisplayValue("second")).toBe(filter);
+			expect(sheet.textContent).toContain("Hunk 2 of 2");
+			session.transcript = {
+				...session.transcript,
+				items: session.transcript.items.filter((item) => item !== previous),
+			};
+			await tick();
+			await userEvent.setup().click(source);
+			expect(sheet.open).toBe(true);
+			expect(
+				within(sheet).getByText("Source unavailable for second.ts."),
+			).toBeTruthy();
+			await fireEvent.click(
+				within(sheet).getByRole("button", { name: "View newer changes" }),
+			);
+			await userEvent
+				.setup()
+				.click(within(sheet).getByRole("button", { name: "Open source" }));
+			expect(document.activeElement).toBe(
+				within(transcript).getAllByRole("listitem")[1],
+			);
+			session.stop();
+		},
+	);
+
+	test("dismissing a notice leaves the foreground approval focused", async () => {
+		const { session, handlers } = connectedSession();
+		session.notify("info", "Check your changes");
+		render(App, { props: { session } });
+		handlers.onRequest(commandApproval("one", "command"));
+		await tick();
+		const title = document.activeElement;
+		expect(title?.closest(".request-card")).toBeTruthy();
+		promptField().focus();
+		expect(document.activeElement).toBe(promptField());
+		await userEvent
+			.setup()
+			.click(screen.getByRole("button", { name: "Dismiss" }));
+		await tick();
+		expect(document.activeElement).toBe(title);
+		expect(screen.queryByText("Check your changes")).toBeNull();
+		session.stop();
+	});
+
+	test("Dismiss returns to the notice opener before falling back to Message or transcript", async () => {
+		const { session } = connectedSession();
+		render(App, { props: { session } });
+		const opener = screen.getByRole("button", { name: "Commands" });
+		opener.focus();
+		for (const target of [
+			opener,
+			promptField(),
+			document.getElementById("transcript"),
+		]) {
+			session.notify("info", "Check your changes");
+			await tick();
+			const dismiss = screen.getByRole("button", { name: "Dismiss" });
+			dismiss.focus();
+			if (target !== opener) opener.setAttribute("disabled", "");
+			if (target?.id === "transcript") promptField().disabled = true;
+			await fireEvent.click(dismiss);
+			await tick();
+			expect(screen.queryByText("Check your changes")).toBeNull();
+			expect(document.activeElement).toBe(target);
+		}
+		session.stop();
+	});
+});
+
 describe("dock height", () => {
 	afterEach(() => {
 		Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
@@ -1968,9 +2784,12 @@ describe("page live regions", () => {
 });
 
 describe("collapsible sidebar, mobile drawer, and subagent attention bubbling", () => {
+	const desktopWidth = window.innerWidth;
+
 	afterEach(() => {
 		cleanup();
 		vi.unstubAllGlobals();
+		window.innerWidth = desktopWidth;
 	});
 
 	test("Cmd/Ctrl+B collapses and restores the desktop sidebar", async () => {
@@ -1989,7 +2808,85 @@ describe("collapsible sidebar, mobile drawer, and subagent attention bubbling", 
 		session.stop();
 	});
 
+	test("keeps compact notice actions in More and only live text in the dock", async () => {
+		vi.stubGlobal("matchMedia", (query: string) => ({
+			matches: query === "(max-width: 52rem)",
+			media: query,
+			addEventListener: () => undefined,
+			removeEventListener: () => undefined,
+		}));
+		const { session } = connectedSession();
+		const { container } = render(App, { props: { session } });
+		const dock = container.querySelector(".dock");
+		const alert = dock?.querySelector(".notices[role=alert]");
+		const status = dock?.querySelector(".notices[role=status]");
+		const retry = vi.fn();
+		session.notices = [
+			{ id: 1, tone: "info", text: "Online.", actions: [] },
+			{
+				id: 2,
+				tone: "error",
+				text: "Save failed.",
+				actions: [{ label: "Try again", run: retry }],
+			},
+		];
+		await tick();
+		expect(alert?.textContent).toContain("Save failed.");
+		expect(status?.textContent).toContain("Online.");
+		expect(
+			dock?.querySelector(".notice:not(.sr-only), .notice button"),
+		).toBeNull();
+		const more = screen.getByRole("button", { name: "More" });
+		const actions = document.getElementById(
+			more.getAttribute("popovertarget") ?? "",
+		);
+		if (!actions) throw new Error("Missing More popover");
+		expect(actions.querySelector(".notice p")?.textContent).toBe(
+			"Save failed.",
+		);
+		await fireEvent.click(within(actions).getByText("Try again"));
+		expect(retry).toHaveBeenCalledOnce();
+		const [dismiss] = within(actions).getAllByText("Dismiss");
+		if (!dismiss) throw new Error("Missing error dismissal");
+		await fireEvent.click(dismiss);
+		await vi.waitFor(() =>
+			expect(alert?.textContent).not.toContain("Save failed."),
+		);
+		expect(actions.textContent).toContain("Online.");
+		expect(dock?.querySelector(".notices[role=alert]")).toBe(alert);
+		expect(dock?.querySelector(".notices[role=status]")).toBe(status);
+		session.stop();
+	});
+
+	test("keeps compact agent activity and parent navigation inside More", async () => {
+		vi.stubGlobal("matchMedia", (query: string) => ({
+			matches: query === "(max-width: 52rem)",
+			media: query,
+			addEventListener: () => undefined,
+			removeEventListener: () => undefined,
+		}));
+		const { session } = connectedSession();
+		session.threads = [
+			...session.threads,
+			{ ...threadSummary("idle", []), id: "root", title: "Root" },
+			{ ...threadSummary("active", []), id: "worker", title: "Worker" },
+		];
+		session.knownChildren = { root: ["thread-1"], "thread-1": ["worker"] };
+		session.transcript = { ...session.transcript, childThreadIds: ["worker"] };
+		const { container } = render(App, { props: { session } });
+		const more = screen.getByRole("button", { name: "More" });
+		const actions = document.getElementById(
+			more.getAttribute("popovertarget") ?? "",
+		);
+		expect(actions?.textContent).toContain("Back to Root");
+		expect(actions?.textContent).toContain("1 working");
+		expect(container.querySelector(".dock .subagent-dock")).toBeNull();
+		expect(container.querySelector(".workspace > .parent-bar")).toBeNull();
+		session.stop();
+	});
+
 	test("toggles a slide-over drawer on narrow viewports and closes on Escape or thread select", async () => {
+		window.innerWidth = 375;
 		vi.stubGlobal("matchMedia", (query: string) => ({
 			matches: query.includes("max-width: 52rem"),
 			media: query,
@@ -2002,7 +2899,7 @@ describe("collapsible sidebar, mobile drawer, and subagent attention bubbling", 
 			.mockResolvedValue(undefined);
 		const { container } = render(App, { props: { session } });
 		const shell = container.querySelector(".shell");
-		const toggle = screen.getByRole("button", { name: "Threads" });
+		const toggle = screen.getByRole("button", { name: "Threads · Waiting 0" });
 		expect(shell?.classList.contains("drawer-open")).toBe(false);
 		expect(toggle.getAttribute("aria-expanded")).toBe("false");
 
@@ -2050,12 +2947,20 @@ describe("collapsible sidebar, mobile drawer, and subagent attention bubbling", 
 			...commandApproval("req-child", "cmd-child"),
 			threadId: "child-1",
 		});
-		const { container } = render(App, { props: { session } });
+		render(App, { props: { session } });
 		await tick();
-		const row = container.querySelector('button.thread[data-attention="true"]');
-		expect(row?.textContent).toContain("Root thread");
-		expect(row?.textContent).toContain("Waiting");
-		expect(row?.textContent).toContain("Subagent waiting");
+		const row = within(
+			screen.getByRole("navigation", { name: "Conversation threads" }),
+		).getByRole("button", { name: /Root thread.*Subagent waiting/ });
+		expect(row.textContent).toContain("Root thread");
+		expect(row.textContent).toContain("Subagent waiting");
+		expect(row.hasAttribute("data-attention")).toBe(false);
+		expect(screen.getByRole("button", { name: "Waiting 1" })).toBeTruthy();
+		const review = screen.getByRole("button", { name: "Review approval" });
+		expect(review.closest("li")?.getAttribute("data-thread-id")).toBe(
+			"child-1",
+		);
+		expect(review.closest("li")?.textContent).toContain("needs approval");
 		session.stop();
 	});
 
@@ -2089,6 +2994,36 @@ describe("collapsible sidebar, mobile drawer, and subagent attention bubbling", 
 		await fireEvent.keyDown(window, { key: "k", metaKey: true });
 		await tick();
 		expect(openDialogs()).toBe(0);
+		session.stop();
+	});
+
+	test("a palette command run from the app appears under Recent when the palette reopens", async () => {
+		const { session } = connectedSession();
+		render(App, { props: { session } });
+
+		await fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+		await tick();
+		const input = screen.getByRole("combobox", { name: "Command palette" });
+		await fireEvent.input(input, { target: { value: "toggle sidebar" } });
+		await tick();
+		await fireEvent.keyDown(input, { key: "Enter" });
+		await tick();
+		expect(openDialogs()).toBe(0);
+
+		await fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+		await tick();
+		await fireEvent.input(
+			screen.getByRole("combobox", { name: "Command palette" }),
+			{ target: { value: "" } },
+		);
+		await tick();
+		const recent = screen.getByRole("group", { name: "Recent" });
+		expect(
+			[...recent.querySelectorAll('[role="option"]')].map(
+				(option) =>
+					option.querySelector(".option-title")?.textContent?.trim() ?? "",
+			),
+		).toEqual(["Toggle sidebar"]);
 		session.stop();
 	});
 
@@ -2161,6 +3096,12 @@ describe("collapsible sidebar, mobile drawer, and subagent attention bubbling", 
 			),
 		).toBeNull();
 		expect(drawer.querySelector(".point")).toBeNull();
+		await userEvent
+			.setup()
+			.click(within(drawer).getByRole("button", { name: "Open source" }));
+		expect(
+			screen.getByRole("button", { name: "Back to changed files" }),
+		).toBeTruthy();
 
 		await fireEvent.keyDown(window, {
 			key: "D",
@@ -2170,6 +3111,9 @@ describe("collapsible sidebar, mobile drawer, and subagent attention bubbling", 
 		await tick();
 		expect(
 			screen.queryByRole("complementary", { name: "Changed files" }),
+		).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: "Back to changed files" }),
 		).toBeNull();
 		session.stop();
 	});
@@ -2272,6 +3216,24 @@ describe("settings trigger and shortcut", () => {
 		document.body.replaceChildren();
 	});
 
+	test("closing Settings reveals the pending foreground approval in the dock", async () => {
+		const { session, handlers } = connectedSession();
+		const { container } = render(App, { props: { session } });
+		await fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+		const dialog = screen.getByRole("dialog");
+		handlers.onRequest(commandApproval("one", "command"));
+		await tick();
+		expect(dialog.contains(document.activeElement)).toBe(true);
+		expect(container.querySelector(".dock .request-card")).toBeNull();
+		await fireEvent.keyDown(dialog, { key: "Escape" });
+		await tick();
+		expect(session.panel).toBeNull();
+		expect(
+			container.querySelector(".dock .request-card")?.textContent,
+		).toContain("ls");
+		session.stop();
+	});
+
 	test("header Settings button opens settings and Escape restores focus", async () => {
 		const { session } = connectedSession();
 		render(App, { props: { session } });
@@ -2319,9 +3281,7 @@ describe("/run recipe wiring, fixed-slot dock capsule, and child back-bar", () =
 		session.threads = [threadSummary("idle", [])];
 		session.activeThreadId = "thread-1";
 		session.transcript = { ...session.transcript, threadId: "thread-1" };
-		const runRecipe = vi
-			.spyOn(session, "runRecipe")
-			.mockResolvedValue(undefined);
+		const runRecipe = vi.spyOn(session, "runRecipe").mockResolvedValue(true);
 
 		render(App, { props: { session } });
 		const input = screen.getByRole("textbox", {
@@ -2368,7 +3328,7 @@ describe("/run recipe wiring, fixed-slot dock capsule, and child back-bar", () =
 					return new Promise(() => {});
 				},
 				notify: () => {},
-				respond: () => {},
+				respond: () => true,
 				close: () => {},
 			}));
 			session.connection = "connected";
@@ -2444,7 +3404,7 @@ describe("/run recipe wiring, fixed-slot dock capsule, and child back-bar", () =
 		session.stop();
 	});
 
-	test("keeps fixed-slot Agents capsule mounted in the dock across 0 and active subagents", async () => {
+	test("shows the Agents capsule only while subagents are active and opens the agents panel", async () => {
 		const { session } = sessionWithHandler();
 		session.connection = "connected";
 		session.threads = [
@@ -2466,20 +3426,37 @@ describe("/run recipe wiring, fixed-slot dock capsule, and child back-bar", () =
 
 		render(App, { props: { session } });
 		await tick();
-		const capsule = screen.getByRole("button", {
-			name: /Agents.*0 waiting.*0 working/,
-		});
-		expect(capsule).toBeTruthy();
+		expect(
+			screen.queryByRole("button", {
+				name: /Agents.*0 waiting.*0 working/,
+			}),
+		).toBeNull();
 
 		session.transcript = {
 			...session.transcript,
 			childThreadIds: ["child-1"],
 		};
 		await tick();
+		const capsule = screen.getByRole("button", {
+			name: /Agents.*0 waiting.*1 working/,
+		});
+		expect(
+			screen.getAllByRole("button", {
+				name: /Agents.*0 waiting.*1 working/,
+			}),
+		).toHaveLength(1);
 		expect(capsule.textContent).toContain("1 working");
 
 		await fireEvent.click(capsule);
 		expect(openPanel).toHaveBeenCalledWith("agents");
+		expect(session.panel).toBe("agents");
+
+		session.transcript = {
+			...session.transcript,
+			childThreadIds: [],
+		};
+		await tick();
+		expect(screen.queryByRole("button", { name: /Agents/ })).toBeNull();
 		session.stop();
 	});
 });

@@ -161,8 +161,8 @@ export class RpcClient {
 		this.send({ jsonrpc: "2.0", method, params });
 	}
 
-	respond(id: RequestId, result: JsonValue): void {
-		this.send({ jsonrpc: "2.0", id, result });
+	respond(id: RequestId, result: JsonValue): boolean {
+		return this.send({ jsonrpc: "2.0", id, result });
 	}
 
 	close(): void {
@@ -185,13 +185,14 @@ export class RpcClient {
 		this.opened = null;
 	}
 
-	private send(message: JsonValue): void {
+	private send(message: JsonValue): boolean {
 		const socket = this.socket;
 		if (socket === null || socket.readyState !== WebSocket.OPEN) {
 			this.handlers.onError("rpc client is not open");
-			return;
+			return false;
 		}
 		socket.send(JSON.stringify(message));
+		return true;
 	}
 
 	private onMessage(data: unknown): void {

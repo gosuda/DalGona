@@ -151,13 +151,17 @@ No real browser or IME evidence is recorded.
 - Above 52rem the page has two columns, the thread list and the workspace. `Cmd/Ctrl+B` and the header sidebar control MUST collapse and restore the desktop sidebar. The workspace holds the thread header with its status band, the transcript, and the composer. The transcript scrolls inside its own column.
 - At 52rem or narrower the sidebar MUST open as a slide-over drawer over a scrim and close on Escape, scrim tap, or thread selection. The document scrolls behind the workspace without horizontal overflow at 320px or 375px.
 - The open sidebar drawer MUST focus Close and make the workspace and skip link inert.
-- The thread drawer MUST keep at least 1rem of inline padding and place Start thread and Close below the wordmark.
+- The thread drawer MUST keep at least 1rem of inline padding and place New thread and Close below the wordmark.
 - Dismissing the drawer MUST restore Threads focus. Choosing or starting a thread MUST transfer focus to the composer or transcript.
-- The sidebar MUST group threads by working directory (`cwd`) and provide an inline filter field and a `Waiting` triage toggle.
-- Threads waiting on an approval or question MUST stay visible regardless of the sidebar filter and show a `Waiting` word tag with an attention cue.
+- The sidebar MUST group threads by working directory (`cwd`). The sidebar MUST provide a text filter labelled `Filter sidebar threads`. Four buttons MUST be named `All`, `Waiting`, `Working` and `Done`. Each button MUST show its known count. `All` MUST count every distinct known thread once. `Waiting` MUST count only rows with state `awaitingApproval`. `Working` MUST count only rows with state `inProgress`. `Done` MUST count only rows with state `completed`. A `Ready`, `Failed` or `Stopped` row MUST count toward `All` only. A row with no classified state MUST count toward `All` only. A displayed `Failed` or `Stopped` outcome MUST NOT add a `Done` count. When `hasMore` is true the sidebar MUST show `Known threads`. The sidebar MUST NOT claim all threads are clear from partial counts. Suppose the text filter is empty and more threads can load. An empty `Waiting` filter MUST then say `No known threads waiting`. Empty `Working` and `Done` filters MUST say `No known threads working` and `No known threads done`. Only `all`, `waiting`, `working` or `done` MUST persist at `dalgona.threadFilter`. A corrupt or unavailable stored value MUST fall back to `All`. The sidebar MUST NOT persist the text filter.
+- `ThreadList` MUST keep `activeId`, `threadTurnOutcomes`, `waitingThreadIds` and `bubbledWaitingIds`. It MUST accept optional `requests`, `knownChildren`, `decisionHeads` and `onReviewRequest`. `requests` and `decisionHeads` MUST hold `ServerRequest` values. `knownChildren` MUST use the `KnownChildThreads` type from `reducer.ts`. Rows MUST derive from `projectThreads()` and `ThreadIdentity`. Callers passing only the legacy waiting sets MUST remain functional. `requests` MUST drive the waiting projection through `projectThreads`. `decisionHeads` MUST choose the actionable request for a waiting row when supplied. The first matching `requests` entry MUST be the fallback when `decisionHeads` is absent.
+- Selecting a row MUST open that thread through `onSelect`. An eligible delivered request MUST offer a separate review action. That action MUST read `Review approval` for an approval. That action MUST read `Answer question` for a question. The action MUST pass the identical received request to `onReviewRequest`. It MUST NOT call `onSelect` for that action. It MUST NOT send a grant for that action. No filter change or arrival MUST open a thread automatically.
+- Waiting exceptions MUST stay visible above matches regardless of filters. They MUST show `? Waiting` with the current reason when known.
+- While a thread row has focus or remains pressed, existing rows MUST retain their group order and show live status changes.
 - An idle row MUST show its latest known finished turn as `Done`, `Failed`, or `Stopped`. It MUST show `Ready` before the first known finished turn.
-- Waiting attention from a known subagent thread MUST bubble up to its ancestor thread in the sidebar.
-- A waiting row MUST identify the first known reason as `needs approval` or `needs an answer`.
+- The closed Threads control MUST show the known Waiting count and open waiting work when the count is positive.
+- Ancestor rows MUST point to actual waiting descendants without double counting. That attention MUST NOT add a second direct `Waiting` count. A directly waiting ancestor MUST keep its own direct reason and MUST also show `Subagent waiting` when a distinct descendant thread is actually waiting. A thread MUST NOT be treated as its own waiting descendant through a cycle. The sidebar `Waiting` count MUST count distinct directly waiting thread IDs once each, and MUST NOT count a bubbled-only ancestor as directly waiting.
+- A waiting row MUST identify its current known reason as `needs approval` or `needs an answer`. It MUST NOT invent a reason when none is known. Sidebar causes MUST deduplicate delivered requests by `(thread, typed request ID)` and keep the first arrival of each pair. A repeated pair MUST NOT add a cause. Each distinct remaining pair MUST add one cause in arrival order, even when reasons repeat. The shown reason MUST be the first cause in arrival order. Delivered request reasons MUST come before active flag reasons. An active flag reason MUST add a cause only when no deduplicated delivered request carries that reason. The remaining count MUST count each cause after the shown first cause. When positive, the remaining count MUST read `1 more reason` or `N more reasons`. At zero it MUST show no remaining label. The remaining count MUST NOT claim distinct reasons or count waiting threads.
 - Child rows MUST preserve unknown status words and show `Status unavailable` when the child summary is missing.
 - At 52rem or narrower the transcript MUST NOT be a scroll container. Wheel input MUST scroll the document.
 - The open thread has an inline-start bar, a strong title, and a fill so it stays distinct under forced colours.
@@ -174,13 +178,14 @@ No real browser or IME evidence is recorded.
 - At 52rem or narrower the Jump to latest button MUST sit above the dock, whatever the dock's height. The client MUST measure the dock and publish its height to the button.
 - The skip link MUST name the transcript and target `#transcript`.
 - At 52rem or narrower the dock (notices, request card, composer) MUST stay at the bottom of the viewport at every scroll position. At the end of the document the dock MUST NOT cover the last transcript row. The dock MUST span the width of the viewport. While no request is open, the dock MUST leave at least 6rem of the viewport above it. The dock MUST scroll inside itself when its content is taller than that. Form text is at least 16px.
-- With an idle composer, the header and dock MUST leave at least 96 CSS pixels for the transcript.
+- With an idle composer, the header and dock MUST leave at least 96 CSS pixels for the transcript. At 320×568 with default text and keyboard closed the resting dock MUST use at most 136px. The resting dock MUST use one labeled field row and one 44px action row. The resting dock MUST show no hint strip. Compact screens MUST keep interrupt warnings and shell guidance visible. Pickers, history, queued items, agent activity and notices MUST sit behind named controls at 320px. Attachment management MUST sit behind a named control at 320px. One composer node MUST remain mounted through send, steer, queue, interrupt and pending feedback.
 
 ### Theme
 
 The `theme` setting takes `auto`, `auto-soft`, `night`, `soft-night`, `day`, or `soft-day`. Any other value MUST read as `auto`.
 `auto` MUST follow the system colour scheme and use `night` or `day`. `auto-soft` MUST follow the system colour scheme and use `soft-night` or `soft-day`.
 The client MUST cache the setting under the browser key `dalgona.theme` and apply it before the first render.
+When the browser blocks site storage, the client MUST use `auto`.
 Each theme MUST use only the colour roles of `DESIGN.md`. The client MUST NOT paint a gradient.
 Every text role MUST meet 4.5:1 against its ground. Placeholder text MUST meet 4.5:1 against the rendered field background in every theme. Control edges and the focus ring MUST meet 3:1 against their ground. The ink on the point MUST meet 4.5:1.
 Under forced colours, every button edge and focus ring MUST keep a visible border.
@@ -199,13 +204,13 @@ Headings MUST use `text-wrap-style: stable` and optical tracking tokens from `DE
 The document root MUST set `font-optical-sizing: auto` and `font-synthesis-weight: none` so Pretendard Variable never faux-bolds Hangul or CJK text.
 Elapsed time, timers, costs, counts, and percentages MUST use tabular figures, including in buttons and notices.
 Uppercase captions MUST use the caption tracking token.
-Markdown MUST follow the prose wrapping rules in both the transcript and review. Markdown headings MUST be at least as large as body text.
+Markdown MUST follow the prose wrapping rules in both the transcript and review. Markdown headings MUST be at least as large as body text. Markdown table headers and cells MUST render the left, center, or right alignment specified for their column.
 Nerd Font glyphs MUST come from the `Symbols Nerd Subset` font that `web/src/lib/theme/fonts.css` declares.
 The licence texts of the fonts and the icon subset MUST ship in `web/static/licenses`.
 
 ### Thread header and status band
 
-The thread header shows the open thread title and its state tag on one compact row above 40rem. The state tag is `Working`, `Waiting` while the open thread waits for the user, `Done`, `Stopped`, or `Failed`. The tag shows `Ready` when the thread is idle, and `Offline` when the connection is down.
+The thread header MUST show the open thread title and its state tag. The state tag MUST read `Working`, `? Waiting`, `Done`, `Stopped` or `Failed`. The tag shows `Ready` when the thread is idle, and `Offline` when the connection is down. A waiting header tag MUST add `needs approval` or `needs an answer` when known. The header MUST use the same additional reason count as the sidebar row for the open thread. Delivered requests MUST be deduplicated per thread and typed request ID in arrival order. That count MUST cover each remaining distinct delivered request after the shown cause. Each active flag reason MUST add to that count only when no deduplicated delivered request carries that reason. When positive, the header MUST show `1 more reason` or `N more reasons`. At zero, the header MUST show no remaining label. That remaining count MUST NOT be presented as a count of waiting threads. A separate waiting thread count MUST count distinct directly waiting thread IDs.
 Each state tag MUST follow the Status tag, Live tag, and Failed tag rows of `DESIGN.md`. It MUST take the colour that the State words table of `DESIGN.md` gives its word. `web/checks/state-tags.js` checks these rules for each tag in view.
 The visible thread title MUST use at most two lines.
 The header MUST retain the full title as text and as a `title` attribute.
@@ -240,12 +245,12 @@ The client MUST NOT render an item whose id is in `statusHide`. The client MUST 
 
 Each icon MUST carry an `aria-label` that states its value in words. The browser draws Nerd glyphs from its own subset font, and it ignores the `icons` setting.
 
-The band MUST keep a details list under `Status` that holds every shown item as text. The list MUST appear when `statusHide` names an item, and when the window is 40rem or narrower.
+The band MUST keep a details list under `Status` that holds every shown item as text. The list MUST appear when `statusHide` names an item, and when the window is 40rem or narrower. Status MUST open model, then effort, approval, sandbox, folder and queue, then context and mark.
 
-Above 40rem the band is three rows at the end of the header. The first row holds `model`. The second row holds `effort`, `approval`, `sandbox`, `folder`, and `queue`. The third row holds `context` and `mark`. Each row MUST end at the right edge of the band.
+At default text size the thread header MUST use one row at 1280px. At 768px and 320px the thread header MUST use at most two rows. The header MUST keep title, state and model visible in those rows. A reachable More control MUST remain available at every width.
 
-At 40rem or narrower the band is one row under the title. Below a band width of 30rem the folder item MUST drop. Below 26rem the queue item MUST drop. Below 16rem the effort item MUST drop. Below 12rem the mark item MUST drop. Model, context, approval, and sandbox MUST NOT drop.
-At drawer widths, More MUST expose Commands, Settings and any available Files action. At drawer widths up to 28rem tall, More MUST also expose the status band. Status MUST disclose the full selected model label at every width.
+At 40rem or narrower the header MUST place model and Status below the title. Whole items MUST move into Status in the order folder, queue, effort, then mark. Policy and context details MUST move before any control shortens below eight characters. A control already shorter than eight characters MAY keep its full label. Every moved item MUST remain reachable through Status. The header MUST drop elapsed before shortening any word label.
+At drawer widths, More MUST expose Commands, Settings and any available `Files` action. The `Files` button MUST show the changed file count. At drawer widths up to 28rem tall, More MUST also expose the status band. Status MUST disclose the full selected model label at every width.
 
 The document title MUST be `dalgona · <title> · <state>`, with the same state word as the header tag.
 
@@ -273,7 +278,7 @@ The document title MUST be `dalgona · <title> · <state>`, with the same state 
 - A user message MUST show its text when its image entries hold more than 4096 bytes. The `userMessage` item carries these entries inline, so the browser reads no content reference for them.
 - The composer MUST list the keywords of the draft as words on a `Keywords:` line.
 - A subagent of the open thread MUST appear in a subagent block with an `Open` button.
-- A fixed one-row subagent dock MUST appear above the composer while subagents exist. The dock MUST coalesce status updates to 150 ms. It MUST promote `Waiting` transitions immediately without live regions.
+- Only populated subagent activity MUST occupy one row above the wide composer. Populated subagent activity MUST appear under More on compact screens. The dock MUST coalesce status updates to 150 ms. It MUST promote `Waiting` transitions immediately without live regions.
 - A failed turn ends with `The turn failed: <message>. Send your message again to retry, or start a new thread.`
 - A turn that is retrying after an error shows `Retrying after an error: <message>`.
 - An interrupted turn shows `Turn interrupted. Send a message to continue.`
@@ -290,8 +295,9 @@ The document title MUST be `dalgona · <title> · <state>`, with the same state 
 - A diff card MUST show its lines without an inner scroll container and MUST support unified and split diff views.
 - When `astSummary` reports structural deltas, a diff card MUST render a structural header with a `Callers` action.
 - When `collapseBody` is true, the diff card MUST collapse raw lines behind an `Expand diff` toggle. When `collapseBody` is false, raw lines MUST render verbatim.
-- `Cmd/Ctrl+Shift+D` and the header `Files` trigger MUST toggle the Changed Files drawer with file filter and unified or split toggle. When no changed files match, the drawer MUST tell users to clear the filter.
+- `Cmd/Ctrl+Shift+D` and the `Files` button in More MUST toggle the Changed Files drawer. The `Files` button MUST carry the title `Changed files (Ctrl+Shift+D)`. The drawer MUST offer a file filter. The drawer MUST offer a unified or split toggle. No match MUST tell users to clear the filter. The drawer MUST list original paths. Each path MUST show Added, Changed or Deleted beside it. Each file MUST show signed additions and deletions. Counts unavailable MUST replace missing signed counts. Filter and file choice MUST work by touch and keyboard. Previous hunk and Next hunk MUST work by touch and keyboard. Copy and Open source MUST work by touch and keyboard. In the focused list, `j` MUST step to the next filtered file. In the focused list, `k` MUST step to the previous filtered file. In the focused diff, `j` MUST step to the next filtered file. In the focused diff, `k` MUST step to the previous filtered file. Neither shortcut MUST wrap past either end of the filtered files. `j` and `k` MUST NOT intercept editors. `j` and `k` MUST NOT intercept modifier keys. `j` and `k` MUST NOT intercept IME composition. The drawer MUST pin the displayed snapshot. The drawer MUST pin its source call. Replacement input MUST offer View newer changes. Adopting a replacement change MUST reset its diff disclosure to the new change’s default. That offer MUST NOT move the pinned selection. When supplied, `onOpenSource` MUST receive the actual source identity and path. That value MUST carry `threadId`, `turnId` and `itemId`. It MUST also carry the exact `path`. It MUST carry the zero-based `hunk` index. App MUST open the pinned source occurrence in the transcript. A newer matching call MUST NOT replace the pinned target before View newer changes. `onOpenSource` MUST NOT be described as a separate source page. An unavailable source MUST be named in the drawer. Reading the drawer MUST NOT start review work. At 320px, unified drawer lines MUST wrap.
 - Changed Files buttons MUST expose invisible controls in path labels and titles using the approval text rules. Accessible names MUST match visible button text. Selection MUST use the original path.
+- Open source MUST expand the matching edit and center the selected file hunk.
 - Above 70rem the Changed Files drawer MUST stay non-modal beside the transcript with frosted chrome (`--chrome-opacity`, `--chrome-blur`) and no dimming scrim.
 - At 70rem or narrower the Changed Files drawer MUST open as a modal sheet along the inline-end edge.
 - Mobile drawer drag MUST use pointer capture, keep the grab offset, stay interruptible mid-flight, and rubber-band at bounds.
@@ -348,6 +354,8 @@ Each expanded file change MUST show its edit review as one line under its diff c
 - Pan-zoom drag MUST use pointer capture, keep the grab offset, stay interruptible mid-flight, rubber-band at bounds, and project release velocity via `requestAnimationFrame` on `transform` only.
 - A failed diagram render MUST mark the block `diagram-error` and MUST keep the source text.
 - Diagram SVG MUST drop `style` elements and attributes and every element that loads a resource.
+- Mermaid labels and connectors MUST remain visible in each theme, both inline and in the diagram viewer.
+- D2 figures MUST preserve label alignment, label size and connector paths after filtering.
 
 ### Motion
 
@@ -357,7 +365,7 @@ A turn that starts under that preference MUST show a fresh counter.
 The counter MUST follow a change of that preference while the page is open. A change to reduce MUST NOT change the counter. When motion is allowed again, it MUST show the real elapsed time at once and tick every second.
 The elapsed counter MUST read in the duration form of `web/src/lib/format.ts`: `0 ms`, `1s`, `1m 00s`, and `1h 00m`.
 The counter MUST start from the turn start that the server reports, in `turn/started` or in a resumed turn. A `turn/start` response without a start for the open turn MUST NOT clear the start. A different turn MUST NOT inherit the start of an earlier turn. The counter MUST stay empty until the server reports a start.
-A thread that waits for a user answer or an approval MUST show `Waiting`.
+`? Waiting` MUST be shown for a waiting thread in the sidebar and header. `Declined` MUST NOT be shown as a waiting thread state.
 During a rate-limit wait the tag MUST show `rate limited · retrying in <m>m <ss>s · esc stops` in place of the counter until `dalgona/retry/wait` reports zero.
 A finished row MUST NOT tick.
 After an agent message, reasoning row, or tool call finishes, the client MUST ignore later starts, deltas, and completions for that item in that turn.
@@ -368,27 +376,35 @@ The client records subagent threads from `dalgona/thread/childSpawned`. An appro
 
 The approval card MUST show `Approval required`, a title, the request details, and the decision actions. The title MUST read `Run this command?` for a command and `Apply these changes?` for a file change. The kicker MUST add `· <n> of <total>` when more than one approval is open.
 
-The request details MUST scroll inside their own region. The decision actions MUST stay outside that region. The card MUST offer `Accept`, `Accept for thread`, `Decline`, and `Cancel and interrupt`. At 28rem or narrower the decision actions MUST stack in one column with wrapped labels so 320px viewports never overflow horizontally.
-The card MUST explain that a matching thread grant survives restarts.
-ArrowUp and ArrowDown MUST scroll the approval details by 48 px. PageUp and PageDown MUST scroll the approval details by the height of the details minus 48 px. Each PageUp and PageDown scroll MUST move at least 48 px.
-The dock MUST fit within the viewport. Approval details MUST shrink with the viewport and scroll without hiding the card header or actions.
-Approval details MUST retain a readable scroll region. The card header, actions, and composer MUST NOT overlap at any viewport size.
-The request card MUST NOT shrink below the height of its header, details, and actions.
-While a request is open, the composer MUST give up height before the card does, down to its label and one field row.
-When the card, the notices, and the composer at that height are taller than the viewport, the dock MUST scroll inside itself.
-While the dock scrolls, the sticky actions MAY cover part of the details until the dock reaches its end.
-While a request is open, the composer MUST keep its label, field, and actions reachable by scrolling the composer or the dock.
+The card MUST offer `Accept`, `Accept for thread`, `Decline`, and `Cancel and interrupt`. At 28rem or narrower the decision actions MUST stack in one column with wrapped labels. Stacked actions MUST NOT overflow horizontally at 320px. `ApprovalCard` MUST own the only vertical scroll owner for body and footer. When the footer and a readable body fit, only the body MUST scroll. When height cannot fit both, the whole decision MUST scroll in one flow. In that flow the footer MUST NOT stick over the evidence. All four actions MUST remain reachable by scrolling at 320×568, 375×812 and 667×375.
+The card MUST explain beside `Accept for thread` that matching requests can bypass another prompt. That explanation MUST state that thread grants survive restarts.
+ArrowUp and ArrowDown MUST scroll the active approval owner by 48 px. PageUp and PageDown MUST scroll that owner by its height minus 48 px. Each PageUp and PageDown scroll MUST move at least 48 px. Home and End MUST reach the ends of that owner.
+The decision MUST fit within its supplied region without overlapping controls. Evidence MUST NOT be obscured by the actions or the composer. While a request is open, the composer MUST give up height before the card does, down to its label and one field row. While a request is open, the composer MUST keep its label, field, and actions reachable by scrolling the composer or the dock.
 
 While the card has focus, `y` MUST accept and `a` MUST grant approval for the thread (`acceptForSession`). `n` MUST decline. Escape MUST send `cancel` and interrupt the turn. Escape MUST answer the card at once, and the two-press guard of the composer MUST NOT apply to it.
+Escape inside a foreground decision MUST NOT also reopen Changed Files.
 These shortcuts MUST NOT run while a text field or IME composition owns the event.
 
-The card MUST move focus to its title when it appears. When the card closes and no other control has focus, focus MUST move to the message field.
+The foreground approval MUST focus its title unless composition, a detached reader or another modal owns attention. Closing it MUST restore its opener, falling back to Message, then transcript.
 
-Requests from other threads appear as one notice inside the workspace with an Open thread action.
+Requests from other threads appear as one notice inside the workspace with an Open thread action. A delivered eligible request MAY be answered from its identified source through `DecisionHost`. Flags alone MUST offer only Open thread. Back MUST NOT reply.
+A review request MUST offer Show threads, which opens the thread list without replying.
 
-A file-change approval shows the diffs carried in the request.
+Eligibility MUST pin the connection generation. It MUST pin the owning thread. It MUST pin the typed request ID. For an approval it MUST also pin `turnId`, `itemId`, `method`, `title` and `detail`. For a command approval it MUST pin the exact delivered `detail` as the command. For a file approval it MUST pin the matching delivered patch changes. An item or patch update containing any malformed file entry MUST NOT supply approval evidence. Each file entry MUST carry a kind object whose type is `add`, `delete`, or `update`. Zero-byte additions and deletions with explicit zero counts and no omitted diff MUST qualify as complete evidence. Only a command grant MAY require the exact delivered command. A command grant MUST NOT compare the delivered command with the masked transcript command. Only a file grant MAY require the matching delivered patch. A sandbox choice MUST NOT be treated as an approval grant. A question reply MUST NOT require a patch. Activation MUST recheck that pin before dispatch. Repeat or held activation MUST NOT send a second reply. A stale or replaced target MUST NOT dispatch. A refused decision MUST stay on the card. The card MUST then show `This decision could not be sent. Nothing more was sent from here.` Local dispatch MUST NOT be shown as confirmed execution. Explicit selection MUST NOT by itself send a reply. Activation on the displayed eligible record MAY dispatch its reply directly. That dispatch MUST NOT require switching threads first.
 
-The dock shows one request at a time, the oldest of the open thread. Approvals, questions and the sandbox choice share that order.
+`DecisionHost` MUST pass the exact captured request to `ApprovalCard` as `request`. It MUST pass the captured offer changes as `changes`. An absent captured change set MUST pass as an empty list. It MUST pass `position` as the head index within `session.decisionHeads` plus one. It MUST pass `total` as the number of entries in `session.decisionHeads`. It MUST pass `subagent` only when the request thread differs from the active thread. That value MUST be the owner title when known. That value MUST be the owner thread ID when the title is unknown. It MUST pass a typed `onDecision` callback through the same captured pin. That callback MUST dispatch only through `session.respondToOffer(offer, decision)`. `ApprovalCard` also accepts optional `sourceTitle`, `folder`, `canGrant`, `onBack`, `onStale` and `holdFocus`. When `sourceTitle` is present, the card MUST show the owning source title. When `folder` is supplied, the card MUST show that actual directory. An unknown execution directory MUST NOT be shown as the thread folder. When `canGrant` is false, positive decisions MUST NOT dispatch. Decline and `Cancel and interrupt` MUST remain available then. The card MUST show Back only when `onBack` is supplied. `onBack` MUST navigate only and MUST NOT dispatch a decision. `holdFocus` MUST prevent the card from stealing focus on mount. A stale activation MUST invoke `onStale` when supplied.
+
+`DecisionHost` takes `session`, `request` and `onBack`. It accepts optional `onAnnounce`, `onDispatched` and `holdFocus`. The containing region MUST supply the available inline and block sizes. `DecisionHost` MUST use 100% of both supplied sizes. At compact widths the host MUST render one bounded dialog or section. The host MUST derive the owning thread title from `request.threadId`. An unknown title MUST show the distinct source ID as secondary text. The host MUST pass the exact request and local position to the card. The host MUST capture the offer with `session.captureOffer(request)`. It MUST read heads from `session.decisionHeads`. Approval dispatch MUST use `session.respondToOffer(offer, decision)`. `onDispatched` MUST fire only after an approval response is accepted for sending. It MUST fire once with that approval request. Question submission and question dismissal MUST NOT invoke `onDispatched`. A failed or unsent approval response MUST NOT invoke `onDispatched`. For a question request, the host MUST mount the real `QuestionCard`. It MUST wire `onSubmit`, `onDismiss` and `onAnnounce` to matching callbacks. A known stale or resolved target MUST show `Already resolved` unless the connection is down and this host has not dispatched it. In that disconnected case it MUST show `Outcome unknown`. While `holdFocus` applies, the stale heading MUST NOT take focus. While `holdFocus` applies, the host MUST NOT announce the stale outcome. When `holdFocus` does not apply, including after it ends, the host MUST announce the stale outcome once. When `holdFocus` does not apply, including after it ends, focus MUST move to the stale heading. Forwarded question announcements MUST reach `onAnnounce` unchanged. That report MUST NOT promote the next successor into that action.
+
+A mounted file approval MUST show the first nonempty change set matching the delivered thread, turn and item, including evidence arriving later.
+A later update MUST NOT replace pinned evidence.
+A positive press begun before evidence is available MUST NOT grant permission. While capture is pending, a blocked question click MUST retire its matching released press and preserve held presses.
+A canceled or unmatched pointer gesture MUST NOT approve, submit, or dismiss a request. A positive-detail click without a usable pointer ID MUST match an unambiguous press on the same button. Without a pointer type, nonpositive IDs MUST count as absent.
+One pointer MUST NOT consume another pointer’s press.
+Keyboard and assistive activation MUST remain available without pointer input.
+Holding a decision shortcut MUST NOT repeat the action or invoke an outer shortcut.
+
+The dock MUST show one foreground decision at a time for a root thread family. A root thread family MUST contain the parent thread and all its descendants. Approvals, questions and sandbox choices in that family MUST share one head. Typed request IDs MUST be deduplicated globally by typed request ID alone before head selection. Only the first surviving entry for each typed ID MUST remain eligible in any thread, including as the pinned head. An explicitly selected head MUST stay displayed through new arrivals in that family only while it remains eligible. Otherwise the first eligible delivered request in that family MUST become the head. Head choice MUST NOT compare cross-thread sequence numbers.
 
 ### Questions
 
@@ -431,9 +447,10 @@ Display escaping MUST NOT change an option's original label or identifier.
 Typed answers MUST obey the shared 2000 Unicode-scalar limit. They MUST NOT be trimmed or silently truncated.
 An over-limit candidate MUST remain recoverable, with a field error, and MUST NOT submit or advance.
 HTML `maxlength` MUST NOT enforce this quota because it counts UTF-16 code units.
-Basic Skip MUST send every question with an empty list. Basic Dismiss and Escape MUST send `{"answers": {}}`. In a structured editor, Escape MUST focus the heading without losing text. Elsewhere it backs out before dismissing the first page.
+Basic Skip MUST send every question with an empty list. Basic Dismiss and Escape MUST send `{"answers": {}}`. In a structured editor, Escape MUST focus the heading without losing text. Elsewhere it backs out before dismissing the first page. The Review request dialog MUST ignore repeated Escape and return to reading only when the card leaves Escape unhandled.
 After submitting, the card MUST retain its answers until `serverRequest/resolved` closes the request.
 While it waits, the basic card MUST show `Answer sent. Waiting for the question to close.` and MUST NOT send another response. A submitted structured card MUST show `Answer sent` without sending again or exposing the draft.
+After resolution, a mounted review host MUST still report a reply it sent when answering or dismissing a question.
 Before expiry, a validation warning for that request MUST restore editing and keep its original request ID, deadline, and complete answer text.
 Its field error MUST stay until that answer changes, and an unchanged answer MUST NOT submit again.
 A correction whose field names no question of the card MUST show its error for the whole card until an answer changes.
@@ -453,9 +470,10 @@ A `serverRequest/resolved` with `timedOut` closes the card and shows the notice 
 
 - With no open thread the transcript says `Pick a thread or start a new one`. The connected empty workspace MUST say `Earlier threads appear in the list.` When not connected, it says to connect to dalgona.
 - On a fresh load the client MUST NOT open a thread by itself.
-- With no connection the thread list says `Threads unavailable` and does not claim that no threads exist. A thread without a title shows its preview. A thread with neither shows `Untitled thread`.
+- With no connection the thread list says `Threads unavailable` and does not claim that no threads exist. A thread without a title shows its preview. A thread with neither shows `Untitled thread`. Thread choices MUST show title, state, relative age and model. They MUST name missing data. Equal titles MUST differ by project and a stable unique ID suffix.
 - The `thread/list` request MUST carry `limit` and `cursor` only. It MUST NOT carry `sortKey` or `sortDirection`.
-- The sidebar and resume panel MUST request 100 threads at a time. If a page has a next cursor, `Load more threads` MUST use that cursor and append unseen threads in response order. Loading a page MUST keep the current thread open. A failed request MUST keep the listed threads and offer a retry.
+- The sidebar and resume panel MUST request 100 threads at a time. If a page has a next cursor, `Load more threads` MUST use that cursor and append unseen threads in response order. Loading a page MUST keep the current thread open. A failed request MUST keep the listed threads and offer a retry. Conversation search hits MUST NOT be limited to that page size.
+- The sidebar MUST offer `Load more threads` when another page exists, even if the current filter has no matches.
 - When pages overlap, the client MUST check earlier pages for threads that moved before the requested offset.
 - On a final page without overlap, the client MUST check the first page. If its thread IDs and update times match in order, the client MUST stop there. If they changed, the client MUST check the other earlier pages.
 - A retry MUST request the failed page with the same cursor. The sidebar MUST remove the error notice when it retries that page.
@@ -469,9 +487,9 @@ A `serverRequest/resolved` with `timedOut` closes the card and shows the notice 
 ### Notices
 
 Two regions MUST be on the page before any notice arrives.
-The alert region holds errors. The status region holds warnings and information.
+The alert region holds errors. The status region holds warnings and information. Notices MUST stay reachable through More without adding dock rows. Errors MUST take priority in the More notice list.
 A notice MUST name only the controls that it shows.
-Dismiss MUST remove its notice and move focus to the message field.
+Dismiss MUST remove its notice and restore the usable opener without taking focus from a decision. It MUST fall back to Message, then transcript.
 A notice with the same text as a notice on the page MUST replace it.
 The page MUST keep at most five notices. It MUST remove the oldest first.
 A failed request MUST show `<action>: <detail>.`. While connected, the notice MUST offer `Try again`, which repeats the request. Otherwise it MUST offer `Reconnect`.
@@ -518,18 +536,18 @@ Saving these preferences MUST NOT change browser glyphs, motion or notification 
 
 A control that disappears while focused hands focus to the message field. The submit control keeps its element and changes only its label.
 
-Start thread stays focusable and reports `aria-disabled` while a start is in flight.
+Start thread and New thread stay focusable and report `aria-disabled` while a start is in flight.
 Starting a thread from the empty transcript MUST move focus from Start thread to Message.
 Load more threads stays focusable and reports `aria-disabled` while a page loads.
 Each panel action and the API key field MUST stay focusable while the request they started is in flight. The action MUST report `aria-disabled` while that request runs and MUST take the disabled styling while it does. Activating it again MUST NOT send a second request.
-When the focused button disappears, the sidebar MUST move focus to the message field, or to the transcript if the field is disabled.
+When the focused button disappears in the open Threads drawer, focus MUST move to Close. On desktop, the sidebar MUST instead focus the message field or the transcript if the field is disabled.
 When the focused button disappears in the resume panel, the panel MUST move focus to its filter.
 When the focused `Continue` button disappears as the login waiting view opens, the panel MUST move focus to its `End login` button.
 
 Only one control in one view MUST carry the point fill. The holder is the primary action of an open request, or the open panel.
 With no request or panel open, it is the live state tag of a running open thread.
 With no running turn, it is `Send` in the message field of an idle open thread. With no open thread, `Send` MUST NOT carry the point fill.
-On the empty view, it is the main `Start thread` button. The sidebar `Start thread` button MUST NOT carry the point fill.
+On the empty view, it is the main `Start thread` button. The sidebar `New thread` button MUST NOT carry the point fill.
 
 The open thread view MUST carry the hue of its thread.
 A view with no open thread MUST carry no hue.
@@ -543,6 +561,7 @@ Derived search keys and display escapes MUST remain separate from canonical text
 Multiline adapters MUST fold CRLF and lone CR to LF once under [input-text.md](../../dal/spec/input-text.md).
 A multiline paste into a one-line field MUST fail atomically with a field error and preserve the old value and selection.
 A dropped text with a line break MUST fail the same way.
+Search settings MUST keep that error until the next edit or reset.
 The one-line fields include basic Other answers, single-line editors, the API key, the base branch, the commit id, and the thread filter. Structured notes and textarea answers accept multiline text.
 The one-line field error MUST read `This field takes one line. Nothing was pasted.`, and the next edit MUST clear it.
 The rejected candidate MUST remain recoverable without inserting a prefix.
@@ -707,7 +726,7 @@ Unicode lookalikes MUST remain text. Parsing MUST NOT normalize the draft or tri
 Removing the explicit `//` escape or `!` shell marker MUST preserve the remaining text exactly.
 
 A message that starts with `/` MUST open the command list.
-The command list MUST rank command names against the text after `/` with the shared completion ranker.
+The command list MUST rank command names against the text after `/` with the shared completion ranker. The composer MUST resolve the exact alias `/keys` to `/help` before ranking or submitting a command.
 The ranker MUST order matches as exact, prefix, substring, subsequence, then trigram overlap.
 The ranker MUST compare NFC text and retry misses with decomposed text. Highlights MUST cover complete graphemes in the original field.
 Ties MUST keep declaration order.
@@ -746,6 +765,7 @@ The `/clear` confirmation MUST ask `Clear the model context?`
 After confirmation, `/clear` MUST send `thread/clear` for the idle thread and keep the transcript visible.
 Success MUST acknowledge that context was cleared and thread history kept.
 The Keys panel MUST list every slash command with its summary.
+The Keys panel MUST keep a Close button in its footer while the list scrolls.
 Keys MUST describe `@` search across paths, symbols, and models. Keys MUST explain that `@m:` lists preset roles first, then models. Keys MUST explain `auto` on supported models and the focus and finished-row requirements for `Ctrl+O`.
 
 Submit with a command name that no command has MUST NOT send the message.
@@ -785,12 +805,12 @@ The `/preset` palette title MUST match the slash command summary.
 | `/keywords` | keywords | Inspect active prompt keywords |
 
 Pressing `Cmd/Ctrl+K` MUST toggle the global command palette without entrance animation.
-The global command palette MUST rank Commands and Threads with the shared completion ranker.
+With a query the palette MUST rank Commands and Threads with the shared ranker. With an empty query the palette MUST show up to five distinct recent successful commands first. Recent commands MUST appear newest first without duplicates. Accepted dispatch MUST record a recent command. Hover, refusal and cancellation MUST NOT record a recent command. Recent IDs MUST stay in page memory only. Queries MUST NOT enter recent command memory. The palette MUST then show Thread, Model, Review and Settings groups without duplicates. Thread results MUST follow those groups in the empty query. Thread MUST own navigation and thread actions. Model MUST own model, preset and advisor commands. Review MUST own files, search, flow, review and undo-files commands. Settings MUST own configuration, account, usage, diagnostics and help commands. Palette thread choices MUST use the same identity as other thread choices.
 It MUST match a command title before its keywords and a thread title before its project, preview, and identifier.
-It MUST highlight only matched title characters and display shortcut keycaps.
-A command whose active-thread, idle-thread, or connection precondition is unmet MUST show its precondition label and MUST NOT run.
+It MUST highlight only matched title characters. Commands MUST align shortcut keycaps or slash names at the trailing edge.
+A command whose active-thread, idle-thread, or connection precondition is unmet MUST show its precondition label and MUST NOT run. Thread results in the palette MUST NOT be shown as commands. Choosing a palette thread result MUST open that thread. The sidebar text filter MUST stay separate from palette thread results.
 Pressing `?` while no field has focus MUST open the key list.
-Escape MUST close a panel and MUST return focus to the element that opened it.
+Escape MUST close the active sheet and restore its opener, source occurrence, reading offset and draft selection. It MUST restore suspended sheet state, including the file and hunk.
 When the opener of a panel is gone, disabled, or the page body, closing the panel MUST move focus to the message field.
 While the message field is disabled, that focus MUST go to the transcript.
 Focusing the transcript MUST NOT scroll the page or the transcript.
@@ -802,9 +822,12 @@ That resume panel MUST NOT show `Opening thread…` for the earlier attempt.
 An action that a panel starts and that ends after that panel closed MUST NOT close the panel that is open then.
 A panel MUST keep its title and footer inside the viewport.
 When a panel is taller than the viewport, only its body MUST scroll.
+A sheet MUST keep its active field mounted and focused until IME composition ends, even if an asynchronous action requests closure.
+A modal panel sheet MUST use at most 36rem at the inline end. A sheet holding review evidence or a large table MAY extend to 70rem. At 320px the sheet MUST use the full available width.
 `web/checks/panel-footer.js` checks these rules for the open panel and for each provider choice of the login panel.
 
 The resume panel ranks thread titles, previews, and identifiers with the shared completion ranker as the user types.
+The resume panel MUST use live titles and statuses for matching thread IDs without changing page order before ranking.
 Reverse prompt history search and the login provider filter MUST use the same ranker.
 The provider filter MUST match name, id, and aliases.
 Conversation search starts after a 300 ms pause only when the filter contains at least one Unicode-whitespace-separated term.
@@ -820,6 +843,7 @@ An empty conversation search MUST name the query and suggest another search.
 A failed search shows `Search failed: <cause>.` and a Try again button.
 
 The Settings panel MUST save only the settings whose values changed, in one `config/batchWrite` call.
+The Settings panel MUST provide Execution, Appearance, Features and Notifications navigation. On phones the four links MUST wrap above the form. Settings search MUST match every label locally without network or debounce. Search MUST include the visible desktop permission action even when the server supplies Notifications. Search MUST run independently of the active section. Matches MUST return labeled under their headings with Clear search. Navigation and search MUST retain field identity, edits, errors and visible Save. The first invalid field MUST be revealed even when search filters it out. The panel MUST label `apply_patch` as Apply patch without inventing a writable enum.
 After a model change, the client MUST refresh settings and their version before closing the model panel.
 When Save returns focus to Message, typing MUST work immediately without another focus change.
 Each Approval option MUST explain who decides, and Yolo MUST say it skips approval prompts.
@@ -874,7 +898,7 @@ Each user message MUST show a Rewind to here control that opens the rewind panel
 While a turn runs, `/new`, `/clear`, `/compact`, `/fork`, `/tree`, `/revert`, `/undo-files`, and `/handoff` MUST NOT open a panel.
 That refusal MUST show `/<name> is unavailable while a turn is working; wait for it to finish or interrupt it first` with Interrupt and Close actions.
 
-The preset panel MUST list presets from `dalgona/preset/list` and apply selections with `dalgona/preset/set`.
+The preset panel MUST list presets from `dalgona/preset/list` and apply selections with `dalgona/preset/set`. Preset rows MUST distinguish Selected from Active in words.
 Saving or resetting one role MUST preserve every other role's unsaved model and effort in the same scope.
 The preset panel MUST end with a Decider section.
 The section MUST read `Loading` until `dalgona/decider/list` answers.
@@ -896,9 +920,12 @@ Below 640 px or when D2 rendering fails, the topology viewer MUST fall back to a
 The `/btw` drawer MUST open as a scrim-free frosted non-modal dialog and call `dalgona/btw/ask` without mutating thread transcript or prompt history.
 The `/undo-files` panel MUST run a dry-run preview with `dalgona/thread/undoFiles` before restoring files on confirmation.
 The `/bug` panel MUST build a Tier 1 local redacted preview with `dalgona/bug/bundle` and require explicit consent before Tier 2 submission.
+Submission MUST send the reviewed `bundlePath` and `digest` without rebuilding the bundle.
+Changing the note or thread, rebuilding the preview, or attempting submission MUST clear the previous preview and consent. Rebuild preview and Submit report MUST stay mounted and report `aria-disabled` while their requests run.
 The `/handoff` panel MUST call `dalgona/thread/handoff` and open the returned thread.
 The `/copy` panel MUST copy the latest assistant reply or export Markdown and JSON via `dalgona/thread/export`.
-Copy and side question panels MUST report success only after the clipboard accepts the text.
+Copy and side question panels MUST report success only after the clipboard accepts the text. A failed clipboard write MUST offer manual copy.
+The copy panel MUST offer the full reply or export in a selectable field after a failed write.
 The `/mcp` panel MUST inspect servers from `mcpServerStatus/list` and `dalgona/mcp/config/read`, reconnect with `dalgona/mcp/reconnect`, and remove editable entries with `dalgona/mcp/config/write`.
 The `/keywords` panel MUST list active keywords, test matches with `dalgona/keywords/match`, and insert keywords into the composer.
 
@@ -912,7 +939,7 @@ Each focusable control MUST show a 2 px focus ring. The keyboard paths test in `
 Each keyboard path MUST send a message, accept an approval, open and close each panel, or open the review with Ctrl+O.
 
 A scrolling region MUST NOT take a tab stop of its own.
-While the title or an action of a request card has focus, ArrowUp, ArrowDown, PageUp, PageDown, Home, and End MUST scroll its details.
+While a request title or action has focus, ArrowUp, ArrowDown, PageUp, PageDown, Home, and End MUST scroll the single owner.
 Inside the details, those keys MUST keep their native meaning.
 Each thread button MUST be a native button, so Tab reaches it and the browser scrolls the thread list to it.
 
@@ -926,7 +953,7 @@ The sticky thread header, non-blocking Changed Files drawer, and narrow-viewport
 Under `prefers-reduced-transparency: reduce`, `prefers-contrast: more`, or `forced-colors: active`, translucent chrome and modal scrims MUST use solid `surface` or `canvas` with `backdrop-filter: none`.
 Discrete modal panels MUST materialize along their trigger origin from `@starting-style` `scale(var(--enter-scale))` over `var(--motion-enter)` with `var(--ease-out-curve)`.
 Under `prefers-reduced-motion: reduce`, modal transitions and gesture springs MUST drop scale and spring motion.
-Pointer-opened panels and drawers MUST retain only a quick opacity fade under reduced motion.
+Under reduced motion, only pointer-opened panels and drawers MAY fade in over 120ms. Keyboard opening MUST stay immediate under reduced motion. That fade MUST NOT use transform, momentum or timed status changes.
 Gesture springs MUST stop at their target without crossing it, or stop immediately when reduced motion takes effect.
 Theme changes MUST NOT animate controls, including when the system palette changes.
 The narrow sidebar MUST close faster than it opens when sliding.
@@ -948,7 +975,7 @@ The sidebar filter and command palette MUST associate each validation error with
 Invalid login submissions MUST focus the field and expose its invalid state.
 The side question drawer MUST close when it would fully cover keyboard focus, preserving the newly focused control.
 
-The web client MUST reserve Cancel for approvals and use Close for ordinary panel dismissal. Interface text MUST use thread and thinking for the corresponding wire terms. Client errors MUST identify the failed action and offer a recovery step in text or an adjacent control. Empty filters MUST identify the query and explain how to change or clear it. Placeholders MUST show examples of accepted input.
+The web client MUST reserve Cancel for approvals and use Close for ordinary panel dismissal. Interface text MUST use thread and thinking for the corresponding wire terms. Client errors MUST identify the failed action and offer a recovery step in text or an adjacent control. Empty filters MUST identify the query and explain how to change or clear it. Placeholders MUST show examples of accepted input. A failed send MUST preserve draft text and selection.
 
 The compact, fork, tree, rewind, advisor, mail, review, resume, and preset panels MUST show their own error as an alert inside their dialog. They MUST NOT add a notice for it.
 The resume panel MUST show its search progress as status text inside its dialog. It MUST NOT add a notice for it.
@@ -957,7 +984,7 @@ Failed settings and model saves MUST begin with `Could not save settings:` and `
 Closing Settings MUST NOT suppress a later save failure notice on the same connection.
 The composer MUST show its error as an alert beside the message field. The message field MUST name that alert in `aria-describedby`. The composer MUST NOT add a notice for its error.
 The `page live regions` tests in `web/src/lib/components/App.dom.test.ts` check these rules.
-`web/checks/approval-actions.js` checks the approval card at 320x568, 375x812 and 667x375. It checks that the card holds its actions and that they do not cover the composer, at both ends of the dock's scroll. It checks that the composer shows its label and one field row, and that it is no taller than that while the dock scrolls. `web/checks/dock.js` checks the composer dock at the start, the middle and the end of the document. `web/checks/sidebar-cap.js` checks the thread list cap and its scroll. `web/checks/status-band.js` checks the band drops and keeps items at narrow widths. `web/checks/band-rows.js` checks, in a window wider than 640 px, that no band item drops and every row ends at the band's right edge. `web/checks/forced-colors-selection.js` checks the selected thread border under forced colours. `web/checks/skip-link.js` checks the skip link to the transcript at 1280x800, on a thread whose transcript holds more than its column shows.
+`web/checks/approval-actions.js` checks the approval card at 320x568, 375x812 and 667x375. It checks that the card holds its actions and that they do not cover the composer, at both ends of the dock's scroll. It checks that the composer shows its label and one field row, and that it is no taller than that while the dock scrolls. `web/checks/dock.js` checks the composer dock at the start, the middle and the end of the document. `web/checks/sidebar-cap.js` checks the thread list cap and its scroll. `web/checks/status-band.js` checks the band drops and keeps items at narrow widths. `web/checks/band-rows.js` checks the title, state, model and Status above 640px. It checks the row budget, group order, right alignment and access to folded items. `web/checks/forced-colors-selection.js` checks the selected thread border under forced colours. `web/checks/skip-link.js` checks the skip link to the transcript at 1280x800, on a thread whose transcript holds more than its column shows.
 
 `just live-browser-dalgona` MUST run `web/checks/run.mjs` in headless Chrome or Chromium against the live fixture.
 The driver MUST fail on setup errors, page errors or failed checks.
@@ -973,6 +1000,7 @@ Operators MUST run checks outside the driver separately at their specified viewp
 - `/model` MUST select a single model and effort without duplicating Presets.
 - `/preset` MUST support `global` and `thread` scopes, with `Reset` restoring `Inherited` global values.
 - `/usage` MUST render four kinds (`windows`, `balance`, `localOnly`, `unavailable`) with zero raw token counts.
-- `/run <target> [prompt]` MUST dispatch `dalgona/recipe/run`.
-- The subagent dock MUST hold a fixed-slot `Agents · N waiting · M working` capsule. Viewing a child thread MUST show a `Back to <parent>` bar.
+- `/run <target> [prompt]` MUST dispatch `dalgona/recipe/run`. A repeated submission MUST be ignored while that thread's dispatch is pending. Success MUST clear only an unchanged draft. A rejected request or a response with `status: "failed"` MUST report an error and keep the draft for retry.
+- The subagent dock MUST show `Agents · N waiting · M working` only for populated activity. Viewing a child thread MUST show a `Back to <parent>` bar. Both MUST appear under More on compact screens.
+- The compact dock MUST open only known child threads. Recipe steps without a child thread MUST appear as text.
 - `/agents` MUST render Wave-grouped cards and an opt-in 4-palette D2 `Graph` tab from flat `dalgona/topology/updated`.

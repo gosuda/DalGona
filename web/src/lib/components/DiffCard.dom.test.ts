@@ -1,7 +1,7 @@
 import "../../app.css";
 import { cleanup, fireEvent, render } from "@testing-library/svelte";
 import { tick } from "svelte";
-import { afterEach, assert, describe, expect, test } from "vitest";
+import { afterEach, assert, describe, expect, test, vi } from "vitest";
 import DiffCard from "#lib/components/DiffCard.svelte";
 import type { FileChange } from "#lib/types.ts";
 
@@ -55,7 +55,10 @@ describe("diff card", () => {
 			const { container } = render(DiffCard, {
 				props: { change, open: true, view, onQuote },
 			});
-			const insert = () => container.querySelector("button:not([data-number])");
+			const insert = () =>
+				Array.from(container.querySelectorAll("button")).find(
+					(button) => button.textContent === "Quote lines",
+				) ?? null;
 			function line(n: number) {
 				const button = container.querySelector(`button[data-number="${n}"]`);
 				assert.isNotNull(button);
@@ -237,5 +240,284 @@ describe("diff card", () => {
 		await tick();
 		expect(details?.open).toBe(true);
 		expect(lineTexts(container)).toEqual(["@@ -1 +1 @@", "-before", "+after"]);
+	});
+
+	test.each(["unified", "split"] as const)(
+		"%s reveals the zero-based active hunk in place",
+		async (view) => {
+			const headers = [
+				"@@ -10,2 +20,2 @@",
+				"@@ -20,2 +30,2 @@",
+				"@@ -30,2 +40,2 @@",
+			] as const;
+			const change: FileChange = {
+				path: "a.txt",
+				kind: "update",
+				diff: "--- a/a.txt\n+++ b/a.txt\n@@ -10,2 +20,2 @@\n context-one\n-old-one\n+new-one\n@@ -20,2 +30,2 @@\n context-two\n-old-two\n+new-two\n@@ -30,2 +40,2 @@\n context-three\n-old-three\n+new-three\n",
+				additions: 3,
+				deletions: 3,
+				diffOmitted: false,
+			};
+			const { container, rerender } = render(DiffCard, {
+				props: { change, open: true, view, activeHunk: 0 },
+			});
+			const initialHunks = Array.from(
+				container.querySelectorAll("[data-hunk]"),
+			);
+			expect(initialHunks).toHaveLength(3);
+			expect(initialHunks.map((hunk) => hunk.textContent)).toEqual(headers);
+			expect(initialHunks[0]?.classList.contains("active-hunk")).toBe(true);
+
+			const thirdHunk = initialHunks[2];
+			if (thirdHunk === undefined) throw new Error("expected a third hunk");
+			const scrollIntoView = vi
+				.spyOn(thirdHunk, "scrollIntoView")
+				.mockImplementation(() => undefined);
+
+			await rerender({ activeHunk: 2 });
+			await tick();
+			await tick();
+			expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+			const activeHunks = Array.from(container.querySelectorAll("[data-hunk]"));
+			expect(activeHunks).toHaveLength(3);
+			expect(activeHunks[2]?.classList.contains("active-hunk")).toBe(true);
+			expect(activeHunks[0]?.classList.contains("active-hunk")).toBe(false);
+
+			if (view === "unified") {
+				expect(lineTexts(container)).toEqual([
+					"--- a/a.txt",
+					"+++ b/a.txt",
+					"@@ -10,2 +20,2 @@",
+					" context-one",
+					"-old-one",
+					"+new-one",
+					"@@ -20,2 +30,2 @@",
+					" context-two",
+					"-old-two",
+					"+new-two",
+					"@@ -30,2 +40,2 @@",
+					" context-three",
+					"-old-three",
+					"+new-three",
+				]);
+				const lines = Array.from(
+					container.querySelectorAll("pre.diff > .line"),
+				);
+				const lastAdded = lines.find(
+					(line) => line.textContent === "+new-three",
+				);
+				assert.isNotNull(lastAdded);
+				expect(numbers(lastAdded)).toEqual(["", "41"]);
+			} else {
+				const wideHeaderTexts = Array.from(
+					container.querySelectorAll("[data-hunk]"),
+					(hunk) => hunk.textContent ?? "",
+				);
+				expect(wideHeaderTexts).toEqual(headers);
+				expect(container.querySelectorAll(".split-row")).toHaveLength(6);
+			}
+
+			await rerender({ activeHunk: 9 });
+			await tick();
+			expect(container.querySelector('[data-hunk="9"]')).toBeNull();
+			expect(scrollIntoView).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	test("does not scroll to the active hunk on mount", async () => {
+		const change: FileChange = {
+			path: "a.txt",
+			kind: "update",
+			diff: "--- a/a.txt\n+++ b/a.txt\n@@ -10,2 +20,2 @@\n context-one\n-old-one\n+new-one\n@@ -20,2 +30,2 @@\n context-two\n-old-two\n+new-two\n",
+			additions: 2,
+			deletions: 2,
+			diffOmitted: false,
+		};
+		const { container } = render(DiffCard, {
+			props: { change, open: true, activeHunk: 0 },
+		});
+		const firstHunk = container.querySelector('[data-hunk="0"]');
+		assert.isNotNull(firstHunk);
+		const scrollIntoView = vi
+			.spyOn(firstHunk, "scrollIntoView")
+			.mockImplementation(() => undefined);
+		await tick();
+		await tick();
+		expect(scrollIntoView).not.toHaveBeenCalled();
+	});
+
+	test("reveals a non-default active hunk restored on mount and re-reveals on deliberate back and forward changes", async () => {
+		const change: FileChange = {
+			path: "a.txt",
+			kind: "update",
+			diff: "--- a/a.txt\n+++ b/a.txt\n@@ -10,2 +20,2 @@\n context-one\n-old-one\n+new-one\n@@ -20,2 +30,2 @@\n context-two\n-old-two\n+new-two\n@@ -30,2 +40,2 @@\n context-three\n-old-three\n+new-three\n",
+			additions: 3,
+			deletions: 3,
+			diffOmitted: false,
+		};
+		const revealed: Element[] = [];
+		const scrollIntoViewDescriptor = Object.getOwnPropertyDescriptor(
+			Element.prototype,
+			"scrollIntoView",
+		);
+		Object.defineProperty(Element.prototype, "scrollIntoView", {
+			configurable: true,
+			value: function (this: Element) {
+				revealed.push(this);
+			},
+		});
+		try {
+			const { container, rerender } = render(DiffCard, {
+				props: { change, open: true, activeHunk: 1 },
+			});
+			await tick();
+			await tick();
+			const secondHunk = container.querySelector('[data-hunk="1"]');
+			assert.isNotNull(secondHunk);
+			expect(revealed).toHaveLength(1);
+			expect(revealed[0]).toBe(secondHunk);
+			expect(secondHunk.classList.contains("active-hunk")).toBe(true);
+
+			await rerender({ activeHunk: 0 });
+			await tick();
+			await tick();
+			const firstHunk = container.querySelector('[data-hunk="0"]');
+			assert.isNotNull(firstHunk);
+			expect(revealed).toHaveLength(2);
+			expect(revealed[1]).toBe(firstHunk);
+			expect(firstHunk.classList.contains("active-hunk")).toBe(true);
+
+			await rerender({ activeHunk: 1 });
+			await tick();
+			await tick();
+			const restoredSecondHunk = container.querySelector('[data-hunk="1"]');
+			assert.isNotNull(restoredSecondHunk);
+			expect(revealed).toHaveLength(3);
+			expect(revealed[2]).toBe(restoredSecondHunk);
+			expect(restoredSecondHunk.classList.contains("active-hunk")).toBe(true);
+		} finally {
+			if (scrollIntoViewDescriptor) {
+				Object.defineProperty(
+					Element.prototype,
+					"scrollIntoView",
+					scrollIntoViewDescriptor,
+				);
+			} else {
+				Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+			}
+		}
+	});
+
+	test("Copy patch writes the exact projected diff and shows Patch copied without counts", async () => {
+		const projectedDiff = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n";
+		const change: FileChange = {
+			path: "a.txt",
+			kind: "update",
+			diff: projectedDiff,
+			diffOmitted: false,
+		};
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		const clipboardDescriptor = Object.getOwnPropertyDescriptor(
+			navigator,
+			"clipboard",
+		);
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: { writeText },
+		});
+		try {
+			const { container, rerender } = render(DiffCard, {
+				props: { change, open: true },
+			});
+			expect(container.querySelector(".counts")).toBeNull();
+			expect(container.querySelector(".counts-unavailable")?.textContent).toBe(
+				"Counts unavailable",
+			);
+			const button = Array.from(container.querySelectorAll("button")).find(
+				(candidate) => candidate.textContent?.includes("Copy patch"),
+			);
+			if (button === undefined) throw new Error("expected a Copy patch button");
+			await fireEvent.click(button);
+			await tick();
+			expect(writeText).toHaveBeenCalledTimes(1);
+			expect(writeText).toHaveBeenCalledWith(projectedDiff);
+			expect(container.textContent).toContain("Patch copied");
+			await rerender({
+				change: {
+					...change,
+					diff: projectedDiff.replace("+new", "+newer"),
+				},
+			});
+			expect(container.textContent).toContain("+newer");
+			expect(container.textContent).not.toContain("Patch copied");
+		} finally {
+			if (clipboardDescriptor) {
+				Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+			} else {
+				Reflect.deleteProperty(navigator, "clipboard");
+			}
+		}
+	});
+
+	test("Copy patch offers manual copy when clipboard is unavailable", async () => {
+		const change: FileChange = {
+			path: "a.txt",
+			kind: "update",
+			diff: "@@ -1 +1 @@\n-old\n+new\n",
+			diffOmitted: false,
+		};
+		const clipboardDescriptor = Object.getOwnPropertyDescriptor(
+			navigator,
+			"clipboard",
+		);
+		Object.defineProperty(navigator, "clipboard", {
+			configurable: true,
+			value: undefined,
+		});
+		try {
+			const { container, rerender } = render(DiffCard, {
+				props: { change, open: true },
+			});
+			const button = Array.from(container.querySelectorAll("button")).find(
+				(candidate) => candidate.textContent?.includes("Copy patch"),
+			);
+			if (button === undefined) throw new Error("expected a Copy patch button");
+			await fireEvent.click(button);
+			await tick();
+			expect(container.textContent).toMatch(/manual/i);
+			expect(container.textContent).not.toContain("Patch copied");
+			await rerender({
+				change: {
+					...change,
+					diff: "@@ -1 +1 @@\n-new\n+newer\n",
+				},
+			});
+			expect(container.textContent).not.toMatch(/manual/i);
+		} finally {
+			if (clipboardDescriptor) {
+				Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
+			} else {
+				Reflect.deleteProperty(navigator, "clipboard");
+			}
+		}
+	});
+
+	test("long unbroken unified added line wraps anywhere with pre-wrap", () => {
+		const change: FileChange = {
+			path: "a.txt",
+			kind: "update",
+			diff: `@@ -0,0 +1 @@\n+${"x".repeat(240)}\n`,
+			diffOmitted: false,
+		};
+		const { container } = render(DiffCard, {
+			props: { change, open: true, view: "unified" },
+		});
+		const diff = container.querySelector("pre.diff");
+		assert.isNotNull(diff);
+		const code = container.querySelector("ins .code");
+		assert.isNotNull(code);
+		expect(getComputedStyle(code).overflowWrap).toBe("anywhere");
+		expect(getComputedStyle(diff).whiteSpace).toBe("pre-wrap");
 	});
 });

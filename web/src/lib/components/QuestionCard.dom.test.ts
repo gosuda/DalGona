@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import {
 	cleanup,
 	fireEvent,
@@ -173,7 +171,10 @@ function port(respond: (id: RequestId, result: JsonValue) => void): RpcPort {
 	return {
 		call: () => Promise.reject(new Error("no call in this test")),
 		notify: (): void => undefined,
-		respond,
+		respond(id, result) {
+			respond(id, result);
+			return true;
+		},
 		open: () => Promise.resolve(),
 		close: (): void => undefined,
 	};
@@ -1434,14 +1435,23 @@ describe("question answer text", () => {
 		expect(respond).toHaveBeenCalledTimes(2);
 	});
 
-	test("defines narrow-viewport reflow rules for 320px viewports matching ApprovalCard", () => {
-		const source = readFileSync(
-			resolve(import.meta.dirname, "QuestionCard.svelte"),
-			"utf8",
-		);
-		expect(source).toContain("@media (max-width: 52rem)");
-		expect(source).toContain("@media (max-width: 28rem)");
-		expect(source).toContain("grid-template-columns: minmax(0, 1fr)");
+	test("stacks question actions in one column at 320px", () => {
+		const desktopWidth = window.innerWidth;
+		window.innerWidth = 320;
+		try {
+			render(QuestionCard, {
+				props: props(databaseRequest, vi.fn(), vi.fn()),
+			});
+			const actions = screen.getByRole("button", {
+				name: "Submit",
+			}).parentElement;
+			if (!actions) throw new Error("Missing question actions");
+			const style = getComputedStyle(actions);
+			expect(style.display).toBe("grid");
+			expect(style.gridTemplateColumns).toBe("minmax(0, 1fr)");
+		} finally {
+			window.innerWidth = desktopWidth;
+		}
 	});
 
 	test("renders typed sandbox_choice and sandbox_root_grant questions using kind/id without English label matching", async () => {

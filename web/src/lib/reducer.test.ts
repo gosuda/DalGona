@@ -9,14 +9,20 @@ import {
 	deriveCandyStatus,
 	dropSentFollowup,
 	emptyTranscript,
+	familyHeads,
+	forgetPatchChanges,
 	initialScrollFollow,
 	itemDisplayStatus,
 	itemKey,
 	itemsAwaitingApproval,
+	keepPendingPatchChanges,
 	onJumpToLatest,
 	onScrollPosition,
 	onScrollUpIntent,
 	onTranscriptItemsAdded,
+	type PatchChanges,
+	patchChangesFor,
+	recordPatchChanges,
 	reduceNotification,
 	resolveRequest,
 	selectActiveRequest,
@@ -28,6 +34,7 @@ import { transcriptRowKeys } from "./transcript";
 import type {
 	AppNotification,
 	ApprovalRequest,
+	FileChange,
 	QuestionRequest,
 	ServerRequest,
 	ThreadDetail,
@@ -749,6 +756,17 @@ describe("approval tracking", () => {
 			),
 		).toBe("inProgress");
 	});
+
+	test('trackRequest distinguishes numeric id 7 from string id "7"', () => {
+		const stringRequest: ApprovalRequest = { ...request, id: "7" };
+		const queue = trackRequest(trackRequest([], request), stringRequest);
+		expect(queue).toEqual([request, stringRequest]);
+		const redelivered: ApprovalRequest = { ...request, detail: "ls -la" };
+		const again = trackRequest(queue, redelivered);
+		expect(again).toStrictEqual([redelivered, stringRequest]);
+		expect(again[0]).toBe(redelivered);
+		expect(again[1]).toBe(stringRequest);
+	});
 });
 
 describe("active approval filtering", () => {
@@ -846,6 +864,387 @@ describe("active approval filtering", () => {
 		expect(activeRequest([other, first, zeroId], "thread-1", [], 0)).toBe(
 			zeroId,
 		);
+	});
+});
+
+function fileChange(path: string): FileChange {
+	return {
+		path,
+		diff: `diff ${path}`,
+		kind: "modified",
+		diffOmitted: false,
+	};
+}
+
+function approvalRequest(
+	id: string | number,
+	threadId: string,
+	itemId: string,
+): ApprovalRequest {
+	return {
+		id,
+		method: "item/commandExecution/requestApproval",
+		threadId,
+		turnId: "turn-1",
+		itemId,
+		title: "Run ls",
+		detail: "ls",
+		reason: null,
+	};
+}
+
+function questionRequest(
+	id: string | number,
+	threadId: string,
+): QuestionRequest {
+	return {
+		id,
+		method: "item/tool/requestUserInput",
+		threadId,
+		turnId: "turn-1",
+		itemId: "q-1",
+		questions: [],
+	};
+}
+
+describe("offered patch changes", () => {
+	test("keeps each turn's changes separate when two turns reuse one item id and returns null for an unrecorded turn", () => {
+		let patches: PatchChanges = {};
+		patches = recordPatchChanges(patches, "thread-1", "turn-1", "call-1", [
+			fileChange("a.ts"),
+		]);
+		patches = recordPatchChanges(patches, "thread-1", "turn-2", "call-1", [
+			fileChange("b.ts"),
+		]);
+		expect(patchChangesFor(patches, "thread-1", "turn-1", "call-1")).toEqual([
+			fileChange("a.ts"),
+		]);
+		expect(patchChangesFor(patches, "thread-1", "turn-2", "call-1")).toEqual([
+			fileChange("b.ts"),
+		]);
+		expect(patchChangesFor(patches, "thread-1", "turn-3", "call-1")).toBeNull();
+	});
+
+	test("keeps own thread and child thread changes separate for the same turn and item", () => {
+		let patches: PatchChanges = {};
+		patches = recordPatchChanges(patches, "thread-1", "turn-1", "call-1", [
+			fileChange("a.ts"),
+		]);
+		patches = recordPatchChanges(patches, "child-1", "turn-1", "call-1", [
+			fileChange("b.ts"),
+		]);
+		expect(patchChangesFor(patches, "thread-1", "turn-1", "call-1")).toEqual([
+			fileChange("a.ts"),
+		]);
+		expect(patchChangesFor(patches, "child-1", "turn-1", "call-1")).toEqual([
+			fileChange("b.ts"),
+		]);
+	});
+
+	test("records prototype-like ids and reads them back without polluting a fresh object", () => {
+		for (const itemId of ["__proto__", "constructor", "toString"]) {
+			const patches = recordPatchChanges({}, "thread-1", "turn-1", itemId, [
+				fileChange("a.ts"),
+			]);
+			expect(patchChangesFor(patches, "thread-1", "turn-1", itemId)).toEqual([
+				fileChange("a.ts"),
+			]);
+		}
+		expect(patchChangesFor({}, "thread-1", "turn-1", "__proto__")).toBeNull();
+		expect(patchChangesFor({}, "__proto__", "turn-1", "item-1")).toBeNull();
+		const threadPatches = recordPatchChanges(
+			{},
+			"__proto__",
+			"turn-1",
+			"item-1",
+			[fileChange("b.ts")],
+		);
+		expect(
+			patchChangesFor(threadPatches, "__proto__", "turn-1", "item-1"),
+		).toEqual([fileChange("b.ts")]);
+		const turnPatches = recordPatchChanges(
+			{},
+			"thread-1",
+			"__proto__",
+			"item-1",
+			[fileChange("c.ts")],
+		);
+		expect(
+			patchChangesFor(turnPatches, "thread-1", "__proto__", "item-1"),
+		).toEqual([fileChange("c.ts")]);
+		const fresh: Record<string, unknown> = {};
+		expect(Object.keys(fresh)).toEqual([]);
+		expect(Object.hasOwn(fresh, "polluted")).toBe(false);
+		expect(Object.hasOwn(fresh, "turn-1")).toBe(false);
+		expect(Object.hasOwn(fresh, "item-1")).toBe(false);
+	});
+
+	test("forgetPatchChanges removes only the requested turn triple and returns the identical patches for an unknown request", () => {
+		let patches: PatchChanges = {};
+		patches = recordPatchChanges(patches, "thread-1", "turn-1", "call-1", [
+			fileChange("a.ts"),
+		]);
+		patches = recordPatchChanges(patches, "thread-1", "turn-2", "call-1", [
+			fileChange("b.ts"),
+		]);
+		const forgotten = forgetPatchChanges(
+			patches,
+			approvalRequest(7, "thread-1", "call-1"),
+		);
+		expect(
+			patchChangesFor(forgotten, "thread-1", "turn-1", "call-1"),
+		).toBeNull();
+		expect(patchChangesFor(forgotten, "thread-1", "turn-2", "call-1")).toEqual([
+			fileChange("b.ts"),
+		]);
+		expect(
+			forgetPatchChanges(patches, {
+				...approvalRequest(9, "thread-1", "call-1"),
+				turnId: "turn-9",
+			}),
+		).toBe(patches);
+	});
+
+	test("forgetPatchChanges drops the emptied turn key while keeping sibling items, sibling turns and re-recording", () => {
+		let patches: PatchChanges = {};
+		patches = recordPatchChanges(patches, "thread-1", "turn-1", "call-1", [
+			fileChange("a.ts"),
+		]);
+		patches = recordPatchChanges(patches, "thread-1", "turn-1", "call-2", [
+			fileChange("b.ts"),
+		]);
+		patches = recordPatchChanges(patches, "thread-1", "turn-2", "call-1", [
+			fileChange("c.ts"),
+		]);
+		const forgotten = forgetPatchChanges(
+			patches,
+			approvalRequest(7, "thread-1", "call-1"),
+		);
+		expect(
+			patchChangesFor(forgotten, "thread-1", "turn-1", "call-1"),
+		).toBeNull();
+		expect(patchChangesFor(forgotten, "thread-1", "turn-1", "call-2")).toEqual([
+			fileChange("b.ts"),
+		]);
+		expect(Object.hasOwn(forgotten["thread-1"] ?? {}, "turn-1")).toBe(true);
+		const forgottenSibling = forgetPatchChanges(
+			forgotten,
+			approvalRequest(8, "thread-1", "call-2"),
+		);
+		expect(Object.hasOwn(forgottenSibling, "thread-1")).toBe(true);
+		expect(Object.hasOwn(forgottenSibling["thread-1"] ?? {}, "turn-1")).toBe(
+			false,
+		);
+		expect(
+			patchChangesFor(forgottenSibling, "thread-1", "turn-2", "call-1"),
+		).toEqual([fileChange("c.ts")]);
+		const rerecorded = recordPatchChanges(
+			forgottenSibling,
+			"thread-1",
+			"turn-1",
+			"call-1",
+			[fileChange("a2.ts")],
+		);
+		expect(patchChangesFor(rerecorded, "thread-1", "turn-1", "call-1")).toEqual(
+			[fileChange("a2.ts")],
+		);
+	});
+
+	test("keepPendingPatchChanges keeps only the delivered request triple", () => {
+		const request = approvalRequest(7, "thread-1", "call-1");
+		let patches: PatchChanges = {};
+		patches = recordPatchChanges(patches, "thread-1", "turn-1", "call-1", [
+			fileChange("a.ts"),
+		]);
+		patches = recordPatchChanges(patches, "thread-1", "turn-2", "call-1", [
+			fileChange("b.ts"),
+		]);
+		const kept = keepPendingPatchChanges(patches, [request]);
+		expect(patchChangesFor(kept, "thread-1", "turn-1", "call-1")).toEqual([
+			fileChange("a.ts"),
+		]);
+		expect(patchChangesFor(kept, "thread-1", "turn-2", "call-1")).toBeNull();
+		expect(keepPendingPatchChanges(patches, [])).toEqual({});
+		const repeated = keepPendingPatchChanges(patches, [request, request]);
+		expect(patchChangesFor(repeated, "thread-1", "turn-1", "call-1")).toEqual([
+			fileChange("a.ts"),
+		]);
+		expect(
+			patchChangesFor(repeated, "thread-1", "turn-2", "call-1"),
+		).toBeNull();
+	});
+});
+
+describe("family heads", () => {
+	test("keeps the oldest receipt per thread root across approval and question kinds in array order", () => {
+		const knownChildren = {
+			"root-1": ["child-1"],
+			"root-2": ["child-2"],
+		};
+		const first = approvalRequest(99, "child-1", "cmd-99");
+		const youngerQuestion = questionRequest(1, "root-1");
+		const secondRoot = approvalRequest(2, "child-2", "cmd-2");
+		const heads = familyHeads(
+			[first, youngerQuestion, secondRoot],
+			knownChildren,
+			null,
+		);
+		expect(heads).toEqual([first, secondRoot]);
+		expect(heads[0]).toBe(first);
+		expect(heads[1]).toBe(secondRoot);
+	});
+
+	test("lets a pinned delivered younger request replace the older head of its root", () => {
+		const knownChildren = { "thread-1": ["child-1"] };
+		const older = approvalRequest(7, "thread-1", "cmd-older");
+		const younger = approvalRequest(8, "child-1", "cmd-younger");
+		const requests = [older, younger];
+		expect(familyHeads(requests, knownChildren, younger)).toEqual([younger]);
+		expect(familyHeads(requests, knownChildren, younger)[0]).toBe(younger);
+		const clone = { ...younger };
+		expect(familyHeads(requests, knownChildren, clone)).toEqual([older]);
+		expect(familyHeads(requests, knownChildren, clone)[0]).toBe(older);
+		expect(
+			familyHeads(requests, knownChildren, { ...younger, id: "8" }),
+		).toEqual([older]);
+		expect(
+			familyHeads(requests, knownChildren, { ...younger, id: 404 }),
+		).toEqual([older]);
+	});
+
+	test("keeps a redelivered request as head in place and promotes the next receipt when the head is released", () => {
+		const first = approvalRequest(7, "thread-1", "cmd-1");
+		const second = approvalRequest(8, "thread-1", "cmd-2");
+		const redelivered: ApprovalRequest = { ...first, detail: "ls -la" };
+		const queue = trackRequest(
+			trackRequest(trackRequest([], first), second),
+			redelivered,
+		);
+		expect(queue).toStrictEqual([redelivered, second]);
+		const heads = familyHeads(queue, {}, null);
+		expect(heads).toEqual([redelivered]);
+		expect(heads[0]).toBe(redelivered);
+		const remaining = resolveRequest(queue, redelivered.id);
+		expect(remaining).toEqual([second]);
+		expect(familyHeads(remaining, {}, redelivered)).toEqual([second]);
+		expect(familyHeads(remaining, {}, redelivered)[0]).toBe(second);
+	});
+
+	test("counts a raw repeated delivery of the same request once", () => {
+		const request = approvalRequest(7, "thread-1", "cmd-1");
+		const otherRoot = approvalRequest(8, "thread-2", "cmd-2");
+		const heads = familyHeads([request, otherRoot, request], {}, null);
+		expect(heads).toEqual([request, otherRoot]);
+		expect(heads.filter((head) => head === request)).toHaveLength(1);
+	});
+
+	test("terminates with one head for a knownChildren cycle", () => {
+		const knownChildren = {
+			a: ["b"],
+			b: ["a"],
+		};
+		const first = approvalRequest(1, "a", "cmd-a");
+		const second = approvalRequest(2, "b", "cmd-b");
+		const third = questionRequest(3, "a");
+		expect(familyHeads([first, second, third], knownChildren, null)).toEqual([
+			first,
+		]);
+	});
+
+	test("keeps the first receipt per family when a shared child of two roots has overlapping descendants", () => {
+		const knownChildren = {
+			"root-a": ["shared-1"],
+			"root-b": ["shared-1"],
+			"shared-1": ["leaf-1"],
+		};
+		const leaf = approvalRequest(11, "leaf-1", "cmd-leaf");
+		const rootB = approvalRequest(12, "root-b", "cmd-root-b");
+		const shared = approvalRequest(13, "shared-1", "cmd-shared");
+		const heads = familyHeads([leaf, rootB, shared], knownChildren, null);
+		expect(heads).toEqual([leaf, rootB]);
+		expect(heads[0]).toBe(leaf);
+		expect(heads[1]).toBe(rootB);
+		const reversed = familyHeads([shared, rootB, leaf], knownChildren, null);
+		expect(reversed).toEqual([shared, rootB]);
+		expect(reversed[0]).toBe(shared);
+	});
+
+	test("groups a tail into the cycle it enters, ties the cycle deterministically and keeps other families separate", () => {
+		const knownChildren = {
+			"cy-c": ["tail-9", "cy-b"],
+			"cy-b": ["cy-c"],
+		};
+		const tail = approvalRequest(31, "tail-9", "cmd-tail");
+		const other = approvalRequest(32, "other-1", "cmd-other");
+		const cyB = approvalRequest(33, "cy-b", "cmd-cy-b");
+		const cyC = questionRequest(34, "cy-c");
+		const heads = familyHeads([tail, other, cyB, cyC], knownChildren, null);
+		expect(heads).toEqual([tail, other]);
+		expect(heads[0]).toBe(tail);
+		expect(heads[1]).toBe(other);
+		expect(familyHeads([cyB, tail], knownChildren, null)).toEqual([cyB]);
+		expect(familyHeads([cyC, tail], knownChildren, null)).toEqual([cyC]);
+		const selfRequest = approvalRequest(35, "self-1", "cmd-self");
+		expect(
+			familyHeads([selfRequest, other], { "self-1": ["self-1"] }, null),
+		).toEqual([selfRequest, other]);
+	});
+
+	test("resolves overlapping ancestor paths in a deep chain to one family head regardless of receipt order", () => {
+		const knownChildren = {
+			"chain-root": ["node-1"],
+			"node-1": ["node-2"],
+			"node-2": ["node-3"],
+			"node-3": ["node-4"],
+			"node-4": ["node-5"],
+		};
+		const rootRequest = approvalRequest(21, "chain-root", "cmd-root");
+		const shallow = approvalRequest(22, "node-1", "cmd-shallow");
+		const mid = approvalRequest(23, "node-3", "cmd-mid");
+		const deep = approvalRequest(24, "node-5", "cmd-deep");
+		const reversed = familyHeads(
+			[deep, mid, shallow, rootRequest],
+			knownChildren,
+			null,
+		);
+		expect(reversed).toEqual([deep]);
+		expect(reversed[0]).toBe(deep);
+		expect(
+			familyHeads([rootRequest, shallow, mid, deep], knownChildren, null),
+		).toEqual([rootRequest]);
+		const question = questionRequest(25, "node-4");
+		expect(familyHeads([question, deep], knownChildren, null)).toEqual([
+			question,
+		]);
+	});
+
+	test("treats numeric 7 and string '7' as distinct deliveries while a repeated numeric id is deduped once", () => {
+		const numeric = approvalRequest(7, "thread-1", "cmd-num");
+		const numericAgain = approvalRequest(7, "thread-2", "cmd-num-again");
+		const numericString = approvalRequest("7", "thread-2", "cmd-str");
+		const heads = familyHeads([numeric, numericAgain, numericString], {}, null);
+		expect(heads).toEqual([numeric, numericString]);
+		expect(heads[0]).toBe(numeric);
+		expect(heads[1]).toBe(numericString);
+		expect(familyHeads([numericString, numeric], {}, null)).toEqual([
+			numericString,
+			numeric,
+		]);
+	});
+
+	test("grants no pinned privilege to an in-array object whose typed id an earlier delivered object already claimed", () => {
+		const knownChildren = { "thread-1": ["child-1"] };
+		const older = approvalRequest(7, "thread-1", "cmd-older");
+		const delivered = approvalRequest(8, "child-1", "cmd-delivered");
+		const pinnedDuplicate = approvalRequest(8, "child-1", "cmd-duplicate");
+		const requests = [older, delivered, pinnedDuplicate];
+		const heads = familyHeads(requests, knownChildren, pinnedDuplicate);
+		expect(heads).toEqual([older]);
+		expect(heads[0]).toBe(older);
+		expect(familyHeads(requests, knownChildren, delivered)).toEqual([
+			delivered,
+		]);
+		expect(familyHeads(requests, knownChildren, delivered)[0]).toBe(delivered);
 	});
 });
 

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import hljs from "highlight.js/lib/core";
 import { Lexer } from "marked";
 import { describe, expect, test, vi } from "vitest";
@@ -26,6 +27,38 @@ function assertNoActiveContent(root: HTMLElement): void {
 }
 
 describe("sanitising rule", () => {
+	test("preserves the first ordered list number", () => {
+		const root = parse("3. a\n4. b");
+		expect(root.querySelector("ol")?.getAttribute("start")).toBe("3");
+	});
+
+	test("preserves column alignment on headers and cells", () => {
+		const root = parse("| a | b | c |\n|:-:|:-|-:|\n| d | e | f |");
+		const style = document.createElement("style");
+		style.textContent = readFileSync("src/app.css", "utf8");
+		document.head.append(style);
+		root.className = "markdown";
+		document.body.append(root);
+		try {
+			for (const tag of ["th", "td"]) {
+				const cells = Array.from(root.querySelectorAll(tag));
+				expect(cells.map((cell) => cell.getAttribute("align"))).toEqual([
+					"center",
+					"left",
+					"right",
+				]);
+				expect(cells.map((cell) => getComputedStyle(cell).textAlign)).toEqual([
+					"center",
+					"left",
+					"right",
+				]);
+			}
+		} finally {
+			root.remove();
+			style.remove();
+		}
+	});
+
 	test.each([
 		["ok <script>alert(1)</script>", "ok"],
 		["ok <img src=x onerror=alert(1)>", "ok"],
@@ -76,6 +109,17 @@ describe("sanitiser seam", () => {
 		root.innerHTML = sanitizeHtml(html);
 		return root;
 	}
+
+	test.each([
+		["javascript:alert(1)", "x"],
+		["https://example.com", "mailto:a@example.com"],
+	])("rejects invalid list start %s and table alignment %s", (start, align) => {
+		const root = sanitized(
+			`<ol start="${start}"><li>a</li></ol><table><tr><td align="${align}">b</td></tr></table>`,
+		);
+		expect(root.querySelector("ol")?.hasAttribute("start")).toBe(false);
+		expect(root.querySelector("td")?.hasAttribute("align")).toBe(false);
+	});
 
 	test.each([
 		["<p>ok</p><script>alert(1)</script>", "script"],

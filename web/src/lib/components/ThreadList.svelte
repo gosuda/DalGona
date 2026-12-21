@@ -1,17 +1,23 @@
 <script lang="ts">
-import StateTag from "#lib/components/StateTag.svelte";
+import ThreadIdentity from "#lib/components/ThreadIdentity.svelte";
 import { handoffFocus, messageOrTranscript } from "#lib/focus.ts";
 import { threadHue } from "#lib/hue.ts";
-import { type StateKey, threadTitle, waitingReason } from "#lib/labels.ts";
+import { waitingReason } from "#lib/labels.ts";
 import { oneLine } from "#lib/oneLine.ts";
+import type { KnownChildThreads } from "#lib/reducer.ts";
 import {
-	groupThreadsByProject,
-	isThreadWaiting,
-	threadStateKey,
+	projectKey,
+	projectThreads,
+	type ThreadIdentityView,
 } from "#lib/sidebar.ts";
 import { clusterDeletion } from "#lib/text/editing.ts";
 import { faultNotices, textFault } from "#lib/text/fields.ts";
-import type { ThreadSummary, ThreadTurnOutcomes } from "#lib/types.ts";
+import {
+	QUESTION_METHOD,
+	type ServerRequest,
+	type ThreadSummary,
+	type ThreadTurnOutcomes,
+} from "#lib/types.ts";
 
 interface Props {
 	threads: readonly ThreadSummary[];
@@ -23,6 +29,11 @@ interface Props {
 	starting: boolean;
 	waitingThreadIds: ReadonlySet<string>;
 	bubbledWaitingIds?: ReadonlySet<string>;
+	projection?: ReturnType<typeof projectThreads>;
+	requests?: readonly ServerRequest[];
+	knownChildren?: KnownChildThreads;
+	decisionHeads?: readonly ServerRequest[];
+	onReviewRequest?: (request: ServerRequest) => void;
 	threadTurnOutcomes: ThreadTurnOutcomes;
 	onNew: () => void;
 	onSelect: (threadId: string) => void;
@@ -43,6 +54,11 @@ let {
 	starting,
 	waitingThreadIds,
 	bubbledWaitingIds = emptySet,
+	projection: sharedProjection,
+	requests,
+	knownChildren,
+	decisionHeads,
+	onReviewRequest,
 	threadTurnOutcomes,
 	onNew,
 	onSelect,
@@ -53,61 +69,368 @@ let {
 
 const uid = $props.id();
 let closeButton = $state<HTMLButtonElement>();
+function sidebarFocusTarget(): HTMLElement | undefined {
+	return drawerOpen ? closeButton : messageOrTranscript();
+}
 $effect(() => {
 	if (drawerOpen) closeButton?.focus();
 });
+const emptyRequests: readonly ServerRequest[] = [];
+const emptyKnownChildren: KnownChildThreads = {};
+type StateFilter = "all" | "waiting" | "working" | "done";
+type RowSection = "pinned" | "matches";
+type RowPartition = "pinned" | "waiting" | "rest";
+interface DisplayRow {
+	readonly row: ThreadIdentityView;
+	readonly section: RowSection;
+	readonly partition: RowPartition;
+}
+interface RowGroup {
+	readonly key: string;
+	readonly cwd: string;
+	readonly label: string;
+	readonly rows: readonly DisplayRow[];
+}
+interface HeldRow {
+	readonly id: string;
+	readonly section: RowSection;
+	readonly partition: RowPartition;
+}
+const threadFilterKey = "dalgona.threadFilter";
+function readStoredFilter(): StateFilter {
+	try {
+		const value = localStorage.getItem(threadFilterKey);
+		return value === "waiting" || value === "working" || value === "done"
+			? value
+			: "all";
+	} catch {
+		return "all";
+	}
+}
 let filter = $state("");
 let pasteError = $state("");
-let waitingOnly = $state(false);
+let stateFilter = $state<StateFilter>(readStoredFilter());
+let waitingButton = $state<HTMLButtonElement>();
 
+export function showWaiting(): void {
+	stateFilter = "waiting";
+	if (!drawerOpen) waitingButton?.focus();
+}
+let heldId = $state<string | null>(null);
+let heldSnapshot = $state<readonly HeldRow[] | null>(null);
+let heldByFocus = $state(false);
+let heldByPointer = $state(false);
+let heldPointerId: number | null = null;
+$effect(() => {
+	try {
+		localStorage.setItem(threadFilterKey, stateFilter);
+	} catch {
+		return;
+	}
+});
 const filterError = $derived.by(() => {
 	const fault = textFault(filter);
 	return fault === null ? pasteError : faultNotices[fault];
 });
-
-const groups = $derived(
-	groupThreadsByProject(threads, {
-		query: filter,
-		waitingOnly,
-		waitingThreadIds,
+const summaryById = $derived.by(() => {
+	const byId = new Map<string, ThreadSummary>();
+	for (const thread of threads) {
+		if (!byId.has(thread.id)) byId.set(thread.id, thread);
+	}
+	return byId;
+});
+const projection = $derived(
+	sharedProjection ??
+		projectThreads({
+			threads,
+			requests: requests ?? emptyRequests,
+			knownChildren: knownChildren ?? emptyKnownChildren,
+			outcomes: threadTurnOutcomes,
+		}),
+);
+const rows = $derived(
+	projection.rows.map((row) => {
+		const legacyBubbled = bubbledWaitingIds.has(row.id);
+		const legacyDirect = waitingThreadIds.has(row.id) && !legacyBubbled;
+		let state = row.state;
+		let reason = row.reason;
+		if (legacyDirect && state !== "awaitingApproval") {
+			state = "awaitingApproval";
+			reason =
+				reason ??
+				waitingReason(summaryById.get(row.id)?.activeFlags ?? []) ??
+				"details unavailable";
+		} else if (state === "awaitingApproval" && reason === null) {
+			reason = "details unavailable";
+		}
+		const bubbled = row.bubbled || legacyBubbled;
+		return bubbled === row.bubbled &&
+			state === row.state &&
+			reason === row.reason
+			? row
+			: { ...row, state, reason, bubbled };
 	}),
 );
-
-const visibleCount = $derived(
-	groups.reduce((sum, group) => sum + group.threads.length, 0),
-);
-
-const waitingCount = $derived(
-	threads.filter((thread) => isThreadWaiting(thread, waitingThreadIds)).length,
-);
-
-const filteredActive = $derived(filter.trim() !== "" || waitingOnly);
-
-const dateFormatter = new Intl.DateTimeFormat(undefined, {
-	month: "short",
-	day: "numeric",
-});
-
-function rowKey(thread: ThreadSummary): StateKey | null {
-	if (isThreadWaiting(thread, waitingThreadIds)) {
-		return "awaitingApproval";
+const knownCounts = $derived.by(() => {
+	let waiting = 0;
+	let working = 0;
+	let done = 0;
+	for (const row of rows) {
+		if (row.state === "awaitingApproval") waiting += 1;
+		else if (row.state === "inProgress") working += 1;
+		else if (row.state === "completed") done += 1;
 	}
-	return threadStateKey(thread, threadTurnOutcomes);
+	return { all: rows.length, waiting, working, done };
+});
+const matches = $derived.by(() => {
+	const needle = filter.trim().toLowerCase();
+	return rows.filter((row) => {
+		if (stateFilter === "waiting" && row.state !== "awaitingApproval")
+			return false;
+		if (stateFilter === "working" && row.state !== "inProgress") return false;
+		if (stateFilter === "done" && row.state !== "completed") return false;
+		if (needle === "") return true;
+		const summary = summaryById.get(row.id);
+		return (
+			row.title.toLowerCase().includes(needle) ||
+			(summary?.preview.toLowerCase().includes(needle) ?? false) ||
+			row.id.toLowerCase().includes(needle) ||
+			(summary?.cwd.toLowerCase().includes(needle) ?? false) ||
+			row.project.toLowerCase().includes(needle)
+		);
+	});
+});
+const matchIds = $derived(new Set(matches.map((row) => row.id)));
+const pinnedRows = $derived(
+	rows.filter(
+		(row) =>
+			(row.state === "awaitingApproval" || row.bubbled) &&
+			!matchIds.has(row.id),
+	),
+);
+const matchCount = $derived(matches.length);
+const pinnedCount = $derived(pinnedRows.length);
+function groupKey(row: ThreadIdentityView): string {
+	const summary = summaryById.get(row.id);
+	return summary === undefined ? "" : projectKey(summary.cwd);
 }
-
+function projectGroups(
+	items: readonly DisplayRow[],
+	partition: RowPartition,
+): readonly RowGroup[] {
+	const groups = new Map<
+		string,
+		{ key: string; cwd: string; label: string; rows: DisplayRow[] }
+	>();
+	for (const item of items) {
+		const key = groupKey(item.row);
+		const group = groups.get(key);
+		if (group === undefined)
+			groups.set(key, {
+				key: `${partition}:${key}`,
+				cwd: key,
+				label: item.row.project,
+				rows: [item],
+			});
+		else group.rows.push(item);
+	}
+	return [...groups.values()];
+}
+const pinnedGroups = $derived(
+	projectGroups(
+		pinnedRows.map((row) => ({
+			row,
+			section: "pinned" as const,
+			partition: "pinned" as const,
+		})),
+		"pinned",
+	),
+);
+const matchGroups = $derived.by(() => {
+	const waitingItems = matches
+		.filter((row) => row.state === "awaitingApproval")
+		.map((row) => ({
+			row,
+			section: "matches" as const,
+			partition: "waiting" as const,
+		}));
+	const restItems = matches
+		.filter((row) => row.state !== "awaitingApproval")
+		.map((row) => ({
+			row,
+			section: "matches" as const,
+			partition: "rest" as const,
+		}));
+	return [
+		...projectGroups(waitingItems, "waiting"),
+		...projectGroups(restItems, "rest"),
+	];
+});
+const flatRows = $derived<readonly DisplayRow[]>([
+	...pinnedGroups.flatMap((group) => group.rows),
+	...matchGroups.flatMap((group) => group.rows),
+]);
+const displayRows = $derived.by(() => {
+	if (
+		heldId === null ||
+		heldSnapshot === null ||
+		(!heldByFocus && !heldByPointer)
+	)
+		return flatRows;
+	const byId = new Map(flatRows.map((item) => [item.row.id, item] as const));
+	const ordered: DisplayRow[] = [];
+	for (const held of heldSnapshot) {
+		const item = byId.get(held.id);
+		if (item === undefined) continue;
+		ordered.push({ ...item, section: held.section, partition: held.partition });
+		byId.delete(held.id);
+	}
+	for (const item of flatRows) {
+		if (byId.has(item.row.id)) ordered.push(item);
+	}
+	return ordered;
+});
+const displayPinnedGroups = $derived(
+	projectGroups(
+		displayRows.filter((item) => item.section === "pinned"),
+		"pinned",
+	),
+);
+const displayMatchGroups = $derived([
+	...projectGroups(
+		displayRows.filter(
+			(item) => item.section === "matches" && item.partition === "waiting",
+		),
+		"waiting",
+	),
+	...projectGroups(
+		displayRows.filter(
+			(item) => item.section === "matches" && item.partition === "rest",
+		),
+		"rest",
+	),
+]);
+const filteredActive = $derived(filter.trim() !== "" || stateFilter !== "all");
+const known = $derived(hasMore ? "known " : "");
+const noMatchesTitle = $derived(
+	filter.trim() !== ""
+		? `No threads match “${filter}”`
+		: stateFilter === "waiting"
+			? `No ${known}threads waiting`
+			: stateFilter === "working"
+				? `No ${known}threads working`
+				: stateFilter === "done"
+					? `No ${known}threads done`
+					: "No threads match the selected filter",
+);
 function clearFilters(): void {
 	filter = "";
 	pasteError = "";
-	waitingOnly = false;
+	stateFilter = "all";
+}
+function captureHold(target: EventTarget | null, byPointer: boolean): boolean {
+	if (!(target instanceof Element)) return false;
+	const holder = target.closest("[data-thread-id]");
+	const id = holder?.getAttribute("data-thread-id");
+	if (!id) return false;
+	if (byPointer) heldByPointer = true;
+	else heldByFocus = true;
+	if (heldId === id) return true;
+	heldId = id;
+	heldSnapshot = flatRows.map((item) => ({
+		id: item.row.id,
+		section: item.section,
+		partition: item.partition,
+	}));
+	return true;
+}
+function holdFromFocus(event: FocusEvent): void {
+	captureHold(event.target, false);
+}
+function holdFromPointer(event: PointerEvent): void {
+	if (event.button !== 0 || heldByPointer) return;
+	if (captureHold(event.target, true)) heldPointerId = event.pointerId;
+}
+function releaseHold(): void {
+	heldId = null;
+	heldSnapshot = null;
+	heldByFocus = false;
+	heldByPointer = false;
+	heldPointerId = null;
+}
+function endHeldPointer(): void {
+	heldPointerId = null;
+	heldByPointer = false;
+	if (!heldByFocus) releaseHold();
+}
+function releasePointer(event: PointerEvent): void {
+	if (heldPointerId !== null && event.pointerId === heldPointerId)
+		endHeldPointer();
+}
+function releasePointerAfterLoss(): void {
+	if (heldPointerId !== null) endHeldPointer();
+}
+function releaseFocus(event: FocusEvent): void {
+	const target = event.target;
+	if (!(target instanceof Element)) return;
+	const holder = target.closest("[data-thread-id]");
+	const next = event.relatedTarget;
+	if (next instanceof Element && holder !== null && holder.contains(next))
+		return;
+	heldByFocus = false;
+	if (!heldByPointer) releaseHold();
+}
+function reviewHead(row: ThreadIdentityView): ServerRequest | undefined {
+	if (row.state !== "awaitingApproval") return undefined;
+	if (decisionHeads !== undefined)
+		return decisionHeads.find((request) => request.threadId === row.id);
+	return requests?.find((request) => request.threadId === row.id);
+}
+function reviewLabel(head: ServerRequest): string {
+	return head.method === QUESTION_METHOD
+		? "Answer question"
+		: "Review approval";
 }
 </script>
 
+{#snippet threadRow(item: DisplayRow)}
+	{@const row = item.row}
+	{@const head = reviewHead(row)}
+	{@const review = onReviewRequest}
+	{@const summary = summaryById.get(row.id)}
+	<li data-thread-id={row.id}>
+		<div class="thread-row">
+			<button
+				type="button"
+				class="thread"
+				aria-current={row.id === activeId ? "true" : undefined}
+				data-attention={row.state === "awaitingApproval" ? "true" : undefined}
+				disabled={disabled || starting}
+				onclick={() => onSelect(row.id)}
+				{@attach handoffFocus(sidebarFocusTarget, { preventScroll: true })}
+			>
+				<span class="hue-dot" data-hue={threadHue(row.id)} aria-hidden="true"></span>
+				<span class="thread-copy">
+					<ThreadIdentity identity={row} />
+					{#if summary?.preview && summary.preview !== summary.title && summary.preview !== row.title}<span class="preview prose">{summary.preview}</span>{/if}
+				</span>
+			</button>
+			{#if head !== undefined && review !== undefined}
+				<button
+					type="button"
+					class="review-request"
+					disabled={disabled || starting}
+					onclick={() => { if (!disabled && !starting) review(head); }}
+					{@attach handoffFocus(sidebarFocusTarget, { preventScroll: true })}
+				>{reviewLabel(head)}</button>
+			{/if}
+		</div>
+	</li>
+{/snippet}
+<svelte:window onpointerup={releasePointer} onpointercancel={releasePointer} onblur={releasePointerAfterLoss} />
 <div id="sidebar-nav" class="sidebar" role={drawerOpen ? "dialog" : "complementary"} aria-modal={drawerOpen ? "true" : undefined} aria-label="Thread navigation">
 	<header class="brand">
-		<div class="brand-copy">
-			<p class="eyebrow">Agent workbench</p>
-			<h1>dalgona<span aria-hidden="true">/</span></h1>
-		</div>
+		<h1>dalgona</h1>
 		<div class="brand-actions">
 			<button
 				type="button"
@@ -116,7 +439,7 @@ function clearFilters(): void {
 				onclick={() => {
 					if (!starting && connected) onNew();
 				}}
-			>Start thread</button>
+			>New thread</button>
 			{#if onCloseDrawer !== undefined}
 				<button
 					type="button"
@@ -128,12 +451,13 @@ function clearFilters(): void {
 		</div>
 	</header>
 
-	<div class="sidebar-triage">
+	<label class="sidebar-triage">
+		Filter sidebar threads
 		<input
 			type="search"
 			class="sidebar-filter"
 			bind:value={filter}
-			placeholder="Parser cleanup"
+			placeholder="e.g. Parser cleanup"
 			aria-label="Filter sidebar threads"
 			aria-invalid={filterError === "" ? undefined : "true"}
 			aria-describedby={filterError === "" ? undefined : `${uid}-error`}
@@ -141,103 +465,81 @@ function clearFilters(): void {
 			{@attach oneLine((message) => (pasteError = message))}
 			{@attach clusterDeletion}
 		/>
-		<button
-			type="button"
-			class={waitingOnly ? "waiting-toggle" : "quiet waiting-toggle"}
-			aria-pressed={waitingOnly ? "true" : "false"}
-			onclick={() => (waitingOnly = !waitingOnly)}
-		>
-			Waiting{#if waitingCount > 0}<span class="waiting-badge">{waitingCount}</span>{/if}
-		</button>
+	</label>
+	<div class="state-filters" role="group" aria-label="Filter by state">
+		<button type="button" class="state-filter" aria-pressed={stateFilter === "all" ? "true" : "false"} onclick={() => (stateFilter = "all")}>All <span class="filter-count">{knownCounts.all}</span></button>
+		<button bind:this={waitingButton} type="button" class="state-filter" aria-pressed={stateFilter === "waiting" ? "true" : "false"} onclick={() => (stateFilter = "waiting")}>Waiting <span class="filter-count">{knownCounts.waiting}</span></button>
+		<button type="button" class="state-filter" aria-pressed={stateFilter === "working" ? "true" : "false"} onclick={() => (stateFilter = "working")}>Working <span class="filter-count">{knownCounts.working}</span></button>
+		<button type="button" class="state-filter" aria-pressed={stateFilter === "done" ? "true" : "false"} onclick={() => (stateFilter = "done")}>Done <span class="filter-count">{knownCounts.done}</span></button>
 	</div>
 	{#if filterError !== ""}
-		<p id="{uid}-error" class="filter-error">{filterError}</p>
+		<p id="{uid}-error" class="filter-error" role="alert">{filterError}</p>
 	{/if}
 
 	<div class="thread-heading">
 		<h2>Threads</h2>
-		<span class="count">{visibleCount}</span>
+		<span class="count">{matchCount}</span>
 	</div>
+	{#if hasMore}<p class="coverage">Known threads</p>{/if}
 
 	<p class="loading">{loading ? "Loading threads…" : ""}</p>
 
-	{#if !loading && threads.length === 0 && !connected}
+	{#if !loading && knownCounts.all === 0 && !connected}
 		<div class="empty">
 			<p>Threads unavailable</p>
 			<p>Connect to dalgona to see your threads.</p>
 		</div>
-	{:else if !loading && threads.length === 0}
+	{:else if !loading && knownCounts.all === 0 && !hasMore}
 		<div class="empty">
 			<p>No threads yet</p>
 			<p>Start a thread to give the agent a task.</p>
 		</div>
-	{:else if !loading && visibleCount === 0 && filteredActive}
-		<div class="empty">
-			<p>{filter.trim() ? `No threads match “${filter}”` : "No threads waiting"}</p>
-			<p>Clear the filter to see all threads.</p>
-			<button type="button" class="quiet clear-filter" onclick={clearFilters}>
-				Clear filter
-			</button>
-		</div>
 	{:else}
-		<nav aria-label="Conversation threads">
-			{#each groups as group (group.key)}
+		<nav aria-label="Conversation threads" onfocusin={holdFromFocus} onfocusout={releaseFocus} onpointerdown={holdFromPointer}>
+			{#if displayPinnedGroups.length > 0}
+				<section class="project-group pinned-group" aria-label="Pinned waiting threads">
+					<div class="project-head">
+						<h3 class="project-name">Pinned waiting</h3>
+						<span class="project-count">{pinnedCount}</span>
+					</div>
+					{#each displayPinnedGroups as group (group.key)}
+						<div class="project-head">
+							<h3 class="project-name" title={group.cwd || group.label}>{group.label}</h3>
+							<span class="project-count">{group.rows.length}</span>
+						</div>
+						<ul>
+							{#each group.rows as item (item.row.id)}
+								{@render threadRow(item)}
+							{/each}
+						</ul>
+					{/each}
+				</section>
+			{/if}
+			{#each displayMatchGroups as group (group.key)}
 				<section class="project-group" aria-label={group.label}>
 					<div class="project-head">
 						<h3 class="project-name" title={group.cwd || group.label}>{group.label}</h3>
-						<span class="project-count">{group.threads.length}</span>
+						<span class="project-count">{group.rows.length}</span>
 					</div>
 					<ul>
-						{#each group.threads as thread (thread.id)}
-							{@const key = rowKey(thread)}
-							{@const waiting = isThreadWaiting(thread, waitingThreadIds)}
-							{@const bubbled = waiting && bubbledWaitingIds.has(thread.id)}
-							<li>
-								<button
-									type="button"
-									class="thread"
-									aria-current={thread.id === activeId ? "true" : undefined}
-									data-attention={waiting ? "true" : undefined}
-									disabled={disabled || starting}
-									onclick={() => onSelect(thread.id)}
-								>
-									<span class="thread-topline">
-										<span class="name">
-											<span
-												class="hue-dot"
-												data-hue={threadHue(thread.id)}
-												aria-hidden="true"
-											></span>
-											<strong class="title">{threadTitle(thread)}</strong>
-										</span>
-									</span>
-									{#if thread.preview && thread.preview !== threadTitle(thread)}
-										<span class="preview prose">{thread.preview}</span>
-									{/if}
-									<span class="meta">
-										<span class="state-line">
-											{#if key === null}
-												<span>{thread.status}</span>
-											{:else}
-												<StateTag state={key} />
-											{/if}
-											{#if waiting}
-												<span class="attention-cue">
-													{bubbled ? "Subagent waiting" : (waitingReason(thread.activeFlags) ?? "Needs attention")}
-												</span>
-											{/if}
-											<time datetime={new Date(thread.updatedAt * 1000).toISOString()}>
-												{dateFormatter.format(new Date(thread.updatedAt * 1000))}
-											</time>
-										</span>
-										<span>{thread.model ?? "Default model"}</span>
-									</span>
-								</button>
-							</li>
+						{#each group.rows as item (item.row.id)}
+							{@render threadRow(item)}
 						{/each}
 					</ul>
 				</section>
 			{/each}
+			{#if !loading && matchCount === 0 && filteredActive}
+				<div class="empty">
+					<p>{noMatchesTitle}</p>
+					<p>Clear the filter to see all threads.</p>
+					<button
+						type="button"
+						class="quiet clear-filter"
+						onclick={clearFilters}
+						{@attach handoffFocus(sidebarFocusTarget, { preventScroll: true })}
+					>Clear filter</button>
+				</div>
+			{/if}
 			{#if hasMore}
 				<button
 					type="button"
@@ -246,7 +548,7 @@ function clearFilters(): void {
 					onclick={() => {
 						if (!loading && connected) onLoadMore();
 					}}
-					{@attach handoffFocus(messageOrTranscript, { preventScroll: true })}
+					{@attach handoffFocus(sidebarFocusTarget, { preventScroll: true })}
 				>Load more threads</button>
 			{/if}
 		</nav>
@@ -260,42 +562,30 @@ function clearFilters(): void {
 		min-width: 0;
 		min-height: 0;
 		overflow: hidden;
-		padding: var(--space-5) var(--space-4);
-		background: var(--tone);
+		padding: var(--space-4);
+		background: var(--canvas);
 		border-inline-end: var(--border-width) solid var(--line);
 	}
 
 	.brand {
 		display: flex;
 		flex: none;
-		align-items: end;
+		align-items: center;
+		flex-wrap: wrap;
 		justify-content: space-between;
 		gap: var(--space-2);
 		margin-block-end: var(--space-4);
-	}
-
-	.brand-copy {
-		min-width: 0;
 	}
 
 	.brand-actions {
 		display: flex;
 		align-items: center;
 		gap: var(--space-1);
-		flex: none;
+		flex-wrap: wrap;
 	}
 
 	.drawer-close {
 		display: none;
-	}
-
-	.eyebrow {
-		margin: 0 0 var(--space-1);
-		color: var(--dim);
-		font-size: var(--size-caption);
-		font-weight: var(--weight-title);
-		letter-spacing: var(--tracking-caption);
-		text-transform: uppercase;
 	}
 
 	h1 {
@@ -306,22 +596,18 @@ function clearFilters(): void {
 		line-height: var(--leading-card-title);
 	}
 
-	h1 span {
-		color: var(--accent-text);
-		margin-inline-start: var(--space-1);
-	}
-
 	.sidebar-triage {
-		display: flex;
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
 		flex: none;
-		align-items: center;
-		gap: var(--space-2);
-		margin-block-end: var(--space-3);
-		min-width: 0;
+		gap: var(--space-1);
+		margin-block-end: var(--space-2);
+		color: var(--dim);
+		font-size: var(--size-caption);
+		font-weight: var(--weight-title);
 	}
 
 	.sidebar-filter {
-		flex: 1 1 0;
 		min-width: 0;
 		min-height: var(--control-height);
 		padding: var(--space-1) var(--space-3);
@@ -335,14 +621,39 @@ function clearFilters(): void {
 		border-color: var(--failed-text);
 	}
 
-	.waiting-toggle {
+	.state-filters {
+		display: flex;
+		flex-wrap: wrap;
 		flex: none;
 		gap: var(--space-1);
+		margin-block-end: var(--space-3);
 	}
 
-	.waiting-badge {
+	.state-filter {
+		flex: 1 1 calc((100% - var(--space-1)) / 2);
+		min-width: max-content;
+		gap: var(--space-1);
+		padding-inline: var(--space-2);
+		background: transparent;
+		border-color: transparent;
+	}
+
+	.state-filter[aria-pressed="true"] {
+		background: var(--tone);
+		text-decoration: underline;
+		text-underline-offset: var(--space-1);
+	}
+
+	.filter-count {
 		font-variant-numeric: tabular-nums;
-		color: var(--accent-text);
+		color: var(--dim);
+	}
+
+	.coverage {
+		flex: none;
+		margin: var(--space-1) 0 0;
+		color: var(--dim);
+		font-size: var(--size-caption);
 	}
 
 	.filter-error {
@@ -354,6 +665,9 @@ function clearFilters(): void {
 
 	.thread-heading {
 		display: flex;
+		flex-wrap: wrap;
+		gap: 0 var(--space-2);
+		margin-block-end: var(--space-2);
 		flex: none;
 		align-items: baseline;
 		justify-content: space-between;
@@ -378,10 +692,13 @@ function clearFilters(): void {
 
 	.loading {
 		flex: none;
-		min-height: 1.25em;
-		margin: var(--space-2) 0;
+		margin: 0;
 		color: var(--dim);
 		font-size: var(--size-caption);
+	}
+
+	.loading:not(:empty) {
+		margin-block-end: var(--space-2);
 	}
 
 	nav {
@@ -397,11 +714,11 @@ function clearFilters(): void {
 
 	.project-head {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: baseline;
 		justify-content: space-between;
 		gap: var(--space-2);
 		margin-block-end: var(--space-1);
-		padding-inline: var(--space-2);
 	}
 
 	.project-name {
@@ -417,6 +734,7 @@ function clearFilters(): void {
 
 	.project-count {
 		flex: none;
+		margin-inline-start: auto;
 		color: var(--dim);
 		font-size: var(--size-caption);
 		font-variant-numeric: tabular-nums;
@@ -425,24 +743,43 @@ function clearFilters(): void {
 	ul {
 		display: grid;
 		grid-template-columns: minmax(0, 1fr);
-		gap: var(--space-2);
+		gap: var(--space-1);
 		list-style: none;
 		margin: 0;
 		padding: 0;
 	}
 
 	.thread {
-		display: grid;
+		display: flex;
+		align-items: flex-start;
 		width: 100%;
 		min-width: 0;
-		min-height: 0;
 		gap: var(--space-2);
 		border-color: transparent;
-		border-inline-start: 0 solid var(--text);
+		border-inline-start-width: 0;
 		background: transparent;
-		padding: var(--space-3);
-		padding-inline-start: calc(var(--space-3) + var(--selection-bar-width));
+		padding: var(--space-2);
+		padding-inline-start: calc(var(--space-2) + var(--selection-bar-width));
 		text-align: start;
+	}
+
+	.thread-row {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr);
+		gap: var(--space-1);
+	}
+
+	.thread-copy {
+		display: grid;
+		flex: 1 1 auto;
+		min-width: 0;
+		gap: var(--space-1);
+	}
+
+	.review-request {
+		justify-self: start;
+		margin-inline-start: calc(var(--selection-bar-width) + 2 * var(--space-2) + var(--thread-dot-size));
+		white-space: normal;
 	}
 
 	.thread:disabled {
@@ -450,18 +787,16 @@ function clearFilters(): void {
 	}
 
 	.thread[data-attention="true"] {
-		border-inline-start: var(--selection-bar-width) solid var(--accent-text);
-		padding-inline-start: var(--space-3);
 		background: var(--surface);
 	}
 
 	.thread[aria-current="true"] {
 		border-inline-start: var(--selection-bar-width) solid var(--text);
-		padding-inline-start: var(--space-3);
-		background: var(--surface);
+		padding-inline-start: var(--space-2);
+		background: var(--tone);
 	}
 
-	.thread[aria-current="true"] .title {
+	.thread[aria-current="true"] :global(.title) {
 		font-weight: var(--weight-strong);
 	}
 
@@ -474,81 +809,34 @@ function clearFilters(): void {
 	}
 
 	@media (forced-colors: active) {
-		.thread[aria-current="true"] {
+		.state-filter[aria-pressed="true"] {
+			border-color: Highlight;
+		}
+
+		.thread[aria-current="true"],
+		.thread[aria-current="true"]:not(:disabled):hover {
 			border-inline-start-color: Highlight;
 		}
 	}
 
-	.thread-topline {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		min-width: 0;
-		gap: var(--space-2);
-	}
-
-	.name {
-		display: flex;
-		align-items: center;
-		gap: var(--space-2);
-		min-width: 0;
-	}
-
 	.hue-dot {
 		flex: none;
+		font-size: var(--size-body);
+		line-height: var(--leading-label);
+		margin-block-start: calc((1lh - var(--thread-dot-size)) / 2);
 		width: var(--thread-dot-size);
 		height: var(--thread-dot-size);
 		border-radius: 50%;
 		background: var(--point);
 	}
 
-	.thread-topline strong {
-		min-width: 0;
-		overflow-wrap: anywhere;
-		font-size: var(--size-small);
-		font-weight: var(--weight-control);
-		line-height: var(--leading-label);
-	}
-
-	time,
-	.meta,
 	.preview {
 		color: var(--dim);
 		font-size: var(--size-caption);
 		font-weight: var(--weight-text);
 		min-width: 0;
 		overflow-wrap: anywhere;
-	}
-
-	time {
-		flex: none;
-		font-variant-numeric: tabular-nums;
-	}
-
-	.state-line {
-		display: flex;
-		align-items: baseline;
-		flex-wrap: wrap;
-		gap: var(--space-2);
-		min-width: 0;
-	}
-
-	.attention-cue {
-		color: var(--accent-text);
-		font-size: var(--size-caption);
-		font-weight: var(--weight-title);
-		letter-spacing: var(--tracking-caption);
-	}
-
-	.preview {
 		line-height: var(--leading-body);
-	}
-
-	.meta {
-		display: flex;
-		flex-wrap: wrap;
-		justify-content: space-between;
-		gap: var(--space-2);
 	}
 
 	.empty {
@@ -591,13 +879,31 @@ function clearFilters(): void {
 			align-items: start;
 		}
 
+		nav {
+			max-height: 18rem;
+		}
+
 		.drawer-close {
 			display: inline-flex;
 		}
 	}
 
+	@media (max-height: 30rem) {
+		.sidebar {
+			overflow-y: auto;
+			overscroll-behavior: contain;
+		}
+
+		nav {
+			flex-shrink: 0;
+			overflow-y: visible;
+			max-height: none;
+		}
+	}
+
 	@media (pointer: coarse) {
-		.sidebar-filter {
+		.sidebar-filter,
+		.state-filter {
 			min-height: var(--control-height-coarse);
 		}
 	}

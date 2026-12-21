@@ -1,17 +1,27 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { cleanup, render } from "@testing-library/svelte";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	within,
+} from "@testing-library/svelte";
 import { tick } from "svelte";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import App from "#lib/components/App.svelte";
+import ChangedFilesDrawer from "#lib/components/ChangedFilesDrawer.svelte";
 import Mark from "#lib/components/Mark.svelte";
+import ResumePanel from "#lib/components/panels/ResumePanel.svelte";
+import ThreadList from "#lib/components/ThreadList.svelte";
+import Transcript from "#lib/components/Transcript.svelte";
 import { type RpcPort, Session } from "#lib/session.svelte.ts";
 
 function idlePort(): RpcPort {
 	return {
 		call: () => Promise.reject(new Error("no call in this test")),
 		notify: (): void => undefined,
-		respond: (): void => undefined,
+		respond: () => true,
 		open: () => Promise.resolve(),
 		close: (): void => undefined,
 	};
@@ -250,19 +260,118 @@ describe("apple and emil visual craft", () => {
 		}
 	});
 
-	test("scoped controls preserve 44px coarse pointer minimum height", () => {
-		const files = [
-			"ThreadList.svelte",
-			"Transcript.svelte",
-			"ChangedFilesDrawer.svelte",
-			"panels/ResumePanel.svelte",
-		];
-		for (const rel of files) {
-			const source = readFileSync(resolve(import.meta.dirname, rel), "utf8");
-			expect(source, rel).toContain("@media (pointer: coarse)");
-			expect(source, rel).toContain(
-				"min-height: var(--control-height-coarse);",
-			);
-		}
+	describe("coarse pointer minimum heights", () => {
+		beforeEach(() => {
+			const touch = vi.spyOn(window.navigator, "maxTouchPoints", "get");
+			touch.mockReturnValue(1);
+			const root = document.documentElement;
+			root.style.setProperty("--control-height-coarse", "44px");
+			expect(window.matchMedia("(pointer: coarse)").matches).toBe(true);
+			return () => {
+				root.style.removeProperty("--control-height-coarse");
+				touch.mockRestore();
+			};
+		});
+
+		test("sidebar search and state filters provide 44px targets", () => {
+			render(ThreadList, {
+				threads: [],
+				activeId: null,
+				loading: false,
+				hasMore: false,
+				connected: true,
+				disabled: false,
+				starting: false,
+				waitingThreadIds: new Set<string>(),
+				threadTurnOutcomes: new Map(),
+				onNew: vi.fn(),
+				onSelect: vi.fn(),
+				onLoadMore: vi.fn(),
+			});
+			const search = screen.getByRole("searchbox", {
+				name: "Filter sidebar threads",
+			});
+			expect(getComputedStyle(search).minHeight).toBe("44px");
+			const filters = screen.getByRole("group", { name: "Filter by state" });
+			for (const button of within(filters).getAllByRole("button")) {
+				expect(getComputedStyle(button).minHeight).toBe("44px");
+			}
+		});
+
+		test("transcript search provides a 44px target", async () => {
+			render(Transcript, {
+				threadId: "t1",
+				items: [],
+				turnStatus: null,
+				error: null,
+				plan: null,
+				turnReview: null,
+				connected: true,
+				loading: false,
+				awaitingApproval: new Set<string>(),
+				childThreadIds: [],
+				threads: [],
+				userAgent: null,
+				starting: false,
+				onOpenThread: vi.fn(),
+				onStart: vi.fn(),
+				readOutput: vi.fn(),
+			});
+			await fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+			const search = screen.getByRole("searchbox", {
+				name: "Search transcript",
+			});
+			expect(getComputedStyle(search).minHeight).toBe("44px");
+		});
+
+		test("changed file search provides a 44px target", async () => {
+			render(ChangedFilesDrawer, {
+				open: true,
+				onClose: vi.fn(),
+				files: [
+					{
+						path: "a.ts",
+						itemId: "edit",
+						turnId: "turn",
+						editCount: 1,
+						change: {
+							path: "a.ts",
+							kind: "add",
+							diff: "@@ -0,0 +1 @@\n+export {};\n",
+							additions: 1,
+							deletions: 0,
+							diffOmitted: false,
+						},
+					},
+				],
+			});
+			const search = await screen.findByRole("searchbox", {
+				name: "Filter changed files",
+			});
+			expect(getComputedStyle(search).minHeight).toBe("44px");
+		});
+
+		test("resume thread choices provide 44px targets", async () => {
+			const session = new Session(() => idlePort());
+			vi.spyOn(session, "listThreads").mockResolvedValue({
+				threads: [
+					{
+						id: "t1",
+						title: "Parser cleanup",
+						preview: "",
+						status: "idle",
+						updatedAt: 1,
+						model: null,
+						cwd: "/repo",
+					},
+				],
+				nextCursor: null,
+			});
+			render(ResumePanel, { session, open: true });
+			const choice = await screen.findByRole("button", {
+				name: /Parser cleanup/,
+			});
+			expect(getComputedStyle(choice).minHeight).toBe("44px");
+		});
 	});
 });

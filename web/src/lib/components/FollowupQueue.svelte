@@ -54,6 +54,7 @@ function firstLine(text: string): string {
 	.queue-head {
 		display: flex;
 		align-items: baseline;
+		flex-wrap: wrap;
 		gap: var(--space-2);
 		margin-block-end: var(--space-1);
 		color: var(--dim);
@@ -99,5 +100,13 @@ function firstLine(text: string): string {
 		align-items: center;
 		flex-wrap: wrap;
 		gap: var(--space-1);
+		min-width: 0;
+	}
+
+	@media (pointer: coarse), (max-width: 20rem) {
+		button {
+			min-width: var(--control-height-coarse);
+			min-height: var(--control-height-coarse);
+		}
 	}
 </style>

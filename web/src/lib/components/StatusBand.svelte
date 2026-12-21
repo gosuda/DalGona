@@ -67,16 +67,45 @@ const sandboxGlyph = $derived(
 			? "\u{F03D7}"
 			: "\u{F002A}",
 );
-const sandboxAriaLabel = $derived.by(() => {
+const sandboxDetail = $derived.by(() => {
 	const fb = status.sandboxFallback;
-	if (!fb) return `Sandbox ${status.sandbox}`;
-	const detail =
-		fb.cause && fb.choice
-			? `${fb.cause} (${fb.choice})`
-			: fb.cause || fb.choice || "";
-	return detail === ""
+	if (!fb) return "";
+	return fb.cause && fb.choice
+		? `${fb.cause} (${fb.choice})`
+		: fb.cause || fb.choice || "";
+});
+const sandboxAriaLabel = $derived(
+	sandboxDetail === ""
 		? `Sandbox ${status.sandbox}`
-		: `Sandbox ${status.sandbox} · fallback: ${detail}`;
+		: `Sandbox ${status.sandbox} · fallback: ${sandboxDetail}`,
+);
+const sandboxLine = $derived(
+	sandboxDetail === ""
+		? `sandbox ${status.sandbox}`
+		: `sandbox ${status.sandbox} · fallback: ${sandboxDetail}`,
+);
+let statusOpen = $state(false);
+let statusSummary = $state<HTMLElement | null>(null);
+let statusDetails = $state<HTMLDetailsElement | null>(null);
+
+const onStatusKeydown = (event: KeyboardEvent) => {
+	if (
+		event.key !== "Escape" ||
+		event.isComposing ||
+		event.defaultPrevented ||
+		!statusOpen
+	)
+		return;
+	statusOpen = false;
+	event.preventDefault();
+	event.stopPropagation();
+	statusSummary?.focus();
+};
+$effect(() => {
+	const node = statusDetails;
+	if (node === null) return;
+	node.addEventListener("keydown", onStatusKeydown);
+	return () => node.removeEventListener("keydown", onStatusKeydown);
 });
 const queueLabel = $derived(
 	`${countLabel(queued, "follow-up", "follow-ups")} queued`,
@@ -91,6 +120,9 @@ const shown = $derived({
 	context: fraction !== null && !hidden.has("context"),
 	mark: !hidden.has("mark"),
 });
+const effortListed = $derived(
+	supplied.length >= 2 && (rank >= 0 || autoText) && effort !== null,
+);
 const secondRow = $derived(
 	shown.effort ||
 		shown.approval ||
@@ -110,6 +142,7 @@ const thirdRow = $derived(shown.context || shown.mark);
 					<button
 						type="button"
 						class="model-button"
+						title={selectedModel || "Choose a model"}
 						disabled={modelDisabled}
 						onclick={() => onOpenModel()}
 					>
@@ -204,27 +237,37 @@ const thirdRow = $derived(shown.context || shown.mark);
 				{/if}
 			</dl>
 		{/if}
+		<p
+			class="candy-banner"
+			data-candy-state={candy.state}
+			class:visible={!shown.mark}
+			class:strained={candy.state === "hairline-crack"}
+			class:verified={candy.state === "stamped-clean"}
+		>{candy.label}</p>
 	</div>
-	<p
-		class="candy-banner"
-		data-candy-state={candy.state}
-		class:visible={!shown.mark}
-		class:strained={candy.state === "hairline-crack"}
-		class:verified={candy.state === "stamped-clean"}
-	>{candy.label}</p>
-	<details class="band-more">
-		<summary>Status</summary>
-		<ul>
-			{#if threadTitle}<li>thread {threadTitle}</li>{/if}
-			<li>model {selectedModel || "Choose a model"}</li>
-			{#if shown.effort}<li>effort {effort}</li>{/if}
-			{#if shown.approval}<li>approval {status.approval}</li>{/if}
-			{#if shown.sandbox}<li>sandbox {status.sandbox}</li>{/if}
-			{#if shown.folder}<li>folder {folder}</li>{/if}
-			{#if shown.queue}<li>{queueLabel}</li>{/if}
-			{#if shown.context}<li>context {percent}% used</li>{/if}
-			{#if shown.mark}<li>mark dalgona · {candy.label}</li>{/if}
-		</ul>
+	<details
+		class="band-more"
+		bind:open={statusOpen}
+		bind:this={statusDetails}
+	>
+		<summary bind:this={statusSummary}>Status</summary>
+		<div class="band-groups">
+			<ul data-group="model">
+				{#if threadTitle}<li>thread {threadTitle}</li>{/if}
+				<li>model {selectedModel || "Choose a model"}</li>
+			</ul>
+			<ul data-group="policy">
+				{#if effortListed}<li>effort {effort}</li>{/if}
+				<li>approval {status.approval}</li>
+				<li>{sandboxLine}</li>
+				{#if folder}<li>folder {folder}</li>{/if}
+				{#if queued > 0}<li>{queueLabel}</li>{/if}
+			</ul>
+			<ul data-group="context">
+				{#if fraction !== null}<li>context {percent}% used</li>{:else}<li>context unavailable</li>{/if}
+				<li>mark dalgona · {candy.label}</li>
+			</ul>
+		</div>
 	</details>
 </div>
 
@@ -239,38 +282,26 @@ const thirdRow = $derived(shown.context || shown.mark);
 	}
 
 	.status-band {
+		container: band / inline-size;
 		display: grid;
 		grid-template-columns: minmax(0, 1fr) auto;
 		align-items: center;
-		justify-items: end;
-		flex: 0 1 auto;
-		min-width: 8rem;
-		gap: var(--space-1);
-		margin-inline-start: auto;
+		min-width: 0;
+		gap: var(--space-2);
 	}
 
 	.band {
 		display: flex;
-		flex-direction: column;
-		align-items: flex-end;
-		width: 100%;
+		align-items: center;
+		justify-content: flex-end;
 		min-width: 0;
-		overflow: hidden;
-		padding: 2px var(--space-1);
-		gap: 2px;
-		margin: 0;
+		gap: var(--space-2);
 		font-size: var(--size-caption);
 		font-variant-numeric: tabular-nums;
 	}
 
 	.row {
-		display: flex;
-		align-items: center;
-		justify-content: flex-end;
-		gap: var(--space-3);
-		min-width: 0;
-		max-width: 100%;
-		margin: 0;
+		display: contents;
 	}
 
 	.item {
@@ -279,7 +310,7 @@ const thirdRow = $derived(shown.context || shown.mark);
 		gap: var(--space-1);
 	}
 
-	.item.model, [data-item="effort"] {
+	.item.model {
 		min-width: 0;
 	}
 
@@ -325,6 +356,8 @@ const thirdRow = $derived(shown.context || shown.mark);
 	}
 
 	.item.model .model-button {
+		display: block;
+		padding-inline: var(--space-2);
 		max-width: 20rem;
 		min-width: 0;
 		overflow: hidden;
@@ -346,8 +379,9 @@ const thirdRow = $derived(shown.context || shown.mark);
 
 	[data-item="effort"] {
 		width: 8rem;
-		max-width: 100%;
+		flex: none;
 		justify-content: flex-end;
+		white-space: nowrap;
 	}
 
 	.effort-auto {
@@ -367,12 +401,18 @@ const thirdRow = $derived(shown.context || shown.mark);
 		cursor: pointer;
 		align-content: center;
 		min-height: var(--control-height-coarse);
+		min-width: var(--control-height-coarse);
 	}
 
 	.band-more[open] {
 		grid-column: 1 / -1;
 		justify-self: stretch;
 		overflow-wrap: anywhere;
+	}
+
+	.band-groups {
+		display: grid;
+		gap: var(--space-3);
 	}
 
 	.band-more ul {
@@ -383,74 +423,45 @@ const thirdRow = $derived(shown.context || shown.mark);
 		overscroll-behavior: contain;
 	}
 
-	@media (max-width: 40rem) {
-		.status-band {
-			justify-items: stretch;
-			flex-basis: 100%;
-			margin-inline-start: 0;
-			width: 100%;
-			max-width: 100%;
-			container: band / inline-size;
+	@container band (max-width: 36rem) {
+		[data-item="folder"] {
+			display: none;
 		}
+	}
 
+	@container band (max-width: 34rem) {
 		.band {
-			display: grid;
-			grid-auto-flow: column;
-			grid-auto-columns: minmax(0, max-content);
-			grid-template-columns: minmax(0, 1fr);
-			justify-content: end;
-			align-items: stretch;
-			gap: var(--space-1) var(--space-3);
+			gap: var(--space-1);
 		}
 
-		.row {
-			display: contents;
+		[data-item="queue"] {
+			display: none;
+		}
+	}
+
+	@container band (max-width: 32rem) {
+		[data-item="effort"] {
+			display: none;
+		}
+	}
+
+	@container band (max-width: 26rem) {
+		[data-item="mark"],
+		.candy-banner.visible {
+			display: none;
+		}
+	}
+
+	@container band (max-width: 22rem) {
+		[data-item="approval"],
+		[data-item="sandbox"],
+		[data-item="context"] {
+			display: none;
 		}
 
 		.item.model .model-button {
-			max-width: 100%;
-		}
-
-		[data-item="effort"] {
-			width: 4rem;
-		}
-
-		.effort-auto {
-			white-space: normal;
-			overflow-wrap: anywhere;
-		}
-
-		.candy-word {
-			white-space: normal;
-			overflow-wrap: anywhere;
-		}
-
-		@container band (max-width: 30rem) {
-			[data-item="folder"] {
-				display: none;
-			}
-		}
-
-		@container band (max-width: 26rem) {
-			.band {
-				column-gap: var(--space-1);
-			}
-
-			[data-item="queue"] {
-				display: none;
-			}
-		}
-
-		@container band (max-width: 16rem) {
-			[data-item="effort"] {
-				display: none;
-			}
-		}
-
-		@container band (max-width: 12rem) {
-			[data-item="mark"] {
-				display: none;
-			}
+			font-size: var(--size-small);
+			padding-inline: var(--space-1);
 		}
 	}
 </style>

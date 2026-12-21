@@ -3,7 +3,6 @@ import {
 	acceptThreadStatus,
 	emptyTranscript,
 	reduceNotification,
-	requestsElsewhere,
 	trackRequest,
 } from "#lib/reducer.ts";
 import { type RpcPort, Session } from "#lib/session.svelte.ts";
@@ -147,7 +146,9 @@ class StressPort implements RpcPort {
 
 	notify(): void {}
 
-	respond(): void {}
+	respond(): boolean {
+		return true;
+	}
 
 	close(): void {
 		this.closed = true;
@@ -360,8 +361,6 @@ describe("request store bounds", () => {
 			});
 		}
 		expect(requests.length).toBe(4000);
-		expect(requestsElsewhere(requests, "t2", []).length).toBe(4000);
-		expect(requestsElsewhere(requests, "t1", []).length).toBe(0);
 	});
 });
 

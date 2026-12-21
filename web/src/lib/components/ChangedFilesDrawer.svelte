@@ -1,7 +1,8 @@
 <script lang="ts">
 import { tick } from "svelte";
-import { MediaQuery } from "svelte/reactivity";
+import { MediaQuery, SvelteMap } from "svelte/reactivity";
 import DiffCard from "#lib/components/DiffCard.svelte";
+import { hunkLineIndexes, parseDiff } from "#lib/diff.ts";
 import {
 	appendVelocitySample,
 	clampWithRubberband,
@@ -28,14 +29,33 @@ interface Props {
 	readonly files: readonly ChangedFileEntry[];
 	readonly onClose: () => void;
 	readonly onInspectFlow?: (symbol?: string, path?: string) => void;
+	readonly onOpenSource?: (source: {
+		threadId: string;
+		turnId: string;
+		itemId: string;
+		path: string;
+		hunk: number;
+		occurrence?: symbol;
+	}) => boolean | void;
 }
 
-let { open, threadId = null, files, onClose, onInspectFlow }: Props = $props();
+let {
+	open,
+	threadId = null,
+	files,
+	onClose,
+	onInspectFlow,
+	onOpenSource,
+}: Props = $props();
 
 const narrowSheet = new MediaQuery("(max-width: 70rem)");
 let query = $state("");
 let diffView = $state<"unified" | "split">("unified");
 let selectedPath = $state<string | null>(null);
+let pinnedFiles = $state.raw<readonly ChangedFileEntry[] | null>(null);
+let unavailableSource = $state.raw<ChangedFileEntry | null>(null);
+let pinnedThreadId = $state.raw<string | null>(null);
+const hunkByPath = new SvelteMap<string, number>();
 let drawerEl = $state<HTMLElement>();
 let sheetDialog = $state<HTMLDialogElement>();
 let filterInput = $state<HTMLInputElement>();
@@ -60,13 +80,52 @@ let springTarget = 0;
 let springDismiss = false;
 let velocitySamples: VelocitySample[] = [];
 
-const filtered = $derived(filterChangedFiles(files, query));
+const displayedFiles = $derived(pinnedFiles ?? files);
+const filtered = $derived(filterChangedFiles(displayedFiles, query));
 const totals = $derived(changedFilesTotals(filtered));
+const totalsKnown = $derived(
+	filtered.every(
+		(entry) =>
+			entry.change.additions !== undefined &&
+			entry.change.deletions !== undefined,
+	),
+);
 const visibleFiles = $derived(
 	selectedPath !== null && filtered.some((entry) => entry.path === selectedPath)
 		? filtered.filter((entry) => entry.path === selectedPath)
 		: filtered,
 );
+const sourceThreadId = $derived(threadId ?? null);
+const newerAvailable = $derived(
+	pinnedFiles !== null &&
+		pinnedThreadId === sourceThreadId &&
+		pinnedFiles !== files &&
+		(pinnedFiles.length !== files.length ||
+			pinnedFiles.some((entry, index) => {
+				const latest = files[index];
+				return (
+					latest === undefined ||
+					entry.occurrence !== latest.occurrence ||
+					entry.change !== latest.change ||
+					entry.path !== latest.path ||
+					entry.itemId !== latest.itemId ||
+					entry.turnId !== latest.turnId ||
+					entry.editCount !== latest.editCount
+				);
+			})),
+);
+const hunkCounts = $derived.by(() => {
+	const counts = new Map<string, number>();
+	for (const entry of displayedFiles) {
+		counts.set(
+			entry.path,
+			entry.change.diffOmitted
+				? 0
+				: hunkLineIndexes(parseDiff(entry.change.diff)).length,
+		);
+	}
+	return counts;
+});
 
 function flushSheetStyle(): void {
 	dragRafId = 0;
@@ -219,15 +278,28 @@ $effect(() => {
 	if (lastThreadId !== undefined && current !== lastThreadId) {
 		query = "";
 		selectedPath = null;
+		hunkByPath.clear();
+		unavailableSource = null;
 	}
 	lastThreadId = current;
+});
+
+$effect(() => {
+	if (!open) {
+		unavailableSource = null;
+		pinnedFiles = null;
+		pinnedThreadId = null;
+	} else if (pinnedFiles === null || pinnedThreadId !== sourceThreadId) {
+		pinnedFiles = files;
+		pinnedThreadId = sourceThreadId;
+	}
 });
 
 $effect(() => {
 	if (!open) return;
 	if (
 		selectedPath !== null &&
-		!files.some((entry) => entry.path === selectedPath)
+		!displayedFiles.some((entry) => entry.path === selectedPath)
 	) {
 		selectedPath = null;
 	}
@@ -273,9 +345,133 @@ function toggleFile(path: string): void {
 	selectedPath = selectedPath === path ? null : path;
 }
 
+function hunkFor(entry: ChangedFileEntry): number {
+	const count = hunkCounts.get(entry.path) ?? 0;
+	if (count === 0) return 0;
+	const stored = hunkByPath.get(entry.path) ?? 0;
+	return Math.min(Math.max(stored, 0), count - 1);
+}
+
+function stepHunk(entry: ChangedFileEntry, delta: number): void {
+	const count = hunkCounts.get(entry.path) ?? 0;
+	if (count === 0) return;
+	const next = Math.min(Math.max(hunkFor(entry) + delta, 0), count - 1);
+	hunkByPath.set(entry.path, next);
+}
+
+function sourceFor(entry: ChangedFileEntry): {
+	threadId: string;
+	turnId: string;
+	itemId: string;
+	path: string;
+	hunk: number;
+	occurrence?: symbol;
+} | null {
+	if (
+		sourceThreadId === null ||
+		sourceThreadId === "" ||
+		entry.turnId === undefined ||
+		entry.turnId === "" ||
+		entry.itemId === "" ||
+		(hunkCounts.get(entry.path) ?? 0) === 0
+	) {
+		return null;
+	}
+	return {
+		threadId: sourceThreadId,
+		turnId: entry.turnId,
+		itemId: entry.itemId,
+		path: entry.path,
+		hunk: hunkFor(entry),
+		...(entry.occurrence !== undefined ? { occurrence: entry.occurrence } : {}),
+	};
+}
+
+function openSource(entry: ChangedFileEntry): void {
+	const source = sourceFor(entry);
+	if (source === null || onOpenSource === undefined) return;
+	if (onOpenSource(source) === false) {
+		unavailableSource = entry;
+		return;
+	}
+	if (narrowSheet.current) {
+		onClose();
+	}
+}
+
+function adoptNewer(): void {
+	unavailableSource = null;
+	pinnedFiles = files;
+	pinnedThreadId = sourceThreadId;
+	if (
+		selectedPath !== null &&
+		!files.some((entry) => entry.path === selectedPath)
+	) {
+		selectedPath = null;
+	}
+}
+
+function focusFileButton(path: string): void {
+	const root = narrowSheet.current ? sheetDialog : drawerEl;
+	if (!root) return;
+	for (const el of root.querySelectorAll("button[data-file-path]")) {
+		if (
+			el instanceof HTMLButtonElement &&
+			el.getAttribute("data-file-path") === path
+		) {
+			el.focus();
+			return;
+		}
+	}
+}
+
+function onListKeydown(event: KeyboardEvent): void {
+	if (event.key !== "j" && event.key !== "k") return;
+	if (
+		event.metaKey ||
+		event.ctrlKey ||
+		event.altKey ||
+		event.shiftKey ||
+		event.defaultPrevented ||
+		composing ||
+		isImeKey(event)
+	) {
+		return;
+	}
+	const target = event.target;
+	if (!(target instanceof Element)) return;
+	if (target.closest("input, textarea, select, [contenteditable]") !== null)
+		return;
+	if (target.closest(".file-strip, .drawer-diffs") === null) return;
+	if (filtered.length === 0) return;
+	event.preventDefault();
+	const currentPath =
+		target.closest("[data-file-path]")?.getAttribute("data-file-path") ??
+		selectedPath;
+	const currentIndex = filtered.findIndex(
+		(entry) => entry.path === currentPath,
+	);
+	let nextIndex = currentIndex;
+	if (currentIndex === -1) {
+		nextIndex = event.key === "j" ? 0 : filtered.length - 1;
+	} else if (event.key === "j") {
+		nextIndex = Math.min(currentIndex + 1, filtered.length - 1);
+	} else {
+		nextIndex = Math.max(currentIndex - 1, 0);
+	}
+	const next = filtered[nextIndex];
+	if (next === undefined) return;
+	selectedPath = next.path;
+	void tick().then(() => focusFileButton(next.path));
+}
+
 function onWindowKeydown(event: KeyboardEvent): void {
 	if (!open || narrowSheet.current || event.defaultPrevented || isImeKey(event))
 		return;
+	if (event.key === "j" || event.key === "k") {
+		onListKeydown(event);
+		return;
+	}
 	if (event.key !== "Escape") return;
 	const focused = document.activeElement;
 	if (!focused || !drawerEl?.contains(focused)) {
@@ -286,6 +482,10 @@ function onWindowKeydown(event: KeyboardEvent): void {
 }
 
 function onSheetKeydown(event: KeyboardEvent): void {
+	if (event.key === "j" || event.key === "k") {
+		onListKeydown(event);
+		return;
+	}
 	if (event.key !== "Escape") return;
 	event.preventDefault();
 	if (isImeKey(event)) heldEscape = true;
@@ -314,15 +514,31 @@ function onSheetPointerdown(event: PointerEvent): void {
 
 <svelte:window onkeydown={onWindowKeydown} />
 
+{#snippet diffToolbar(entry: ChangedFileEntry)}
+	{@const count = hunkCounts.get(entry.path) ?? 0}
+	{@const hunk = hunkFor(entry)}
+	<div class="diff-toolbar">
+		<button type="button" class="quiet" disabled={hunk === 0} onclick={() => stepHunk(entry, -1)}>Previous hunk</button>
+		{#if count > 0}<span class="hunk-count">Hunk {hunk + 1} of {count}</span>{:else}<span class="hunk-count">No hunks</span>{/if}
+		<button type="button" class="quiet" disabled={count === 0 || hunk >= count - 1} onclick={() => stepHunk(entry, 1)}>Next hunk</button>
+		{#if sourceFor(entry) !== null && onOpenSource !== undefined}<button type="button" onclick={() => openSource(entry)}>Open source</button>{:else}<button type="button" disabled>Open source unavailable</button>{/if}
+		{#if unavailableSource === entry}<p role="status">Source unavailable for {approvalText(entry.path)}.</p>{/if}
+	</div>
+{/snippet}
+
 {#snippet drawerBody()}
 	<header class="drawer-head">
 		<div class="drawer-title">
 			<h3>Changed files</h3>
-			{#if files.length > 0}
+			{#if displayedFiles.length > 0}
 				<p class="drawer-summary">
 					<span>{countLabel(filtered.length, "file", "files")}</span>
-					<span class="added">+{totals.additions}</span>
-					<span class="removed">−{totals.deletions}</span>
+					{#if filtered.length > 0 && !totalsKnown}
+						<span>Counts unavailable</span>
+					{:else}
+						<span class="added">+{totals.additions}</span>
+						<span class="removed">−{totals.deletions}</span>
+					{/if}
 				</p>
 			{/if}
 		</div>
@@ -334,7 +550,8 @@ function onSheetPointerdown(event: PointerEvent): void {
 		>Close</button>
 	</header>
 
-	{#if files.length === 0}
+	{#if newerAvailable}<div class="newer-row"><button type="button" onclick={adoptNewer}>View newer changes</button></div>{/if}
+	{#if displayedFiles.length === 0}
 		<p class="empty">No files changed yet. Ask the agent to edit a file.</p>
 	{:else}
 		<div class="drawer-controls">
@@ -381,26 +598,31 @@ function onSheetPointerdown(event: PointerEvent): void {
 						class={selectedPath === entry.path ? undefined : "quiet"}
 						aria-pressed={selectedPath === entry.path}
 						title={label}
+						data-file-path={entry.path}
 						onclick={() => toggleFile(entry.path)}
 					>
 						<span class="pill-name">{basename(label)}</span>
-						{#if entry.change.additions !== undefined}
+						{#if entry.change.additions !== undefined || entry.change.deletions !== undefined}
 							<span class="pill-count">
-								+{entry.change.additions}{#if entry.change.deletions !== undefined} −{entry.change.deletions}{/if}
+								{#if entry.change.additions !== undefined}+{entry.change.additions}{#if entry.change.deletions !== undefined} −{entry.change.deletions}{/if}{:else if entry.change.deletions !== undefined}−{entry.change.deletions}{/if}
 							</span>
+						{:else}
+							<span class="pill-count">Counts unavailable</span>
 						{/if}
 					</button>
 				{/each}
 			</div>
 
 			<div class="drawer-diffs">
-				{#each visibleFiles as entry (entry.path)}
-					<div class="drawer-diff-item">
+				{#each visibleFiles as entry (entry.change)}
+					<div class="drawer-diff-item" data-file-path={entry.path}>
+						{@render diffToolbar(entry)}
 						<DiffCard
 							change={entry.change}
 							open
 							limit={Number.POSITIVE_INFINITY}
 							view={diffView}
+							activeHunk={hunkFor(entry)}
 							{onInspectFlow}
 						/>
 					</div>
@@ -436,6 +658,8 @@ function onSheetPointerdown(event: PointerEvent): void {
 		bind:this={drawerEl}
 		class="files-drawer frosted-chrome"
 		aria-label="Changed files"
+		oncompositionstart={() => (composing = true)}
+		oncompositionend={() => (composing = false)}
 	>
 		{@render drawerBody()}
 	</aside>
@@ -532,6 +756,12 @@ function onSheetPointerdown(event: PointerEvent): void {
 		(prefers-contrast: more),
 		(forced-colors: active) {
 		aside.files-drawer {
+			background-color: var(--surface);
+			-webkit-backdrop-filter: none;
+			backdrop-filter: none;
+		}
+
+		.diff-toolbar {
 			background-color: var(--surface);
 			-webkit-backdrop-filter: none;
 			backdrop-filter: none;
@@ -667,6 +897,34 @@ function onSheetPointerdown(event: PointerEvent): void {
 		margin-block-start: var(--space-4);
 		padding-block-start: var(--space-3);
 		border-block-start: var(--border-width) solid var(--line);
+	}
+
+	.newer-row {
+		display: flex;
+		align-items: center;
+		border-block-end: var(--border-width) solid var(--line);
+		padding: var(--space-2) var(--space-4);
+	}
+
+	.diff-toolbar {
+		position: sticky;
+		inset-block-start: 0;
+		z-index: 2;
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: var(--space-2);
+		border-block-end: var(--border-width) solid var(--line);
+		padding-block: var(--space-2);
+		background-color: color-mix(in srgb, var(--surface) calc(var(--chrome-opacity) * 100%), transparent);
+		-webkit-backdrop-filter: blur(var(--chrome-blur));
+		backdrop-filter: blur(var(--chrome-blur));
+	}
+
+	.hunk-count {
+		color: var(--dim);
+		font-size: var(--size-caption);
+		font-variant-numeric: tabular-nums;
 	}
 
 	.empty {

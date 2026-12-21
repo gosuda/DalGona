@@ -1,4 +1,5 @@
 <script lang="ts">
+import { MediaQuery } from "svelte/reactivity";
 import {
 	buildSubagentDockSnapshot,
 	createDockThrottler,
@@ -22,8 +23,14 @@ let {
 	waitingThreadIds,
 	topology = null,
 	onOpenTopology,
-	onOpenThread: _onOpenThread,
+	onOpenThread,
 }: Props = $props();
+
+const uid = $props.id();
+const listId = `${uid}-list`;
+const compact = new MediaQuery("(max-width: 52rem)");
+let expanded = $state(false);
+const children = $derived(new Set(childIds));
 
 const liveSnapshot = $derived(
 	buildSubagentDockSnapshot(childIds, threads, waitingThreadIds, topology),
@@ -51,6 +58,9 @@ $effect(() => {
 		(next.entries.length === 0) !== (prevCount === 0);
 	prevWaiting = next.waiting;
 	prevCount = next.entries.length;
+	if (next.entries.length === 0) {
+		expanded = false;
+	}
 	throttler.push(next, urgent);
 });
 
@@ -59,25 +69,64 @@ $effect(() => {
 		throttler.cancel();
 	};
 });
+
+function openChild(threadId: string): void {
+	if (onOpenThread) {
+		onOpenThread(threadId);
+	} else {
+		onOpenTopology();
+	}
+}
 </script>
 
-<section
-	class="subagent-dock"
-	data-empty={displayed.entries.length === 0 ? "true" : undefined}
-	aria-label="Subagent activity"
->
-	<button type="button" class="quiet" onclick={onOpenTopology}>
-		<span>Agents</span>
-		<span class="dock-sep" aria-hidden="true">·</span>
-		<span class="dock-slot" data-state="waiting">{displayed.waiting} waiting</span>
-		<span class="dock-sep" aria-hidden="true">·</span>
-		<span class="dock-slot" data-state="working">{displayed.working} working</span>
-		{#if displayed.failed > 0}
+{#if displayed.entries.length > 0}
+	<section class="subagent-dock" aria-label="Subagent activity">
+		<button
+			type="button"
+			class="quiet"
+			aria-expanded={compact.current ? expanded : undefined}
+			aria-controls={compact.current && expanded ? listId : undefined}
+			onclick={() => {
+				if (compact.current) {
+					expanded = !expanded;
+				} else {
+					onOpenTopology();
+				}
+			}}
+		>
+			<span>Agents</span>
 			<span class="dock-sep" aria-hidden="true">·</span>
-			<span class="dock-slot dock-failed" data-state="failed">{displayed.failed} failed</span>
+			<span class="dock-slot" data-state="waiting">{displayed.waiting} waiting</span>
+			<span class="dock-sep" aria-hidden="true">·</span>
+			<span class="dock-slot" data-state="working">{displayed.working} working</span>
+			{#if displayed.failed > 0}
+				<span class="dock-sep" aria-hidden="true">·</span>
+				<span class="dock-slot dock-failed" data-state="failed">{displayed.failed} failed</span>
+			{/if}
+		</button>
+		{#if compact.current && expanded}
+			<ul class="dock-list" id={listId}>
+				{#each displayed.entries as entry (entry.id)}
+					{@const status = entry.state === "unknown" ? (entry.rawStatus ?? "Status unavailable") : entry.state}
+					<li>
+						{#if children.has(entry.id)}
+							<button type="button" class="quiet" onclick={() => openChild(entry.id)}>
+								{entry.label} · {status}
+							</button>
+						{:else}
+							<span>{entry.label} · {status}</span>
+						{/if}
+					</li>
+				{/each}
+				<li>
+					<button type="button" class="quiet" onclick={onOpenTopology}>
+						Subagent topology
+					</button>
+				</li>
+			</ul>
 		{/if}
-	</button>
-</section>
+	</section>
+{/if}
 
 <style>
 	.subagent-dock {
@@ -114,6 +163,19 @@ $effect(() => {
 		font-weight: var(--weight-strong);
 	}
 
+	.dock-list {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		margin: 0;
+		padding: var(--space-2) 0;
+		list-style: none;
+	}
+
+	.dock-list button {
+		overflow-wrap: anywhere;
+	}
+
 	@media (pointer: coarse) {
 		.subagent-dock {
 			height: var(--control-height-coarse);
@@ -122,6 +184,15 @@ $effect(() => {
 
 		button {
 			min-width: var(--control-height-coarse);
+		}
+	}
+
+	@media (max-width: 52rem) {
+		.subagent-dock {
+			height: auto;
+			flex-direction: column;
+			align-items: stretch;
+			overflow: visible;
 		}
 	}
 </style>

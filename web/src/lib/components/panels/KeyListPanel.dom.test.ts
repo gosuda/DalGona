@@ -6,6 +6,15 @@ import { paletteCommands } from "#lib/palette.ts";
 
 afterEach(cleanup);
 
+test("Keys can be dismissed without a keyboard", () => {
+	const onClose = vi.fn();
+	const { getByRole } = render(KeyListPanel, {
+		props: { open: true, onClose },
+	});
+	getByRole("button", { name: "Close" }).click();
+	expect(onClose).toHaveBeenCalledTimes(1);
+});
+
 test("keys includes every slash command with its own summary, even local exit", () => {
 	const { getByText } = render(KeyListPanel, {
 		props: { open: true, onClose: vi.fn() },

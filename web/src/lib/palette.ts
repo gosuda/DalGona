@@ -4,16 +4,9 @@ import {
 	slashCommands,
 } from "./commands";
 import type { Span } from "./completion";
-import { threadTitle } from "./labels";
-import { stateWords } from "./language.generated";
 import { type Ranked, rankItems } from "./rank-items";
-import {
-	isThreadWaiting,
-	projectKey,
-	projectLabels,
-	threadStateKey,
-} from "./sidebar";
-import type { ThreadSummary, ThreadTurnOutcomes } from "./types";
+import type { ThreadIdentityView } from "./sidebar";
+import type { ThreadSummary } from "./types";
 
 export interface TextSegment {
 	readonly text: string;
@@ -27,6 +20,8 @@ export type PaletteAction =
 	| { readonly kind: "searchTranscript" }
 	| { readonly kind: "toggleFilesDrawer" };
 
+export type PaletteCommandGroup = "thread" | "model" | "review" | "settings";
+
 export interface PaletteCommandSpec {
 	readonly id: string;
 	readonly title: string;
@@ -34,6 +29,7 @@ export interface PaletteCommandSpec {
 	readonly shortcut: string | null;
 	readonly keywords: string;
 	readonly action: PaletteAction;
+	readonly group: PaletteCommandGroup;
 	readonly requiresConnected?: boolean;
 	readonly requiresThread?: boolean;
 	readonly requiresIdle?: boolean;
@@ -44,8 +40,7 @@ export interface PaletteContext {
 	readonly activeThreadId: string | null;
 	readonly running: boolean;
 	readonly threads: readonly ThreadSummary[];
-	readonly waitingThreadIds: ReadonlySet<string>;
-	readonly threadTurnOutcomes: ThreadTurnOutcomes;
+	readonly identities: readonly ThreadIdentityView[];
 }
 
 export type PaletteEntry =
@@ -62,17 +57,14 @@ export type PaletteEntry =
 	| {
 			readonly kind: "thread";
 			readonly id: string;
-			readonly threadId: string;
+			readonly identity: ThreadIdentityView;
 			readonly title: string;
-			readonly project: string;
-			readonly stateWord: string;
 			readonly open: boolean;
-			readonly waiting: boolean;
 			readonly spans: readonly Span[];
 	  };
 
 export interface PaletteGroup {
-	readonly id: "commands" | "threads";
+	readonly id: "commands" | "recent" | PaletteCommandGroup | "threads";
 	readonly label: string;
 	readonly entries: readonly PaletteEntry[];
 }
@@ -149,6 +141,35 @@ const panelTitles: Readonly<Partial<Record<PanelKind, string>>> = {
 	sandbox: "Sandbox",
 };
 
+const panelGroups: Readonly<Record<PanelKind, PaletteCommandGroup>> = {
+	model: "model",
+	preset: "model",
+	advisor: "model",
+	settings: "settings",
+	login: "settings",
+	usage: "settings",
+	bug: "settings",
+	mcp: "settings",
+	keywords: "settings",
+	keys: "settings",
+	sandbox: "settings",
+	resume: "thread",
+	new: "thread",
+	clear: "thread",
+	compact: "thread",
+	fork: "thread",
+	tree: "thread",
+	rewind: "thread",
+	mail: "thread",
+	agents: "thread",
+	btw: "thread",
+	handoff: "thread",
+	copy: "thread",
+	review: "review",
+	flow: "review",
+	"undo-files": "review",
+};
+
 export const paletteCommands: readonly PaletteCommandSpec[] = [
 	...slashCommands.flatMap((command): PaletteCommandSpec[] => {
 		if (command.panel === null) return [];
@@ -164,6 +185,7 @@ export const paletteCommands: readonly PaletteCommandSpec[] = [
 				shortcut,
 				keywords: `/${command.name} ${command.name} ${command.summary}`,
 				action: { kind: "panel", panel: command.panel },
+				group: panelGroups[command.panel],
 				requiresConnected: connectionRequiredPanels.has(command.panel),
 				requiresThread:
 					command.name === "run"
@@ -183,6 +205,7 @@ export const paletteCommands: readonly PaletteCommandSpec[] = [
 		shortcut: "/exit",
 		keywords: "/exit exit",
 		action: { kind: "exit" },
+		group: "settings",
 	},
 	{
 		id: "cmd:toggle-sidebar",
@@ -191,6 +214,7 @@ export const paletteCommands: readonly PaletteCommandSpec[] = [
 		shortcut: "Ctrl+B",
 		keywords: "sidebar navigation drawer threads collapse hide show",
 		action: { kind: "toggleSidebar" },
+		group: "thread",
 	},
 	{
 		id: "cmd:search-transcript",
@@ -199,6 +223,7 @@ export const paletteCommands: readonly PaletteCommandSpec[] = [
 		shortcut: "Ctrl+F",
 		keywords: "find search transcript grep",
 		action: { kind: "searchTranscript" },
+		group: "review",
 		requiresThread: true,
 	},
 	{
@@ -208,6 +233,7 @@ export const paletteCommands: readonly PaletteCommandSpec[] = [
 		shortcut: "Ctrl+Shift+D",
 		keywords: "diff files changes drawer review",
 		action: { kind: "toggleFilesDrawer" },
+		group: "review",
 		requiresThread: true,
 	},
 ];
@@ -259,19 +285,25 @@ export function commandPrecondition(
 	return null;
 }
 
-function threadStateWord(
-	thread: ThreadSummary,
-	waiting: boolean,
-	threadTurnOutcomes: ThreadTurnOutcomes,
-): string {
-	if (waiting) return stateWords.awaitingApproval;
-	const key = threadStateKey(thread, threadTurnOutcomes);
-	if (key === null) return thread.status;
-	return stateWords[key];
-}
-
 function titleSpans<T>(ranked: Ranked<T>): readonly Span[] {
 	return ranked.match.field === 0 ? ranked.match.spans : [];
+}
+
+function commandEntry(
+	command: PaletteCommandSpec,
+	ctx: PaletteContext,
+	spans: readonly Span[],
+): PaletteEntry {
+	return {
+		kind: "command",
+		id: command.id,
+		title: command.title,
+		summary: command.summary,
+		shortcut: command.shortcut,
+		precondition: commandPrecondition(command, ctx),
+		spans,
+		action: command.action,
+	};
 }
 
 function commandEntries(
@@ -299,34 +331,28 @@ function commandEntries(
 				a.ranked.match.index - b.ranked.match.index,
 		);
 	}
-	return hits.map(({ ranked, precondition }) => ({
-		kind: "command",
-		id: ranked.item.id,
-		title: ranked.item.title,
-		summary: ranked.item.summary,
-		shortcut: ranked.item.shortcut,
-		precondition,
-		spans: titleSpans(ranked),
-		action: ranked.item.action,
-	}));
+	return hits.map(({ ranked }) =>
+		commandEntry(ranked.item, ctx, titleSpans(ranked)),
+	);
 }
 
 function threadEntries(
 	trimmed: string,
 	ctx: PaletteContext,
 ): readonly PaletteEntry[] {
-	const labels = projectLabels(
-		ctx.threads.map((thread) => projectKey(thread.cwd)),
+	const previews = new Map(
+		ctx.threads.map((thread) => [thread.id, thread.preview]),
 	);
-	const hits = rankItems(trimmed, ctx.threads, (thread) => [
-		threadTitle(thread),
-		labels.get(projectKey(thread.cwd)) ?? "Workspace",
-		thread.preview,
-		thread.id,
+	const hits = rankItems(trimmed, ctx.identities, (identity) => [
+		identity.title,
+		identity.project,
+		previews.get(identity.id) ?? "",
+		identity.id,
 	]).map((ranked) => {
-		const open = ranked.item.id === ctx.activeThreadId;
-		const waiting = isThreadWaiting(ranked.item, ctx.waitingThreadIds);
-		return { ranked, open, waiting, priority: open ? 2 : waiting ? 1 : 0 };
+		const { id, state, reason, bubbled } = ranked.item;
+		const open = id === ctx.activeThreadId;
+		const waiting = bubbled || state === "awaitingApproval" || reason !== null;
+		return { ranked, open, priority: open ? 2 : waiting ? 1 : 0 };
 	});
 	hits.sort(
 		(a, b) =>
@@ -335,29 +361,86 @@ function threadEntries(
 			a.ranked.match.field - b.ranked.match.field ||
 			a.ranked.match.index - b.ranked.match.index,
 	);
-	return hits.map(({ ranked, open, waiting }) => ({
-		kind: "thread",
-		id: `thread:${ranked.item.id}`,
-		threadId: ranked.item.id,
-		title: threadTitle(ranked.item),
-		project: labels.get(projectKey(ranked.item.cwd)) ?? "Workspace",
-		stateWord: threadStateWord(ranked.item, waiting, ctx.threadTurnOutcomes),
-		open,
-		waiting,
-		spans: titleSpans(ranked),
-	}));
+	return hits.map(({ ranked, open }) => {
+		const identity = ranked.item;
+		const { title, suffix } = identity;
+		return {
+			kind: "thread",
+			id: `thread:${identity.id}`,
+			identity,
+			title: suffix === "" ? title : `${title} #${suffix}`,
+			open,
+			spans: titleSpans(ranked),
+		};
+	});
 }
+
+export const recentCommandLimit = 5;
+
+export function recordRecentCommand(
+	recentCommandIds: readonly string[],
+	commandId: string,
+): readonly string[] {
+	return [
+		commandId,
+		...recentCommandIds.filter((id) => id !== commandId),
+	].slice(0, recentCommandLimit);
+}
+
+const emptyCommandGroups: readonly {
+	readonly id: PaletteCommandGroup;
+	readonly label: string;
+}[] = [
+	{ id: "thread", label: "Thread" },
+	{ id: "model", label: "Model" },
+	{ id: "review", label: "Review" },
+	{ id: "settings", label: "Settings" },
+];
 
 export function buildPaletteGroups(
 	query: string,
 	ctx: PaletteContext,
+	recentCommandIds: readonly string[] = [],
 ): readonly PaletteGroup[] {
 	const trimmed = query.trim();
-	const commands = commandEntries(trimmed, ctx);
 	const threads = threadEntries(trimmed, ctx);
 	const groups: PaletteGroup[] = [];
-	if (commands.length > 0) {
-		groups.push({ id: "commands", label: "Commands", entries: commands });
+	if (trimmed !== "") {
+		const commands = commandEntries(trimmed, ctx);
+		if (commands.length > 0) {
+			groups.push({ id: "commands", label: "Commands", entries: commands });
+		}
+		if (threads.length > 0) {
+			groups.push({ id: "threads", label: "Threads", entries: threads });
+		}
+		return groups;
+	}
+	const commandsById = new Map<string, PaletteCommandSpec>(
+		paletteCommands.map((command) => [command.id, command]),
+	);
+	const recentIds = [...new Set(recentCommandIds)]
+		.filter((id) => commandsById.has(id))
+		.slice(0, recentCommandLimit);
+	const recentIdSet = new Set(recentIds);
+	if (recentIds.length > 0) {
+		groups.push({
+			id: "recent",
+			label: "Recent",
+			entries: recentIds.flatMap((id) => {
+				const command = commandsById.get(id);
+				return command ? [commandEntry(command, ctx, [])] : [];
+			}),
+		});
+	}
+	for (const group of emptyCommandGroups) {
+		const entries = paletteCommands
+			.filter(
+				(command) => command.group === group.id && !recentIdSet.has(command.id),
+			)
+			.map((command) => commandEntry(command, ctx, []));
+		if (entries.length > 0) {
+			groups.push({ id: group.id, label: group.label, entries });
+		}
 	}
 	if (threads.length > 0) {
 		groups.push({ id: "threads", label: "Threads", entries: threads });

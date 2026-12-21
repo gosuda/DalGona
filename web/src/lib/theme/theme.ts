@@ -141,10 +141,26 @@ export function installTokens(doc: Document): void {
 		});
 }
 
+export function themeStorage(): Storage | undefined {
+	try {
+		return globalThis.localStorage ?? undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+export function storedThemeSetting(storage: Storage | undefined): ThemeSetting {
+	try {
+		return parseThemeSetting(storage?.getItem(themeStorageKey));
+	} catch {
+		return "auto";
+	}
+}
+
 export function applyTheme(
 	setting: ThemeSetting,
 	doc: Document,
-	storage: Storage,
+	storage: Storage | undefined,
 ): void {
 	const prefersDark =
 		doc.defaultView?.matchMedia("(prefers-color-scheme: dark)").matches ===
@@ -153,7 +169,6 @@ export function applyTheme(
 	const previous = doc.documentElement.getAttribute("data-theme");
 	doc.documentElement.setAttribute("data-theme", setting);
 	if (previous !== null && previous !== setting) suppressTransitions(doc);
-	storage.setItem(themeStorageKey, setting);
 	let meta = doc.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
 	if (meta === null) {
 		meta = doc.createElement("meta");
@@ -161,4 +176,9 @@ export function applyTheme(
 		doc.head.append(meta);
 	}
 	meta.content = palette[resolved].canvas;
+	try {
+		storage?.setItem(themeStorageKey, setting);
+	} catch {
+		return;
+	}
 }

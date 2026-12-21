@@ -1,4 +1,5 @@
-import { cleanup, render } from "@testing-library/svelte";
+import { cleanup, fireEvent, render } from "@testing-library/svelte";
+import { tick } from "svelte";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import StatusBand from "#lib/components/StatusBand.svelte";
 import type { CandyStatus } from "#lib/reducer.ts";
@@ -103,6 +104,26 @@ describe("StatusBand", () => {
 		}
 	});
 
+	test("keeps the Status summary target at least 44px wide and tall", () => {
+		const touch = vi
+			.spyOn(navigator, "maxTouchPoints", "get")
+			.mockReturnValue(1);
+		try {
+			const { container } = render(StatusBand, { props: props() });
+			container.style.setProperty("--control-height-coarse", "44px");
+			const summary = container.querySelector("summary");
+			if (!summary) throw new Error("missing Status summary");
+			expect(
+				Number.parseFloat(getComputedStyle(summary).minWidth),
+			).toBeGreaterThanOrEqual(44);
+			expect(
+				Number.parseFloat(getComputedStyle(summary).minHeight),
+			).toBeGreaterThanOrEqual(44);
+		} finally {
+			touch.mockRestore();
+		}
+	});
+
 	test("puts the items in three rows", () => {
 		const { container } = render(StatusBand, {
 			props: props({ queued: 1 }),
@@ -177,6 +198,179 @@ describe("StatusBand", () => {
 		expect(details).toContain("context 25% used");
 	});
 
+	test("lists effective values hidden by statusHide under Status with context unavailable and no invented percent", () => {
+		const { container } = render(StatusBand, {
+			props: props({
+				statusHide: [
+					"effort",
+					"approval",
+					"sandbox",
+					"folder",
+					"queue",
+					"context",
+				],
+				queued: 2,
+				usage: null,
+			}),
+		});
+		expect(container.querySelector('[data-item="effort"]')).toBeNull();
+		expect(container.querySelector('[data-item="approval"]')).toBeNull();
+		expect(container.querySelector('[data-item="sandbox"]')).toBeNull();
+		expect(container.querySelector('[data-item="folder"]')).toBeNull();
+		expect(container.querySelector('[data-item="queue"]')).toBeNull();
+		expect(container.querySelector('[data-item="context"]')).toBeNull();
+		const details =
+			container.querySelector("details.band-more")?.textContent ?? "";
+		expect(details).toContain("model gpt-test");
+		expect(details).toContain("effort high");
+		expect(details).toContain("approval auto");
+		expect(details.toLowerCase()).toContain("sandbox");
+		expect(details).toContain("workspace-write");
+		expect(details).toContain("folder app");
+		expect(details).toContain("2 follow-ups queued");
+		expect(details).toContain("context unavailable");
+		expect(details).not.toMatch(/\d+%/);
+	});
+
+	test("lists the mark and unknown context under Status even when statusHide hides both", () => {
+		const { container } = render(StatusBand, {
+			props: props({ statusHide: ["mark", "context"], usage: null }),
+		});
+		const details =
+			container.querySelector("details.band-more")?.textContent ?? "";
+		expect(details).toContain("mark dalgona · Ready");
+		expect(details).toContain("context unavailable");
+		expect(details).not.toMatch(/\d+%/);
+	});
+
+	test("orders Status detail groups as model, policy, context with the sandbox fallback in the policy group", () => {
+		const { container } = render(StatusBand, {
+			props: props({
+				status: {
+					...status,
+					sandbox: "accept",
+					sandboxFallback: { cause: "no landlock", choice: "accept" },
+				},
+			}),
+		});
+		const groups = [...container.querySelectorAll("[data-group]")];
+		expect(groups.map((group) => group.getAttribute("data-group"))).toEqual([
+			"model",
+			"policy",
+			"context",
+		]);
+		expect(groups[1]?.textContent).toContain("no landlock");
+	});
+
+	test("writes the sandbox fallback with a separating space before the fallback marker", () => {
+		const withChoice = render(StatusBand, {
+			props: props({
+				status: {
+					...status,
+					sandbox: "accept",
+					sandboxFallback: { cause: "no landlock", choice: "accept" },
+				},
+			}),
+		});
+		const details =
+			withChoice.container.querySelector("details.band-more")?.textContent ??
+			"";
+		expect(details).toContain(
+			"sandbox accept · fallback: no landlock (accept)",
+		);
+		expect(details).not.toContain("accept· fallback");
+		cleanup();
+		const withoutChoice = render(StatusBand, {
+			props: props({
+				status: {
+					...status,
+					sandbox: "accept",
+					sandboxFallback: { cause: "no landlock", choice: null },
+				},
+			}),
+		});
+		expect(
+			withoutChoice.container.querySelector("details.band-more")?.textContent,
+		).toContain("sandbox accept · fallback: no landlock");
+	});
+
+	test("Escape on the Status summary closes it and returns focus to the summary", async () => {
+		const { container } = render(StatusBand, { props: props() });
+		const details =
+			container.querySelector<HTMLDetailsElement>("details.band-more");
+		const summary = details?.querySelector("summary");
+		if (!details || !summary) throw new Error("missing Status details");
+		await fireEvent.click(summary);
+		await tick();
+		expect(details.open).toBe(true);
+		const focus = vi.spyOn(summary, "focus");
+		await fireEvent.keyDown(summary, {
+			key: "Escape",
+			code: "Escape",
+			isComposing: true,
+		});
+		await tick();
+		expect(details.open).toBe(true);
+		await fireEvent.keyDown(summary, { key: "Enter", code: "Enter" });
+		await tick();
+		expect(details.open).toBe(true);
+		await fireEvent.keyDown(summary, { key: "Escape", code: "Escape" });
+		await tick();
+		expect(details.open).toBe(false);
+		expect(focus).toHaveBeenCalledTimes(1);
+	});
+
+	test("Escape originating in the open Status details closes it and returns focus to the summary", async () => {
+		const { container } = render(StatusBand, { props: props() });
+		const details =
+			container.querySelector<HTMLDetailsElement>("details.band-more");
+		const summary = details?.querySelector("summary");
+		if (!details || !summary) throw new Error("missing Status details");
+		await fireEvent.click(summary);
+		await tick();
+		expect(details.open).toBe(true);
+		const focus = vi.spyOn(summary, "focus");
+		await fireEvent.keyDown(details, { key: "Escape", code: "Escape" });
+		await tick();
+		expect(details.open).toBe(false);
+		expect(focus).toHaveBeenCalledTimes(1);
+	});
+
+	test("Escape from a descendant of the open Status details closes it and returns focus to the summary", async () => {
+		const { container } = render(StatusBand, { props: props() });
+		const details =
+			container.querySelector<HTMLDetailsElement>("details.band-more");
+		const summary = details?.querySelector("summary");
+		if (!details || !summary) throw new Error("missing Status details");
+		await fireEvent.click(summary);
+		await tick();
+		expect(details.open).toBe(true);
+		const descendant = details.querySelector(".band-groups li");
+		if (!descendant) throw new Error("missing Status details descendant");
+		const focus = vi.spyOn(summary, "focus");
+		await fireEvent.keyDown(descendant, { key: "Escape", code: "Escape" });
+		await tick();
+		expect(details.open).toBe(false);
+		expect(focus).toHaveBeenCalledTimes(1);
+	});
+
+	test("Escape dispatched on the window with focus outside the open Status details does not close it", async () => {
+		const { container, getByRole } = render(StatusBand, {
+			props: props(),
+		});
+		const details =
+			container.querySelector<HTMLDetailsElement>("details.band-more");
+		const summary = details?.querySelector("summary");
+		if (!details || !summary) throw new Error("missing Status details");
+		await fireEvent.click(summary);
+		await tick();
+		expect(details.open).toBe(true);
+		getByRole("button", { name: "gpt-test" }).focus();
+		await fireEvent.keyDown(window, { key: "Escape", code: "Escape" });
+		await tick();
+		expect(details.open).toBe(true);
+	});
+
 	test("shows the none glyph when the sandbox is off", () => {
 		const { container } = render(StatusBand, {
 			props: props({ status: { ...status, sandbox: "off" } }),
@@ -218,6 +412,15 @@ describe("StatusBand", () => {
 			props: props({ models: [{ ...model, efforts: ["high"] }] }),
 		});
 		expect(container.querySelector('[data-item="effort"]')).toBeNull();
+	});
+
+	test("omits effort from Status when the model supports fewer than two levels", () => {
+		const { container } = render(StatusBand, {
+			props: props({ models: [{ ...model, efforts: ["high"] }] }),
+		});
+		const details =
+			container.querySelector("details.band-more")?.textContent ?? "";
+		expect(details).not.toContain("effort");
 	});
 
 	test("renders >=24px embedded static 3-state candy marks paired with plain status words and zero raw token counts", () => {

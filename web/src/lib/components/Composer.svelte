@@ -1,5 +1,6 @@
 <script lang="ts">
 import { onDestroy, tick, untrack } from "svelte";
+import { MediaQuery } from "svelte/reactivity";
 import {
 	type Attachments,
 	attachmentsOf,
@@ -136,7 +137,7 @@ interface Props {
 	onOpenPanel?: (kind: PanelKind) => void;
 	onBusyCommand?: (name: string) => void;
 	onExit?: () => void;
-	onRunRecipe?: (target: string, prompt?: string) => Promise<void> | void;
+	onRunRecipe?: (target: string, prompt?: string) => Promise<boolean>;
 	acceptsImages?: boolean;
 	cwd?: string;
 	onShell?: (command: string) => Promise<ShellRun | null> | null;
@@ -214,6 +215,8 @@ let matchSeq = 0;
 let textarea = $state<HTMLTextAreaElement>();
 let region = $state<HTMLElement>();
 let optionsOpen = $state(false);
+const compact = new MediaQuery("(max-width: 28rem)");
+const showExtras = $derived(!compact.current || optionsOpen);
 let guardUntil = $state(0);
 let guardTimer: ReturnType<typeof setTimeout> | undefined;
 let chips = $state<readonly Chip[]>([]);
@@ -271,6 +274,7 @@ let paletteActive = $state(0);
 const paletteOpen = $derived(commandQuery !== null && !paletteClosed);
 const paletteId = "command-palette";
 let caret = $state(0);
+let composing = $state(false);
 let dismissedFileRoot = $state<string | null>(null);
 let fileActive = $state(0);
 let fileResult = $state<{
@@ -286,6 +290,7 @@ let historySearchIndex = $state(0);
 let historySearchInput = $state<HTMLInputElement>();
 let lastDraftKey = $state<string | null | undefined>(undefined);
 let draftEpoch = 0;
+const pendingRecipes = new Set<string | null>();
 let lastInsertionId = 0;
 const reverseHistoryMatches = $derived(
 	historySearchOpen ? searchHistoryReverse(history, historySearchQuery) : [],
@@ -449,7 +454,11 @@ function chooseCommand(panel: PanelKind | null): void {
 	else onOpenPanel?.(panel);
 }
 
-function submitRunCommand(command: ParsedRunCommand | "missingTarget"): void {
+async function submitRunCommand(
+	command: ParsedRunCommand | "missingTarget",
+): Promise<void> {
+	const key = draftKey;
+	if (pendingRecipes.has(key)) return;
 	if (running) {
 		error =
 			"/run is unavailable while a turn is working; wait for it to finish or interrupt it first";
@@ -465,15 +474,26 @@ function submitRunCommand(command: ParsedRunCommand | "missingTarget"): void {
 	}
 	error = "";
 	const prompt = command.prompt === "" ? undefined : command.prompt;
-	clearDraft();
-	void Promise.resolve(onRunRecipe?.(command.target, prompt)).catch(
-		(cause: unknown) => {
-			error =
-				cause instanceof Error && cause.message.trim() !== ""
-					? cause.message
-					: `Could not run "${command.target}". Check the recipe and try again.`;
-		},
-	);
+	const submitted = text;
+	const epoch = draftEpoch;
+	pendingRecipes.add(key);
+	try {
+		const started = await onRunRecipe?.(command.target, prompt);
+		if (!started) return;
+		if (key === draftKey) {
+			if (submitted === text) clearDraft();
+		} else if (loadLocalDraft(key) === submitted) {
+			clearLocalDraft(key);
+		}
+	} catch (cause) {
+		if (epoch !== draftEpoch || submitted !== text) return;
+		error =
+			cause instanceof Error && cause.message.trim() !== ""
+				? cause.message
+				: `Could not run "${command.target}". Check the recipe and try again.`;
+	} finally {
+		pendingRecipes.delete(key);
+	}
 }
 
 function submitCommand(query: string): void {
@@ -1012,7 +1032,7 @@ function submitPrimary(): void {
 	}
 	if (parsed.kind === "command") {
 		if (runCommand !== null) {
-			submitRunCommand(runCommand);
+			void submitRunCommand(runCommand);
 			return;
 		}
 		if (commandQuery !== null) submitCommand(commandQuery);
@@ -1042,6 +1062,7 @@ function queueFollowup(): void {
 function editFollowup(index: number): void {
 	const restored = onEditFollowup(index);
 	if (restored !== undefined) {
+		browsing = null;
 		text = restored;
 		paletteClosed = false;
 	}
@@ -1281,29 +1302,31 @@ function onKeydown(event: KeyboardEvent): void {
 					{/if}
 				</div>
 			{/if}
-			<FollowupQueue
-				items={followups}
-				{running}
-				onSteerNow={onSteerFollowup}
-				onEdit={editFollowup}
-				onRemove={onRemoveFollowup}
-			/>
+			{#if showExtras}
+				<FollowupQueue
+					items={followups}
+					{running}
+					onSteerNow={onSteerFollowup}
+					onEdit={editFollowup}
+					onRemove={onRemoveFollowup}
+				/>
+			{/if}
 			<div
 				class="composer-card"
-				class:has-queue={followups.length > 0}
+				class:has-queue={showExtras && followups.length > 0}
 				data-invalid={error ? "true" : undefined}
 			>
 				<textarea
 					bind:this={textarea}
 					id={fieldId}
 					name={fieldId}
-					rows={deciding ? 1 : 3}
+					rows={deciding ? 1 : 2}
 					bind:value={() => activeDraft, (value: string) => {
 						if (localOnly) localCommand = value;
 						else text = value;
 					}}
 					disabled={disabled && !localOnly}
-					placeholder={localOnly ? "/exit" : "Fix the failing test and verify the change"}
+					placeholder={localOnly ? "/exit" : "Fix the failing test"}
 					aria-invalid={error ? "true" : "false"}
 					aria-describedby="composer-help composer-error"
 					role={completionId === undefined ? undefined : "combobox"}
@@ -1322,14 +1345,20 @@ function onKeydown(event: KeyboardEvent): void {
 					}}
 					onkeyup={(event) => syncCaret(event.currentTarget)}
 					onclick={(event) => syncCaret(event.currentTarget)}
+					oncompositionstart={() => (composing = true)}
+					oncompositionend={() => (composing = false)}
 				></textarea>
-				<AttachmentChips {chips} onRemove={removeChip} />
+				{#if showExtras}
+					<AttachmentChips {chips} onRemove={removeChip} />
+				{/if}
 				{#if matches.length > 0}
 					<p class="keywords">Keywords: {matches.map((match) => match.word).join(", ")}</p>
 				{/if}
 				<div class="composer-bar">
-					{#if status !== undefined && !deciding}
+					{#if (status !== undefined && !deciding) || (compact.current && (followups.length > 0 || chips.length > 0))}
 						<button type="button" class="quiet options" aria-expanded={optionsOpen} onclick={() => (optionsOpen = !optionsOpen)}>Options</button>
+					{/if}
+					{#if status !== undefined && !deciding}
 						<div class="composer-pickers" class:expanded={optionsOpen} bind:this={pickerGroup}>
 							<button
 								type="button"
@@ -1503,7 +1532,7 @@ function onKeydown(event: KeyboardEvent): void {
 						? "Wait for the current turn to finish before running a recipe."
 						: "Enter runs recipe · /run <boost|teamwork|swarm|path.star> [prompt]"}
 				{:else}
-					Enter to {running ? "steer" : "send"} · Shift+Enter for a new line{running ? " · Alt+Enter to queue" : ""}
+					<span class="resting-hint">Enter to {running ? "steer" : "send"} · Shift+Enter for a new line{running ? " · Alt+Enter to queue" : ""}</span>
 				{/if}
 			</p>
 		</div>
@@ -1519,17 +1548,19 @@ function onKeydown(event: KeyboardEvent): void {
 	.composer {
 		border-block-start: var(--border-width) solid var(--line);
 		background: var(--surface);
-		padding: var(--space-3) var(--space-6) var(--space-4);
+		padding-block: var(--space-2);
 	}
 
 	form {
-		width: min(100%, 52rem);
+		width: min(100%, 56rem);
+		padding-inline: var(--space-6);
+		container-type: inline-size;
 		margin-inline: auto;
 	}
 
 	label {
 		display: block;
-		margin-block-end: var(--space-2);
+		margin-block-end: var(--space-1);
 		font-size: var(--size-small);
 		font-weight: var(--weight-strong);
 	}
@@ -1618,7 +1649,7 @@ function onKeydown(event: KeyboardEvent): void {
 	textarea {
 		display: block;
 		width: 100%;
-		min-height: 5rem;
+		min-height: var(--field-height);
 		max-height: 16rem;
 		resize: vertical;
 		border: 0;
@@ -1626,7 +1657,7 @@ function onKeydown(event: KeyboardEvent): void {
 		background: transparent;
 		color: var(--text);
 		caret-color: var(--accent-text);
-		padding: var(--space-3) var(--space-3) var(--space-2);
+		padding: var(--space-2) var(--space-3);
 		line-height: var(--leading-body);
 	}
 
@@ -1647,13 +1678,13 @@ function onKeydown(event: KeyboardEvent): void {
 		flex-wrap: wrap;
 		gap: var(--space-2);
 		border-block-start: var(--border-width) solid var(--line);
-		padding: var(--space-2) var(--space-3);
+		padding: var(--space-1) var(--space-2);
 	}
 
 	.composer-pickers {
 		display: flex;
 		align-items: center;
-		flex-wrap: wrap;
+		flex: 1 1 60%;
 		gap: var(--space-1);
 		min-width: 0;
 	}
@@ -1718,14 +1749,18 @@ function onKeydown(event: KeyboardEvent): void {
 
 	.composer-meta p,
 	.error {
-		margin: var(--space-2) 0 0;
+		margin: var(--space-1) 0 0;
 		color: var(--dim);
 		font-size: var(--size-caption);
+		overflow-wrap: anywhere;
 	}
 
 	.error {
-		min-height: 1.5em;
 		color: var(--failed-text);
+	}
+
+	.error:empty {
+		margin: 0;
 	}
 
 	.actions {
@@ -1737,56 +1772,28 @@ function onKeydown(event: KeyboardEvent): void {
 	}
 
 	.composer.deciding {
+		--decision-field-height: var(--control-height);
 		flex: 0 1 auto;
 		min-height: calc(var(--control-height) * 2 + var(--space-2));
 		max-height: 40dvh;
 		overflow-y: auto;
-		padding: var(--space-2) var(--space-4);
 	}
 
 	.deciding textarea {
-		height: var(--control-height);
-		min-height: var(--control-height);
+		height: var(--decision-field-height);
+		min-height: var(--decision-field-height);
 		max-height: var(--control-height-coarse);
 		resize: none;
 		padding: var(--space-1) var(--space-2);
 	}
 
 	@media (pointer: coarse) {
-		.deciding textarea {
-			height: var(--control-height-coarse);
-			min-height: var(--control-height-coarse);
+		.composer.deciding {
+			--decision-field-height: var(--control-height-coarse);
 		}
 	}
 
-	.deciding label {
-		margin-block-end: var(--space-1);
-	}
-
-	.deciding .composer-bar {
-		padding: var(--space-1) var(--space-2);
-	}
-
-	@media (max-width: 48rem), (max-height: 30rem) {
-		.composer {
-			padding: var(--space-2) var(--space-4);
-		}
-
-		label {
-			margin-block-end: var(--space-1);
-		}
-
-		textarea {
-			height: 4rem;
-			min-height: 4rem;
-			padding: var(--space-2) var(--space-3);
-		}
-
-		.composer-bar {
-			padding: var(--space-1) var(--space-2);
-			gap: var(--space-1);
-		}
-
+	@container (max-width: 48rem) {
 		.options {
 			display: inline-flex;
 		}
@@ -1797,19 +1804,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 		.composer-pickers.expanded {
 			flex-basis: 100%;
-		}
-
-		.composer-meta p {
-			margin-block-start: var(--space-1);
-		}
-
-		.error:empty {
-			min-height: 0;
-			margin: 0;
-		}
-
-		.actions {
-			gap: var(--space-2);
+			flex-wrap: wrap;
 		}
 	}
 
@@ -1817,7 +1812,9 @@ function onKeydown(event: KeyboardEvent): void {
 		.composer:not(.deciding) {
 			padding-block: var(--space-1);
 		}
+	}
 
+	@media (width > 40rem) {
 		.composer:not(.deciding) form {
 			display: grid;
 			grid-template-columns: auto minmax(0, 1fr);
@@ -1836,27 +1833,96 @@ function onKeydown(event: KeyboardEvent): void {
 		.composer:not(.deciding) :is(.history-search, .composer-card-wrap, .error) {
 			grid-column: 1 / -1;
 		}
+	}
 
-		.composer:not(.deciding) .composer-card {
-			display: flex;
-			align-items: center;
-			flex-wrap: wrap;
-		}
+	@media (max-height: 30rem) {
+		@container (max-width: 48rem) {
+			.composer:not(.deciding) .composer-card {
+				display: flex;
+				align-items: center;
+				flex-wrap: wrap;
+			}
 
-		.composer:not(.deciding) textarea {
-			flex: 1 1 12rem;
-			min-width: 0;
-			height: var(--control-height-coarse);
-			min-height: var(--control-height-coarse);
-		}
+			.composer:not(.deciding) textarea {
+				flex: 1 1 12rem;
+				min-width: 0;
+				height: var(--control-height-coarse);
+				min-height: var(--control-height-coarse);
+			}
 
-		.composer:not(.deciding) .composer-bar {
-			padding-block: 0;
-			border: 0;
+			.composer:not(.deciding) .composer-bar {
+				padding-block: 0;
+				border: 0;
+			}
 		}
 
 		.composer-popup :global(li) {
 			padding-block: var(--space-1);
+		}
+	}
+
+	@media (max-width: 40rem) {
+		.composer {
+			padding-block: var(--space-1);
+		}
+
+		.composer.deciding {
+			flex-basis: 0;
+			min-height: calc(
+				var(--size-small) * var(--leading-tight) +
+					var(--decision-field-height) + 2 * var(--space-1) +
+					2 * var(--border-width)
+			);
+		}
+
+		form {
+			padding-inline: var(--space-4);
+		}
+
+		label {
+			margin-block-end: 0;
+			line-height: var(--leading-tight);
+		}
+
+		.composer:not(.deciding) .composer-card {
+			display: block;
+		}
+
+		textarea {
+			height: var(--control-height-coarse);
+			min-height: var(--control-height-coarse);
+			padding: var(--space-1) var(--space-3);
+		}
+
+		.composer-bar {
+			gap: var(--space-1);
+			padding: var(--space-1);
+		}
+
+		.composer-bar :global(button) {
+			flex-shrink: 0;
+			min-height: var(--control-height-coarse);
+			min-width: var(--control-height-coarse);
+		}
+
+		.composer-bar :global(button:not(.quiet)) {
+			padding-inline: var(--space-1);
+		}
+
+		.actions {
+			gap: var(--space-1);
+		}
+
+		.composer-meta:has(.resting-hint) {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			margin: -1px;
+			padding: 0;
+			overflow: hidden;
+			clip-path: inset(50%);
+			white-space: nowrap;
+			border: 0;
 		}
 	}
 </style>

@@ -7,6 +7,7 @@ export interface ChangedFileEntry {
 	readonly change: FileChange;
 	readonly itemId: string;
 	readonly turnId?: string;
+	readonly occurrence?: symbol;
 	readonly editCount: number;
 }
 
@@ -232,12 +233,14 @@ export function collectChangedFiles(
 	const byPath = new Map<string, ChangedFileEntry>();
 	for (const item of items) {
 		if (item.kind !== "fileChange" || item.status !== "completed") continue;
+		const occurrence = itemOccurrence(item);
 		for (const change of item.changes) {
 			const previous = byPath.get(change.path);
 			byPath.set(change.path, {
 				path: change.path,
 				change,
 				itemId: item.id,
+				occurrence,
 				...(item.turnId !== undefined ? { turnId: item.turnId } : {}),
 				editCount: (previous?.editCount ?? 0) + 1,
 			});
