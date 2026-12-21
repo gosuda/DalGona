@@ -23,6 +23,7 @@ const (
 	Ready
 	Stopped
 	Offline
+	Stopping
 )
 
 type Label struct {
@@ -40,6 +41,7 @@ var labels = [...]Label{
 	Ready:    {"idle", "Ready", ":", "dim", Thread},
 	Stopped:  {"interrupted", "Stopped", "/", "dim", Thread | Turn | Item},
 	Offline:  {"disconnected", "Offline", "!", "warning-text", Connection | Thread},
+	Stopping: {"stopping", "Stopping", "/", "text", Turn},
 }
 
 func (s State) Label() Label {
@@ -54,7 +56,9 @@ var statuses = func() map[string]State {
 		"notLoaded":        Ready,
 	}
 	for state, label := range States {
-		byKey[label.Key] = state
+		if state != Stopping {
+			byKey[label.Key] = state
+		}
 	}
 	return byKey
 }()

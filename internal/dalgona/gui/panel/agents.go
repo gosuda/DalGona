@@ -658,7 +658,7 @@ func agentStateStyle(p theme.Palette, status uilanguage.State) chrome.TextStyle 
 	case uilanguage.Failed:
 		st.Color = p.FailedText
 		st.Weight = theme.WeightStrong
-	case uilanguage.Working:
+	case uilanguage.Working, uilanguage.Stopping:
 		st.Color = p.AccentText
 		st.Weight = theme.WeightTitle
 	case uilanguage.Offline:

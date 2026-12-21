@@ -208,7 +208,7 @@ func (m *model) applyThreadActivity(status rpc.ThreadStatus) {
 }
 
 func (m *model) applyIdleStatus() {
-	if m.thread.interruptPending || m.thread.turnSent && m.thread.turnID == "" {
+	if m.stopping() || m.thread.turnSent && m.thread.turnID == "" {
 		return
 	}
 	if m.noticeRetry {
@@ -447,6 +447,11 @@ func (m *model) otherTurn(turnID string) bool {
 	return turnID != "" && (m.turnEnded(turnID) || m.thread.turnID != "" && turnID != m.thread.turnID)
 }
 
+func (m *model) clearInterruptReceipt() {
+	m.thread.interruptSent = rpc.TurnInterruptParams{}
+	m.thread.interruptAcked = false
+}
+
 func (m *model) applyTurnCompleted(params jsontext.Value) (tea.Cmd, error) {
 	event, err := decodeParams[rpc.TurnCompletedNotification](params)
 	if err != nil {
@@ -460,6 +465,7 @@ func (m *model) applyTurnCompleted(params jsontext.Value) (tea.Cmd, error) {
 		return nil, nil
 	}
 	m.closeTurn(event.ThreadID, event.Turn.ID)
+	m.clearInterruptReceipt()
 	m.thread.turnID = ""
 	m.thread.turnEffort = nil
 	m.thread.turnRevision++
@@ -909,6 +915,8 @@ func turnState(status string) string {
 func (m *model) setState(state string) {
 	if m.thread.state != stateDisconnected {
 		switch {
+		case state == stateDisconnected:
+			m.clearInterruptReceipt()
 		case state == stateRunning && !m.turnActiveState():
 			m.thread.lastTurnStatus = ""
 		case state == stateIdle && m.thread.lastTurnStatus == stateUnknown:
