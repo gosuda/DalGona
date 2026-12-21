@@ -498,18 +498,25 @@ func (q *quickSelectors) selectorPills(st selectorState, modal bool, look dockLo
 	return out
 }
 
+func selectorHeight(gtx layout.Context, look dockLook, textHeight int) int {
+	height := textHeight + 2*chrome.Dp(gtx, theme.Space1)
+	if look.compact {
+		height = min(height, chrome.Dp(gtx, theme.FieldActionHeight))
+	}
+	return max(chrome.Dp(gtx, theme.TagHeight), textHeight, height)
+}
+
 func outerSandboxIndicator(reason string, look dockLook) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		n := platform.SemanticNode{Role: platform.RoleStatus, Name: "Outer sandbox", Description: reason}
 		n.Add(gtx.Ops)
 		padX := chrome.Dp(gtx, theme.Space2)
-		padY := chrome.Dp(gtx, theme.Space1)
 		st := caption(look.palette.Dim)
 		st.MaxLines = 1
 		call, txt := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
 			return chrome.PaintText(gtx, look.shaper, st, "Outer sandbox")
 		})
-		size := image.Pt(txt.Size.X+2*padX, max(chrome.Dp(gtx, theme.TagHeight), txt.Size.Y+2*padY))
+		size := image.Pt(txt.Size.X+2*padX, selectorHeight(gtx, look, txt.Size.Y))
 		chrome.Place(gtx, image.Pt(padX, (size.Y-txt.Size.Y)/2), call)
 		return layout.Dimensions{Size: size}
 	}
@@ -541,7 +548,6 @@ func (q *quickSelectors) drawPill(gtx layout.Context, click *form.Control, spec 
 	radius := chrome.Dp(gtx, theme.RadiusControl)
 	return click.Custom(gtx, form.CustomFace{Ring: p.Text, Radius: radius, Node: platform.SemanticNode{Role: platform.RoleButton, Name: spec.semanticName, Expandable: true, Expanded: open, Action: "activate"}}, func(gtx layout.Context, hovered bool) layout.Dimensions {
 		padX := chrome.Dp(gtx, theme.Space2)
-		padY := chrome.Dp(gtx, theme.Space1)
 		ink := p.Dim
 		if open || hovered {
 			ink = p.Text
@@ -556,7 +562,7 @@ func (q *quickSelectors) drawPill(gtx layout.Context, click *form.Control, spec 
 		if txt.Size.X > gtx.Constraints.Max.X {
 			call, txt = spec.recordLabel(gtx, look, st, "")
 		}
-		size := image.Pt(txt.Size.X+2*padX, max(chrome.Dp(gtx, theme.TagHeight), txt.Size.Y+2*padY))
+		size := image.Pt(txt.Size.X+2*padX, selectorHeight(gtx, look, txt.Size.Y))
 		box := image.Rectangle{Max: size}
 		switch {
 		case open:
