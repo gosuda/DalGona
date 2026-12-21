@@ -3,11 +3,9 @@ package openai
 import (
 	"encoding/json/jsontext"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	json "encoding/json/v2"
@@ -62,7 +60,6 @@ func TestReasoningItemCaptureAndReplayToolCall(t *testing.T) {
 
 func TestRepeatedTextReplaysReasoningForEachHistoryPrefix(t *testing.T) {
 	t.Parallel()
-	bodies := make(chan []byte, 1)
 	replies := make(chan string, 3)
 	for _, id := range []string{"first", "second", "other"} {
 		replies <- fmt.Sprintf(`data: {"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_%[1]s","encrypted_content":"enc_%[1]s"}}
@@ -72,23 +69,14 @@ data: {"type":"response.output_text.delta","delta":"OK"}
 `, id)
 	}
 	close(replies)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Error(err)
-		}
-		bodies <- body
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, <-replies)
-		_, _ = w.Write(successFixture())
-	}))
-	defer server.Close()
+	server, requestBody := responseBodyServer(t, func() []byte {
+		return append([]byte(<-replies), successFixture()...)
+	})
 	p := New(Config{BaseURL: server.URL, APIKey: testKey, OmitReasoningSummary: true})
 	req := model.Request{Model: "gpt-test", Reasoning: "high"}
 	for range 2 {
 		req.Messages = append(req.Messages, model.Message{Role: "user", Text: "repeat"})
 		reply := drainStream(t, p, req)
-		<-bodies
 		if reply.text != "OK" || reply.reasoning != "" {
 			t.Fatalf("unexpected reply: %+v", reply)
 		}
@@ -98,10 +86,9 @@ data: {"type":"response.output_text.delta","delta":"OK"}
 	other.System = "Different instructions"
 	other.Messages = req.Messages[:1]
 	drainStream(t, p, other)
-	<-bodies
 	req.Messages = append(req.Messages, model.Message{Role: "user", Text: "again"})
 	drainStream(t, p, req)
-	items := decodeInputItems(t, <-bodies)
+	items := decodeInputItems(t, requestBody().body)
 	if len(items) != 7 {
 		t.Fatalf("want two reasoning items beside their replies: %s", items)
 	}
@@ -111,7 +98,6 @@ data: {"type":"response.output_text.delta","delta":"OK"}
 
 func TestTextOnlyReasoningCacheAndBound(t *testing.T) {
 	t.Parallel()
-	var lastBody []byte
 	sse := strings.Join([]string{
 		`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_txt"}}`,
 		``,
@@ -124,12 +110,7 @@ func TestTextOnlyReasoningCacheAndBound(t *testing.T) {
 		`data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":5,"output_tokens":2}}}`,
 		``,
 	}, "\n")
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		lastBody, _ = io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, sse)
-	}))
-	defer server.Close()
+	server, requestBody := responseBodyServer(t, func() []byte { return []byte(sse) })
 	provider := New(Config{BaseURL: server.URL, APIKey: testKey})
 	first := drainStream(t, provider, model.Request{Model: "gpt-6.1-sol", Reasoning: "high", Messages: []model.Message{{Role: "user", Text: "q1"}}})
 	if first.text != "openai-answer-1" || first.reasoning != "openai-reason-1" || len(first.calls) != 0 {
@@ -144,7 +125,7 @@ func TestTextOnlyReasoningCacheAndBound(t *testing.T) {
 			{Role: "user", Text: "q2"},
 		},
 	})
-	items := decodeInputItems(t, lastBody)
+	items := decodeInputItems(t, requestBody().body)
 	if len(items) != 4 {
 		t.Fatalf("replayed items = %d, want 4 (user + reasoning + message + user): %s", len(items), items)
 	}
@@ -161,11 +142,9 @@ func TestTextOnlyReasoningCacheAndBound(t *testing.T) {
 
 func assertOpenAICacheEvictsAt256(t *testing.T) {
 	t.Helper()
-	var currentID string
-	var body []byte
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ = io.ReadAll(r.Body)
-		w.Header().Set("Content-Type", "text/event-stream")
+	var sequence atomic.Uint32
+	server, requestBody := responseBodyServer(t, func() []byte {
+		currentID := fmt.Sprintf("rs_evict_%d", sequence.Add(1)-1)
 		sse := strings.Join([]string{
 			fmt.Sprintf(`data: {"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"reason-%s"}`, currentID),
 			``,
@@ -176,14 +155,11 @@ func assertOpenAICacheEvictsAt256(t *testing.T) {
 			`data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}`,
 			``,
 		}, "\n")
-		_, _ = io.WriteString(w, sse)
-	}))
-	defer server.Close()
+		return []byte(sse)
+	})
 	p := New(Config{BaseURL: server.URL, APIKey: testKey})
-	currentID = "rs_evict_0"
 	_ = drainStream(t, p, model.Request{Model: "gpt-6.1-sol", Reasoning: "high", Messages: []model.Message{{Role: "user", Text: "seed"}}})
-	for i := 1; i <= 256; i++ {
-		currentID = fmt.Sprintf("rs_evict_%d", i)
+	for range 256 {
 		_ = drainStream(t, p, model.Request{Model: "gpt-6.1-sol", Reasoning: "high", Messages: []model.Message{{Role: "user", Text: "fill"}}})
 	}
 	_ = drainStream(t, p, model.Request{
@@ -195,7 +171,7 @@ func assertOpenAICacheEvictsAt256(t *testing.T) {
 			{Role: "user", Text: "check-evicted"},
 		},
 	})
-	evictedItems := decodeInputItems(t, body)
+	evictedItems := decodeInputItems(t, requestBody().body)
 	if len(evictedItems) != 3 {
 		t.Fatalf("evicted sentinel entry was still replayed: %s", evictedItems)
 	}
@@ -208,7 +184,7 @@ func assertOpenAICacheEvictsAt256(t *testing.T) {
 			{Role: "user", Text: "check-retained"},
 		},
 	})
-	retainedItems := decodeInputItems(t, body)
+	retainedItems := decodeInputItems(t, requestBody().body)
 	if len(retainedItems) != 4 {
 		t.Fatalf("newest entry missing after eviction: %s", retainedItems)
 	}
@@ -250,5 +226,43 @@ func assertReasoningInputItem(t *testing.T, raw jsontext.Value, wantID, wantEncr
 	}
 	if item.Type != "reasoning" || item.ID != wantID || item.EncryptedContent != wantEncrypted {
 		t.Fatalf("replayed reasoning item = %+v, want type=reasoning id=%q encrypted=%q", item, wantID, wantEncrypted)
+	}
+}
+
+func TestLengthStoppedReasoningOnlyReplyReplaysNoDanglingReasoning(t *testing.T) {
+	t.Parallel()
+	sse := strings.Join([]string{
+		`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"rs_len"}}`,
+		``,
+		`data: {"type":"response.reasoning_summary_text.delta","output_index":0,"delta":"openai-reason-cut"}`,
+		``,
+		`data: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_len","type":"reasoning","summary":[{"type":"summary_text","text":"openai-reason-cut"}],"encrypted_content":"enc_cut"}}`,
+		``,
+		`data: {"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"usage":{"input_tokens":5,"output_tokens":9}}}`,
+		``,
+	}, "\n")
+	server, requestBody := responseBodyServer(t, func() []byte { return []byte(sse) })
+	provider := New(Config{BaseURL: server.URL, APIKey: testKey})
+	first := drainStream(t, provider, model.Request{Model: "gpt-6.1-sol", Reasoning: "high", Messages: []model.Message{{Role: "user", Text: "length-q1"}}})
+	if first.text != "" || first.reasoning != "openai-reason-cut" || len(first.calls) != 0 {
+		t.Fatalf("first = %+v", first)
+	}
+	_ = drainStream(t, provider, model.Request{
+		Model:     "gpt-6.1-sol",
+		Reasoning: "high",
+		Messages: []model.Message{
+			{Role: "user", Text: "length-q1"},
+			{Role: "assistant", Reasoning: "openai-reason-cut"},
+			{Role: "user", Text: "length-q2"},
+		},
+	})
+	items := decodeInputItems(t, requestBody().body)
+	if len(items) != 2 {
+		t.Fatalf("replayed items = %d, want 2 (user + user): %s", len(items), items)
+	}
+	for _, item := range items {
+		if strings.Contains(string(item), `"reasoning"`) {
+			t.Fatalf("dangling reasoning item replayed: %s", items)
+		}
 	}
 }

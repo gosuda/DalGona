@@ -664,15 +664,32 @@ type requestBodyResult struct {
 
 func requestBodyServer(t *testing.T) (*httptest.Server, func() requestBodyResult) {
 	t.Helper()
-	results := make(chan requestBodyResult, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return responseBodyServer(t, successFixture)
+}
+
+func responseBodyServer(t *testing.T, response func() []byte) (*httptest.Server, func() requestBodyResult) {
+	t.Helper()
+	var result atomic.Pointer[requestBodyResult]
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /responses", func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
-		results <- requestBodyResult{body: body, err: err}
+		if err != nil {
+			t.Error(err)
+		}
+		result.Store(&requestBodyResult{body: body, err: err})
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write(successFixture())
-	}))
+		_, _ = w.Write(response())
+	})
+	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
-	return server, func() requestBodyResult { return <-results }
+	return server, func() requestBodyResult {
+		t.Helper()
+		captured := result.Swap(nil)
+		if captured == nil {
+			t.Fatal("missing POST /responses")
+		}
+		return *captured
+	}
 }
 
 func userInput(t *testing.T, message model.Message) []jsontext.Value {

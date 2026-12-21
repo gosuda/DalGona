@@ -293,7 +293,14 @@ func ReadSSEWithTimeouts(ctx context.Context, body io.ReadCloser, options SSEOpt
 func readTimedSSE(ctx context.Context, body io.ReadCloser, signals *sseSignals, handler SSEHandler) {
 	notifyFirst := sync.OnceFunc(func() { signals.first <- struct{}{} })
 	reader := activityReader{reader: body, activity: signals.activity}
-	signals.result <- ReadSSE(ctx, reader, func(event, data []byte) error {
+	var err error
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = &ProviderPanic{Value: panicText(recovered), Frames: failure.CaptureFrames(2)}
+		}
+		signals.result <- err
+	}()
+	err = ReadSSE(ctx, reader, func(event, data []byte) error {
 		notifyFirst()
 		return handler(event, data)
 	})
@@ -324,7 +331,11 @@ func waitTimedSSE(ctx context.Context, body io.Closer, control *StreamTimers, si
 
 func abandonSSE(body io.Closer, signals *sseSignals, cause error) error {
 	_ = body.Close()
-	if readErr := <-signals.result; readErr == nil {
+	readErr := <-signals.result
+	if panicked, ok := errors.AsType[*ProviderPanic](readErr); ok {
+		return panicked
+	}
+	if readErr == nil {
 		return nil
 	}
 	return cause

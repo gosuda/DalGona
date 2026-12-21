@@ -294,7 +294,7 @@ func (s *responseState) finish() error {
 	if len(s.tools) != 0 {
 		return errors.New("openai: stream completed with an unfinished tool call")
 	}
-	if !s.sawTool && len(s.reasoningItems) > 0 {
+	if !s.sawTool && len(s.reasoningItems) > 0 && s.text.Len() > 0 {
 		s.history.appendMessage(model.Message{Role: "assistant", Text: s.text.String(), Reasoning: s.reasoning.String()})
 		defaultReasoningCache.put(s.history.key(), encodeReasoningSignature(s.reasoningItems))
 	}
