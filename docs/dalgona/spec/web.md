@@ -477,7 +477,7 @@ A notice MUST name only the controls that it shows.
 Dismiss MUST remove its notice and move focus to the message field.
 A notice with the same text as a notice on the page MUST replace it.
 The page MUST keep at most five notices. It MUST remove the oldest first.
-A failed request MUST show `<action>: <detail>.`. While connected, the notice MUST offer `Try again`, which repeats the request. Otherwise it MUST offer `Reconnect`.
+A failed request on the active connection MUST show `<action>: <detail>.`. While connected, the notice MUST offer `Try again`, which repeats the request. Otherwise it MUST offer `Reconnect`.
 A failed thread start MUST omit RPC codes and direct users without a configured model to `/model` or `/preset`.
 A queued follow-up whose send fails MUST leave the queue. Its notice's `Try again` MUST send it once.
 A dropped connection MUST show `Disconnected from dalgona.` with `Reconnect` once no attempts remain.
@@ -497,6 +497,12 @@ A failure of a manual connect or of the first connect of a page load MUST NOT st
 While attempts remain, the notice MUST read `Reconnecting to dalgona (attempt <n> of 3).` with `Reconnect`.
 A drop or a failed attempt MUST remove the error notices. The header MUST keep `Offline` until an attempt connects.
 The client MUST ignore notifications, requests, and errors that arrive from the connection that it dropped.
+A drop MUST cancel the rate-limit wait from the dropped connection.
+Until the resumed turn reports a new wait, Escape MUST keep the two-press guard.
+A late completion or error from a send or save on a dropped connection MUST be ignored.
+Ignoring it MUST preserve the draft and the current reconnect warning.
+A new connection MUST NOT automatically replay that send or save.
+A fresh failure on the active connection MUST still show its error notice.
 The attempt count MUST reset when a connection stays up for 20 seconds. A drop MUST cancel that wait.
 Selecting `Reconnect` MUST cancel the next attempt and connect at once.
 An attempt MUST resume the open thread as `Reconnect` does. It MUST NOT send a turn again, because the server owns running turns.

@@ -1829,6 +1829,110 @@ describe("automatic reconnect", () => {
 		vi.unstubAllGlobals();
 	});
 
+	test.each(["settings", "model"])(
+		"connection generation keeps only the reconnect warning for a dropped send and %s save",
+		async (save) => {
+			const sent: string[] = [];
+			const { dial, ports } = fakeDial("none", {
+				"turn/start": failingOnce(sent),
+			});
+			const session = new Session(dial);
+			await startConnected(session);
+			await session.selectThread("t1");
+			const first = portAt(ports, 0);
+			const closed = Promise.withResolvers<void>();
+			holdMethod(first, "turn/start", closed.promise);
+			holdMethod(first, "config/batchWrite", closed.promise);
+			const requests = vi.spyOn(first, "call");
+			const sending = session.sendMessage("keep this draft");
+			session.openPanel("settings");
+			const retry = vi.fn();
+			const saving =
+				save === "settings"
+					? session.saveSettings(
+							[{ keyPath: "notifications", value: false }],
+							retry,
+						)
+					: session.saveModel("gpt-new", "high");
+			expect(requests.mock.calls.map(([method]) => method)).toEqual(
+				expect.arrayContaining(["turn/start", "config/batchWrite"]),
+			);
+			first.drop();
+			closed.reject(new Error("connection closed"));
+			expect(await Promise.all([sending, saving])).toEqual([false, false]);
+			expect.soft(session.notices).toMatchObject([
+				{
+					tone: "warning",
+					text: reconnecting(1),
+					actions: [{ label: "Reconnect" }],
+				},
+			]);
+			expect(session.panel).toBe("settings");
+			expect(session.settingsFailure).toBeUndefined();
+			expect(session.history).toEqual([]);
+
+			await vi.advanceTimersByTimeAsync(1000);
+			const second = portAt(ports, 1);
+			expect(session.connection).toBe("connected");
+			expect(second.calls).not.toContain("turn/start");
+			expect(second.calls).not.toContain("config/batchWrite");
+			expect(retry).not.toHaveBeenCalled();
+			expect(session.notices).toEqual([]);
+			expect(await session.sendMessage("fresh message")).toBe(false);
+			expect(noticeTexts(session)).toEqual([
+				"Unable to send message: network down.",
+			]);
+			retryAction(session, "Try again")();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(sent).toEqual(["fresh message"]);
+			session.stop();
+		},
+	);
+
+	test("connection generation restores the Escape guard until the resumed turn reports a new wait", async () => {
+		const interrupts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"turn/interrupt": (params) => {
+				interrupts.push(params);
+				return {};
+			},
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t1");
+		const first = portAt(ports, 0);
+		const turn = { threadId: "t1", turnId: "turn-1" };
+		first.deliver({ type: "retryWait", ...turn, remainingMs: 90000 });
+		expect(session.retryRemainingMs).toBe(90000);
+		first.drop();
+		expect.soft(session.retryRemainingMs).toBeNull();
+
+		await vi.advanceTimersByTimeAsync(1000);
+		const second = portAt(ports, 1);
+		expect(second.calls).toContain("thread/resume");
+		expect(session.activeThreadId).toBe(turn.threadId);
+		expect(session.transcript.turnId).toBe(turn.turnId);
+		expect(session.running).toBe(true);
+		const delta = parseNotification({
+			method: "item/agentMessage/delta",
+			params: { ...turn, itemId: "answer", delta: "back online" },
+		});
+		if (delta === null) throw new Error("message delta did not parse");
+		second.deliver(delta);
+		expect(session.transcript.items.at(-1)).toMatchObject({
+			id: "answer",
+			text: "back online",
+		});
+		expect.soft(session.retryRemainingMs).toBeNull();
+		expect(interrupts).toEqual([]);
+
+		second.deliver({ type: "retryWait", ...turn, remainingMs: 30000 });
+		expect(session.retryRemainingMs).toBe(30000);
+		await session.interruptTurn();
+		expect(interrupts).toEqual([turn]);
+		session.stop();
+	});
+
 	test("reconnects with backoff and stops after three", async () => {
 		const { dial, ports } = fakeDial("none");
 		const session = new Session(dial);

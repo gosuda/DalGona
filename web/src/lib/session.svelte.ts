@@ -461,14 +461,19 @@ export class Session {
 			dismiss: (id) => this.dismiss(id),
 			clearErrors: () => this.clearErrors(),
 			resetOnConnect: () => {
-				this.pendingResume = null;
-				this.clearSettingsFailure();
 				this.nextThreadCursor = null;
 				this.clearConnectionRequests();
 				this.sandboxCapabilities = null;
 				this.notificationsEnabled = false;
 			},
-			bumpSelection: () => this.beginSelection("idle"),
+			bumpSelection: () => {
+				this.beginSelection("idle");
+				this.pendingResume = null;
+				this.loadingThreads = false;
+				this.retryWaits = {};
+				this.login = null;
+				this.clearSettingsFailure();
+			},
 			onInitialized: (generation) => this.loadInitialData(generation),
 			onNotification: (notification) => this.handleNotification(notification),
 			onRequest: (request) => {
@@ -650,7 +655,6 @@ export class Session {
 	}
 
 	private clearConnectionRequests(): void {
-		this.loadingThreads = false;
 		this.requests = [];
 		this.shownRequestId = null;
 		this.questionSubmissions = new Map();
@@ -689,11 +693,13 @@ export class Session {
 		}
 		this.panelTurnId = turnId;
 		if (kind === "login") {
-			this.loadLoginProviders().catch((error: unknown) =>
+			const generation = this.conn.generation;
+			this.loadLoginProviders().catch((error: unknown) => {
+				if (generation !== this.conn.generation) return;
 				this.reportFailure("Unable to load login providers", error, () =>
 					this.openPanel("login"),
-				),
-			);
+				);
+			});
 		}
 	}
 
@@ -811,9 +817,11 @@ export class Session {
 
 	async clearContext(): Promise<void> {
 		const threadId = this.requireThread();
+		const generation = this.conn.generation;
 		await this.conn
 			.requireClient()
 			.call("thread/clear", { threadId }, parseVoidResponse);
+		if (generation !== this.conn.generation) return;
 		if (threadId === this.activeThreadId) {
 			this.pushNotice("info", "Context cleared; thread history kept");
 		}
@@ -1123,12 +1131,15 @@ export class Session {
 			...(trimmedPrompt === "" ? {} : { prompt: trimmedPrompt }),
 			operationId: newOperationId(),
 		};
+		const generation = this.conn.generation;
 		try {
 			const result = await this.conn
 				.requireClient()
 				.call("dalgona/recipe/run", params, parseRecipeRunResponse);
+			if (generation !== this.conn.generation) return;
 			this.notify("info", `Started ${result.target} (${result.status})`);
 		} catch (error) {
+			if (generation !== this.conn.generation) return;
 			this.notify(
 				"error",
 				`Could not run ${trimmedTarget}: ${errorSentence(error)} Check the recipe and try again.`,
@@ -1251,7 +1262,9 @@ export class Session {
 					: model.efforts.indexOf(this.status.effort);
 			const nextEffort =
 				model.efforts[(currentIndex + 1) % model.efforts.length] ?? null;
+			const generation = this.conn.generation;
 			const saved = await this.saveModel(model.id, nextEffort);
+			if (generation !== this.conn.generation) return;
 			if (saved && nextEffort !== null) {
 				this.notify("info", `Effort set to ${nextEffort}`);
 			}
@@ -1430,6 +1443,7 @@ export class Session {
 				},
 				parseTurnStartResponse,
 			);
+			if (generation !== this.conn.generation) return false;
 			this.sentTexts = [...this.sentTexts, text];
 			if (!isCurrent()) return true;
 			this.acceptedTurnSeq = submission;
@@ -1465,6 +1479,7 @@ export class Session {
 			}
 			return true;
 		} catch (error) {
+			if (generation !== this.conn.generation) return false;
 			this.reportFailure(
 				"Unable to send message",
 				error,
@@ -1503,6 +1518,7 @@ export class Session {
 		) {
 			return;
 		}
+		const generation = this.conn.generation;
 		try {
 			await this.conn.requireClient().call(
 				"turn/steer",
@@ -1513,10 +1529,12 @@ export class Session {
 				},
 				parseTurnSteerResponse,
 			);
+			if (generation !== this.conn.generation) return;
 			if (text !== "") {
 				this.sentTexts = [...this.sentTexts, text];
 			}
 		} catch (error) {
+			if (generation !== this.conn.generation) return;
 			this.reportFailure(
 				"Unable to steer turn",
 				error,
@@ -1565,7 +1583,9 @@ export class Session {
 		threadId: string | null = this.activeThreadId,
 		turnId: string | null = this.transcript.turnId,
 	): Promise<void> {
+		const generation = this.conn.generation;
 		const current = () =>
+			generation === this.conn.generation &&
 			this.running &&
 			this.activeThreadId === threadId &&
 			this.transcript.turnId === turnId;
@@ -1596,6 +1616,7 @@ export class Session {
 					parseVoidResponse,
 				);
 		} catch (error) {
+			if (generation !== this.conn.generation) return false;
 			this.reportFailure(
 				"Could not save",
 				error,
@@ -1603,10 +1624,12 @@ export class Session {
 			);
 			return false;
 		}
+		if (generation !== this.conn.generation) return true;
 		this.selectedModel = model;
 		try {
 			await this.loadConfig(generation);
 		} catch (error) {
+			if (generation !== this.conn.generation) return true;
 			this.reportFailure(
 				"Unable to load configuration",
 				error,
@@ -1614,7 +1637,7 @@ export class Session {
 			);
 		}
 		await this.loadSettings(generation);
-		this.closePanelIf(opened);
+		if (generation === this.conn.generation) this.closePanelIf(opened);
 		return true;
 	}
 
@@ -1721,6 +1744,7 @@ export class Session {
 			await this.startAPIKeyLogin(provider, apiKey);
 			return;
 		}
+		const generation = this.conn.generation;
 		const staleTx = this.login?.transactionId ?? null;
 		const flow = initialLoginFlow(provider, method);
 		this.login = flow;
@@ -1737,6 +1761,7 @@ export class Session {
 					authStartParams(method, target, newOperationId()),
 					parseAuthStatusResponse,
 				);
+			if (generation !== this.conn.generation) return;
 			if (this.login !== flow) {
 				if (liveAuthState(status.state)) {
 					void this.sendLoginCancel(status.transactionId);
@@ -1775,6 +1800,7 @@ export class Session {
 		provider: string,
 		apiKey: string,
 	): Promise<void> {
+		const generation = this.conn.generation;
 		const existing = this.login;
 		const reuseTx =
 			existing !== null &&
@@ -1809,6 +1835,7 @@ export class Session {
 						authStartParams("apiKey", target, newOperationId()),
 						parseAuthStatusResponse,
 					);
+				if (generation !== this.conn.generation) return;
 				if (this.login !== active) {
 					if (liveAuthState(started.state)) {
 						void this.sendLoginCancel(started.transactionId);
@@ -1930,16 +1957,19 @@ export class Session {
 	}
 
 	async logoutProvider(provider: string, slotId?: string): Promise<void> {
+		const generation = this.conn.generation;
 		try {
 			const target = resolveAuthTarget(this.loginProviders, provider);
 			const params = authLogoutParams(target, newOperationId(), slotId);
 			await this.conn
 				.requireClient()
 				.call("dalgona/auth/logout", params, parseAuthLogoutResponse);
+			if (generation !== this.conn.generation) return;
 			this.notify("info", `Signed out of ${provider}`);
 			this.reloadModels();
 			await this.loadLoginProviders();
 		} catch (error) {
+			if (generation !== this.conn.generation) return;
 			this.notify(
 				"error",
 				`Sign out failed: ${errorSentence(error)} Open /login and try again.`,
@@ -2111,6 +2141,7 @@ export class Session {
 	}
 
 	private async loadModels(generation: number): Promise<void> {
+		if (generation !== this.conn.generation) return;
 		const result = await this.conn
 			.requireClient()
 			.call("model/list", { includeHidden: false }, parseModelListResponse);
@@ -2120,6 +2151,7 @@ export class Session {
 	}
 
 	private async loadConfig(generation: number): Promise<void> {
+		if (generation !== this.conn.generation) return;
 		const result = await this.conn
 			.requireClient()
 			.call("config/read", {}, parseConfigReadResponse);
@@ -2322,11 +2354,13 @@ export class Session {
 	}
 
 	private reloadModels(): void {
-		this.loadModels(this.conn.generation).catch((error: unknown) =>
+		const generation = this.conn.generation;
+		this.loadModels(generation).catch((error: unknown) => {
+			if (generation !== this.conn.generation) return;
 			this.reportFailure("Unable to load models", error, () =>
 				this.reloadModels(),
-			),
-		);
+			);
+		});
 	}
 
 	private syncShownRequest(): void {
