@@ -120,12 +120,12 @@ let running = $derived(turnStatus === "inProgress");
 const announcement = $derived.by(() => {
 	if (loading) return "Loading transcript…";
 	if (turnStatus === "failed") return error ? `Failed: ${error}` : "Failed";
-	if (turnStatus === "completed") return "Done";
 	if (turnStatus === "interrupted") return "Stopped";
 	if (retryRemainingMs !== null && retryRemainingMs > 0)
 		return "Rate limited, retrying";
 	if (awaitingApproval.size > 0) return "Waiting for your reply";
 	if (reviewNote !== null && reviewNote !== "") return reviewNote;
+	if (turnStatus === "completed") return "Done";
 	if (turnStatus === "inProgress") return "Working";
 	return "";
 });

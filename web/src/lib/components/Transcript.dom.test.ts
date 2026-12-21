@@ -685,6 +685,24 @@ describe("turn announcement", () => {
 		expect(announced).toEqual(["Working", "Done"]);
 	});
 
+	test("announces a late edit review once after the turn completes", async () => {
+		const { announced, onAnnounce } = recorder();
+		const { rerender } = render(Transcript, {
+			props: { ...props([]), turnStatus: "completed", onAnnounce },
+		});
+		await tick();
+		expect(announced).toEqual([
+			expect.stringMatching(/done|complete|finished/iu),
+		]);
+
+		const reviewNote = "2 files changed, 3 additions, 1 deletion";
+		await rerender({ reviewNote });
+		expect(announced.slice(1)).toEqual([expect.stringContaining(reviewNote)]);
+		await rerender({ items: [] });
+		await rerender({ items: [] });
+		expect(announced).toHaveLength(2);
+	});
+
 	test("a retry countdown is announced once", async () => {
 		const { announced, onAnnounce } = recorder();
 		const view = render(Transcript, {
