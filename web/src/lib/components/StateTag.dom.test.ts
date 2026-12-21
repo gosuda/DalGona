@@ -184,6 +184,7 @@ describe("StateTag", () => {
 			["failed", "Failed"],
 			["declined", "Declined"],
 			["interrupted", "Stopped"],
+			["stopping", "Stopping"],
 			["timedOut", "Timed out"],
 			["idle", "Ready"],
 			["disconnected", "Offline"],
