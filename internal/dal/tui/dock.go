@@ -518,7 +518,19 @@ func (s *screenState) padLeft(text string, n int) string {
 	return strings.Repeat(" ", max(0, n-s.cells(text))) + text
 }
 
+func (m *model) stopping() bool {
+	if !m.turnActiveState() && m.thread.state != stateInterrupted {
+		return false
+	}
+	sent := m.thread.interruptSent
+	return m.thread.interruptPending ||
+		m.thread.turnID != "" && sent.TurnID == m.thread.turnID && sent.ThreadID == m.thread.id
+}
+
 func (m *model) displayStateWord() string {
+	if m.stopping() {
+		return uilanguage.Stopping.Label().Word
+	}
 	if m.thread.state == stateIdle && m.thread.id == "" {
 		if word := m.startupWord(); word != "" {
 			return word
@@ -534,7 +546,7 @@ func (m *model) liveTag() string {
 	}
 	th := m.screen.dockTheme()
 	padded := m.screen.pad(m.screen.fit(word, liveStateCells), liveStateCells)
-	if m.thread.state == stateRunning && len(m.approvals) == 0 {
+	if len(m.approvals) == 0 && (m.thread.state == stateRunning || word == uilanguage.Stopping.Label().Word) {
 		return th.liveTag(threadHue(m.thread.id), m.screen.spin.View()+" "+padded)
 	}
 	prefix := m.screen.pad(m.iconSet().statusMark(word), 2)
