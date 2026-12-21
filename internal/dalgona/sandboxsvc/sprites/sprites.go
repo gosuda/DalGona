@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 
@@ -20,12 +21,13 @@ type Service struct {
 	bootstrap runner.BootstrapFunc
 }
 
-func New(cli *flysprites.Client, bootstrap runner.BootstrapFunc) *Service {
-	return &Service{client: cli, bootstrap: bootstrap}
+func NewFromToken(token string, bootstrap runner.BootstrapFunc) *Service {
+	return newService(token, bootstrap)
 }
 
-func NewFromToken(token string, bootstrap runner.BootstrapFunc) *Service {
-	return New(flysprites.New(token), bootstrap)
+func newService(token string, bootstrap runner.BootstrapFunc, opts ...flysprites.Option) *Service {
+	client := flysprites.New(token, append(opts, flysprites.WithDisableControl())...)
+	return &Service{client: client, bootstrap: bootstrap}
 }
 
 func (s *Service) Create(ctx context.Context, spec sandboxsvc.Spec) (string, error) {
@@ -98,7 +100,7 @@ func (s *Service) exec(startCtx, runCtx context.Context, sprite *flysprites.Spri
 		return nil, errors.New("sprites: empty command")
 	}
 	execCtx, cancel := context.WithCancel(runCtx)
-	cmd := sprite.CommandContext(execCtx, argv[0], argv[1:]...)
+	cmd := sprite.CommandContext(closeExecSocketOnCancel(execCtx), argv[0], argv[1:]...)
 	cmd.Dir = "/workspace"
 	stdin, stdinWriter := io.Pipe()
 	stdout, stdoutWriter := io.Pipe()
@@ -121,6 +123,14 @@ func (s *Service) exec(startCtx, runCtx context.Context, sprite *flysprites.Spri
 	}
 	go stream.await(cmd.Wait, cmd.ExitCode)
 	return stream, nil
+}
+
+func closeExecSocketOnCancel(ctx context.Context) context.Context {
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) {
+			context.AfterFunc(ctx, func() { _ = info.Conn.Close() })
+		},
+	})
 }
 
 func startCommand(ctx context.Context, cancel context.CancelFunc, start, wait func() error) error {
@@ -177,6 +187,7 @@ func (s *stream) await(wait func() error, exitCode func() int) {
 	}
 	s.waitCode = code
 	s.waitErr = err
+	_ = s.input.Close()
 	_ = s.outputWriter.Close()
 	s.cancel()
 	close(s.done)

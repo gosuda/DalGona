@@ -70,7 +70,7 @@ func TestConnectStreamOutlivesDialContext(t *testing.T) {
 	mux.HandleFunc("/v1/sprites/box/exec", releasedExecHandler(serverCtx, release))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	svc := New(flysprites.New("token", flysprites.WithBaseURL(srv.URL), flysprites.WithDisableControl()), nil)
+	svc := newService("token", nil, flysprites.WithBaseURL(srv.URL))
 	dialCtx, cancelDial := context.WithCancel(t.Context())
 	conn, err := svc.Connect(dialCtx, "box", sandboxsvc.Bridge)
 	if err != nil {
@@ -94,6 +94,96 @@ func TestConnectStreamOutlivesDialContext(t *testing.T) {
 	if code != 7 {
 		t.Fatalf("exit code %d, want 7", code)
 	}
+}
+
+func TestConnectDisconnectClosesSocketAfterHalfClose(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	disconnected := make(chan error, 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/sprites/box", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"name":"box"}`))
+	})
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			disconnected <- err
+			return
+		}
+		defer func() { _ = ws.CloseNow() }()
+		disconnected <- serveHalfClose(ctx, ws, r.URL.Path)
+	}
+	mux.HandleFunc("/v1/sprites/box/control", handler)
+	mux.HandleFunc("/v1/sprites/box/exec", handler)
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	svc := newService("token", nil, flysprites.WithBaseURL(srv.URL))
+	defer func() { _ = svc.client.Close() }()
+	conn, err := svc.Connect(ctx, "box", sandboxsvc.Bridge)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	stream := conn.(*stream)
+	checkHalfClose(t, stream)
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-disconnected:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("disconnect left the exec socket open")
+	}
+	select {
+	case <-stream.done:
+	case <-ctx.Done():
+		t.Fatal("disconnect did not end the command")
+	}
+}
+
+func checkHalfClose(t *testing.T, stream *stream) {
+	t.Helper()
+	if _, err := stream.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	var reply [1]byte
+	if _, err := io.ReadFull(stream, reply[:]); err != nil || reply[0] != 'y' {
+		t.Fatalf("reply after stdin EOF = %q, %v", reply, err)
+	}
+}
+
+func serveHalfClose(ctx context.Context, ws *websocket.Conn, path string) error {
+	kind, data, err := ws.Read(ctx)
+	if kind == websocket.MessageText {
+		_, data, err = ws.Read(ctx)
+	}
+	if err != nil || string(data) != "\x00x" {
+		return errors.New("missing stdin data")
+	}
+	_, data, err = ws.Read(ctx)
+	if err != nil || string(data) != "\x04" {
+		return errors.New("missing stdin EOF")
+	}
+	if err := ws.Write(ctx, websocket.MessageBinary, []byte{byte(flysprites.StreamStdout), 'y'}); err != nil {
+		return err
+	}
+	if _, _, err := ws.Read(ctx); err == nil {
+		return errors.New("disconnect wrote another frame instead of closing the socket")
+	}
+	if path != "/v1/sprites/box/exec" {
+		return errors.New("bridge used a pooled control socket")
+	}
+	return ctx.Err()
 }
 
 func releasedExecHandler(serverCtx context.Context, release <-chan struct{}) http.HandlerFunc {
@@ -204,7 +294,7 @@ func TestConnectStartEndsWithDialContext(t *testing.T) {
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
-	svc := New(flysprites.New("token", flysprites.WithBaseURL(srv.URL), flysprites.WithDisableControl()), nil)
+	svc := newService("token", nil, flysprites.WithBaseURL(srv.URL))
 	dialCtx, cancelDial := context.WithCancel(t.Context())
 	t.Cleanup(cancelDial)
 	go func() {
