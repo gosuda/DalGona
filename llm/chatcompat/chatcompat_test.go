@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/jsontext"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	json "encoding/json/v2"
@@ -258,6 +261,120 @@ func TestInvalidToolArgumentsFailTheStream(t *testing.T) {
 	summary := collectStream(t, provider, model.Request{Model: "test-model"})
 	if summary.failure == nil || string(summary.failure.Body) != event || len(summary.calls) != 0 || summary.stop != "" || requests.Load() != 1 {
 		t.Fatalf("summary = %+v, requests = %d", summary, requests.Load())
+	}
+}
+
+type streamTimeoutTransport struct {
+	attempts atomic.Int32
+	partial  io.Reader
+	cancel   context.CancelFunc
+}
+
+func (tr *streamTimeoutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	var body io.Reader
+	if tr.attempts.Add(1) == 1 {
+		timeout := fmt.Errorf("upstream read: %w", context.DeadlineExceeded)
+		if tr.cancel != nil {
+			tr.cancel()
+		}
+		if tr.partial == nil {
+			return nil, timeout
+		}
+		body = io.MultiReader(tr.partial, iotest.ErrReader(timeout))
+	} else {
+		body = io.MultiReader(transportDelta("recovered"), bytes.NewReader(successFixture()))
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       io.NopCloser(body),
+	}, nil
+}
+
+func transportDelta(text string) io.Reader {
+	return strings.NewReader("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + text + "\"}}]}\n\n")
+}
+
+func TestStreamTransportTimeoutRetriesOnlyBeforeContent(t *testing.T) {
+	t.Parallel()
+	t.Run("before content", testTimeoutRecoversBeforeContent)
+	t.Run("after content", testTimeoutDoesNotReplayContent)
+	t.Run("caller canceled", testCallerCancellationStopsRetries)
+}
+
+func testTimeoutRecoversBeforeContent(t *testing.T) {
+	text, done, failure := runStreamTimeout(t.Context(), t, &streamTimeoutTransport{}, 2)
+	if text != "recovered" || done != 1 || failure != nil {
+		t.Fatalf("text = %q, completions = %d, failure = %+v; want recovered once without error", text, done, failure)
+	}
+}
+
+func testTimeoutDoesNotReplayContent(t *testing.T) {
+	text, done, failure := runStreamTimeout(t.Context(), t, &streamTimeoutTransport{partial: transportDelta("partial")}, 1)
+	if text != "partial" || done != 0 || failure == nil || !errors.Is(failure.Err, context.DeadlineExceeded) {
+		t.Fatalf("text = %q, completions = %d, failure = %+v; want partial text then deadline", text, done, failure)
+	}
+}
+
+func testCallerCancellationStopsRetries(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	text, done, failure := runStreamTimeout(ctx, t, &streamTimeoutTransport{cancel: cancel}, 1)
+	if text != "" || done != 0 || (failure != nil && !errors.Is(failure.Err, context.Canceled)) {
+		t.Fatalf("canceled stream produced text = %q, completions = %d, failure = %+v", text, done, failure)
+	}
+}
+
+func runStreamTimeout(ctx context.Context, t *testing.T, tr *streamTimeoutTransport, wantAttempts int) (string, int, *model.Error) {
+	t.Helper()
+	retry := fastRetry()
+	var retries int
+	retry.OnRetry = func(_ int, verdict model.Verdict, status int, _ time.Duration) {
+		retries++
+		if verdict != model.Retry || status != 0 {
+			t.Errorf("retry verdict = %v, status = %d; want transport retry without HTTP response", verdict, status)
+		}
+	}
+	provider := New(Config{
+		BaseURL: "https://chat.invalid", APIKey: testKey,
+		Client: &http.Client{Transport: tr}, Retry: retry,
+	})
+	text, done, failure := collectTimeoutStream(ctx, t, provider)
+	if attempts := int(tr.attempts.Load()); attempts != wantAttempts || retries != wantAttempts-1 {
+		t.Errorf("attempts = %d, retries = %d; want %d, %d", attempts, retries, wantAttempts, wantAttempts-1)
+	}
+	return text, done, failure
+}
+
+func collectTimeoutStream(ctx context.Context, t *testing.T, provider *Provider) (string, int, *model.Error) {
+	t.Helper()
+	stream, err := provider.Stream(ctx, model.Request{Model: "test-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text string
+	var done int
+	var failure *model.Error
+	deadline := time.After(2 * time.Second)
+	events := stream.Events()
+	for {
+		select {
+		case <-deadline:
+			t.Fatal("stream did not close")
+		case event, ok := <-events:
+			if !ok {
+				return text, done, failure
+			}
+			switch value := event.(type) {
+			case model.TextDelta:
+				text += value.Text
+			case model.Done:
+				done++
+			case model.Error:
+				failure = &value
+			}
+		}
 	}
 }
 
