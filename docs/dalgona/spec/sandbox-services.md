@@ -67,14 +67,14 @@ If Sandbox0 answers 404 to Destroy, Destroy MUST return an error that wraps `san
 
 ## Cloudflare
 
-Every box name MUST match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`, the worker route rule. Create, Attach, Destroy, and Connect MUST fail before any request when a box name does not match. The error text MUST contain `cloudflare: invalid box name`. The worker MUST check authorization first and answer 401 when it fails. For an authorized request whose box name breaks the rule, the worker MUST answer 400. The response body MUST start with `invalid box name`. It MUST answer 404 for unknown routes.
+Every box name MUST match `^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`, the worker route rule. Create, Attach, Destroy, and Connect MUST fail before any request when a box name does not match. The error text MUST contain `cloudflare: invalid box name`. With `DALGONA_TOKEN` set, the worker MUST check authorization first and answer 401 when it fails. For an authorized request whose box name breaks the rule, the worker MUST answer 400. The response body MUST start with `invalid box name`. It MUST answer 404 for unknown routes.
 
 The Cloudflare exec-server endpoint MUST connect to `/box/<name>`. The Cloudflare bridge endpoint MUST connect to `/box/<name>/bridge`.
 
 If the worker answers 404 to Destroy, Destroy MUST return an error that wraps `sandboxsvc.ErrGone`.
 
-The worker MUST accept only `DALGONA_TOKEN` on worker routes. It MUST compare the bearer in constant time. A box token MUST NOT pass worker authorization. The client MUST send the worker secret, which is the value of `DALGONA_TOKEN` on the worker, as the bearer token. The client reads that value from `DALGONA_CLOUDFLARE_TOKEN`, or else from the `cloudflare` entry in `auth.json`. The client MUST bound each worker request with a 30-second timeout.
+The worker MUST accept only `DALGONA_TOKEN` on worker routes. When `DALGONA_TOKEN` is unset or empty, the worker MUST answer 500 on worker routes before it checks authorization. It MUST compare the bearer in constant time. A box token MUST NOT pass worker authorization. The client MUST send the worker secret, which is the value of `DALGONA_TOKEN` on the worker, as the bearer token. The client reads that value from `DALGONA_CLOUDFLARE_TOKEN`, or else from the `cloudflare` entry in `auth.json`. The client MUST bound each worker request with a 30-second timeout.
 
-The durable object MUST read the box name from `ctx.id.name`. A missing box name MUST fail with 500. It MUST derive the box token with HMAC-SHA256 over the box name keyed by `DALGONA_TOKEN`. It MUST set `DALGONA_BOX_TOKEN` to the box token. It MUST replace the Authorization header with the box token when it proxies into the container.
+The durable object MUST read the box name from `ctx.id.name`. A missing box name MUST fail with 500. When `DALGONA_TOKEN` is unset or empty, the durable object MUST answer 500 and MUST NOT derive a box token. It MUST derive the box token with HMAC-SHA256 over the box name keyed by `DALGONA_TOKEN`. It MUST set `DALGONA_BOX_TOKEN` to the box token. It MUST replace the Authorization header with the box token when it proxies into the container.
 
 The worker MUST delete a client-sent `X-Dalgona-Lifecycle` header before it proxies a websocket GET into the durable object. A client-sent lifecycle header MUST NOT start or destroy a box.

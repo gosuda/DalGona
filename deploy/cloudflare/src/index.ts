@@ -9,7 +9,7 @@ export { DaltokiRelay } from "./daltoki.ts";
 
 type Env = DaltokiEnv & {
 	BOX: DurableObjectNamespace;
-	DALGONA_TOKEN: string;
+	DALGONA_TOKEN?: string;
 };
 
 const encoder = new TextEncoder();
@@ -65,7 +65,11 @@ export class Box extends Container<Env> {
 		if (name === undefined || name === "") {
 			return new Response("unknown box", { status: 500 });
 		}
-		const token = await boxToken(this.env.DALGONA_TOKEN, name);
+		const secret = this.env.DALGONA_TOKEN;
+		if (secret === undefined || secret === "") {
+			return new Response("worker token is not configured", { status: 500 });
+		}
+		const token = await boxToken(secret, name);
 		this.envVars = { DALGONA_BOX_TOKEN: token };
 		const lifecycle = request.headers.get("X-Dalgona-Lifecycle");
 		if (lifecycle === "start") {
@@ -114,7 +118,11 @@ async function handle(request: Request, env: Env): Promise<Response> {
 	) {
 		return handleDaltokiRelay(request, env);
 	}
-	if (!authorized(request, env.DALGONA_TOKEN)) {
+	const secret = env.DALGONA_TOKEN;
+	if (secret === undefined || secret === "") {
+		return new Response("worker token is not configured", { status: 500 });
+	}
+	if (!authorized(request, secret)) {
 		return new Response("unauthorized", { status: 401 });
 	}
 	const route = boxFor(request, env);
