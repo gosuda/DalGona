@@ -12,6 +12,8 @@ import (
 	model "github.com/gosuda/dalgona/llm"
 )
 
+var errTerminalEvent = errors.New("chatcompat: terminal response event")
+
 type responseState struct {
 	stream     *model.EventStream
 	calls      map[int]*model.ToolCall
@@ -21,7 +23,7 @@ type responseState struct {
 	freeform   map[string]bool
 	sawTool    bool
 	sawContent bool
-	done       bool
+	stopReason string
 	errorBody  []byte
 }
 
@@ -76,7 +78,7 @@ type usage struct {
 
 func (s *responseState) consume(ctx context.Context, gate *model.StartGate, body io.ReadCloser, options model.RetryOptions) model.AttemptResult {
 	err := gate.ConsumeSSE(ctx, body, s.stream.Timers(), options.IdleTimeout, s.handle)
-	if err == nil {
+	if err == nil || errors.Is(err, errTerminalEvent) {
 		err = s.finish()
 	}
 	return model.AttemptResult{Status: 200, SawTool: s.sawTool, SawContent: s.sawContent, Body: s.errorBody, Err: err}
@@ -84,7 +86,7 @@ func (s *responseState) consume(ctx context.Context, gate *model.StartGate, body
 
 func (s *responseState) handle(_, data []byte) error {
 	if bytes.Equal(data, []byte("[DONE]")) {
-		return nil
+		return errTerminalEvent
 	}
 	value, err := decodeResponseEvent(data)
 	if err == nil {
@@ -108,7 +110,30 @@ func (s *responseState) dispatch(value responseEvent) error {
 	if len(value.Choices) == 0 {
 		return nil
 	}
+	if s.stopReason != "" {
+		return value.Choices[0].validateTrailer(s.stopReason)
+	}
 	return s.handleChoice(value.Choices[0])
+}
+
+func (c choice) validateTrailer(stopReason string) error {
+	if len(c.Delta.ToolCalls) != 0 {
+		return errors.New("chatcompat: stream completed with unfinished tool calls")
+	}
+	if c.Delta.Content != "" || c.Delta.reasoning() != "" {
+		return errors.New("chatcompat: unexpected content after finish_reason")
+	}
+	if c.Finish == "" {
+		return nil
+	}
+	repeated, err := chatcompatStopReason(c.Finish)
+	if err != nil {
+		return err
+	}
+	if repeated != stopReason {
+		return fmt.Errorf("chatcompat: finish_reason changed from %s to %s", stopReason, repeated)
+	}
+	return nil
 }
 
 func (s *responseState) handleChoice(choice choice) error {
@@ -135,8 +160,7 @@ func (s *responseState) handleChoice(choice choice) error {
 	if err := s.emitCalls(); err != nil {
 		return err
 	}
-	s.done = true
-	s.stream.Emit(model.Done{StopReason: reason})
+	s.stopReason = reason
 	return nil
 }
 
@@ -272,12 +296,10 @@ func (s *responseState) fail(data []byte, err error) error {
 }
 
 func (s *responseState) finish() error {
-	if !s.done {
+	if s.stopReason == "" {
 		return errors.New("chatcompat: stream ended without a finish reason")
 	}
-	if len(s.calls) != 0 {
-		return errors.New("chatcompat: stream completed with unfinished tool calls")
-	}
+	s.stream.Emit(model.Done{StopReason: s.stopReason})
 	return nil
 }
 
