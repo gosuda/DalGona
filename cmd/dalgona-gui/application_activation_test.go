@@ -61,10 +61,13 @@ func (r *activationRig) window(id state.WindowID, showing state.ThreadKey, focus
 
 func (r *activationRig) deliver(tags ...string) {
 	r.t.Helper()
+	timeout := time.NewTimer(5 * time.Second)
+	defer timeout.Stop()
 	for _, tag := range append(tags, flushTag) {
+		timeout.Reset(5 * time.Second)
 		select {
 		case r.tags <- tag:
-		case <-time.After(5 * time.Second):
+		case <-timeout.C:
 			r.t.Fatalf("the activation router stopped reading before tag %q", tag)
 		}
 	}

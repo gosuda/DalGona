@@ -5,6 +5,11 @@ package panel
 import (
 	"slices"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -48,12 +53,12 @@ type modelPanel struct {
 	listed   bool
 	read     bool
 	loadErr  string
-	retry    Button
+	retry    form.Control
 	model    string
 	effort   string
-	choices  []Choice
-	efforts  []Choice
-	login    Button
+	choices  []form.Control
+	efforts  []form.Control
+	login    form.Control
 	op       operation
 }
 
@@ -152,7 +157,7 @@ func (m *modelPanel) problem() string {
 		return "Choose a model."
 	}
 	if levels := efforts(model); len(levels) > 0 && !slices.Contains(levels, m.effort) {
-		return "Choose an effort for " + model.ID + "."
+		return messages.PanelChooseEffort(model.ID)
 	}
 	return ""
 }
@@ -181,16 +186,16 @@ func (m *modelPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	m.update(gtx, s)
 	if v, ok := m.op.settle(s); ok {
 		s.refreshAfterSave(v, m.endpoint)
-		s.announce(platform.AnnounceCompletion, "Model set to "+m.model)
+		s.announce(platform.AnnounceCompletion, messages.PanelModelSet(m.model))
 		s.close()
 	}
 	content := m.picker.rows(s, "Endpoint", m.endpoint)
 	content = append(content, m.body(s)...)
 	content = append(content, m.op.status(s, "Saving the model")...)
-	actions := []layout.Widget{m.op.button(s, "Use model", "Saving", Point)}
+	actions := []layout.Widget{m.op.button(s, "Use model", "Saving", chrome.ButtonPoint)}
 	if m.listed && len(m.models) == 0 {
 		actions = []layout.Widget{func(gtx layout.Context) layout.Dimensions {
-			return m.login.Layout(gtx, s.frame, s.env, "Log in", Point)
+			return m.login.Button(gtx, s.frame.Focusable, s.env, "Log in", chrome.ButtonPoint)
 		}}
 	}
 	n, row := rows(content)
@@ -220,9 +225,9 @@ func (m *modelPanel) body(s *scene) []layout.Widget {
 	switch {
 	case m.loadErr != "":
 		return []layout.Widget{
-			s.alert("Unable to list models: " + m.loadErr),
+			s.alert(messages.PanelModelsFailed(m.loadErr)),
 			func(gtx layout.Context) layout.Dimensions {
-				return m.retry.Layout(gtx, s.frame, s.env, "Try again", Secondary)
+				return m.retry.Button(gtx, s.frame.Focusable, s.env, "Try again", chrome.ButtonSecondary)
 			},
 		}
 	case !m.listed || !m.read:
@@ -232,11 +237,13 @@ func (m *modelPanel) body(s *scene) []layout.Widget {
 	}
 	out := []layout.Widget{s.legend("Models")}
 	for len(m.choices) < len(m.models) {
-		m.choices = append(m.choices, Choice{})
+		m.choices = append(m.choices, form.Control{})
 	}
 	for i, model := range m.models {
-		o := Option{Label: modelLabel(model), Description: model.Description, Selected: model.ID == m.model}
-		out = append(out, func(gtx layout.Context) layout.Dimensions { return m.choices[i].Layout(gtx, s.frame, s.env, o) })
+		o := form.Option{Label: modelLabel(model), Description: model.Description, Selected: model.ID == m.model}
+		out = append(out, func(gtx layout.Context) layout.Dimensions {
+			return m.choices[i].Radio(gtx, s.frame.Focusable, s.env, o)
+		})
 	}
 	return append(out, m.effortWidgets(s)...)
 }
@@ -254,15 +261,17 @@ func (m *modelPanel) effortWidgets(s *scene) []layout.Widget {
 		return nil
 	}
 	for len(m.efforts) < len(model.SupportedReasoningEfforts) {
-		m.efforts = append(m.efforts, Choice{})
+		m.efforts = append(m.efforts, form.Control{})
 	}
 	out := []layout.Widget{s.legend("Effort")}
 	for i, e := range model.SupportedReasoningEfforts {
-		o := Option{Label: e.ReasoningEffort, Description: e.Description, Selected: e.ReasoningEffort == m.effort}
+		o := form.Option{Label: e.ReasoningEffort, Description: e.Description, Selected: e.ReasoningEffort == m.effort}
 		if o.Label == o.Description {
 			o.Description = ""
 		}
-		out = append(out, func(gtx layout.Context) layout.Dimensions { return m.efforts[i].Layout(gtx, s.frame, s.env, o) })
+		out = append(out, func(gtx layout.Context) layout.Dimensions {
+			return m.efforts[i].Radio(gtx, s.frame.Focusable, s.env, o)
+		})
 	}
 	return out
 }

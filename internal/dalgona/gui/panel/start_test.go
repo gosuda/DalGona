@@ -37,7 +37,7 @@ func TestRunOnListsEveryEndpointAndDefaultsToTheThreadOnScreen(t *testing.T) {
 func TestRemoteStartSendsTheTypedPathThroughTheChosenEndpoint(t *testing.T) {
 	h := newThreadHarness(t, threadB)
 	h.typeInto(&h.panels.start.path, ` C:\work\repo `)
-	h.click("Start thread")
+	h.click("New thread")
 	call := h.call("thread/start")
 	if p := params[rpc.ThreadStartParams](t, call); call.Endpoint != box || !call.Operation || p.Cwd != ` C:\work\repo ` {
 		t.Fatalf("thread/start on %s with %+v", call.Endpoint, p)
@@ -57,7 +57,7 @@ func TestLocalStartUsesTheNativeFolderChooser(t *testing.T) {
 	h.panels.FolderChosen(platform.DialogResult{Files: []string{"/home/test/repo"}}, nil)
 	h.settle()
 	h.want("Working directory: /home/test/repo")
-	h.click("Start thread")
+	h.click("New thread")
 	if p := params[rpc.ThreadStartParams](t, h.call("thread/start")); p.Cwd != "/home/test/repo" {
 		t.Fatalf("local start cwd %q", p.Cwd)
 	}
@@ -65,7 +65,7 @@ func TestLocalStartUsesTheNativeFolderChooser(t *testing.T) {
 
 func TestStartWithoutModelNamesDesktopControlsInsteadOfDaemonCommand(t *testing.T) {
 	h := newThreadHarness(t, threadB)
-	h.click("Start thread")
+	h.click("New thread")
 	h.fail(h.call("thread/start"), "agent: no model is configured; pick one with /model")
 	h.want("Unable to start the thread on box: no model is configured. Choose a model in Model or apply a preset in Preset.", "Try again")
 	h.reject("agent:", "/model")
@@ -74,10 +74,10 @@ func TestStartWithoutModelNamesDesktopControlsInsteadOfDaemonCommand(t *testing.
 func TestStartFailureKeepsChoicesAndOffersRetry(t *testing.T) {
 	h := newThreadHarness(t, threadB)
 	h.typeInto(&h.panels.start.path, "/srv/app")
-	h.click("Start thread")
+	h.click("New thread")
 	h.fail(h.call("thread/start"), "directory does not exist")
 	h.want("Unable to start the thread on box: directory does not exist")
-	if h.selected() != "box Idle" || h.panels.start.path.text() != "/srv/app" {
+	if h.selected() != "box Idle" || h.panels.start.path.Text() != "/srv/app" {
 		t.Fatal("failure lost the endpoint or path")
 	}
 	h.click("Try again")
@@ -132,7 +132,7 @@ func TestReviewValidatesBranchAndCommitWithoutRewriting(t *testing.T) {
 	h.typeInto(&h.panels.review.branch, "-bad")
 	h.click("Start review")
 	h.want("cannot start with a hyphen")
-	if h.panels.review.branch.text() != "-bad" {
+	if h.panels.review.branch.Text() != "-bad" {
 		t.Fatal("validation rewrote the branch")
 	}
 	h.choose("Commit")
@@ -144,7 +144,7 @@ func TestReviewValidatesBranchAndCommitWithoutRewriting(t *testing.T) {
 	}
 	h.fail(call, "not a git repository")
 	h.want("not a git repository")
-	if h.panels.review.commit.text() != "abc1234" || h.closed != 0 {
+	if h.panels.review.commit.Text() != "abc1234" || h.closed != 0 {
 		t.Fatal("review failure lost inputs or closed")
 	}
 }

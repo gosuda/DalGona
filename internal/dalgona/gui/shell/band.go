@@ -20,12 +20,15 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
+	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
+	"github.com/gosuda/dalgona/internal/uilanguage"
 )
 
 const (
@@ -44,10 +47,7 @@ const (
 	bandItemCount = 9
 )
 
-var (
-	effortGlyphs   = [...]string{"\U000F0873", "\U000F0875", "\U000F029A", "\U000F0874"}
-	approvalGlyphs = map[string]string{"ask": "\U000F0E47", "auto": "\U000F167A", "yolo": "\U000F0238"}
-)
+var effortGlyphs = [...]string{"\U000F0873", "\U000F0875", "\U000F029A", "\U000F0874"}
 
 type bandID uint8
 
@@ -73,28 +73,34 @@ var bandDrops = map[bandID]theme.Dp{
 }
 
 type bandItem struct {
-	id     bandID
-	glyph  string
-	label  string
-	count  string
-	detail string
-	candy  CandyState
+	id      bandID
+	glyph   string
+	label   string
+	count   string
+	display string
+	detail  string
+	candy   CandyState
 }
 
 type bandValues struct {
-	model    string
-	live     bool
-	items    []bandItem
-	detailOf map[bandID]string
-	cwd      string
+	model         string
+	live          bool
+	items         []bandItem
+	detailOf      map[bandID]string
+	cwd           string
+	thread        *state.ThreadView
+	endpointLabel string
+	phase         client.Phase
+	modelDisplay  string
 }
 
 func statusValues(v *state.View, tv *state.ThreadView, queued int) bandValues {
-	ep, _ := endpointOf(v, tv.Key.Endpoint)
+	ep := endpointOf(v, tv.Key.Endpoint)
 	hidden := ep.StatusHide
 	model := cmp.Or(tv.Model, tv.Thread.Model)
 	b := bandValues{model: textinput.Escaped(model), live: tv.Live, cwd: tv.Thread.Cwd, detailOf: map[bandID]string{}}
-	b.detailOf[bandModel] = "model " + cmp.Or(b.model, "default")
+	b.detailOf[bandModel] = messages.BandModelDetail(cmp.Or(b.model, "default"))
+	b.thread, b.endpointLabel, b.phase = tv, textinput.Escaped(cmp.Or(ep.Label, string(ep.ID))), ep.Phase
 	add := func(it bandItem, ok bool) {
 		if ok && !slices.Contains(hidden, bandNames[it.id]) {
 			b.items = append(b.items, it)
@@ -102,25 +108,29 @@ func statusValues(v *state.View, tv *state.ThreadView, queued int) bandValues {
 		}
 	}
 	add(effortItem(ep.Models, model, tv.Effort, tv.TurnEffort))
-	add(bandItem{id: bandApproval, glyph: cmp.Or(approvalGlyphs[tv.Approval], tv.Approval), label: "Approval " + tv.Approval, detail: "approval " + tv.Approval}, tv.Approval != "")
+	add(approvalItem(tv.Approval), tv.Approval != "")
 	outer := tv.OuterSandbox || ep.Capabilities.Sandbox.Reported && ep.Capabilities.Sandbox.OuterSandbox
-	add(sandboxItem(tv.EffectiveSandbox, outer), tv.EffectiveSandbox != "")
+	add(sandboxItem(tv.EffectiveSandbox, outer))
 	add(folderItem(textinput.Escaped(tv.Thread.Cwd)))
-	add(bandItem{id: bandQueue, glyph: glyphQueue, label: queueLabel(queued), count: fmt.Sprint(queued), detail: queueLabel(queued)}, queued > 0)
+	if queued > 0 {
+		queue := messages.FollowUps(queued)
+		add(bandItem{id: bandQueue, glyph: glyphQueue, label: queue, count: fmt.Sprint(queued), detail: queue}, true)
+	}
 	add(contextItem(tv.Usage))
 	candy, candyWord := CandyStatusFor(tv)
+	mark := messages.StatusMark{Variant: candy.String(), Word: candyWord}
 	add(bandItem{
 		id:     bandMark,
 		label:  markDescription,
 		count:  candyWord,
-		detail: "mark dalgona · " + candy.String() + " · " + candyWord,
+		detail: mark.MarkDetail(),
 		candy:  candy,
 	}, true)
 	statusItem := bandItem{
 		id:     bandStatus,
-		label:  "Status " + candyWord,
+		label:  messages.StatusLabel(candyWord),
 		count:  candyWord,
-		detail: "status " + candy.String() + " · " + candyWord,
+		detail: mark.StatusDetail(),
 		candy:  candy,
 	}
 	b.items = append(b.items, statusItem)
@@ -135,7 +145,8 @@ func effortItem(models []rpc.Model, model, effort string, pick *state.TurnEffort
 	}
 	label, level := pick.Display(cmp.Or(effort, models[i].DefaultReasoningEffort))
 	glyph := effortGlyph(models[i].SupportedReasoningEfforts, level)
-	it := bandItem{id: bandEffort, glyph: glyph, label: "Effort " + label, detail: "effort " + label}
+	name, detail := messages.BandEffort(label)
+	it := bandItem{id: bandEffort, glyph: glyph, label: name, detail: detail}
 	if label != level {
 		it.count = label
 	}
@@ -153,19 +164,41 @@ func effortGlyph(levels []rpc.ReasoningEffortOption, level string) string {
 	return effortGlyphs[int(math.Round(float64(rank*3)/float64(max(1, len(levels)-1))))]
 }
 
+func approvalItem(mode string) bandItem {
+	word := messages.Approval(mode)
+	label, detail := messages.BandApproval(word)
+	it := bandItem{id: bandApproval, label: label, detail: detail}
+	switch mode {
+	case "ask", "untrusted":
+		it.glyph = "\U000F0E47"
+	case "auto", "on-request", "on-failure":
+		it.glyph = "\U000F167A"
+	case "yolo", "never":
+		it.glyph = "\U000F0238"
+	default:
+		it.count = word
+	}
+	return it
+}
+
 func normalizeSandboxMode(mode string) string {
 	switch mode {
 	case "read-only", "readOnly":
 		return "read-only"
 	case "workspace-write", "workspaceWrite", "workspace":
 		return "workspace-write"
-	default:
+	case "danger-full-access", "dangerFullAccess", "off", "accept", "dangerously_accept", "dangerouslyAccept":
 		return "off"
+	default:
+		return "unknown"
 	}
 }
 
-func sandboxItem(mode string, outer bool) bandItem {
+func sandboxItem(mode string, outer bool) (bandItem, bool) {
 	normalized := normalizeSandboxMode(mode)
+	if normalized == "unknown" {
+		return bandItem{}, false
+	}
 	glyph := glyphNoBox
 	switch normalized {
 	case "read-only":
@@ -173,13 +206,12 @@ func sandboxItem(mode string, outer bool) bandItem {
 	case "workspace-write":
 		glyph = glyphSandbox
 	}
-	item := bandItem{id: bandSandbox, glyph: glyph, label: "Sandbox " + normalized, detail: "sandbox " + normalized}
+	label, detail := messages.BandSandbox(messages.Sandbox(normalized), outer)
+	item := bandItem{id: bandSandbox, glyph: glyph, label: label, detail: detail}
 	if outer {
 		item.count = "outer"
-		item.label += " · outer sandbox"
-		item.detail += " · outer sandbox"
 	}
-	return item
+	return item, true
 }
 
 func folderItem(cwd string) (bandItem, bool) {
@@ -188,14 +220,7 @@ func folderItem(cwd string) (bandItem, bool) {
 		return bandItem{}, false
 	}
 	folder := parts[len(parts)-1]
-	return bandItem{id: bandFolder, glyph: glyphFolder, label: folder, detail: "folder " + cwd}, true
-}
-
-func queueLabel(n int) string {
-	if n == 1 {
-		return "1 follow-up queued"
-	}
-	return fmt.Sprintf("%d follow-ups queued", n)
+	return bandItem{id: bandFolder, glyph: glyphFolder, label: folder, detail: messages.BandFolder(cwd)}, true
 }
 
 func contextFraction(u *rpc.ThreadTokenUsage) (float64, bool) {
@@ -220,12 +245,17 @@ func contextItem(u *rpc.ThreadTokenUsage) (bandItem, bool) {
 		return bandItem{}, false
 	}
 	glyph := string(rune(moonFirst + step))
-	return bandItem{id: bandContext, glyph: glyph, label: "Context " + percent + " used", count: percent, detail: "context " + percent + " used"}, true
+	label, detail := messages.BandContext(percent)
+	return bandItem{id: bandContext, glyph: glyph, label: label, count: percent, detail: detail}, true
 }
 
-func (b bandValues) details() []string {
-	lines := []string{b.detailOf[bandModel]}
-	for _, it := range b.items {
+func (v bandValues) details() []string {
+	outcome := threadTag(v.thread, v.phase).Label()
+	if stalled(v.thread) {
+		outcome = uilanguage.Failed.Label().Word
+	}
+	lines := []string{v.detailOf[bandModel], textinput.Escaped(v.thread.Thread.Title()), messages.StatusEndpoint(v.endpointLabel, state.PhaseName(v.phase)), outcome}
+	for _, it := range v.items {
 		lines = append(lines, it.detail)
 	}
 	return lines
@@ -263,9 +293,9 @@ func (b *band) updateFolderPopover(gtx layout.Context, s *Shell, values bandValu
 	if b.folderCopy.Clicked(gtx) && values.cwd != "" {
 		b.folderOpen = false
 		if err := platform.WriteText(gtx.Source, values.cwd); err == nil {
-			s.notices.transient("Copied folder path", gtx.Now)
+			s.notices.transient(messages.FolderCopied, gtx.Now)
 		} else {
-			s.notices.local("Could not copy folder path: "+err.Error(), state.NoticeError)
+			s.notices.localError(messages.BandFolderCopyFailed(err.Error()))
 		}
 	}
 	if b.folderStatus.Clicked(gtx) {
@@ -295,31 +325,76 @@ func (b *band) layout(gtx layout.Context, s *Shell, name theme.Name, values band
 			return b.itemWidget(s, name, values, it, !compact)(gtx)
 		}
 	}
-	if compact {
-		width := gtx.Constraints.Max.X
-		widgets := []layout.Widget{model}
-		for _, it := range values.items {
-			if drop, ok := bandDrops[it.id]; !ok || width > chrome.Dp(gtx, drop) {
-				widgets = append(widgets, item(it))
-			}
+	width := gtx.Constraints.Max.X
+	gap := chrome.Dp(gtx, theme.Space1)
+	status := values.items[len(values.items)-1]
+	measure := func(it bandItem) int {
+		inner := gtx
+		inner.Constraints = layout.Constraints{Max: image.Pt(chrome.Dp(gtx, theme.WindowDefaultWidth), gtx.Constraints.Max.Y)}
+		_, dims := chrome.Record(inner, func(gtx layout.Context) layout.Dimensions {
+			return b.itemContent(gtx, s.shaper, name, it)
+		})
+		return max(dims.Size.X, chrome.Dp(gtx, theme.TargetMin))
+	}
+	room := width - gap - measure(status)
+	modelWidth := values.modelWidth(gtx, s.shaper, name.Palette(), room)
+	if modelWidth > room {
+		status.display = "Status"
+		room = width - gap - measure(status)
+	}
+	modelRoom := max(0, room)
+	room -= modelWidth
+	secondary := values.items[:len(values.items)-1]
+	var widths [bandItemCount]int
+	for _, it := range secondary {
+		if compact && width <= chrome.Dp(gtx, bandDrops[it.id]) {
+			continue
 		}
-		return wrapRow(gtx, theme.Space3, widgets...)
+		widths[it.id] = gap + measure(it)
+		room -= widths[it.id]
 	}
-	widgets := make([]layout.Widget, 0, len(values.items)+1)
-	widgets = append(widgets, model)
-	for _, it := range values.items {
-		widgets = append(widgets, item(it))
+	for _, id := range [...]bandID{bandFolder, bandQueue, bandEffort, bandMark, bandSandbox, bandApproval, bandContext} {
+		if room >= 0 {
+			break
+		}
+		room += widths[id]
+		widths[id] = 0
 	}
-	return row(gtx, theme.Space3, widgets...)
+	widgets := make([]layout.Widget, 0, len(secondary)+2)
+	widgets = append(widgets, func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, modelRoom)
+		return model(gtx)
+	})
+	for _, it := range secondary {
+		if widths[it.id] != 0 {
+			widgets = append(widgets, item(it))
+		}
+	}
+	return row(gtx, theme.Space1, append(widgets, item(status))...)
+}
+
+func (v *bandValues) modelWidth(gtx layout.Context, shaper *text.Shaper, p theme.Palette, room int) int {
+	face := button{label: cmp.Or(v.model, chooseModel)}
+	width := face.width(gtx, shaper, p)
+	if width <= room {
+		return width
+	}
+	face.display = "Model"
+	v.modelDisplay = face.display
+	return face.width(gtx, shaper, p)
 }
 
 func (b *band) modelButton(gtx layout.Context, shaper *text.Shaper, name theme.Name, still bool, values bandValues) layout.Dimensions {
 	p := name.Palette()
 	label := cmp.Or(values.model, chooseModel)
 	return b.modelTip.Layout(gtx, chrome.TooltipSpec{
-		Shaper: shaper, Palette: p, Text: "Model: " + label, Hovered: b.model.Hovered(), Focused: gtx.Focused(&b.model), AlignRight: true,
+		Shaper: shaper, Palette: p, Text: messages.BandModel(label), Hovered: b.model.Hovered(), Focused: gtx.Focused(&b.model), AlignRight: true,
 	}, func(gtx layout.Context) layout.Dimensions {
-		return drawButton(gtx, shaper, p, button{click: &b.model, label: label, busy: !values.live, still: still, note: "Model"})
+		face := button{click: &b.model, label: label, display: values.modelDisplay, id: "status-model", busy: !values.live, still: still, note: "Model"}
+		if face.display != "" && gtx.Metric.PxPerSp > gtx.Metric.PxPerDp {
+			return compactHeaderButton(gtx, shaper, p, face)
+		}
+		return drawButton(gtx, shaper, p, face)
 	})
 }
 
@@ -346,21 +421,24 @@ func (b *band) layoutBandButton(gtx layout.Context, shaper *text.Shaper, name th
 	click := &b.items[it.id]
 	radius := chrome.Dp(gtx, theme.RadiusTag)
 	return chrome.Clickable(gtx, click, p.Text, radius, func(gtx layout.Context) layout.Dimensions {
+		target := chrome.Dp(gtx, theme.TargetMin)
+		gtx.Constraints.Min = gtx.Constraints.Constrain(image.Pt(target, target))
 		semantic.Button.Add(gtx.Ops)
 		semantic.LabelOp(it.label).Add(gtx.Ops)
 		desc := bandItemDescription(it)
 		semantic.DescriptionOp(desc).Add(gtx.Ops)
 		call, dims := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Min = image.Point{}
 			return b.itemContent(gtx, shaper, name, it)
 		})
-		box := image.Rectangle{Max: dims.Size}
+		box := image.Rectangle{Max: gtx.Constraints.Constrain(dims.Size)}
 		chrome.Cursor(gtx, box, pointer.CursorPointer)
 		if click.Hovered() || active {
 			chrome.RowHover(gtx, p, box, radius, false)
 		}
-		call.Add(gtx.Ops)
+		chrome.Place(gtx, box.Max.Sub(dims.Size).Div(2), call)
 		access.Add(gtx, box, platform.SemanticNode{ID: platform.NodeID("status-" + bandNames[it.id]), Role: platform.RoleButton, Name: it.label, Description: desc, Action: "activate"}, access.Actions{Click: click})
-		return dims
+		return layout.Dimensions{Size: box.Max}
 	})
 }
 
@@ -381,7 +459,7 @@ func (b *band) deferFolderPopover(gtx layout.Context, s *Shell, name theme.Name,
 			}),
 			layout.Rigid(layout.Spacer{Height: logical(theme.Space1)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return labelled(gtx, "Working directory "+cwd, func(gtx layout.Context) layout.Dimensions {
+				return labelled(gtx, messages.StatusWorkingDirectory(cwd), func(gtx layout.Context) layout.Dimensions {
 					return b.folderText.Layout(gtx, s.shaper, font(platform.CodeFace, theme.WeightText), unit.Sp(theme.SizeSmall), chrome.Material(gtx, p.Text), chrome.Material(gtx, p.Tone))
 				})
 			}),
@@ -414,14 +492,14 @@ func bandTooltip(it bandItem) string {
 		return strings.TrimPrefix(it.detail, "folder ")
 	}
 	if it.id == bandMark && it.count != "" {
-		return it.count + " · " + it.label
+		return messages.BandMarkTooltip(it.count, it.label)
 	}
 	return it.label
 }
 
 func bandItemDescription(it bandItem) string {
 	if (it.id == bandMark || it.id == bandStatus) && it.count != "" {
-		return bandNames[it.id] + " · " + it.candy.String() + " · " + it.count
+		return messages.StatusMark{Variant: it.candy.String(), Word: it.count}.Description(bandNames[it.id])
 	}
 	return bandNames[it.id]
 }
@@ -444,13 +522,20 @@ func (b *band) itemContent(gtx layout.Context, shaper *text.Shaper, name theme.N
 	case bandMark:
 		return drawMark(gtx, shaper, name, Mark{Size: markBandSize, State: it.candy, Decorative: true}, &b.marks[it.candy])
 	case bandStatus:
-		return chrome.PaintText(gtx, shaper, statusWordStyle(p, it.candy), it.count)
+		st := statusWordStyle(p, it.candy)
+		if it.display == "Status" {
+			st.Size = theme.SizeCaption
+		}
+		return chrome.PaintText(gtx, shaper, st, cmp.Or(it.display, it.count))
 	case bandModel, bandEffort, bandApproval, bandSandbox, bandFolder, bandQueue, bandContext:
 	}
 	icon := chrome.TextStyle{Face: platform.IconFace, Weight: theme.WeightText, Size: theme.SizeBody, Leading: theme.LeadingTight, Color: p.Dim, MaxLines: 1}
 	count := chrome.TextStyle{Face: platform.ProseFace, Weight: theme.WeightText, Size: theme.SizeSmall, Leading: theme.LeadingTight, Tracking: theme.TrackingBody, Color: p.Dim, MaxLines: 1}
 	if it.id == bandEffort && it.count != "" {
 		return autoEffortContent(gtx, shaper, it, icon, count)
+	}
+	if it.glyph == "" {
+		return chrome.PaintText(gtx, shaper, count, it.count)
 	}
 	parts := []layout.Widget{func(gtx layout.Context) layout.Dimensions { return chrome.PaintText(gtx, shaper, icon, it.glyph) }}
 	if it.count != "" {

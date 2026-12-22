@@ -32,13 +32,13 @@ type TooltipSpec struct {
 
 type Tooltip struct {
 	visible   bool
-	since     time.Time
+	due       time.Time
 	text      string
 	dismissed bool
 }
 
 func (t *Tooltip) Visible() bool {
-	return t.visible
+	return t.visible && t.text != ""
 }
 
 func (t *Tooltip) Reset() {
@@ -46,34 +46,30 @@ func (t *Tooltip) Reset() {
 }
 
 func (t *Tooltip) update(gtx layout.Context, spec TooltipSpec) bool {
-	tip := spec.Text
-	if (!spec.Hovered && !spec.Focused) || tip == "" {
+	if !spec.Hovered && !spec.Focused {
 		t.Reset()
 		return false
-	}
-	if t.text != tip {
-		t.visible = false
-		t.since = gtx.Now
-		t.text = tip
-		t.dismissed = false
 	}
 	if t.dismissed {
 		return false
 	}
-	if !t.visible && !spec.Focused {
-		due := t.since.Add(TooltipDelay)
-		if gtx.Now.Before(due) {
-			gtx.Execute(op.InvalidateCmd{At: due})
-			return false
-		}
+	t.text = spec.Text
+	if t.due.IsZero() {
+		t.due = gtx.Now.Add(TooltipDelay)
 	}
-	t.visible = true
-	return true
+	if spec.Focused || !gtx.Now.Before(t.due) {
+		t.visible = true
+	}
+	if !t.visible && t.text != "" {
+		gtx.Execute(op.InvalidateCmd{At: t.due})
+	}
+	return t.Visible()
 }
 
 func (t *Tooltip) Dismiss() {
 	t.dismissed = true
 	t.visible = false
+	t.text = ""
 }
 
 func (t *Tooltip) Paint(gtx layout.Context, spec TooltipSpec, anchor image.Point) {

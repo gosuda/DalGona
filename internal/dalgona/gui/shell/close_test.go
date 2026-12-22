@@ -199,6 +199,39 @@ func TestCloseAnywayConfirmsAndKeepOpenAsksAgain(t *testing.T) {
 	}
 }
 
+func TestPointerCloseConfirmationSamplesEnterProgressBeforeSettling(t *testing.T) {
+	h := newHarness(t)
+	v := pendingView()
+	h.size = image.Pt(1280, 1600)
+	h.moving = true
+	h.shell.closeWindow = func() {
+		if !h.shell.Closing(v, CloseScope{}) {
+			h.windows.closed++
+		}
+	}
+	h.settle(v)
+	h.click(v, appMenuLabel)
+	h.click(v, closeWindowEntry)
+	if !h.shell.close.asking() {
+		t.Fatal("pointer close did not ask for confirmation")
+	}
+	h.frame(v)
+	if !h.woke {
+		t.Fatal("pointer close confirmation did not request the next animation frame")
+	}
+	requireSwitchEnterProgress(t, h, v, "pointer close confirmation")
+	h.click(v, keepOpenLabel)
+	if h.shell.close.asking() {
+		t.Fatal("Keep open did not dismiss the pointer close confirmation")
+	}
+	h.frame(v)
+	if !h.shell.Closing(v, CloseScope{}) {
+		t.Fatal("ordinary close after Keep open did not ask again")
+	}
+	h.frame(v)
+	requireOverlaySettledOnFirstPaint(t, h, v, "ordinary close confirmation after Keep open")
+}
+
 func TestEscapeKeepsTheWindowOpen(t *testing.T) {
 	h := newHarness(t)
 	v := pendingView()

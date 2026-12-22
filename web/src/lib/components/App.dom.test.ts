@@ -2041,7 +2041,7 @@ describe("return to reading", () => {
 		session.stop();
 	});
 
-	async function openFileSheet(
+	function renderFileChanges(
 		width: number,
 		variant?: "collapsed" | "duplicate",
 	) {
@@ -2098,10 +2098,36 @@ describe("return to reading", () => {
 			})),
 		};
 		render(App, { props: { session } });
-		await fireEvent.click(screen.getByRole("button", { name: "Files · 2" }));
-		const sheet = dialog();
-		return { session, handlers, sheet };
+		return { session, handlers };
 	}
+
+	async function openFileSheet(
+		width: number,
+		variant?: "collapsed" | "duplicate",
+	) {
+		const app = renderFileChanges(width, variant);
+		await fireEvent.click(screen.getByRole("button", { name: "Files · 2" }));
+		return { ...app, sheet: dialog() };
+	}
+
+	test("Escape from Changed Files restores More at 768px", async () => {
+		const { session } = renderFileChanges(48);
+		const user = userEvent.setup();
+		const more = screen.getByRole("button", { name: "More" });
+		more.focus();
+		await user.keyboard("{Enter}");
+		await user.tab();
+		await user.tab();
+		await user.tab();
+		expect(document.activeElement).toBe(
+			screen.getByRole("button", { name: "Files · 2" }),
+		);
+		await user.keyboard("{Enter}");
+		within(dialog()).getByRole("searchbox").focus();
+		await user.keyboard("{Escape}");
+		expect(document.activeElement).toBe(more);
+		session.stop();
+	});
 
 	test.each(["collapsed", "duplicate"] as const)(
 		"Open source centers the selected raw hunk for a %s change",

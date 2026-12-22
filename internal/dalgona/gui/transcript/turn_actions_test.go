@@ -11,6 +11,8 @@ import (
 	"gioui.org/f32"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
+	"gioui.org/layout"
+	"gioui.org/op"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
@@ -92,10 +94,27 @@ func checkAssistantHoverAndFocus(t *testing.T, h *harness, assistant *row) {
 		t.Fatalf("assistant Copy Markdown (%v) is not in the message header (Y=%d)", copyBtn.Desc.Bounds, headerY)
 	}
 	pt := h.textPoint("Ready to ship.")
+	center := f32.Pt(float32((copyBtn.Desc.Bounds.Min.X+copyBtn.Desc.Bounds.Max.X)/2), float32((copyBtn.Desc.Bounds.Min.Y+copyBtn.Desc.Bounds.Max.Y)/2))
+	checkAssistantPointerHover(t, h, assistant, pt, center)
+	h.router.Source().Execute(key.FocusCmd{Tag: assistant.turnAct.fork.Tag()})
+	h.frame()
+	if !h.router.Source().Focused(assistant.turnAct.fork.Tag()) {
+		t.Fatal("Fork turn action did not take keyboard focus")
+	}
+}
+
+func checkAssistantPointerHover(t *testing.T, h *harness, assistant *row, pt, center f32.Point) {
+	t.Helper()
 	h.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: pt})
 	h.frame()
 	if !assistant.hovered {
 		t.Fatal("hovering the assistant message did not set hovered state")
+	}
+	h.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: center})
+	h.frame()
+	gtx := layout.Context{Ops: new(op.Ops), Now: h.now, Metric: h.metric, Source: h.router.Source()}
+	if !syncTurnActionReveal(gtx, assistant) {
+		t.Fatal("moving pointer onto Copy Markdown hid the turn actions")
 	}
 	h.router.Queue(pointer.Event{Kind: pointer.Cancel, Source: pointer.Mouse})
 	h.frame()
@@ -108,11 +127,6 @@ func checkAssistantHoverAndFocus(t *testing.T, h *harness, assistant *row) {
 	h.frame()
 	if assistant.hovered {
 		t.Fatal("moving pointer away left assistant message hovered")
-	}
-	h.router.Source().Execute(key.FocusCmd{Tag: &assistant.turnAct.fork})
-	h.frame()
-	if !h.router.Source().Focused(&assistant.turnAct.fork) {
-		t.Fatal("Fork turn action did not take keyboard focus")
 	}
 }
 

@@ -140,7 +140,7 @@ func TestPainterBatchesGlyphRunsAndPreservesWideAlignment(t *testing.T) {
 		t.Fatalf("glyphRuns = %d, want 3 batched style runs", p.stats.glyphRuns)
 	}
 
-	runs := appendGlyphRuns(nil, &p.Palette, view.Lines[0], rowCursor{})
+	runs := appendGlyphRuns(nil, &p.Palette, rowInput{line: view.Lines[0]})
 	checkGlyphRunSpan(t, &p.Palette, runs)
 	em := rowEmitter{gtx: gtx, p: &p, m: p.rowCache().metricsFor(&p, gtx)}
 	checkWideColumns(t, em, view.Lines[0], runs[1], []int{5, 6, 8, 10})
@@ -191,7 +191,7 @@ func checkBundledHangulAlignment(t *testing.T, gtx layout.Context) {
 	var view View
 	rep.Window(&view, rep.ScreenTop(), 2)
 	view.Cursor.Visible = false
-	runs := appendGlyphRuns(nil, &p.Palette, view.Lines[0], rowCursor{})
+	runs := appendGlyphRuns(nil, &p.Palette, rowInput{line: view.Lines[0]})
 	if len(runs) != 1 {
 		t.Fatalf("hangul runs = %d, want 1", len(runs))
 	}
@@ -208,7 +208,7 @@ func TestPainterKeepsCellAlignmentAcrossCombiningClustersAndRTL(t *testing.T) {
 	gtx := testContext()
 	m := p.rowCache().metricsFor(&p, gtx)
 
-	runs := appendGlyphRuns(nil, &p.Palette, view.Lines[0], rowCursor{})
+	runs := appendGlyphRuns(nil, &p.Palette, rowInput{line: view.Lines[0]})
 	if len(runs) != 1 {
 		t.Fatalf("runs = %d, want 1", len(runs))
 	}
@@ -259,15 +259,15 @@ func TestPainterBatchesDecorationsAndPreservesAttributes(t *testing.T) {
 
 func checkDecorationRuns(t *testing.T, pal *Palette, line Line) {
 	t.Helper()
-	underlines := appendUnderlineRuns(nil, pal, line, rowCursor{})
+	underlines := appendUnderlineRuns(nil, pal, rowInput{line: line})
 	wantUL := []decorRun{
 		{start: 0, end: 10, color: pal.Foreground},
-		{start: 22, end: 27, double: true, color: color.NRGBA{R: 10, G: 20, B: 30, A: 0xff}},
+		{start: 22, end: 27, double: true, color: pal.Foreground},
 	}
 	if !slices.Equal(underlines, wantUL) {
 		t.Fatalf("underlines = %+v, want %+v", underlines, wantUL)
 	}
-	strikes := appendStrikeRuns(nil, pal, line, rowCursor{})
+	strikes := appendStrikeRuns(nil, pal, rowInput{line: line})
 	wantST := []decorRun{{start: 11, end: 21, color: pal.Foreground}}
 	if !slices.Equal(strikes, wantST) {
 		t.Fatalf("strikes = %+v, want %+v", strikes, wantST)
@@ -282,21 +282,70 @@ func checkColorAttributes(t *testing.T, pal *Palette) {
 	view.Cursor = vtstate.CursorState{Column: 1, Row: 0, Visible: true, Shape: vtstate.CursorBlock}
 	view.CursorLine = view.Lines[0].ID
 
-	runs := appendGlyphRuns(nil, pal, view.Lines[0], rowCursorFor(&view, view.Lines[0].ID))
-	wantFGs := []color.NRGBA{
-		pal.Background,
-		pal.Foreground,
-		pal.Background,
-		blend(pal.Foreground, pal.Background),
-		pal.Background,
-	}
+	runs := appendGlyphRuns(nil, pal, rowInput{line: view.Lines[0], cursor: rowCursorFor(&view, view.Lines[0].ID)})
+	wantFGs := []color.NRGBA{pal.Background, pal.Foreground}
 	if len(runs) != len(wantFGs) {
 		t.Fatalf("attr runs = %d, want %d", len(runs), len(wantFGs))
 	}
 	for i, want := range wantFGs {
-		if runs[i].style.fg != want {
+		if runs[i].style.fg != want || runs[i].start != 3*i || runs[i].end != 3*(i+1) {
 			t.Fatalf("attr run[%d] fg = %v, want %v", i, runs[i].style.fg, want)
 		}
+	}
+}
+
+func TestSelectedCellUsesEntireWideGlyphGround(t *testing.T) {
+	p := testPalette()
+	p.Selection = p.Foreground
+	line := Line{Cells: []vtstate.Cell{{Width: 2, Text: "字"}, {}}}
+	v := View{HasSelection: true, Selection: Extent{Start: Point{Column: 1}, End: Point{Column: 1}}}
+	row := rowInput{line: line, selection: rowSelectionFor(&v, line)}
+	checkBgRuns(t, "wide selection", appendBackgroundRuns(nil, &p, line, row.selection), []bgRun{{start: 0, end: 2, color: p.Selection}})
+	runs := appendGlyphRuns(nil, &p, row)
+	if len(runs) != 1 || runs[0].style.fg != p.Background {
+		t.Fatalf("selected wide glyph: %+v", runs)
+	}
+	row.selection = rowSelection{}
+	row.cursor = rowCursor{visible: true, column: 1, shape: vtstate.CursorBlock}
+	runs = appendGlyphRuns(nil, &p, row)
+	if len(runs) != 1 || runs[0].style.fg != p.Background {
+		t.Fatalf("wide block glyph: %+v", runs)
+	}
+}
+
+func TestCellPreservesReadableDecorationAndFaintInk(t *testing.T) {
+	p := testPalette()
+	p.ANSI[15] = color.NRGBA{R: 255, G: 252, B: 240, A: 255}
+	p.Background = color.NRGBA{R: 17, G: 17, B: 19, A: 255}
+	c := vtstate.Cell{Text: "x", Width: 1, Style: vtstate.Style{Foreground: vtstate.IndexedColor(15), Attributes: vtstate.AttrFaint, Underline: vtstate.UnderlineDouble, UnderlineColor: vtstate.IndexedColor(1)}}
+	row := rowInput{line: Line{Cells: []vtstate.Cell{c}}}
+	runs := appendGlyphRuns(nil, &p, row)
+	if len(runs) != 1 || runs[0].style.fg != (color.NRGBA{R: 136, G: 134, B: 129, A: 255}) {
+		t.Fatalf("faint glyph: %+v", runs)
+	}
+	ul := appendUnderlineRuns(nil, &p, row)
+	if len(ul) != 1 || !ul[0].double || ul[0].color != p.ANSI[1] {
+		t.Fatalf("explicit underline: %+v", ul)
+	}
+}
+
+func TestConcealSkipsShapingAndDecoration(t *testing.T) {
+	p := testPainter()
+	c := vtstate.Cell{Text: "e\u0301", Width: 1, Link: &vtstate.Link{URI: "https://example.org"}, Style: vtstate.Style{
+		Attributes: vtstate.AttrConceal | vtstate.AttrStrikethrough | vtstate.AttrReverse | vtstate.AttrFaint,
+		Underline:  vtstate.UnderlineDouble, UnderlineColor: vtstate.IndexedColor(1),
+	}}
+	line := Line{Cells: []vtstate.Cell{c}}
+	v := View{Columns: 1, Lines: []Line{line}, HasSelection: true, Cursor: vtstate.CursorState{Visible: true, Shape: vtstate.CursorBlock}}
+	p.Layout(testContext(), &v)
+	if p.stats.glyphRuns != 0 || p.stats.decorRects != 0 || p.stats.cursorRects != 1 || line.Cells[0] != c {
+		t.Fatalf("concealed paint %+v, cell %+v", p.stats, line.Cells[0])
+	}
+	visible := vtstate.Cell{Text: "a", Width: 1}
+	line.Cells = []vtstate.Cell{visible, c, visible}
+	runs := appendGlyphRuns(nil, &p.Palette, rowInput{line: line})
+	if len(runs) != 2 || runs[0].end != 1 || runs[1].start != 2 {
+		t.Fatalf("concealed cluster entered shaping: %+v", runs)
 	}
 }
 

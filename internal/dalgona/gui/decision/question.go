@@ -6,7 +6,6 @@ import (
 	"cmp"
 	"encoding/json/jsontext"
 	"errors"
-	"fmt"
 	"image"
 	"reflect"
 	"slices"
@@ -18,13 +17,14 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op/clip"
 	"gioui.org/unit"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/editor"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -32,12 +32,12 @@ import (
 
 type answer struct {
 	entry
-	picks                      []widget.Clickable
+	picks                      []form.Control
 	picked                     []bool
 	shown                      shownQuestion
 	note                       entry
 	optionNotes                []entry
-	edit                       widget.Clickable
+	edit                       form.Control
 	skipped, changed, useOther bool
 	previewIndex               int
 }
@@ -45,7 +45,7 @@ type answer struct {
 type entry struct {
 	field                 *editor.Editor
 	fieldInput            *platform.EditorInput
-	copy                  widget.Clickable
+	copy                  form.Control
 	fault, rejected, last string
 }
 
@@ -91,7 +91,7 @@ func (c *card) prepareAnswers() {
 }
 
 func (a *answer) prepare(q rpc.ToolRequestUserInputQuestion) {
-	a.picks = make([]widget.Clickable, len(q.Options))
+	a.picks = make([]form.Control, len(q.Options))
 	a.picked = make([]bool, len(q.Options))
 	a.shown = projectQuestion(q)
 	if q.Default != nil {
@@ -269,8 +269,8 @@ func (a *answer) problem(q rpc.ToolRequestUserInputQuestion, w *warningNote) str
 }
 
 func (a *answer) preview() string {
-	for j := len(a.picked) - 1; j >= 0; j-- {
-		if a.picked[j] && a.shown.previews[j] != "" {
+	for j, selected := range slices.Backward(a.picked) {
+		if selected && a.shown.previews[j] != "" {
 			return a.shown.previews[j]
 		}
 	}
@@ -326,7 +326,7 @@ type choiceRow struct {
 	source      string
 	label       string
 	about       string
-	click       *widget.Clickable
+	click       *form.Control
 	role        platform.Role
 	recommended bool
 	picked      bool
@@ -352,23 +352,18 @@ func (d *Dock) optionList(ps paints, q rpc.ToolRequestUserInputQuestion, a *answ
 }
 
 func (d *Dock) option(gtx layout.Context, ps paints, row choiceRow) layout.Dimensions {
-	if !row.editable {
-		gtx = gtx.Disabled()
-	}
+	row.click.Disabled = !row.editable
 	about := row.about
 	if row.recommended {
-		about = "Recommended. " + about
+		about = messages.DecisionRecommendedDescription(about)
 	}
-	return chrome.Clickable(gtx, row.click, ps.palette.Text, chrome.Dp(gtx, theme.RadiusTag), func(gtx layout.Context) layout.Dimensions {
-		n := platform.SemanticNode{ID: platform.NodeID(access.Path("option", row.source)), Role: row.role, Name: row.label, Description: about, Checked: row.picked, Disabled: !row.editable, Action: "select"}
-		n.Add(gtx.Ops)
-		dims := d.optionFace(gtx, ps, row)
-		access.Add(gtx, image.Rectangle{Max: dims.Size}, n, access.Actions{Click: row.click})
-		return dims
+	n := platform.SemanticNode{ID: platform.NodeID(access.Path("option", row.source)), Role: row.role, Name: row.label, Description: about, Checked: row.picked, Disabled: !row.editable, Action: "select"}
+	return row.click.Custom(gtx, form.CustomFace{Ring: ps.palette.Text, Radius: chrome.Dp(gtx, theme.RadiusTag), Node: n}, func(gtx layout.Context, hovered bool) layout.Dimensions {
+		return d.optionFace(gtx, ps, row, hovered)
 	})
 }
 
-func (d *Dock) optionFace(gtx layout.Context, ps paints, row choiceRow) layout.Dimensions {
+func (d *Dock) optionFace(gtx layout.Context, ps paints, row choiceRow, hovered bool) layout.Dimensions {
 	p := ps.palette
 	padB, padI := chrome.Dp(gtx, theme.OptionPaddingBlock), chrome.Dp(gtx, theme.OptionPaddingInline)
 	markColumn, gap := chrome.Dp(gtx, theme.OptionMarkColumn), chrome.Dp(gtx, theme.OptionGap)
@@ -388,7 +383,7 @@ func (d *Dock) optionFace(gtx layout.Context, ps paints, row choiceRow) layout.D
 	if row.picked {
 		chrome.FillRRect(gtx, p.Tone, bounds, radius)
 		chrome.FillRect(gtx, p.Text, image.Rect(0, radius/2, chrome.Dp(gtx, theme.SelectionBarWidth), size.Y-radius/2))
-	} else if row.editable && row.click.Hovered() {
+	} else if hovered {
 		chrome.RowHover(gtx, p, bounds, radius, false)
 	}
 	chrome.StrokeRRect(gtx, p.Line, bounds, radius, chrome.Dp(gtx, theme.BorderWidth))
@@ -446,9 +441,9 @@ type fieldLook struct {
 }
 
 func fieldLookOf(q rpc.ToolRequestUserInputQuestion, header string) fieldLook {
-	look := fieldLook{hint: "Answer", name: "Answer for " + header, role: platform.RoleTextField}
+	look := fieldLook{hint: "Answer", name: messages.DecisionAnswerFor(header), role: platform.RoleTextField}
 	if len(q.Options) > 0 {
-		look.hint, look.name = "Other answer", "Other answer for "+header
+		look.hint, look.name = "Other answer", messages.DecisionOtherAnswerFor(header)
 	}
 	if q.IsSecret {
 		look.role = platform.RoleSecureField
@@ -521,6 +516,8 @@ func (d *Dock) fieldHint(gtx layout.Context, ps paints, inner layout.Context, at
 	chrome.Place(gtx, at, call)
 }
 
+const copyRejectedLabel = "Copy rejected text"
+
 func (d *Dock) problemLine(ps paints, a *entry, masked bool, problem string) layout.Widget {
 	if problem == "" {
 		return nil
@@ -529,7 +526,7 @@ func (d *Dock) problemLine(ps paints, a *entry, masked bool, problem string) lay
 	if a.rejected == "" || masked {
 		return notice
 	}
-	restore := button{click: &a.copy, label: "Copy rejected text", variant: variantSecondary, height: theme.ControlHeight, size: theme.SizeLabel}
+	restore := button{click: &a.copy, label: copyRejectedLabel, variant: variantSecondary, height: theme.ControlHeight, size: theme.SizeLabel}
 	return func(gtx layout.Context) layout.Dimensions {
 		return column(gtx, theme.Space2, notice, func(gtx layout.Context) layout.Dimensions { return restore.layout(sized(gtx), ps) })
 	}
@@ -557,7 +554,7 @@ func (d *Dock) previewBlock(ps paints, content string) layout.Widget {
 func faultText(reason textinput.Reason, scalars int) string {
 	switch reason {
 	case textinput.TextTooLarge:
-		return fmt.Sprintf("This answer has %d characters. Shorten it to %d or fewer.", scalars, textinput.Answer.Limit.Max)
+		return messages.DecisionFaultTooLarge(scalars, textinput.Answer.Limit.Max)
 	case textinput.DisallowedControl:
 		return "This text has a NUL character. Remove it to continue."
 	case textinput.LineBreakNotAllowed:
@@ -570,7 +567,7 @@ func faultText(reason textinput.Reason, scalars int) string {
 func correctionText(reason string) string {
 	switch textinput.Reason(reason) {
 	case textinput.TextTooLarge:
-		return fmt.Sprintf("dalgona refused this answer because it has more than %d characters. Shorten it and submit again.", textinput.Answer.Limit.Max)
+		return messages.DecisionCorrectionTooLarge(textinput.Answer.Limit.Max)
 	case textinput.DisallowedControl:
 		return "dalgona refused this answer because it has a NUL character. Remove it and submit again."
 	case textinput.InvalidEncoding:

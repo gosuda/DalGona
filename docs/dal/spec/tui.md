@@ -95,9 +95,16 @@ States are `idle`, `running`, `awaiting approval`, `awaiting input`, `interrupte
 The state words are `Working`, `Waiting`, `Stopping`, `Stopped`, `Failed`, `Offline`, `Ready`, `Unknown`, and `Done`.
 `running` shows `Working`, and `awaiting approval` and `awaiting input` show `Waiting`.
 The live tag MUST show `Stopping` from the interrupt request, even before the turn ID arrives.
-An acknowledgement MUST keep `Stopping` until `turn/completed` reports the outcome.
+If the request fails before acknowledgement, the tag MUST return to the current turn state.
+After acknowledgement, the tag MUST keep showing `Stopping` until `turn/completed` reports the outcome or the connection drops.
+A late error for an acknowledged request MUST NOT clear `Stopping`.
 An interrupted turn MUST then show `Stopped`, a completed turn `Done`, and a failed turn `Failed`.
-If the interrupt request fails, the tag MUST return to the current turn state.
+On disconnect, the client MUST clear both pending and acknowledged interrupt state without assuming the turn ended.
+If a new connection restores the same active turn ID, the tag MUST show the restored state.
+The client MUST NOT retry automatically.
+Once the new connection restores the same active turn, the client MUST send one request on the user's next explicit interrupt.
+The client MUST suppress duplicates while that request is pending or acknowledged.
+A reply or error from the previous connection MUST NOT cancel the retry or change its status, even before acknowledgement.
 `disconnected` shows `Offline`. `idle` shows `Ready`, or `Done` after a completed turn.
 An idle live row MUST show its state in `dim` unless a diagnostic replaces it.
 A confirmed completion MUST show `Done` in the live row and window title even when the duration is zero or absent. The state tag starts at cell zero and its word starts at cell two.

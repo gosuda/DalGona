@@ -685,6 +685,72 @@ describe("turn announcement", () => {
 		expect(announced).toEqual(["Working", "Done"]);
 	});
 
+	test.each(["before", "with"])(
+		"announces completion and a review arriving %s it exactly once",
+		async (timing) => {
+			const { announced, onAnnounce } = recorder();
+			const { rerender } = render(Transcript, {
+				props: { ...props([]), onAnnounce },
+			});
+			const reviewNote = "Flagged: deleted table";
+			if (timing === "before") {
+				await rerender({ reviewNote });
+				expect(announced.at(-1)).toContain(reviewNote);
+			}
+			await rerender({ turnStatus: "completed", reviewNote });
+			await rerender({ items: [] });
+
+			const speech = announced.join(" ");
+			expect(speech.match(/\bDone\b/gu)).toHaveLength(1);
+			expect(speech.match(/Flagged: deleted table/gu)).toHaveLength(1);
+		},
+	);
+
+	test("speaks a new working state alongside a simultaneous review", async () => {
+		const { announced, onAnnounce } = recorder();
+		const { rerender } = render(Transcript, {
+			props: { ...props([]), turnStatus: null, onAnnounce },
+		});
+		const reviewNote = "Flagged: removed code";
+		await rerender({ turnStatus: "inProgress", reviewNote });
+		expect(announced.at(-1)).toContain("Working");
+		expect(announced.at(-1)).toContain(reviewNote);
+	});
+
+	test("replaces a cleared waiting cue without repeating an earlier review", async () => {
+		const { announced, onAnnounce } = recorder();
+		const reviewNote = "Flagged: deleted table";
+		const { rerender } = render(Transcript, {
+			props: { ...props([]), turnStatus: "completed", reviewNote, onAnnounce },
+		});
+		await tick();
+		await rerender({ awaitingApproval: new Set(["request"]) });
+		expect(announced.at(-1)).toContain("Waiting");
+		await rerender({ awaitingApproval: new Set<string>() });
+		expect(announced.at(-1)).toBe("Done");
+		expect(announced.filter((text) => text.includes(reviewNote))).toHaveLength(
+			1,
+		);
+	});
+
+	test("announces a late edit review once after the turn completes", async () => {
+		const { announced, onAnnounce } = recorder();
+		const { rerender } = render(Transcript, {
+			props: { ...props([]), turnStatus: "completed", onAnnounce },
+		});
+		await tick();
+		expect(announced).toEqual([
+			expect.stringMatching(/done|complete|finished/iu),
+		]);
+
+		const reviewNote = "2 files changed, 3 additions, 1 deletion";
+		await rerender({ reviewNote });
+		expect(announced.slice(1)).toEqual([expect.stringContaining(reviewNote)]);
+		await rerender({ items: [] });
+		await rerender({ items: [] });
+		expect(announced).toHaveLength(2);
+	});
+
 	test("a retry countdown is announced once", async () => {
 		const { announced, onAnnounce } = recorder();
 		const view = render(Transcript, {

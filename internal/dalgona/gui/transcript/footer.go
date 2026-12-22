@@ -17,6 +17,8 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -29,12 +31,12 @@ const (
 )
 
 type sourceActions struct {
-	rawCode widget.Clickable
+	rawCode form.Control
 	code    map[int]*codeButtons
 }
 
 type codeButtons struct {
-	copy, save  widget.Clickable
+	copy, save  form.Control
 	copyTip     chrome.Tooltip
 	saveTip     chrome.Tooltip
 	copiedUntil time.Time
@@ -60,9 +62,9 @@ type diffPoint struct {
 }
 
 type diffControls struct {
-	previousFile, nextFile, previousHunk, nextHunk widget.Clickable
-	copyPatch, openFile, callers, full, mode       widget.Clickable
-	scroll                                         [4]widget.Clickable
+	previousFile, nextFile, previousHunk, nextHunk form.Control
+	copyPatch, openFile, callers, full, mode       form.Control
+	scroll                                         [4]form.Control
 }
 
 const questionMethod = "item/tool/requestUserInput"
@@ -140,10 +142,10 @@ func (t *Transcript) contentStatus(env shell.Env, r *row, lines []layout.FlexChi
 		lines = append(lines, layout.Rigid(t.caption(env, "Loading content", t.palette.Dim)))
 	}
 	if s.failed != nil {
-		lines = append(lines, layout.Rigid(t.caption(env, "Content could not load: "+s.failed.err.Error(), t.palette.FailedText)))
+		lines = append(lines, layout.Rigid(t.caption(env, messages.ReaderContentLoadFailed(s.failed.err.Error()), t.palette.FailedText)))
 	}
 	if s.projectionErr != nil {
-		lines = append(lines, layout.Rigid(t.caption(env, "Content could not be displayed: "+s.projectionErr.Error(), t.palette.FailedText)))
+		lines = append(lines, layout.Rigid(t.caption(env, messages.ReaderContentDisplayFailed(s.projectionErr.Error()), t.palette.FailedText)))
 	}
 	if s.note != "" {
 		lines = append(lines, layout.Rigid(t.caption(env, s.note, t.palette.Dim)))
@@ -192,12 +194,12 @@ func (t *Transcript) reviewLine(env shell.Env, review *state.Review) layout.Widg
 func (t *Transcript) actions(gtx layout.Context, frame *frame) []layout.FlexChild {
 	env, r := frame.env, frame.row
 	var out []layout.FlexChild
-	add := func(click *widget.Clickable, name string, busy bool, act func()) {
+	add := func(click *form.Control, name string, busy bool, act func()) {
 		if click.Clicked(gtx) && !busy {
 			act()
 		}
 		if !busy {
-			frame.addFocus(click)
+			frame.addFocus(click.Tag())
 		}
 		out = append(out, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Right: unit.Dp(theme.Space2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -214,7 +216,7 @@ func (t *Transcript) actions(gtx layout.Context, frame *frame) []layout.FlexChil
 	return out
 }
 
-func (t *Transcript) reviewFieldActions(gtx layout.Context, r *row, add func(*widget.Clickable, string, bool, func())) {
+func (t *Transcript) reviewFieldActions(gtx layout.Context, r *row, add func(*form.Control, string, bool, func())) {
 	if r.field == nil {
 		return
 	}
@@ -231,7 +233,7 @@ func (t *Transcript) userFoldControls(gtx layout.Context, frame *frame) []layout
 	}
 	var out []layout.FlexChild
 	if !r.sheet.userExpanded && r.sheet.userHiddenLines > 0 {
-		note := "… " + countLabel(r.sheet.userHiddenLines, "more line", "more lines")
+		note := messages.MoreLines(r.sheet.userHiddenLines)
 		out = append(out, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Right: unit.Dp(theme.Space2)}.Layout(gtx, t.caption(frame.env, note, t.palette.Dim))
 		}))
@@ -244,7 +246,7 @@ func (t *Transcript) userFoldControls(gtx layout.Context, frame *frame) []layout
 		p.expanded[r.id] = !r.sheet.userExpanded
 		gtx.Execute(op.InvalidateCmd{})
 	}
-	frame.addFocus(&r.toggle)
+	frame.addFocus(r.toggle.Tag())
 	out = append(out, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		return layout.Inset{Right: unit.Dp(theme.Space2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return t.ctrl.quietButton(gtx, quietButtonSpec{click: &r.toggle, label: label})
@@ -253,7 +255,7 @@ func (t *Transcript) userFoldControls(gtx layout.Context, frame *frame) []layout
 	return out
 }
 
-func (t *Transcript) rowActions(gtx layout.Context, env shell.Env, r *row, add func(*widget.Clickable, string, bool, func())) {
+func (t *Transcript) rowActions(gtx layout.Context, env shell.Env, r *row, add func(*form.Control, string, bool, func())) {
 	switch r.synth {
 	case synthNone:
 		t.entryActions(gtx, r, add)
@@ -267,14 +269,14 @@ func (t *Transcript) rowActions(gtx layout.Context, env shell.Env, r *row, add f
 	}
 }
 
-func (t *Transcript) entryActions(gtx layout.Context, r *row, add func(*widget.Clickable, string, bool, func())) {
+func (t *Transcript) entryActions(gtx layout.Context, r *row, add func(*form.Control, string, bool, func())) {
 	headerOpen := r.entry.Kind == KindThinking
 	if !headerOpen && (r.sheet.full || r.entry.Kind == KindOther) {
 		add(&r.open, "Open full text", false, func() { t.openReview(gtx, r, &r.open) })
 	}
 }
 
-func historyActions(env shell.Env, r *row, add func(*widget.Clickable, string, bool, func())) {
+func historyActions(env shell.Env, r *row, add func(*form.Control, string, bool, func())) {
 	tv, _ := env.View.Thread(env.Thread)
 	busy := tv != nil && tv.LoadingOlder
 	name := "Load earlier turns"
@@ -284,7 +286,7 @@ func historyActions(env shell.Env, r *row, add func(*widget.Clickable, string, b
 	add(&r.older, name, busy, func() { env.Submit(state.LoadOlder{Thread: env.Thread}) })
 }
 
-func fieldActions(add func(*widget.Clickable, string, bool, func()), f *viewField) {
+func fieldActions(add func(*form.Control, string, bool, func()), f *viewField) {
 	switch {
 	case f.err != nil:
 		add(&f.retry, "Retry", false, func() { f.err, f.asked, f.pull = nil, 0, true })
@@ -303,12 +305,12 @@ func (t *Transcript) exportMarkdown(gtx layout.Context, r *row, save func(func(i
 	}
 	scope := document.NewScope(r.id.Endpoint, r.id.Thread)
 	if _, err := scope.Put(r.doc); err != nil {
-		t.notice = "Markdown export failed: " + err.Error()
+		t.notice = messages.ReaderMarkdownExportFailed(err.Error())
 		return false
 	}
 	sel, err := scope.All()
 	if err != nil {
-		t.notice = "Markdown export failed: " + err.Error()
+		t.notice = messages.ReaderMarkdownExportFailed(err.Error())
 		return false
 	}
 	if save != nil {
@@ -318,7 +320,7 @@ func (t *Transcript) exportMarkdown(gtx layout.Context, r *row, save func(func(i
 		return true
 	}
 	if err := scope.CopyMarkdown(context.Background(), gtx.Source, sel, residentPager{}); err != nil {
-		t.notice = "Copy failed: " + err.Error()
+		t.notice = messages.ReaderCopyFailed(err.Error())
 		return false
 	}
 	t.notice = "Copied the Markdown source."
@@ -367,16 +369,16 @@ func (t *Transcript) codeSource(r *row, block int, b document.Block, action stri
 	if r.doc.Format() == document.FormatCode && r.synth == synthNone {
 		text, ok := t.outputSource(r)
 		if !ok {
-			t.notice = action + " needs the complete source; open Full text for this output."
+			t.notice = messages.ReaderActionNeedsSourceOpen(action)
 		}
 		return text, ok
 	}
 	text, ok, err := loadedCode(r, block, b)
 	switch {
 	case err != nil:
-		t.notice = action + " failed: " + err.Error()
+		t.notice = messages.ReaderActionFailed(action, err.Error())
 	case !ok:
-		t.notice = action + " needs the complete source; wait for it to finish loading."
+		t.notice = messages.ReaderActionNeedsSourceWait(action)
 	}
 	return text, ok && err == nil
 }
@@ -386,7 +388,7 @@ func (t *Transcript) outputSource(r *row) (string, bool) {
 		return "", false
 	}
 	read := reader{loader: t.loader, thread: r.entry.Thread, item: r.entry.Item}
-	ft := read.output("aggregatedOutput")
+	ft := read.commandOutput()
 	if r.entry.Kind == KindTool {
 		ft = toolOutput(sheetInput{entry: r.entry, read: read})
 	}
@@ -428,10 +430,10 @@ func (t *Transcript) copyReviewCode(gtx layout.Context, f *viewField) {
 
 func (t *Transcript) copyExact(gtx layout.Context, source, kind string) bool {
 	if err := platform.WriteText(gtx.Source, source); err != nil {
-		t.notice = "Copy failed: " + err.Error()
+		t.notice = messages.ReaderCopyFailed(err.Error())
 		return false
 	}
-	t.notice = "Copied the " + kind + "."
+	t.notice = messages.ReaderCopiedSource(kind)
 	return true
 }
 
@@ -534,9 +536,9 @@ func (t *Transcript) diffHunkActions(f *frame, line int, c *diffControls, jump f
 	})
 }
 
-func (t *Transcript) diffButton(f *frame, click *widget.Clickable, name string, disabled bool, act func()) layout.FlexChild {
+func (t *Transcript) diffButton(f *frame, click *form.Control, name string, disabled bool, act func()) layout.FlexChild {
 	if !disabled {
-		f.addFocus(click)
+		f.addFocus(click.Tag())
 	}
 	if click.Clicked(f.gtx) && !disabled {
 		act()
@@ -554,7 +556,7 @@ func (t *Transcript) diffButton(f *frame, click *widget.Clickable, name string, 
 func (t *Transcript) copyFilePatch(gtx layout.Context, r *row, index int) {
 	changes, ready, err := t.rawPatchChanges(r)
 	if err != nil {
-		t.notice = "Copy patch failed: " + err.Error()
+		t.notice = messages.ReaderCopyPatchFailed(err.Error())
 		return
 	}
 	if !ready || index >= len(changes) || changes[index].Path != r.sheet.diffPaths[index] {
@@ -563,7 +565,7 @@ func (t *Transcript) copyFilePatch(gtx layout.Context, r *row, index int) {
 	}
 	c := changes[index]
 	if c.Omitted {
-		t.notice = "Copy patch failed: " + errPatchOmitted.Error()
+		t.notice = messages.ReaderCopyPatchFailed(errPatchOmitted.Error())
 		return
 	}
 	t.copyExact(gtx, c.Diff, "patch")
@@ -585,7 +587,7 @@ func (t *Transcript) reviewDiffSheet(r *row, f *viewField) sheet {
 	s := sheet{format: f.format}
 	changes, err := parseChanges(f.data)
 	if err != nil {
-		s.source = "The file changes could not be read: " + err.Error()
+		s.source = messages.ReaderFileChangesReadFailed(err.Error())
 		return s
 	}
 	return diffSheet(s, changes, sheetInput{diffSplit: r.diffActions.split, diffFull: true})

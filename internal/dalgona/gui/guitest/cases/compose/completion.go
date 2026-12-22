@@ -16,6 +16,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
@@ -49,10 +50,20 @@ func denied(f *guitest.Fixture) error {
 	return workspace(f)
 }
 
+func mentionEditor(t *testing.T, r *guitest.Rig) {
+	t.Helper()
+	editor(t, r, mention, textinput.Range{Start: len(mention), End: len(mention)})
+	field := r.Access.Find(t, "Message", platform.RoleTextField)
+	if field.Bounds.Intersect(dockBounds(t, r)).Empty() || r.Access.Tree.Snapshot().Focus() != field.ID || r.View.Draft(draft).Text != mention || len(r.View.Mutations()) != 0 {
+		t.Fatalf("file completion lost the visible focused draft: %+v", field)
+	}
+}
+
 func pending(t *testing.T, r *guitest.Rig) {
 	focus(t, r)
 	enterText(t, r, mention)
 	check(t, r.Advance(119*time.Millisecond))
+	mentionEditor(t, r)
 	if got := r.View.FileSearch(draft); got.Ticket != 0 {
 		t.Fatalf("searched before debounce: %+v", got)
 	}
@@ -94,7 +105,7 @@ func acceptFile(t *testing.T, r *guitest.Rig) {
 func cancelFiles(t *testing.T, r *guitest.Rig) {
 	openFiles(t, r)
 	check(t, r.Key(key.NameEscape, 0))
-	editor(t, r, mention, textinput.Range{Start: len(mention), End: len(mention)})
+	mentionEditor(t, r)
 	if _, open := r.Button("chrome.go"); open || r.View.Draft(draft).Text != mention {
 		t.Fatal("Escape must dismiss the file list without replacing the mention")
 	}
@@ -107,7 +118,7 @@ func deniedFiles(t *testing.T, r *guitest.Rig) {
 		fs := r.View.FileSearch(draft)
 		return fs.Phase == state.SearchDeclined && fs.Query == "chrome" && fs.Err != nil && len(fs.Paths) == 0
 	}))
-	editor(t, r, mention, textinput.Range{Start: len(mention), End: len(mention)})
+	mentionEditor(t, r)
 	if !r.HasLabel("Read access to the workspace was declined") {
 		t.Fatal("workspace refusal must be distinguished from an empty result")
 	}

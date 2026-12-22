@@ -97,6 +97,20 @@ func TestReadSSEWithTimeoutsIdleDeadlineAndPause(t *testing.T) {
 	})
 }
 
+func TestReadSSEWithTimeoutsPreservesPanicAfterIdleDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		body := io.NopCloser(strings.NewReader("data: x\n\n"))
+		err := ReadSSEWithTimeouts(t.Context(), body, SSEOptions{IdleTimeout: time.Second}, func(_, _ []byte) error {
+			time.Sleep(2 * time.Second)
+			panic("late decoder failure")
+		})
+		panicked, ok := errors.AsType[*ProviderPanic](err)
+		if !ok || panicked.Value != "late decoder failure" || len(panicked.Frames) == 0 {
+			t.Fatalf("error = %v, want recovered decoder panic with frames", err)
+		}
+	})
+}
+
 func TestRetryDelay(t *testing.T) {
 	t.Parallel()
 	if got := RetryDelay(0, 0, func() float64 { return 0 }); got != 800*time.Millisecond {
@@ -164,5 +178,20 @@ func TestReadSSEHandlerError(t *testing.T) {
 	err := ReadSSE(t.Context(), bytes.NewBufferString("data: x\n\n"), func(_, _ []byte) error { return want })
 	if !errors.Is(err, want) {
 		t.Fatalf("error = %v, want %v", err, want)
+	}
+}
+
+func TestReadSSEWithTimeoutsReturnsHandlerPanicAsError(t *testing.T) {
+	t.Parallel()
+	body := io.NopCloser(strings.NewReader("data: x\n\n"))
+	err := ReadSSEWithTimeouts(t.Context(), body, SSEOptions{}, func(_, _ []byte) error {
+		panic("decoder timeout")
+	})
+	panicked, ok := errors.AsType[*ProviderPanic](err)
+	if !ok || panicked.Value != "decoder timeout" || err.Error() != "model: provider panicked" {
+		t.Fatalf("ReadSSEWithTimeouts() = %T %v, want masked provider panic with decoder value", err, err)
+	}
+	if len(panicked.Frames) == 0 || !strings.Contains(panicked.Frames[0].Function, t.Name()) {
+		t.Fatalf("missing decoder frame: %+v", panicked.Frames)
 	}
 }

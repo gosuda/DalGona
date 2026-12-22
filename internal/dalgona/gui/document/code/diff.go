@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	udiff "github.com/aymanbagabas/go-udiff"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const (
@@ -138,7 +139,7 @@ type SyntaxError struct {
 }
 
 func (e *SyntaxError) Error() string {
-	return fmt.Sprintf("code: refuse diff: %s; send a unified diff with ---/+++/@@ headers", e.What)
+	return messages.CodeDiffSyntax(e.What)
 }
 
 type MismatchError struct {
@@ -147,7 +148,7 @@ type MismatchError struct {
 }
 
 func (e *MismatchError) Error() string {
-	return fmt.Sprintf("code: refuse patch of hunk %d at old line %d: context does not match the source", e.Hunk, e.Line)
+	return messages.CodeDiffMismatch(e.Hunk, e.Line)
 }
 
 type DiffBudgetError struct {
@@ -158,7 +159,7 @@ type DiffBudgetError struct {
 }
 
 func (e *DiffBudgetError) Error() string {
-	return fmt.Sprintf("code: diff-budget: %s to %s is %d bytes over the %d-byte diff limit; showing the omitted state", e.OldName, e.NewName, e.Bytes, e.Limit)
+	return messages.CodeDiffBudget(e.OldName, e.NewName, e.Bytes, e.Limit)
 }
 
 func Compute(oldName, newName, before, after string) (File, error) {
@@ -167,7 +168,7 @@ func Compute(oldName, newName, before, after string) (File, error) {
 	}
 	if len(before) > MaxDiffBytes || len(after) > MaxDiffBytes {
 		biggest := max(len(after), len(before))
-		return OmittedFile(oldName, newName, fmt.Sprintf("%d bytes over the %d-byte diff limit", biggest, MaxDiffBytes)),
+		return OmittedFile(oldName, newName, messages.CodeDiffOverLimit(biggest, MaxDiffBytes)),
 			&DiffBudgetError{OldName: oldName, NewName: newName, Bytes: biggest, Limit: MaxDiffBytes}
 	}
 	edits := udiff.Lines(before, after)
@@ -190,7 +191,7 @@ func ParseUnified(text string) (File, error) {
 		return File{}, &SyntaxError{What: "invalid UTF-8 in diff text"}
 	}
 	if len(text) > MaxDiffBytes {
-		return OmittedFile("", "", fmt.Sprintf("%d bytes over the %d-byte diff limit", len(text), MaxDiffBytes)),
+		return OmittedFile("", "", messages.CodeDiffOverLimit(len(text), MaxDiffBytes)),
 			&DiffBudgetError{Bytes: len(text), Limit: MaxDiffBytes}
 	}
 	lines := splitDiffLines(text)

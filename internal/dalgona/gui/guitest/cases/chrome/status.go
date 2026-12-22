@@ -5,13 +5,20 @@ package chrome
 import (
 	"context"
 	"encoding/json/jsontext"
+	"image"
 	"slices"
+	"strings"
 	"testing"
+
+	"gioui.org/f32"
+	"gioui.org/io/input"
+	"gioui.org/io/pointer"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/cases"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -19,8 +26,8 @@ import (
 
 func tag(t *testing.T, r *guitest.Rig, word string) {
 	t.Helper()
-	want := "dalgona · " + title + " · " + word
-	if got := r.Shell.WindowTitle(shell.Frame{View: r.View, Still: true}); got != want || !r.HasLabel(word) {
+	want := []string{"dalgona", title, word}
+	if got := r.Shell.WindowTitle(shell.Frame{View: r.View, Still: true}); !slices.Equal(strings.Split(got, " · "), want) || !r.HasLabel(word) {
 		t.Fatalf("window title %q, want %q with corresponding state tag", got, want)
 	}
 }
@@ -119,23 +126,79 @@ func queued(t *testing.T, r *guitest.Rig) {
 		q := r.View.FollowUps(keyForDraft)
 		return len(q) == 1 && q[0].Text == followUp
 	}))
-	for _, name := range []string{model, "Approval ask", "Sandbox off", "Context 34% used"} {
-		r.Access.Find(t, name, platform.RoleButton)
-	}
-	if r.Size.X > 320 {
-		r.Access.Find(t, "1 follow-up queued", platform.RoleButton)
-	} else if r.HasLabel("1 follow-up queued") {
+	r.Access.Find(t, model, platform.RoleButton)
+	r.Access.Find(t, "Status Ready", platform.RoleButton)
+	if r.Size.X <= 320 && r.HasLabel("1 follow-up queued") {
 		t.Fatal("narrow status band no longer hides the queue count")
+	}
+	if r.Size.X > 320 && r.Metric.PxPerSp == 1 {
+		for _, name := range []string{"Approval Ask", "Sandbox Off", "Context 34% used", "1 follow-up queued"} {
+			r.Access.Find(t, name, platform.RoleButton)
+		}
 	}
 }
 
 func details(t *testing.T, r *guitest.Rig) {
 	queued(t, r)
-	r.Access.Request(t, r.Access.Find(t, "Context 34% used", platform.RoleButton), platform.ActionActivate)
-	require(t, r.Wait("Close", "model "+model))
+	r.Access.Request(t, r.Access.Find(t, "Status Ready", platform.RoleButton), platform.ActionActivate)
+	require(t, r.Wait("Close", messages.BandModelDetail(model)))
 	if r.Size.X > 320 && r.Metric.PxPerSp == 1 {
-		require(t, r.Wait("effort high", "approval ask", "sandbox off", "folder /workspace/dalgona", "1 follow-up queued", "context 34% used", "mark dalgona · intact · Ready"))
+		require(t, r.Wait("effort high", "approval Ask", "sandbox Off", "folder /workspace/dalgona", "1 follow-up queued", "context 34% used", "mark dalgona · intact · Ready"))
 	}
+	checkSheetLines(t, r, messages.BandModelDetail(model), nil, "effort high", "approval Ask", "sandbox Off", "folder /workspace/dalgona", "1 follow-up queued", "context 34% used", "mark dalgona · intact · Ready", messages.StatusMark{Variant: "intact", Word: "Ready"}.StatusDetail())
+}
+
+func sheetBody(t *testing.T, r *guitest.Rig, first string) input.SemanticNode {
+	t.Helper()
+	for _, n := range r.Nodes {
+		if n.Desc.Label != first {
+			continue
+		}
+		for _, parent := range r.Nodes {
+			if parent.ID == n.ParentID && !parent.Desc.Bounds.Empty() && parent.Desc.Bounds.In(image.Rectangle{Max: r.Size}) {
+				return parent
+			}
+		}
+	}
+	t.Fatal("missing sheet body")
+	return input.SemanticNode{}
+}
+
+func matchesSheetLine(t *testing.T, body, n input.SemanticNode, hidden []string, next string) bool {
+	t.Helper()
+	if n.ParentID != body.ID {
+		return false
+	}
+	if slices.Contains(hidden, n.Desc.Label) {
+		t.Fatalf("hidden sheet line remains: %q", n.Desc.Label)
+	}
+	return n.Desc.Label == next && !n.Desc.Bounds.Empty()
+}
+
+func checkSheetLines(t *testing.T, r *guitest.Rig, first string, hidden []string, details ...string) {
+	t.Helper()
+	next := first
+	body := sheetBody(t, r, next)
+	viewport := body.Desc.Bounds
+	center := viewport.Min.Add(viewport.Size().Div(2))
+	for range 64 {
+		step := 40
+		for _, n := range r.Nodes {
+			if !matchesSheetLine(t, body, n, hidden, next) {
+				continue
+			}
+			if !n.Desc.Bounds.In(viewport) {
+				step = min(step, max(1, n.Desc.Bounds.Max.Y-viewport.Max.Y))
+				continue
+			}
+			if len(details) == 0 {
+				return
+			}
+			next, details = details[0], details[1:]
+		}
+		require(t, r.Input(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: f32.Pt(float32(center.X), float32(center.Y)), Scroll: f32.Pt(0, float32(step))}))
+	}
+	t.Fatalf("sheet did not fully expose %q in %v", next, viewport)
 }
 
 func hideStatus(f *guitest.Fixture) error {
@@ -143,6 +206,32 @@ func hideStatus(f *guitest.Fixture) error {
 		return jsontext.Value(`{"settings":[{"key":"statusHide","value":["model","approval","context","mark"]}]}`), nil
 	}
 	return emptyHistory(f)
+}
+
+func bandPresent(t *testing.T, r *guitest.Rig, description string) bool {
+	t.Helper()
+	for _, n := range r.Access.Nodes {
+		if n.Role == platform.RoleButton && n.Description == description && !n.Bounds.Empty() && n.Bounds.In(image.Rectangle{Max: r.Size}) {
+			return true
+		}
+	}
+	return false
+}
+
+func checkCompactHiddenBand(t *testing.T, r *guitest.Rig) {
+	t.Helper()
+	if r.Size.X > 320 {
+		return
+	}
+	if bandPresent(t, r, "effort") || bandPresent(t, r, "folder") {
+		t.Fatal("compact hidden band exposes effort or folder")
+	}
+	if r.Metric.PxPerSp > r.Metric.PxPerDp && bandPresent(t, r, "sandbox") {
+		t.Fatal("compact hidden band exposes sandbox at larger text scale")
+	}
+	if r.Metric.PxPerSp == r.Metric.PxPerDp && !bandPresent(t, r, "sandbox") {
+		t.Fatal("compact hidden band hides sandbox at default text scale")
+	}
 }
 
 func hidden(t *testing.T, r *guitest.Rig) {
@@ -154,10 +243,16 @@ func hidden(t *testing.T, r *guitest.Rig) {
 		t.Fatal("statusHide removed the model from the header")
 	}
 	for _, n := range r.Access.Nodes {
-		if n.Name == "Approval ask" || n.Name == "Context 34% used" || n.Name == markLabel {
+		if n.Name == "Approval Ask" || n.Name == "Context 34% used" || n.Name == markLabel {
 			t.Fatalf("hidden status control remains: %+v", n)
 		}
 	}
+	checkCompactHiddenBand(t, r)
+	r.Access.Request(t, r.Access.Find(t, "Status Ready", platform.RoleButton), platform.ActionActivate)
+	require(t, r.Wait("Close", messages.BandModelDetail(model)))
+	checkSheetLines(t, r, messages.BandModelDetail(model), []string{"approval Ask", "context 34% used", "mark dalgona · intact · Ready"}, "effort high", "sandbox Off", "folder /workspace/dalgona", messages.StatusMark{Variant: "intact", Word: "Ready"}.StatusDetail())
+	require(t, r.Click("Close"))
+	require(t, r.Wait("Status Ready", model))
 }
 
 func fallback(t *testing.T, r *guitest.Rig) {
@@ -168,9 +263,7 @@ func fallback(t *testing.T, r *guitest.Rig) {
 		return ok && v.Sandbox == "read-only" && v.EffectiveSandbox == "off"
 	}))
 	require(t, r.Wait("sandbox mode: off"))
-	if r.Size.X > 320 || r.Metric.PxPerSp == 1 {
-		require(t, r.Wait("requested mode: read-only"))
-	}
+	checkSheetLines(t, r, "sandbox mode: off", nil, "requested mode: read-only", "backend: unknown", "outer sandbox: no")
 }
 
 func unavailableSandbox(f *guitest.Fixture) error {
@@ -184,9 +277,7 @@ func unavailable(t *testing.T, r *guitest.Rig) {
 		t.Fatal("expected no thread and an unavailable sandbox backend")
 	}
 	require(t, r.Wait("sandbox mode: off"))
-	if r.Size.X > 320 {
-		require(t, r.Wait("requested mode: workspace-write", "backend: local (unavailable: not installed)", "outer sandbox: yes"))
-	}
+	checkSheetLines(t, r, "sandbox mode: off", nil, "requested mode: workspace-write", "backend: local (unavailable: not installed)", "outer sandbox: yes")
 }
 
 func emptyMark(t *testing.T, r *guitest.Rig) {
@@ -199,16 +290,44 @@ func emptyMark(t *testing.T, r *guitest.Rig) {
 	t.Fatal("missing 48 dp Ready mark in the empty workspace")
 }
 
-func checkMark(t *testing.T, r *guitest.Rig, variant, word string) {
+type markEvidence struct {
+	name, description, mark string
+	details                 []string
+}
+
+func checkBandMark(t *testing.T, r *guitest.Rig, description string) bool {
 	t.Helper()
-	mark := r.Access.Find(t, markLabel, platform.RoleButton)
-	status := r.Access.Find(t, "Status "+word, platform.RoleButton)
-	if mark.Description != "mark · "+variant+" · "+word || status.Description != "status · "+variant+" · "+word {
-		t.Fatalf("candy and plain status disagree: %q and %q", mark.Description, status.Description)
+	for _, n := range r.Access.Nodes {
+		if n.Role != platform.RoleButton || n.Name != markLabel {
+			continue
+		}
+		if n.Description != description || n.Bounds.Dx() < 24 || n.Bounds.Dy() < 24 {
+			t.Fatalf("mark disagrees with the status or is too small: %+v", n)
+		}
+		return true
 	}
-	if r.Size.X > 320 && (mark.Bounds.Dx() < 24 || mark.Bounds.Dy() < 24) {
-		t.Fatalf("undersized header mark: %v", mark.Bounds)
+	return false
+}
+
+func checkMark(t *testing.T, r *guitest.Rig, expected markEvidence) {
+	t.Helper()
+	name := expected.name
+	status := r.Access.Find(t, name, platform.RoleButton)
+	if status.Description != expected.description || status.Bounds.Empty() {
+		t.Fatalf("missing visible status for %q: %+v", name, status)
 	}
+	found := checkBandMark(t, r, expected.mark)
+	if r.Size.X > 320 && r.Metric.PxPerSp == 1 {
+		if found {
+			return
+		}
+		t.Fatal("the wide band lost its mark")
+	}
+	r.Access.Request(t, status, platform.ActionActivate)
+	require(t, r.Wait("Status", "Close"))
+	checkSheetLines(t, r, messages.BandModelDetail(model), nil, expected.details...)
+	require(t, r.Click("Close"))
+	require(t, r.Wait(name))
 }
 
 func highContext(t *testing.T, r *guitest.Rig) {
@@ -216,8 +335,11 @@ func highContext(t *testing.T, r *guitest.Rig) {
 	require(t, r.Fixture.Notify("thread/tokenUsage/updated", rpc.ThreadTokenUsageUpdatedNotification{
 		ThreadID: guitest.ThreadID, TurnID: "turn-1", TokenUsage: rpc.ThreadTokenUsage{ModelContextWindow: 200_000, EstimatedContextTokens: new(170_000)},
 	}))
-	require(t, r.Wait("Context 85% used"))
-	checkMark(t, r, "hairline-crack", "High context · 85%+")
+	require(t, r.Wait("Status High context · 85%+"))
+	if r.Size.X > 320 && r.Metric.PxPerSp == 1 {
+		require(t, r.Wait("Context 85% used"))
+	}
+	checkMark(t, r, markEvidence{"Status High context · 85%+", "status · hairline-crack · High context · 85%+", "mark · hairline-crack · High context · 85%+", []string{"context 85% used", "mark dalgona · hairline-crack · High context · 85%+", messages.StatusMark{Variant: "hairline-crack", Word: "High context · 85%+"}.StatusDetail()}})
 }
 
 func verified(t *testing.T, r *guitest.Rig) {
@@ -231,5 +353,5 @@ func verified(t *testing.T, r *guitest.Rig) {
 		return ok && len(v.Turns) == 1 && v.Turns[0].Review != nil && v.Turns[0].Review.Verdict == "clean"
 	}))
 	tag(t, r, "Done")
-	checkMark(t, r, "stamped-clean", "Verified")
+	checkMark(t, r, markEvidence{"Status Verified", "status · stamped-clean · Verified", "mark · stamped-clean · Verified", []string{"mark dalgona · stamped-clean · Verified", messages.StatusMark{Variant: "stamped-clean", Word: "Verified"}.StatusDetail()}})
 }

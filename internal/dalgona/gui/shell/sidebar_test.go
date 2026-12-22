@@ -71,10 +71,10 @@ func TestSidebarResizeEdgeClampsWidthAndPersists(t *testing.T) {
 	h.frame(v)
 	h.router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(edgeX+250, 200)})
 	h.frame(v)
-	if w, _ := h.shell.SidebarState(); w != int(theme.RailMax) || persisted != int(theme.RailMax) {
-		t.Fatalf("oversized drag = (%d, persisted %d), want %d", w, persisted, int(theme.RailMax))
+	if w, _ := h.shell.SidebarState(); w != 384 || persisted != 384 {
+		t.Fatalf("oversized drag = (%d, persisted %d), want %d", w, persisted, 384)
 	}
-	edgeX = float32(theme.RailMax)
+	edgeX = 384
 	h.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(edgeX, 200)})
 	h.frame(v)
 	h.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(edgeX-400, 200)})
@@ -91,15 +91,13 @@ func TestSidebarPinnedHeaderStaysVisibleWhileThreadListScrolls(t *testing.T) {
 	h.size = image.Pt(1280, 480)
 	v := connectedView(manyRows(25)...).View()
 	h.settle(v)
-	before, ok := h.button(startLabel)
-	if !ok {
-		t.Fatal("missing pinned Start thread button")
-	}
+	sidebar := h.region(navigationLabel)
+	before := creationButton(t, h, sidebar)
 	h.shell.nav.list.ScrollTo(15)
 	h.settle(v)
-	after, ok := h.button(startLabel)
-	if !ok || after.Desc.Bounds != before.Desc.Bounds {
-		t.Fatalf("pinned Start thread moved from %v to %v (present=%v)", before.Desc.Bounds, after.Desc.Bounds, ok)
+	after := creationButton(t, h, h.region(navigationLabel))
+	if after != before {
+		t.Fatalf("pinned New thread moved from %v to %v", before, after)
 	}
 }
 
@@ -185,22 +183,30 @@ func TestShortcutShiftAJumpsBetweenWaitingThreads(t *testing.T) {
 	second.Status = state.ThreadStatus{Type: "active", Wait: state.AnswerWait}
 	idle := summary("t-3", "Idle thread", "")
 	snap := connectedView(idle, first, second)
+	from := state.ThreadKey{Endpoint: local, Thread: first.ID}
+	to := state.ThreadKey{Endpoint: local, Thread: second.ID}
 	snap.Threads = []*state.ThreadView{
-		openThread(state.ThreadKey{Endpoint: local, Thread: "t-1"}, "First wait"),
-		openThread(state.ThreadKey{Endpoint: local, Thread: "t-2"}, "Second wait"),
+		openThread(from, "First wait"),
+		openThread(to, "Second wait"),
 	}
 	v := snap.View()
 	h.settle(v)
 	h.press(v, "A", key.ModShortcut|key.ModShift)
 	h.settle(v)
-	if h.shell.Open().Thread != "t-1" {
-		t.Fatalf("first Cmd+Shift+A opened %v, want t-1", h.shell.Open())
+	requireOnlyOpen(t, h, from)
+	snap.Windows = []state.WindowView{{ID: testWindow, Threads: []state.ThreadKey{from}}}
+	v = snap.View()
+	h.settle(v)
+	if got := h.take(); len(got) != 0 || h.shell.Open() != from {
+		t.Fatalf("first Cmd+Shift+A admission: open %v, want %v, unexpected intents %v", h.shell.Open(), from, got)
 	}
 	h.press(v, "A", key.ModShortcut|key.ModShift)
 	h.settle(v)
-	if h.shell.Open().Thread != "t-2" {
-		t.Fatalf("second Cmd+Shift+A opened %v, want t-2", h.shell.Open())
+	requireOnlyOpen(t, h, to)
+	if h.shell.Open() != to {
+		t.Fatalf("second Cmd+Shift+A opened %v, want %v", h.shell.Open(), to)
 	}
+	admitSwitch(t, h, snap, from, to)
 }
 
 func TestNarrowDrawerDismissesOnScrimAndEscapeWithZeroIdleFrames(t *testing.T) {

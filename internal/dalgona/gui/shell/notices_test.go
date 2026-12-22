@@ -199,6 +199,23 @@ func TestConnectionFailureNamesTheEndpointAndOffersReconnect(t *testing.T) {
 	}
 }
 
+func TestDetourNoticeRejectsReusedRequestID(t *testing.T) {
+	original, _ := waitingRouteSnapshot(1, "same")
+	before := original.View()
+	t.Run("new receipt", func(t *testing.T) {
+		s, tv := waitingRouteSnapshot(1, "same")
+		tv.Requests[0].Arrival = 11
+		tv.Requests[1].Arrival = 12
+		checkFreshWaitingClick(t, openThreadAct, before, s.View())
+	})
+	t.Run("new generation", func(t *testing.T) {
+		s, tv := waitingRouteSnapshot(1, "same")
+		s.Endpoints[1].Link.Generation++
+		tv.Link = s.Endpoints[1].Link
+		checkFreshWaitingClick(t, openThreadAct, before, s.View())
+	})
+}
+
 func TestRequestsElsewhereShareOneNoticeWithOpenThread(t *testing.T) {
 	h := newHarness(t)
 	here := state.ThreadKey{Endpoint: local, Thread: "thread-0"}

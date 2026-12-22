@@ -13,7 +13,7 @@ static const uint32_t DalgonaNone = 0xFFFFFFFFu;
 
 enum {
 	DalgonaSnapshotHeader = 16,
-	DalgonaNodeHeader = 96,
+	DalgonaNodeHeader = 108,
 	DalgonaBoxHeader = 24,
 	DalgonaClusterSize = 12,
 	DalgonaActionHeader = 28,
@@ -72,6 +72,7 @@ enum {
 	DalgonaTextFailed = 1 << 6,
 	DalgonaTextContainer = 1 << 7,
 	DalgonaTextSelectable = 1 << 8,
+	DalgonaAdjustable = 1 << 9,
 };
 
 enum {
@@ -80,6 +81,8 @@ enum {
 	DalgonaActionSetValue = 3,
 	DalgonaActionSelectText = 4,
 	DalgonaActionLoadText = 6,
+	DalgonaActionIncrement = 7,
+	DalgonaActionDecrement = 8,
 };
 
 enum {
@@ -114,6 +117,9 @@ typedef struct {
 	const uint8_t *boxes;
 	uint32_t boxCount;
 	uint64_t boxBytes;
+	int32_t minimum;
+	int32_t maximum;
+	int32_t step;
 } DalgonaNode;
 
 typedef struct {
@@ -315,6 +321,9 @@ static NSAccessibilityPriorityLevel priorityFor(uint8_t priority) {
 @property NSRange nodeColumnRange;
 @property (copy) NSData *nodeLines;
 @property (copy) NSData *nodeBoxes;
+@property int32_t nodeMinimum;
+@property int32_t nodeMaximum;
+@property int32_t nodeStep;
 - (BOOL)has:(uint8_t)ability;
 @end
 
@@ -424,6 +433,26 @@ static BOOL selectorIn(SEL selector, const SEL *selectors, size_t count) {
 	return self.nodeLive && [self has:ability] && ![self has:DalgonaDisabled];
 }
 
+- (BOOL)adjustable {
+	return (self.nodeStates & DalgonaAdjustable) != 0;
+}
+
+- (BOOL)usableAdjustable {
+	return self.nodeLive && [self adjustable] && ![self has:DalgonaDisabled];
+}
+
+- (NSNumber *)adjustableValue {
+	if (self.nodeText.length == 0) {
+		return nil;
+	}
+	NSScanner *scanner = [NSScanner scannerWithString:self.nodeText];
+	long long value = 0;
+	if (![scanner scanLongLong:&value] || !scanner.isAtEnd || value < self.nodeMinimum || value > self.nodeMaximum) {
+		return nil;
+	}
+	return @(value);
+}
+
 - (BOOL)isAccessibilityElement {
 	return self.nodeLive;
 }
@@ -441,6 +470,10 @@ static BOOL selectorIn(SEL selector, const SEL *selectors, size_t count) {
 }
 
 - (NSString *)accessibilityHelp {
+	if ([self adjustable]) {
+		NSString *step = [NSString stringWithFormat:@"Step: %d dp.", self.nodeStep];
+		return self.nodeHelp.length > 0 ? [NSString stringWithFormat:@"%@ %@", self.nodeHelp, step] : step;
+	}
 	return self.nodeHelp.length > 0 ? self.nodeHelp : nil;
 }
 
@@ -477,6 +510,9 @@ static BOOL selectorIn(SEL selector, const SEL *selectors, size_t count) {
 	if ([self has:DalgonaCheckable]) {
 		return @([self has:DalgonaChecked] ? 1 : 0);
 	}
+	if ([self adjustable]) {
+		return [self adjustableValue];
+	}
 	if (self.nodeRole == DalgonaRoleHeading && ![roleFor(DalgonaRoleHeading) isEqualToString:NSAccessibilityGroupRole]) {
 		return @(self.nodeLevel);
 	}
@@ -487,6 +523,39 @@ static BOOL selectorIn(SEL selector, const SEL *selectors, size_t count) {
 		return self.nodeText;
 	}
 	return self.nodeText.length > 0 ? self.nodeText : nil;
+}
+
+- (id)accessibilityMinValue {
+	return [self adjustable] ? @(self.nodeMinimum) : nil;
+}
+
+- (id)accessibilityMaxValue {
+	return [self adjustable] ? @(self.nodeMaximum) : nil;
+}
+
+- (BOOL)canAdjustBy:(int)direction {
+	if (![self usableAdjustable]) {
+		return NO;
+	}
+	NSNumber *value = [self adjustableValue];
+	if (value == nil) {
+		return NO;
+	}
+	return direction > 0 ? value.intValue < self.nodeMaximum : value.intValue > self.nodeMinimum;
+}
+
+- (BOOL)accessibilityPerformIncrement {
+	if (![self canAdjustBy:1]) {
+		return NO;
+	}
+	return [self.nodeBridge send:DalgonaActionIncrement element:self range:NSMakeRange(0, 0) value:nil];
+}
+
+- (BOOL)accessibilityPerformDecrement {
+	if (![self canAdjustBy:-1]) {
+		return NO;
+	}
+	return [self.nodeBridge send:DalgonaActionDecrement element:self range:NSMakeRange(0, 0) value:nil];
 }
 
 - (BOOL)isAccessibilityEnabled {
@@ -579,6 +648,21 @@ static BOOL selectorIn(SEL selector, const SEL *selectors, size_t count) {
 }
 
 - (void)setAccessibilityValue:(id)value {
+	if ([self usableAdjustable]) {
+		NSString *text = nil;
+		if ([value isKindOfClass:[NSNumber class]]) {
+			double number = [value doubleValue];
+			if (number >= INT32_MIN && number <= INT32_MAX && number == trunc(number)) {
+				text = [@((long long)number) stringValue];
+			}
+		} else if ([value isKindOfClass:[NSString class]]) {
+			text = value;
+		}
+		if (text != nil) {
+			[self.nodeBridge send:DalgonaActionSetValue element:self range:NSMakeRange(0, 0) value:text];
+		}
+		return;
+	}
 	if (![self usable:DalgonaEditable] || ![value isKindOfClass:[NSString class]]) {
 		return;
 	}
@@ -1007,8 +1091,17 @@ static BOOL appendGroupText(NSMutableString *out, NSString *text, NSRange *range
 	if (selector == @selector(accessibilityPerformPress)) {
 		return [self usable:DalgonaPressable];
 	}
+	if (selector == @selector(accessibilityPerformIncrement)) {
+		return [self canAdjustBy:1];
+	}
+	if (selector == @selector(accessibilityPerformDecrement)) {
+		return [self canAdjustBy:-1];
+	}
+	if (selector == @selector(accessibilityMinValue) || selector == @selector(accessibilityMaxValue)) {
+		return self.nodeLive && [self adjustable];
+	}
 	if (selector == @selector(setAccessibilityValue:)) {
-		return [self usable:DalgonaEditable];
+		return [self usable:DalgonaEditable] || [self usableAdjustable];
 	}
 	if (selector == @selector(setAccessibilityFocused:)) {
 		return self.nodeLive && ![self has:DalgonaDisabled] && [self has:DalgonaPressable | DalgonaEditable | DalgonaText];
@@ -1174,6 +1267,9 @@ static BOOL readNodes(NSData *snapshot, uint32_t count, DalgonaNode *nodes) {
 		n->textGroup = readU32(p + 84);
 		n->textIndex = readU32(p + 88);
 		n->units[4] = readU32(p + 92);
+		n->minimum = readI32(p + 96);
+		n->maximum = readI32(p + 100);
+		n->step = readI32(p + 104);
 		offset += DalgonaNodeHeader;
 		if (offset + n->identityLength > size) {
 			return NO;
@@ -1195,6 +1291,12 @@ static BOOL readNodes(NSData *snapshot, uint32_t count, DalgonaNode *nodes) {
 		}
 		BOOL parentValid = i == 0 ? n->parent == DalgonaNone : n->parent < i;
 		if (!parentValid || (n->target != DalgonaNone && n->target >= count) || (n->textGroup != DalgonaNone && n->textGroup >= i)) {
+			return NO;
+		}
+		if ((n->states & DalgonaAdjustable) != 0 && (n->step <= 0 || n->minimum > n->maximum)) {
+			return NO;
+		}
+		if ((n->states & DalgonaAdjustable) == 0 && (n->minimum != 0 || n->maximum != 0 || n->step != 0)) {
 			return NO;
 		}
 	}
@@ -1371,7 +1473,8 @@ static NSArray *headersIn(NSArray<DalgonaAccessibilityElement *> *cells, uint8_t
 				[retitled addObject:element];
 			}
 			if (![element.nodeText isEqualToString:text] || ![element.nodeTextBefore isEqualToString:prefix] ||
-				((element.nodeAbilities ^ n->abilities) & DalgonaChecked) != 0 || element.nodeStates != n->states) {
+				((element.nodeAbilities ^ n->abilities) & DalgonaChecked) != 0 || element.nodeStates != n->states ||
+				element.nodeMinimum != n->minimum || element.nodeMaximum != n->maximum || element.nodeStep != n->step) {
 				[revalued addObject:element];
 				if (group != nil) {
 					[revalued addObject:group];
@@ -1400,6 +1503,9 @@ static NSArray *headersIn(NSArray<DalgonaAccessibilityElement *> *cells, uint8_t
 		element.nodeTextIndex = n->textIndex;
 		element.nodeTextParts = nil;
 		element.nodeStates = n->states;
+		element.nodeMinimum = n->minimum;
+		element.nodeMaximum = n->maximum;
+		element.nodeStep = n->step;
 		element.nodeSelection = selection;
 		element.nodeParent = parent;
 		element.nodeIndex = 0;

@@ -3,7 +3,6 @@ import type { KnownChildThreads } from "#lib/reducer.ts";
 import { withThreadStatus } from "#lib/session/threads.ts";
 import {
 	effectiveWaitingThreadIds,
-	groupThreadsByProject,
 	projectKey,
 	projectLabels,
 	projectThreads,
@@ -82,25 +81,7 @@ function projectInput(
 }
 
 describe("sidebar project grouping and triage", () => {
-	test("groups threads by normalized cwd and disambiguates duplicate basenames", () => {
-		const threads = [
-			makeThread("t1", { cwd: "/home/dev/api/" }),
-			makeThread("t2", { cwd: "/home/dev/web" }),
-			makeThread("t3", { cwd: "/home/dev/api" }),
-			makeThread("t4", { cwd: "/srv/other/api" }),
-		];
-		const groups = groupThreadsByProject(threads, {
-			query: "",
-			waitingOnly: false,
-			waitingThreadIds: new Set(),
-		});
-		expect(
-			groups.map((group) => [group.label, group.threads.map((t) => t.id)]),
-		).toEqual([
-			["dev/api", ["t1", "t3"]],
-			["web", ["t2"]],
-			["other/api", ["t4"]],
-		]);
+	test("normalizes project paths and names empty workspaces", () => {
 		expect(projectKey("/work/app///")).toBe("/work/app");
 		expect(projectKey("")).toBe("");
 		expect(projectLabels([""]).get("")).toBe("Workspace");
@@ -111,48 +92,6 @@ describe("sidebar project grouping and triage", () => {
 		expect(labels.get("")).toBe("Workspace");
 		expect(labels.get("/work/Workspace")).toBe("work/Workspace");
 		expect(labels.get("/other/Workspace")).toBe("other/Workspace");
-	});
-
-	test("never hides waiting threads even when inline filter does not match", () => {
-		const threads = [
-			makeThread("t1", { title: "Alpha build", cwd: "/work/a" }),
-			makeThread("t2", { title: "Beta deploy", cwd: "/work/b" }),
-			makeThread("t3", {
-				title: "Gamma fix",
-				cwd: "/work/b",
-				status: "active",
-				activeFlags: ["waitingOnApproval"],
-			}),
-		];
-		const groups = groupThreadsByProject(threads, {
-			query: "alpha",
-			waitingOnly: false,
-			waitingThreadIds: new Set(["t2"]),
-		});
-		expect(groups.map((group) => group.threads.map((t) => t.id))).toEqual([
-			["t1"],
-			["t2", "t3"],
-		]);
-		expect(groups[1]?.waitingCount).toBe(2);
-	});
-
-	test("waiting toggle filters out non-waiting threads while keeping all waiting threads", () => {
-		const threads = [
-			makeThread("t1", { title: "Idle work" }),
-			makeThread("t2", { title: "Needs input" }),
-			makeThread("t3", {
-				title: "Flagged waiting",
-				status: "active",
-				activeFlags: ["waitingOnUserInput"],
-			}),
-		];
-		const groups = groupThreadsByProject(threads, {
-			query: "nomatch",
-			waitingOnly: true,
-			waitingThreadIds: new Set(["t2"]),
-		});
-		expect(groups).toHaveLength(1);
-		expect(groups[0]?.threads.map((t) => t.id)).toEqual(["t2", "t3"]);
 	});
 
 	test("bubbles subagent waiting attention up to ancestor root threads safely", () => {

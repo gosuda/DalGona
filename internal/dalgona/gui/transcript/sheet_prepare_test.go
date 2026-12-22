@@ -201,7 +201,7 @@ func TestCommandTailNeverStartsInsideARuneOrEscape(t *testing.T) {
 			want := strings.Repeat("x", tailKeep-len(token)+cut)
 			item := tailItem("aggregatedOutput", token+want, nil)
 			read := reader{loader: newLoader(), thread: prepareThread, item: item}
-			got := read.output("aggregatedOutput")
+			got := read.commandOutput()
 			if got.text != want {
 				t.Fatalf("cut %d in %q: got %d bytes starting %.20q, want %d intact bytes", cut, token, len(got.text), got.text, len(want))
 			}

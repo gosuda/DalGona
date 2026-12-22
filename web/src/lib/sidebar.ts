@@ -26,30 +26,6 @@ export interface ThreadIdentityView {
 	readonly model: string | null;
 }
 
-export interface ProjectGroup {
-	readonly key: string;
-	readonly label: string;
-	readonly cwd: string;
-	readonly threads: readonly ThreadSummary[];
-	readonly waitingCount: number;
-}
-
-export interface SidebarFilterOptions {
-	readonly query: string;
-	readonly waitingOnly: boolean;
-	readonly waitingThreadIds: ReadonlySet<string>;
-}
-
-export function isThreadWaiting(
-	thread: Pick<ThreadSummary, "id" | "status" | "activeFlags">,
-	waitingThreadIds: ReadonlySet<string>,
-): boolean {
-	return (
-		waitingThreadIds.has(thread.id) ||
-		stateKey(thread.status, thread.activeFlags) === "awaitingApproval"
-	);
-}
-
 export function threadStateKey(
 	thread: Pick<ThreadSummary, "id" | "status" | "activeFlags">,
 	threadTurnOutcomes: ThreadTurnOutcomes,
@@ -409,57 +385,4 @@ export function projectLabels(
 	}
 
 	return labels;
-}
-
-function matchesQuery(thread: ThreadSummary, needle: string): boolean {
-	if (needle === "") return true;
-	return (
-		threadTitle(thread).toLowerCase().includes(needle) ||
-		thread.preview.toLowerCase().includes(needle) ||
-		thread.id.toLowerCase().includes(needle) ||
-		thread.cwd.toLowerCase().includes(needle)
-	);
-}
-
-export function groupThreadsByProject(
-	threads: readonly ThreadSummary[],
-	options: SidebarFilterOptions,
-): readonly ProjectGroup[] {
-	const needle = options.query.trim().toLowerCase();
-	const visible = threads.filter((thread) => {
-		const waiting = isThreadWaiting(thread, options.waitingThreadIds);
-		if (waiting) return true;
-		if (options.waitingOnly) return false;
-		return matchesQuery(thread, needle);
-	});
-
-	const grouped = new Map<string, ThreadSummary[]>();
-	for (const thread of visible) {
-		const key = projectKey(thread.cwd);
-		const list = grouped.get(key);
-		if (list === undefined) {
-			grouped.set(key, [thread]);
-		} else {
-			list.push(thread);
-		}
-	}
-
-	const labels = projectLabels([...grouped.keys()]);
-	const groups: ProjectGroup[] = [];
-	for (const [key, entries] of grouped) {
-		let waitingCount = 0;
-		for (const entry of entries) {
-			if (isThreadWaiting(entry, options.waitingThreadIds)) {
-				waitingCount += 1;
-			}
-		}
-		groups.push({
-			key,
-			label: labels.get(key) ?? "Workspace",
-			cwd: key,
-			threads: entries,
-			waitingCount,
-		});
-	}
-	return groups;
 }

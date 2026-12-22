@@ -111,7 +111,7 @@ func holdDiffRouteUnsavedDraft(t *testing.T, f *diffRouteFixture) {
 	f.r.mustShow("has unsaved changes")
 	f.r.click(f.p, "Keep editing")
 	f.r.settle(f.p, &f.p.work)
-	if got := f.p.doc.text.text(); got != "unsaved draft" {
+	if got := f.p.doc.text.Text(); got != "unsaved draft" {
 		t.Fatalf("cancel left editor text %q; want the unchanged draft", got)
 	}
 	if len(f.r.daemon.sent(rpc.MethodWorkspaceStat)) != f.stats || len(f.r.daemon.sent(rpc.MethodWorkspaceRead)) != f.reads {
@@ -163,7 +163,7 @@ func TestFilesOpenDiffRouteOnOwningWorkspace(t *testing.T) {
 		t.Helper()
 		eventually(t, "the diff route loads "+want, func() bool {
 			r.settle(p, &p.work)
-			return p.doc.text.text() == want
+			return p.doc.text.Text() == want
 		})
 		r.settle(p, &p.work)
 	}

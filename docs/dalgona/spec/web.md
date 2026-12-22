@@ -260,6 +260,9 @@ The document title MUST be `dalgona · <title> · <state>`, with the same state 
 - The transcript is not a live region. One status region announces turn changes and waiting requests.
 - While a transcript loads, the status region announces `Loading transcript…`.
 - The status region MUST announce a non-empty `reviewNote` for an edit-review notice.
+- When a turn change and a new review arrive together, the status region MUST announce both in one update.
+- A later turn change MUST NOT repeat an unchanged review.
+- When a waiting request clears, the status region MUST replace its prompt with the current turn state or a new review.
 - Items with `waitingOnRequest` or `awaitingApproval` MUST show `Waiting`. A status alone MUST NOT offer a reply.
 - Other recognized item states use the [client state words](../../dal/decisions/client-state-words.md). Unrecognized public states retain their text.
 - Unknown item kinds show their type in plain words, such as `Web search`.
@@ -303,6 +306,7 @@ The document title MUST be `dalgona · <title> · <state>`, with the same state 
 - Open source MUST expand the matching edit and center the selected file hunk.
 - Above 70rem the Changed Files drawer MUST stay non-modal beside the transcript with frosted chrome (`--chrome-opacity`, `--chrome-blur`) and no dimming scrim.
 - At 70rem or narrower the Changed Files drawer MUST open as a modal sheet along the inline-end edge.
+- Closing Changed Files MUST restore focus to More at drawer widths and Files elsewhere. If focus fails, use the composer or transcript.
 - Mobile drawer drag MUST use pointer capture, keep the grab offset, stay interruptible mid-flight, and rubber-band at bounds.
 - Releasing the mobile drawer MUST project velocity via `requestAnimationFrame` on `transform` and `opacity` only.
 

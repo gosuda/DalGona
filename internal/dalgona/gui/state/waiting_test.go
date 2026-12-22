@@ -135,6 +135,48 @@ func TestWaitingFamiliesHoldSentQuestionUntilResolution(t *testing.T) {
 	}
 }
 
+func TestDetourSentChildBlocksOnlyItsFamily(t *testing.T) {
+	local := client.Link{Endpoint: "local", Generation: 5}
+	remote := client.Link{Endpoint: "lab", Generation: 5}
+	root := ThreadKey{Endpoint: local.Endpoint, Thread: "root"}
+	child := ThreadKey{Endpoint: local.Endpoint, Thread: "worker"}
+	sibling := ThreadKey{Endpoint: local.Endpoint, Thread: "review"}
+	ask := RequestView{Key: RequestKey{Thread: child, Request: "ask"}, Method: "item/tool/requestUserInput", Arrival: 7, Actionable: true}
+	sent := ask
+	sent.Answered, sent.Actionable = true, false
+	next := RequestView{Key: RequestKey{Thread: sibling, Request: "run"}, Method: "item/commandExecution/requestApproval", Arrival: 8, Actionable: true}
+	other := ask
+	other.Key.Thread.Endpoint, other.Arrival = remote.Endpoint, 9
+	unknown := RequestView{Key: RequestKey{Thread: root, Request: "unknown"}, Method: "item/tool/unknown", Arrival: 1}
+	direct := waitingHolder(local, child, ask)
+	parent := waitingHolder(local, root, unknown, next, sent)
+	snapshot := Snapshot{
+		Endpoints: []EndpointView{waitingEndpoint(remote), waitingEndpoint(local)},
+		Threads:   []*ThreadView{waitingHolder(remote, other.Key.Thread, other), direct, parent},
+		Lanes:     map[client.EndpointID]LaneView{local.Endpoint: {Loaded: true}, remote.Endpoint: {Loaded: true}},
+	}
+	check := func(want RequestView, eligible int) {
+		t.Helper()
+		v := snapshot.View()
+		pending, families := v.PendingDecisions(), v.WaitingFamilies()
+		if v.KnownRequests() != 3 || !v.Incomplete() || len(pending) != 4 || len(families) != 2 {
+			t.Fatalf("known %d, incomplete %t, pending %+v, families %+v", v.KnownRequests(), v.Incomplete(), pending, families)
+		}
+		requireWaitingReceipt(t, &pending[0], local, unknown.Key, 1)
+		expectDuplicateReceipt(t, requireWaitingHead(t, families[0], root, root, 2), local, want)
+		requireWaitingReceipt(t, &pending[2], local, next.Key, 8)
+		if families[0].ActionableCount != eligible || pending[2].Actionable != (eligible != 0) {
+			t.Errorf("local eligible %d, sibling actionable %t, want %d eligible", families[0].ActionableCount, pending[2].Actionable, eligible)
+		}
+		expectDuplicateReceipt(t, requireWaitingHead(t, families[1], other.Key.Thread, other.Key.Thread, 1), remote, other)
+	}
+	check(sent, 0)
+	corrected := ask
+	corrected.Warning = &AnswerWarning{Field: "answers.q1.text", Reason: "invalid_answer"}
+	snapshot.Threads[1] = waitingHolder(local, child, corrected)
+	check(corrected, 2)
+}
+
 func TestWaitingFamiliesNeverRebindAStaleLink(t *testing.T) {
 	old := client.Link{Endpoint: "box", Generation: 4}
 	current := client.Link{Endpoint: "box", Generation: 5}

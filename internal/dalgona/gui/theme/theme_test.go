@@ -714,6 +714,8 @@ func goNativeOnlyScalars() map[string]any {
 		"figureDefaultHeight":      FigureDefaultHeight,
 		"figureMinHeight":          FigureMinHeight,
 		"figureMaxHeight":          FigureMaxHeight,
+		"tableCellPadY":            TableCellPadY,
+		"tableMinColWidth":         TableMinColWidth,
 	}
 }
 

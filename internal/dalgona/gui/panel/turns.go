@@ -5,6 +5,11 @@ package panel
 import (
 	"slices"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"gioui.org/io/key"
 	"gioui.org/layout"
 
@@ -19,7 +24,7 @@ const (
 )
 
 type turnList struct {
-	choices  []Choice
+	choices  []form.Control
 	selected string
 }
 
@@ -50,7 +55,7 @@ func (l *turnList) rows(s *scene, turns []rpc.TreeTurn, empty string) []layout.W
 		return []layout.Widget{s.para(empty)}
 	}
 	for len(l.choices) < len(turns) {
-		l.choices = append(l.choices, Choice{})
+		l.choices = append(l.choices, form.Control{})
 	}
 	out := make([]layout.Widget, len(turns))
 	for i := range turns {
@@ -64,29 +69,29 @@ func (l *turnList) update(gtx layout.Context, turns []rpc.TreeTurn) {
 		c := &l.choices[i]
 		if c.Clicked(gtx) {
 			l.selected = turns[i].TurnID
-			gtx.Execute(key.FocusCmd{Tag: &c.Clickable})
+			gtx.Execute(key.FocusCmd{Tag: c.Tag()})
 		}
 		if next, moved := l.step(gtx, c, i, len(turns)); moved {
 			l.selected = turns[next].TurnID
-			gtx.Execute(key.FocusCmd{Tag: &l.choices[next].Clickable})
+			gtx.Execute(key.FocusCmd{Tag: l.choices[next].Tag()})
 		}
 	}
 }
 
 func (l *turnList) row(gtx layout.Context, s *scene, turns []rpc.TreeTurn, i int) layout.Dimensions {
-	o := Option{Label: turnLabel(turns[i]), Selected: turns[i].TurnID == l.selected}
+	o := form.Option{Label: turnLabel(turns[i]), Selected: turns[i].TurnID == l.selected}
 	if turns[i].Active {
 		o.Marker = activeMarker
 	}
-	return l.choices[i].Layout(gtx, s.frame, s.env, o)
+	return l.choices[i].Radio(gtx, s.frame.Focusable, s.env, o)
 }
 
-func (l *turnList) step(gtx layout.Context, c *Choice, i, n int) (int, bool) {
+func (l *turnList) step(gtx layout.Context, c *form.Control, i, n int) (int, bool) {
 	moved, next := false, i
 	for {
 		e, ok := gtx.Event(
-			key.Filter{Focus: &c.Clickable, Name: key.NameDownArrow},
-			key.Filter{Focus: &c.Clickable, Name: key.NameUpArrow},
+			key.Filter{Focus: c.Tag(), Name: key.NameDownArrow},
+			key.Filter{Focus: c.Tag(), Name: key.NameUpArrow},
 		)
 		if !ok {
 			return next, moved
@@ -111,7 +116,7 @@ type turnSource struct {
 	turns  []rpc.TreeTurn
 	loaded bool
 	err    string
-	retry  Button
+	retry  form.Control
 }
 
 func (t *turnSource) reset(thread state.ThreadKey) {
@@ -151,9 +156,9 @@ func (t *turnSource) status(s *scene) []layout.Widget {
 	switch {
 	case t.err != "":
 		return []layout.Widget{
-			s.alert("Unable to load the turns: " + t.err),
+			s.alert(messages.PanelLoadTurnsFailed(t.err)),
 			func(gtx layout.Context) layout.Dimensions {
-				return t.retry.Layout(gtx, s.frame, s.env, "Try again", Secondary)
+				return t.retry.Button(gtx, s.frame.Focusable, s.env, "Try again", chrome.ButtonSecondary)
 			},
 		}
 	case !t.loaded:

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dalgona/vtstate"
@@ -165,6 +166,9 @@ func TestCheckpointImportValidatesBeforeReplacingState(t *testing.T) {
 	wrongVersion.Version = vtstate.Version + 1
 	wrongEngine := info
 	wrongEngine.EngineVersion += "+other"
+	legacy := info
+	_, modules, _ := strings.Cut(info.EngineVersion, " ")
+	legacy.EngineVersion = "x/vt@43427fdbad12+vtstate.1 " + modules
 	wrongSize := info
 	wrongSize.Columns = 21
 	cases := []struct {
@@ -177,6 +181,7 @@ func TestCheckpointImportValidatesBeforeReplacingState(t *testing.T) {
 		{"altered byte", info, append(bytes.Clone(body[:len(body)-2]), '0', '}'), ErrCheckpointDigest},
 		{"schema version", wrongVersion, body, vtstate.ErrIncompatible},
 		{"engine version", wrongEngine, body, vtstate.ErrIncompatible},
+		{"pre-margin replay engine", legacy, body, vtstate.ErrIncompatible},
 		{"geometry metadata", wrongSize, body, vtstate.ErrInvalidCheckpoint},
 	}
 	for _, c := range cases {

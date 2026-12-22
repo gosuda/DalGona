@@ -6,6 +6,9 @@ import (
 	"image"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"gioui.org/io/key"
 
 	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
@@ -38,11 +41,11 @@ func Cases() []cases.Case {
 		{Component: 10, Route: "palette", State: "query", Step: "no-match", Scene: active, Exercise: emptyPalette},
 		{Component: 10, Route: "palette", State: "query", Step: "disabled", Scene: guitest.Scene{Empty: true}, Exercise: disabledCommand},
 		{Component: 10, Route: "palette", State: "query", Step: "open-thread", Scene: active, Exercise: chooseThread},
-		{Component: 10, Route: "palette", State: "slash", Step: "ranked", Scene: guitest.Scene{Setup: threadsOnly, Draft: "/mo"}, Exercise: slashMatches},
+		{Component: 10, Route: "palette", State: "slash", Step: "ranked", Scene: active, Exercise: slashMatches},
 		{Component: 14, Route: "keywords", State: "configured", Step: "open", Scene: panel, Exercise: keywordPanel},
 		{Component: 14, Route: "keywords", State: "preview", Step: "match", Scene: panel, Exercise: previewHit},
 		{Component: 14, Route: "keywords", State: "preview", Step: "no-match", Scene: panel, Exercise: previewMiss},
-		{Component: 14, Route: "keywords", State: "draft", Step: "matched", Scene: guitest.Scene{Setup: matchKeywords, Draft: prompt}, Exercise: matchedDraft},
+		{Component: 14, Route: "keywords", State: "draft", Step: "matched", Scene: guitest.Scene{Setup: matchKeywords}, Exercise: matchedDraft},
 		{Component: 14, Route: "keywords", State: "message", Step: "highlight", Scene: guitest.Scene{Setup: markedMessage}, Exercise: highlighted},
 		{Component: 14, Route: "keywords", State: "message", Step: "selection", Scene: guitest.Scene{Setup: markedMessage}, Exercise: selectedKeyword},
 		{Component: 14, Route: "keywords", State: "message", Step: "invalid-range", Scene: guitest.Scene{Setup: invalidMessage}, Exercise: invalidRange},
@@ -85,18 +88,16 @@ func threadsOnly(f *guitest.Fixture) error {
 	return nil
 }
 
-func hiddenDock(t *testing.T, r *guitest.Rig) bool {
+func typeDraft(t *testing.T, r *guitest.Rig, text string) {
 	t.Helper()
-	for _, n := range r.Nodes {
-		if n.Desc.Label == "Composer dock" {
-			hidden := n.Desc.Bounds.Dy() == 0
-			want := r.Size == image.Pt(320, 320) && r.Metric.PxPerSp == 2
-			if hidden != want {
-				t.Fatalf("composer dock bounds %v in %v at %g× text", n.Desc.Bounds, r.Size, r.Metric.PxPerSp)
-			}
-			return hidden
-		}
+	field := visible(t, r, "Message", platform.RoleTextField)
+	r.Access.Request(t, field, platform.ActionFocus)
+	require(t, r.Advance(0))
+	end := utf8.RuneCountInString(text)
+	require(t, r.Input(key.EditEvent{Text: text}, key.SelectionEvent{Start: end, End: end}))
+	require(t, r.Until("committed message draft", func() bool { return r.View.Draft(messageKey).Text == text }))
+	field = visible(t, r, "Message", platform.RoleTextField)
+	if field.Value != text || r.Access.Tree.Snapshot().Focus() != field.ID {
+		t.Fatalf("expected focused message %q, got %+v", text, field)
 	}
-	t.Fatal("missing composer dock")
-	return false
 }

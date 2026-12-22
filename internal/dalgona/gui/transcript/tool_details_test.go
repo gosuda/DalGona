@@ -60,7 +60,7 @@ func TestToolDetailsSurviveCompletionWithoutFollowingAReusedID(t *testing.T) {
 			t.Fatal("a delta opened the call")
 		}
 		p := h.tr.panes[h.key]
-		tag := &p.rows[identity(h.key, "live", "cmd")].toggle
+		tag := p.rows[identity(h.key, "live", "cmd")].toggle.Tag()
 		h.router.Source().Execute(key.FocusCmd{Tag: tag})
 		h.frame()
 		h.router.Queue(key.Event{Name: key.NameReturn, State: key.Press}, key.Event{Name: key.NameReturn, State: key.Release})
@@ -87,7 +87,7 @@ func TestMCPAskKeepsDetailsResultAndFailure(t *testing.T) {
 			t.Fatal("the MCP result was expanded without a user action")
 		}
 		p := h.tr.panes[h.key]
-		p.rows[identity(h.key, "turn", "done")].toggle.Click()
+		h.activateControl(&p.rows[identity(h.key, "turn", "done")].toggle)
 		h.settleUntil("Support response")
 		h.expect("Open full text")
 		h.keyPress("O", key.ModShortcut)
@@ -178,7 +178,7 @@ func TestToolTargetsComeOnlyFromKnownProjectedFields(t *testing.T) {
 			t.Fatal("closed tool showed unknown arguments or output")
 		}
 		p := h.tr.panes[h.key]
-		p.rows[identity(h.key, "u1", "unknown")].toggle.Click()
+		h.activateControl(&p.rows[identity(h.key, "u1", "unknown")].toggle)
 		h.settle()
 		if !strings.Contains(strings.Join(h.labels(), "|"), "not-a-known-target") || !h.has("result text") {
 			t.Fatal("explicit disclosure lost the masked arguments or result")

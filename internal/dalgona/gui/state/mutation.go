@@ -3,11 +3,11 @@ package state
 import (
 	"encoding/json/jsontext"
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const (
@@ -81,11 +81,11 @@ func (m *machine) pending(ep client.EndpointID) int {
 
 func (m *machine) admit(ep *endpointState, mu *mutation) bool {
 	if refusesSend(ep.phase) {
-		m.notify(Notice{Endpoint: ep.id, Thread: mu.key.Thread, Text: fmt.Sprintf("%s is %s; reconnect before sending", m.label(ep.id), ep.phase)})
+		m.notify(Notice{Endpoint: ep.id, Thread: mu.key.Thread, Text: messages.EndpointSendRefused(m.label(ep.id), ep.phase.String())})
 		return false
 	}
 	if m.pending(ep.id) >= pendingMutationLimit {
-		m.notify(Notice{Endpoint: ep.id, Thread: mu.key.Thread, Text: fmt.Sprintf("%s has %d unfinished actions; wait for them or resolve them first", m.label(ep.id), pendingMutationLimit)})
+		m.notify(Notice{Endpoint: ep.id, Thread: mu.key.Thread, Text: messages.EndpointActionsFull(m.label(ep.id), pendingMutationLimit)})
 		return false
 	}
 	if mu.method == methodThreadStart {

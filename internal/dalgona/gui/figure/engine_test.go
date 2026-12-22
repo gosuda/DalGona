@@ -195,12 +195,13 @@ globalThis.megabytes = 0;
 globalThis.recurse = function (n) { globalThis.depth = n; return recurse(n + 1) + 1; };
 globalThis.hoard = function () {
 	var held = [];
-	for (var i = 0; i < 512; i++) { held.push("x".repeat((1 << 20) + i)); globalThis.megabytes = i + 1; }
+	for (var i = 0; i < 512; i++) { held.push(new ArrayBuffer(1 << 20)); globalThis.megabytes = i + 1; }
 	return held.length;
 };
 `
 
 func TestScriptVMStopsAtCallDepthAndHeapLimits(t *testing.T) {
+	t.Parallel()
 	vm, err := newScriptVM()
 	if err != nil {
 		t.Fatal(err)
@@ -230,6 +231,7 @@ func TestScriptVMStopsAtCallDepthAndHeapLimits(t *testing.T) {
 }
 
 func TestNomnomlRendersWithMeasuredLabels(t *testing.T) {
+	t.Parallel()
 	e := newEngines(testFonts())
 	defer e.close()
 	l, err := renderWith(t, e, KindNomnoml, "#direction: right\n[<frame>Frame|[A]->[B]]\n[Shop|name: string|buy()]-:>[<abstract>가나다라마바사]\n[<database>DB]<->[<actor>User]\n#.box: fill=#ff0000\n[<box>Styled]", testTheme)
@@ -248,6 +250,7 @@ func TestNomnomlRendersWithMeasuredLabels(t *testing.T) {
 }
 
 func TestNomnomlMeasuresHangulWithTheBundledFaces(t *testing.T) {
+	t.Parallel()
 	faces := testFaces(t)
 	vm, err := newNomnomlVM(faces)
 	if err != nil {
@@ -285,6 +288,9 @@ func loadedMermaid(t *testing.T) *engines {
 }
 
 func TestMermaidFamiliesRenderAsData(t *testing.T) {
+	t.Parallel()
+	mermaidOutputs.Lock()
+	defer mermaidOutputs.Unlock()
 	e := loadedMermaid(t)
 	source := "graph TD\n  subgraph S [Group 그룹]\n  A[Start 시작] --> B{Is it?}\n  end\n  B -->|Yes| C[OK]\n  B -.->|No| D[\"\\\"); throw new Error(1); (\\\"\"]"
 	l, err := renderWith(t, e, KindMermaid, source, testTheme)

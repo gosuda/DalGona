@@ -191,7 +191,7 @@ func TestCompositionPreeditNeverReachesTheAnswer(t *testing.T) {
 	if len(h.submitted) != 0 || h.typed() != "" {
 		t.Fatalf("composition keys acted on the card (%v) or preedit was committed (%q)", h.submitted, h.typed())
 	}
-	h.ime.result("한")
+	h.ime.commitHangul()
 	h.frame(sc)
 	h.ime.composition("ㄱ")
 	h.frame(sc)

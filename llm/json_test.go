@@ -58,3 +58,13 @@ func TestClassifyAttemptIgnoresTransientTextInProviderBody(t *testing.T) {
 		t.Fatalf("idle verdict = %v, want Retry", got)
 	}
 }
+
+func TestReadIntRejectsNonNumberTokens(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{`"0"`, `true`, `{}`, `[]`} {
+		decoder := jsontext.NewDecoder(strings.NewReader(raw))
+		if got, err := ReadInt(decoder); err == nil {
+			t.Fatalf("ReadInt(%s) = %d, want error", raw, got)
+		}
+	}
+}

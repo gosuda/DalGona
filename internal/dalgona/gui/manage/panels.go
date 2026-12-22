@@ -7,6 +7,8 @@ import (
 
 	"gioui.org/layout"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/panel"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
@@ -75,16 +77,16 @@ func (b *base) scene(env shell.Env) scene {
 	return scene{Env: env, owner: b}
 }
 
-func primaryVariant(docked bool) variant {
+func primaryVariant(docked bool) chrome.ButtonKind {
 	if docked {
-		return secondary
+		return chrome.ButtonSecondary
 	}
-	return pointed
+	return chrome.ButtonPoint
 }
 
-func fieldFocused(gtx layout.Context, fields ...*field) bool {
+func fieldFocused(gtx layout.Context, fields ...*form.Field) bool {
 	for _, fl := range fields {
-		if fl != nil && fl.editor != nil && gtx.Focused(fl.editor.Tag()) {
+		if fl != nil && fl.Focused(gtx) {
 			return true
 		}
 	}
@@ -99,10 +101,10 @@ func (b *base) show(gtx layout.Context, env scene, p page) layout.Dimensions {
 	body := slices.DeleteFunc(p.body, func(w layout.Widget) bool { return w == nil })
 	actions := make([]layout.Widget, 0, len(p.footer))
 	for _, a := range p.footer {
-		if a.click != nil {
+		if a.ctl != nil {
 			act := a
-			if env.Docked && act.variant == pointed {
-				act.variant = secondary
+			if env.Docked && act.kind == chrome.ButtonPoint {
+				act.kind = chrome.ButtonSecondary
 			}
 			actions = append(actions, func(gtx layout.Context) layout.Dimensions { return button(gtx, env, act) })
 		}

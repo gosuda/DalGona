@@ -213,7 +213,7 @@ func (m *machine) releaseRequests(ep *endpointState, closed *threadState) {
 		}
 	}
 	for _, ts := range ep.threads {
-		ts.closeRoute(closed)
+		ts.closeRoute(closed, m.now)
 		m.withdraw(ts, closed.key.Thread, "")
 	}
 	m.releaseUnclaimed(ep)
@@ -225,7 +225,7 @@ func (m *machine) releaseRequests(ep *endpointState, closed *threadState) {
 	}
 }
 
-func (ts *threadState) closeRoute(closed *threadState) {
+func (ts *threadState) closeRoute(closed *threadState, now func() time.Time) {
 	if closed.watchesChild(ts.key.Thread) {
 		if since := closed.since(ts.key.Thread); since.Before(ts.subscribedAt) {
 			ts.subscribedAt = since
@@ -235,7 +235,7 @@ func (ts *threadState) closeRoute(closed *threadState) {
 		if ts.childSince == nil {
 			ts.childSince = map[string]time.Time{}
 		}
-		ts.childSince[closed.key.Thread] = time.Now()
+		ts.childSince[closed.key.Thread] = now()
 	}
 }
 

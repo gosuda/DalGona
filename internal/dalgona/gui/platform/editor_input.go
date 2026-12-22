@@ -4,6 +4,7 @@ package platform
 
 import (
 	"runtime"
+	"unicode/utf8"
 
 	"gioui.org/io/event"
 	"gioui.org/io/input"
@@ -28,10 +29,12 @@ func NewEditorInput() *EditorInput {
 }
 
 type editorDrain struct {
-	input  *EditorInput
-	yield  func(event.Event) editinput.State
-	target editinput.Target
-	ime    imeMirror
+	input          *EditorInput
+	yield          func(event.Event) editinput.State
+	target         editinput.Target
+	ime            imeMirror
+	native         key.Range
+	selectionShift int
 }
 
 func (e *EditorInput) Drain(src input.Source, tag event.Tag, filters []event.Filter, initial editinput.State, yield func(event.Event) editinput.State) {
@@ -46,7 +49,7 @@ func (e *EditorInput) Drain(src input.Source, tag event.Tag, filters []event.Fil
 	if len(e.batch) == 0 {
 		return
 	}
-	d := editorDrain{input: e, yield: yield}
+	d := editorDrain{input: e, yield: yield, native: initial.Selection}
 	d.rebase(initial)
 	for i, ev := range e.batch {
 		d.handle(ev, e.batch[i+1:])
@@ -74,11 +77,11 @@ func (d *editorDrain) rebase(state editinput.State) {
 func (d *editorDrain) handle(ev event.Event, rest []event.Event) {
 	switch ev := ev.(type) {
 	case key.EditEvent:
-		d.ime.edit(ev, nextComposition(rest))
+		d.edit(ev, nextComposition(rest))
 	case key.CompositionEvent:
 		d.mark(key.Range(ev))
 	case key.SelectionEvent:
-		d.ime.selection, d.ime.dirty = key.Range(ev), true
+		d.selection(key.Range(ev))
 	case key.SnippetEvent, key.FocusEvent:
 		d.notify(ev)
 	case key.Event:
@@ -86,6 +89,32 @@ func (d *editorDrain) handle(ev event.Event, rest []event.Event) {
 	case transfer.DataEvent:
 		d.transfer(ev)
 	}
+}
+
+func orderedRange(r key.Range) key.Range {
+	return key.Range{Start: min(r.Start, r.End), End: max(r.Start, r.End)}
+}
+
+func (d *editorDrain) edit(ev key.EditEvent, next key.Range) {
+	d.selectionShift = 0
+	if d.ime.region.Start < 0 && next.Start < 0 && d.native != d.ime.selection && orderedRange(ev.Range) == orderedRange(d.native) {
+		start := min(d.native.Start, d.native.End)
+		ev.Range = orderedRange(d.ime.selection)
+		d.selectionShift = ev.Range.Start - start
+		end := start + utf8.RuneCountInString(ev.Text)
+		d.native = key.Range{Start: end, End: end}
+	}
+	d.ime.edit(ev, next)
+}
+
+func (d *editorDrain) selection(r key.Range) {
+	if r != d.native {
+		d.selectionShift = 0
+	}
+	d.native = r
+	d.ime.selection = key.Range{Start: r.Start + d.selectionShift, End: r.End + d.selectionShift}
+	d.ime.dirty = true
+	d.selectionShift = 0
 }
 
 func (d *editorDrain) notify(ev event.Event) {
@@ -124,7 +153,9 @@ func (d *editorDrain) press(k key.Event) {
 	}
 	if d.ime.ended {
 		d.ime.ended = false
-		return
+		if k.Name == key.NameReturn || k.Name == key.NameEnter || k.Name == key.NameEscape || k.Name == key.NameTab {
+			return
+		}
 	}
 	d.settle()
 	d.rebase(d.yield(k))

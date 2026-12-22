@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"runtime"
@@ -78,12 +79,34 @@ func (r *Recorder) HasLabel(fragment string) bool {
 }
 
 func (r *Recorder) Button(label string) (input.SemanticNode, bool) {
+	var first, lastVisible input.SemanticNode
+	found, hasVisible := false, false
 	for _, n := range r.Nodes {
-		if n.Desc.Class == semantic.Button && n.Desc.Label == label {
+		if n.Desc.Class != semantic.Button || n.Desc.Label != label {
+			continue
+		}
+		if !found {
+			first, found = n, true
+		}
+		if r.visible(n) {
+			lastVisible, hasVisible = n, true
+		}
+		if r.active(n) {
 			return n, true
 		}
 	}
-	return input.SemanticNode{}, false
+	if hasVisible {
+		return lastVisible, true
+	}
+	return first, found
+}
+
+func (r *Recorder) visible(n input.SemanticNode) bool {
+	return !n.Desc.Bounds.Empty() && n.Desc.Bounds.In(image.Rectangle{Max: r.Size})
+}
+
+func (r *Recorder) active(n input.SemanticNode) bool {
+	return !n.Desc.Disabled && r.visible(n)
 }
 
 func (r *Recorder) Capture() (*image.RGBA, error) {
@@ -105,6 +128,13 @@ func (r *Recorder) Capture() (*image.RGBA, error) {
 		return nil, fmt.Errorf("capture headless screenshot: %w", err)
 	}
 	return img, nil
+}
+
+func BorderColorMatches(got color.RGBA, want color.NRGBA) bool {
+	dr := int(got.R) - int(want.R)
+	dg := int(got.G) - int(want.G)
+	db := int(got.B) - int(want.B)
+	return got.A == want.A && min(dr, dg, db) >= -2 && max(dr, dg, db) <= 2
 }
 
 func WritePNG(path string, img image.Image) (retErr error) {

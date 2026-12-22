@@ -18,16 +18,17 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
 const (
 	copiedConfirmDuration = 1500 * time.Millisecond
-	codeHBarTrackHeight   = theme.Dp(10)
+	codeHBarTrackHeight   = theme.ScrollTrackWidth
 	codeHBarRestHeight    = theme.Space1
-	codeHBarActiveHeight  = theme.Dp(6)
-	codeHBarPad           = theme.Dp(2)
+	codeHBarActiveHeight  = theme.ScrollThumbActiveWidth
+	codeHBarPad           = theme.ScrollInset
 	codeHBarMinThumb      = theme.Space7
 )
 
@@ -161,7 +162,10 @@ func (t *Transcript) paintCodeRow(f *frame, info *placed, b document.Block, line
 	startY := f.y
 	macro := op.Record(gtx.Ops)
 	if edges.first {
-		t.layoutCodeHeader(f, b, buttons)
+		quote, codeFold := f.row.codeFolds(f.ref, f.pane.scope)
+		t.layoutCodeQuotation(f, quote)
+		startY = f.y
+		t.layoutCodeHeader(f, b, buttons, codeFold)
 		f.y += padY
 	}
 	rl, at, scrollX := t.paintCodeLine(f, b, line, buttons, image.Pt(padX, codeWidth))
@@ -233,13 +237,26 @@ type codeHeaderState struct {
 	copyInk   color.NRGBA
 }
 
-func (t *Transcript) layoutCodeHeader(f *frame, b document.Block, buttons *codeButtons) {
+func (t *Transcript) layoutCodeQuotation(f *frame, fold rowAction) {
+	if fold.click == nil {
+		return
+	}
+	f.addFocus(fold.click.Tag())
+	f.stack(func(gtx layout.Context) layout.Dimensions {
+		if fold.click.Clicked(gtx) {
+			fold.act(f)
+		}
+		return t.ctrl.quietButton(gtx, quietButtonSpec{click: fold.click, label: fold.name})
+	})
+}
+
+func (t *Transcript) layoutCodeHeader(f *frame, b document.Block, buttons *codeButtons, fold rowAction) {
 	r := f.row
-	f.addFocus(&buttons.copy)
-	f.addFocus(&buttons.save)
-	fold, hasFold := r.foldAction(f.ref, f.pane.scope)
+	f.addFocus(buttons.copy.Tag())
+	f.addFocus(buttons.save.Tag())
+	hasFold := fold.click != nil
 	if hasFold {
-		f.addFocus(fold.click)
+		f.addFocus(fold.click.Tag())
 	}
 	f.stack(func(gtx layout.Context) layout.Dimensions {
 		if buttons.copy.Clicked(gtx) {
@@ -340,7 +357,7 @@ func (t *Transcript) foldNoteInset(f *frame, padX int) {
 	f.stack(func(gtx layout.Context) layout.Dimensions {
 		left := unit.Dp(float32(padX) / max(gtx.Metric.PxPerDp, 1))
 		return layout.Inset{Left: left, Top: unit.Dp(theme.Space1)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return chrome.DrawText(gtx, f.env.Shaper, caption(t.palette.Dim), "… "+countLabel(f.ref.Hidden, "more line", "more lines")+" folded")
+			return chrome.DrawText(gtx, f.env.Shaper, caption(t.palette.Dim), messages.FoldedLines(f.ref.Hidden))
 		})
 	})
 }

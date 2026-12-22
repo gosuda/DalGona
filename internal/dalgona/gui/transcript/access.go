@@ -3,6 +3,7 @@
 package transcript
 
 import (
+	"cmp"
 	"image"
 	"sort"
 	"strconv"
@@ -14,17 +15,19 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 )
 
 type textObject struct {
-	node    platform.SemanticNode
-	span    document.Span
-	link    document.Link
-	parent  platform.NodeID
-	plain   bool
-	actions access.Actions
+	node         platform.SemanticNode
+	span         document.Span
+	link         document.Link
+	parent       platform.NodeID
+	columnNumber int
+	plain        bool
+	actions      access.Actions
 }
 
 type accessibleRow struct {
@@ -35,11 +38,11 @@ type accessibleRow struct {
 	parent platform.NodeID
 }
 
-func (t *Transcript) semanticPane(gtx layout.Context, env shell.Env, p *pane, rows []*row) {
+func (t *Transcript) semanticPane(gtx layout.Context, env shell.Env, p *pane) {
 	id := platform.NodeID(access.Path("transcript", string(env.Thread.Endpoint), env.Thread.Thread))
 	n := platform.SemanticNode{ID: id, Role: platform.RoleDocument, Name: "Transcript", TextContainer: true, TextSelectable: true}
 	access.Group(gtx, n, access.Actions{Tag: &t.focus}, func(gtx layout.Context) layout.Dimensions {
-		t.layoutRows(gtx, env, p, rows)
+		t.layoutRows(gtx, env, p)
 		return layout.Dimensions{Size: gtx.Constraints.Max}
 	})
 }
@@ -113,8 +116,9 @@ func (r *accessibleRow) checkbox(b document.Block, id string, parent platform.No
 	r.parts = append(r.parts, textObject{node: platform.SemanticNode{
 		ID:          platform.NodeID(id + "/task"),
 		Role:        platform.RoleCheckBox,
-		Name:        "Task",
-		Description: "Task " + state,
+		Name:        cmp.Or(boundedName(b.Projection.Text), "Task"),
+		Action:      "toggle",
+		Description: messages.ReaderTaskState(state),
 		Checked:     checked,
 		Disabled:    true,
 	}, parent: parent, plain: true})
@@ -209,7 +213,11 @@ func (r *accessibleRow) table(b document.Block, row int, tableID, rowID, parent 
 	}
 	for column, span := range tableColumns(b, row) {
 		id := rowID + "/cell/" + platform.NodeID(strconv.Itoa(column))
+		start := len(r.parts)
 		r.tableCell(b, id, rowID, role, span)
+		for i := start; i < len(r.parts); i++ {
+			r.parts[i].columnNumber = column + 1
+		}
 	}
 }
 
@@ -292,19 +300,18 @@ func describeLinks(b document.Block, span document.Span, id string, parent platf
 	return links
 }
 
-func (t *Transcript) registerRows(gtx layout.Context, p *pane, done map[int]laid) {
+func (t *Transcript) registerRows(gtx layout.Context, p *pane) {
 	if !access.Enabled(gtx) {
 		return
 	}
 	if len(p.accessible) != p.vp.Rows() {
 		t.accessRows(p)
 	}
-	first, last := p.vp.Window()
+	visible := p.placed
 	for i, row := range p.accessible {
 		info := placed{}
-		if l, ok := done[i]; ok && first <= i && i < last {
-			info = l.info
-			info.y = int((p.vp.RowTop(i) - p.vp.Offset()) * float64(p.pxPerDp))
+		if len(visible) > 0 && visible[0].index == i {
+			info, visible = visible[0], visible[1:]
 		}
 		t.registerEntryRow(gtx, p, i, row, info)
 	}
@@ -349,6 +356,13 @@ func registerRowObject(gtx layout.Context, n platform.SemanticNode, object textO
 	}
 	bounds := image.Rectangle{Max: size}
 	switch {
+	case object.columnNumber > 0:
+		bounds = info.layout.TableCellBounds(object.columnNumber - 1)
+		if n.Role == platform.RoleLink {
+			bounds = bounds.Intersect(linkBounds(info.layout, object.span))
+		} else {
+			n.Lines = clipSemanticLines(info.layout.SemanticLines(object.span), bounds.Min.X, bounds.Dx())
+		}
 	case n.Role == platform.RoleLink:
 		bounds = linkBounds(info.layout, object.span)
 	case info.split != nil:
@@ -404,7 +418,7 @@ func (t *Transcript) bindLinkAccess(p *pane, object *textObject, actions *access
 	}
 	actions.ActivationKey = target
 	actions.Activate = func() {
-		if !t.env.Modal && (!t.review.active() || p == t.review.pane) {
+		if !t.readerCovered(t.env) || (!t.env.Modal && t.review.active() && p == t.review.pane) {
 			t.openLink(link)
 		}
 	}

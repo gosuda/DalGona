@@ -9,11 +9,11 @@ import (
 	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/unit"
-	"gioui.org/widget"
 
 	ranker "github.com/gosuda/dalgona/internal/dal/completion"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
@@ -28,11 +28,16 @@ type listRow struct {
 	reason    string
 }
 
+type popupList struct {
+	list layout.List
+	bar  chrome.Scrollbar
+}
+
 type choiceList struct {
-	clicks []widget.Clickable
-	list   layout.List
-	bar    chrome.Scrollbar
-	active int
+	clicks       []form.Control
+	popup        popupList
+	active       int
+	summaryLines int
 }
 
 func (c *choiceList) clicked(gtx layout.Context) (int, bool) {
@@ -44,22 +49,38 @@ func (c *choiceList) clicked(gtx layout.Context) (int, bool) {
 	return 0, false
 }
 
+func (p *popupList) layout(gtx layout.Context, look dockLook, count int, row layout.ListElement) layout.Dimensions {
+	p.list.Axis = layout.Vertical
+	if count > 0 && p.list.Position.First >= count {
+		p.list.ScrollTo(0)
+	}
+	dims := p.bar.LayoutList(gtx, look.palette, &p.list, count, func(gtx layout.Context, i int) layout.Dimensions {
+		return access.Scrollable(gtx, &p.list, i, func(gtx layout.Context) layout.Dimensions {
+			return row(gtx, i)
+		})
+	})
+	access.Place(gtx, image.Rectangle{Max: dims.Size}, &p.list)
+	return dims
+}
+
 func (c *choiceList) layout(gtx layout.Context, look dockLook, label string, rows []listRow, active int) layout.Dimensions {
 	if len(c.clicks) != len(rows) {
-		c.clicks = make([]widget.Clickable, len(rows))
+		c.clicks = make([]form.Control, len(rows))
 	}
-	c.list.Axis = layout.Vertical
 	if active != c.active {
 		c.active = active
-		c.list.ScrollTo(active)
+		c.popup.list.ScrollTo(active)
 	}
 	rowH := chrome.Dp(gtx, theme.ChoiceRowHeight)
 	peekCap := rowH*choiceVisibleRows + rowH/2
 	gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, 0)
 	gtx.Constraints.Max.Y = min(gtx.Constraints.Max.Y, max(chrome.Dp(gtx, theme.ControlHeight), peekCap))
+	line := gtx.Sp(unit.Sp(theme.SizeSmall) * unit.Sp(theme.LeadingWrapped))
+	room := gtx.Constraints.Max.Y - chrome.Dp(gtx, 3*theme.Space2+theme.Space3)
+	c.summaryLines = max(1, room/max(1, line)-2)
 	return chrome.Card(gtx, look.theme, theme.RadiusCard, func(gtx layout.Context) layout.Dimensions {
 		semantic.LabelOp(label).Add(gtx.Ops)
-		return c.bar.LayoutList(gtx, look.palette, &c.list, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
+		return c.popup.layout(gtx, look, len(rows), func(gtx layout.Context, i int) layout.Dimensions {
 			return access.Scope(gtx, access.Path("suggestions", label), func(gtx layout.Context) layout.Dimensions { return c.row(gtx, look, rows[i], i) })
 		})
 	})
@@ -67,12 +88,11 @@ func (c *choiceList) layout(gtx layout.Context, look dockLook, label string, row
 
 func (c *choiceList) row(gtx layout.Context, look dockLook, r listRow, i int) layout.Dimensions {
 	active, p := i == c.active, look.palette
-	return c.clicks[i].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		semantic.Button.Add(gtx.Ops)
-		semantic.LabelOp(r.primary).Add(gtx.Ops)
-		semantic.DescriptionOp(rowDescription(r)).Add(gtx.Ops)
+	c.clicks[i].Disabled = r.reason != ""
+	c.clicks[i].Reason = r.reason
+	node := platform.SemanticNode{ID: platform.NodeID(access.Path(r.primary, r.secondary)), Role: platform.RoleButton, Name: r.primary, Description: r.secondary, Reason: r.reason, Disabled: r.reason != "", Selectable: true, Selected: active, Action: "select"}
+	return c.clicks[i].Custom(gtx, form.CustomFace{Ring: p.Text, Radius: chrome.Dp(gtx, theme.RadiusTag), Node: node}, func(gtx layout.Context, hovered bool) layout.Dimensions {
 		semantic.SelectedOp(active).Add(gtx.Ops)
-		semantic.EnabledOp(r.reason == "").Add(gtx.Ops)
 		inset := layout.Inset{Top: unit.Dp(theme.Space2), Bottom: unit.Dp(theme.Space2), Left: unit.Dp(theme.Space3), Right: unit.Dp(theme.Space3)}
 		call, dims := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
 			return inset.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -83,7 +103,9 @@ func (c *choiceList) row(gtx layout.Context, look dockLook, r listRow, i int) la
 						return look.paintChoice(gtx, st, r.match.Runs(0, r.primary, r.offset))
 					},
 					func(gtx layout.Context) layout.Dimensions {
-						return look.paintChoice(gtx, small(p.Dim), r.match.Runs(1, rowDescription(r), 0))
+						st := small(p.Dim)
+						st.MaxLines = c.summaryLines
+						return look.paintChoice(gtx, st, r.match.Runs(1, rowDescription(r), 0))
 					},
 				)
 			})
@@ -94,21 +116,15 @@ func (c *choiceList) row(gtx layout.Context, look dockLook, r listRow, i int) la
 		case active:
 			chrome.FillRect(gtx, p.Tone, box)
 			chrome.FillRect(gtx, p.Text, image.Rectangle{Max: image.Pt(chrome.Dp(gtx, theme.SelectionBarWidth), size.Y)})
-		case r.reason == "" && c.clicks[i].Hovered():
+		case r.reason == "" && hovered:
 			chrome.RowHover(gtx, p, box, 0, false)
 		}
 		if r.reason == "" {
 			chrome.Cursor(gtx, box, pointer.CursorPointer)
 		}
 		call.Add(gtx.Ops)
-		c.registerChoice(gtx, size, r, i)
 		return layout.Dimensions{Size: size}
 	})
-}
-
-func (c *choiceList) registerChoice(gtx layout.Context, size image.Point, r listRow, i int) {
-	n := platform.SemanticNode{ID: platform.NodeID(access.Path(r.primary, r.secondary)), Role: platform.RoleButton, Name: r.primary, Description: r.secondary, Reason: r.reason, Disabled: r.reason != "", Selectable: true, Selected: i == c.active, Action: "select"}
-	access.Add(gtx, image.Rectangle{Max: size}, n, access.Actions{Click: &c.clicks[i], Scroll: func() { c.list.ScrollTo(i) }})
 }
 
 func rowDescription(r listRow) string {

@@ -13,6 +13,7 @@ type binding struct {
 	alias    string
 	list     *ast.CompositeLit
 	builder  *messageParts
+	ref      bool
 }
 
 type scope struct {
@@ -89,18 +90,40 @@ func (s source) declareValues(spec *ast.ValueSpec, values []ast.Expr, kind token
 
 func (s source) initial(typ ast.Expr, values []ast.Expr, i int) binding {
 	var value binding
+	var expr ast.Expr
 	if i < len(values) {
 		value.text = literalText(values[i])
-		expr := ast.Unparen(values[i])
+		expr = ast.Unparen(values[i])
 		value.list, _ = expr.(*ast.CompositeLit)
-		if typ == nil {
-			typ = constructedType(expr)
+		if constructed := constructedType(expr); constructed != nil {
+			typ = constructed
 		}
 	}
-	if len(s.scopes) != 0 && s.names(typ, "strings", "Builder") {
-		value.builder = new(messageParts)
+	if len(s.scopes) != 0 {
+		value.builder, value.ref = s.initialBuilder(typ, expr)
 	}
 	return value
+}
+
+func (s source) initialBuilder(typ, expr ast.Expr) (*messageParts, bool) {
+	if s.names(typ, "strings", "Builder") {
+		_, address := expr.(*ast.UnaryExpr)
+		_, allocated := expr.(*ast.CallExpr)
+		return new(messageParts), address || allocated
+	}
+	switch x := expr.(type) {
+	case *ast.Ident:
+		src := s.lookup(x.Name)
+		if src.builder != nil && !src.ref {
+			return new(messageParts), false
+		}
+		return src.builder, src.ref
+	case *ast.UnaryExpr:
+		if x.Op == token.AND {
+			return s.builderOf(x.X), true
+		}
+	}
+	return nil, false
 }
 
 func constructedType(expr ast.Expr) ast.Expr {

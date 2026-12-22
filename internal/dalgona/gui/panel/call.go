@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dalgona/client"
@@ -175,7 +177,7 @@ func ThreadContext(v *state.View, thread state.ThreadKey) string {
 		return ""
 	}
 	t, _ := v.Thread(thread)
-	return "Thread: " + threadTitle(t) + " on " + endpointName(v, thread.Endpoint)
+	return messages.PanelThreadContext(threadTitle(t), endpointName(v, thread.Endpoint))
 }
 
 func EndpointContext(v *state.View, id client.EndpointID) string {
@@ -185,9 +187,9 @@ func EndpointContext(v *state.View, id client.EndpointID) string {
 	ep, ok := endpointView(v, id)
 	name := endpointLabel(ep)
 	if !ok || ep.Phase == client.PhaseConnected {
-		return "Endpoint: " + name
+		return messages.PanelEndpoint(name)
 	}
-	return "Endpoint: " + name + " · " + state.PhaseName(ep.Phase)
+	return messages.PanelEndpointPhase(name, state.PhaseName(ep.Phase))
 }
 
 func decodeCall[T any](v state.CallView) (T, error) {

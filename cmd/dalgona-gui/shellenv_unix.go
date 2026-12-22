@@ -107,16 +107,15 @@ func killShellProbeGroup(p *os.Process) error {
 }
 
 func extractMarkedPath(out string) string {
-	start := strings.LastIndex(out, pathStartMarker)
-	if start < 0 {
+	_, rest, ok := strings.CutLast(out, pathStartMarker)
+	if !ok {
 		return ""
 	}
-	rest := out[start+len(pathStartMarker):]
-	end := strings.Index(rest, pathEndMarker)
-	if end < 0 {
+	path, _, ok := strings.Cut(rest, pathEndMarker)
+	if !ok {
 		return ""
 	}
-	return strings.Trim(rest[:end], "\r\n")
+	return strings.Trim(path, "\r\n")
 }
 
 func userHome() string {

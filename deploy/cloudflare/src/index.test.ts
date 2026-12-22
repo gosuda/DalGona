@@ -19,7 +19,7 @@ type WorkerEnv = Parameters<typeof worker.fetch>[1];
 
 type FakeEnv = {
 	BOX: { getByName: (name: string) => Stub };
-	DALGONA_TOKEN: string;
+	DALGONA_TOKEN: string | undefined;
 };
 
 const MASTER_TOKEN = "test-master-token";
@@ -46,14 +46,14 @@ function workerEnvFor(fake: FakeEnv): WorkerEnv {
 	if (typeof fake.BOX.getByName !== "function") {
 		throw new Error("test setup: fake BOX binding lacks getByName");
 	}
-	if (typeof fake.DALGONA_TOKEN !== "string") {
-		throw new Error("test setup: fake env lacks DALGONA_TOKEN");
-	}
 	const validated: unknown = fake;
 	return validated as WorkerEnv;
 }
 
-function createEnv(): { env: WorkerEnv; stubs: Map<string, Stub> } {
+function createEnv(token: string | null = MASTER_TOKEN): {
+	env: WorkerEnv;
+	stubs: Map<string, Stub>;
+} {
 	const stubs = new Map<string, Stub>();
 	const getByName = (name: string): Stub => {
 		const existing = stubs.get(name);
@@ -64,7 +64,10 @@ function createEnv(): { env: WorkerEnv; stubs: Map<string, Stub> } {
 		stubs.set(name, stub);
 		return stub;
 	};
-	const env = workerEnvFor({ BOX: { getByName }, DALGONA_TOKEN: MASTER_TOKEN });
+	const env = workerEnvFor({
+		BOX: { getByName },
+		DALGONA_TOKEN: token ?? undefined,
+	});
 	return { env, stubs };
 }
 
@@ -391,6 +394,26 @@ test("returns 401 for a non bearer scheme", async () => {
 	assert.equal(stubs.size, 0);
 });
 
+for (const [label, token] of [
+	["unset", null],
+	["empty", ""],
+] as const) {
+	test(`refuses every bearer when the worker token is ${label}`, async () => {
+		const { env, stubs } = createEnv(token);
+		const attempts: Request[] = [
+			request("/box/alpha", { bearer: "", method: "POST" }),
+			request("/box/alpha", { headers: { Authorization: "Bearer " } }),
+			request("/box/alpha", { bearer: "undefined", method: "POST" }),
+			request("/box/alpha", { method: "DELETE" }),
+		];
+		for (const attempt of attempts) {
+			const response = await worker.fetch(attempt, env);
+			assert.equal(response.status, 500);
+		}
+		assert.equal(stubs.size, 0);
+	});
+}
+
 type BoxContext = ConstructorParameters<typeof Box>[0];
 type BoxEnvironment = ConstructorParameters<typeof Box>[1];
 
@@ -410,20 +433,23 @@ function boxContext(name: string | undefined): BoxContext {
 	return ctx as BoxContext;
 }
 
-function boxEnvironment(): BoxEnvironment {
+function boxEnvironment(token: string | null): BoxEnvironment {
 	const env: unknown = {
 		BOX: {
 			getByName: (): never => {
 				throw new Error("test setup: Box test never uses BOX");
 			},
 		},
-		DALGONA_TOKEN: MASTER_TOKEN,
+		DALGONA_TOKEN: token ?? undefined,
 	};
 	return env as BoxEnvironment;
 }
 
-function createBox(name: string | undefined): { box: Box; seen: ObservedBox } {
-	const box = new Box(boxContext(name), boxEnvironment());
+function createBox(
+	name: string | undefined,
+	token: string | null = MASTER_TOKEN,
+): { box: Box; seen: ObservedBox } {
+	const box = new Box(boxContext(name), boxEnvironment(token));
 	return { box, seen: observed(box) };
 }
 
@@ -442,6 +468,25 @@ test("Box answers 500 and forwards nothing without a box name", async () => {
 	assert.equal(emptyResponse.status, 500);
 	assert.equal(empty.seen.forwarded.length, 0);
 });
+
+for (const [label, token] of [
+	["unset", null],
+	["empty", ""],
+] as const) {
+	test(`Box answers 500 and derives no token when the worker token is ${label}`, async () => {
+		for (const lifecycle of [null, "start", "destroy"]) {
+			const { box, seen } = createBox("alpha", token);
+			const headers: Record<string, string> =
+				lifecycle === null ? {} : { "X-Dalgona-Lifecycle": lifecycle };
+			const response = await box.fetch(
+				new Request("https://worker.test/", { headers }),
+			);
+			assert.equal(response.status, 500);
+			assert.equal(seen.forwarded.length, 0);
+			assert.equal(seen.envVars?.["DALGONA_BOX_TOKEN"], undefined);
+		}
+	});
+}
 
 test("Box forwards the derived box token instead of the worker token", async () => {
 	const { box, seen } = createBox("alpha");

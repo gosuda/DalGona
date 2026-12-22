@@ -124,6 +124,17 @@ func (t *Terminal) setMode(bit modeSet, set bool) {
 		if set {
 			t.replyResize()
 		}
+	case modeLeftRight:
+		if !set {
+			t.resetHorizontalMargins()
+		}
+	}
+}
+
+func (t *Terminal) resetHorizontalMargins() {
+	for i := range t.screens {
+		s := &t.screens[i]
+		s.scroll.left, s.scroll.right = 0, s.columns()
 	}
 }
 

@@ -4,17 +4,23 @@ package panel
 
 import (
 	"encoding/json/v2"
+	"fmt"
+	"image"
 	"slices"
 	"strings"
 	"testing"
 
+	"gioui.org/io/key"
 	"gioui.org/io/semantic"
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
 const (
@@ -220,6 +226,88 @@ func rejectSettingsWrite(h *harness, fault *rpc.RPCError) {
 	h.settle()
 }
 
+func selectMountedSettingsDraft(t *testing.T, h *harness) {
+	t.Helper()
+	tabTo := func(name string, mods key.Modifiers) {
+		t.Helper()
+		for range 16 {
+			h.press(key.NameTab, mods)
+			if assertFocusedSettingsInView(t, h).Name == name {
+				return
+			}
+		}
+		t.Fatalf("did not reach %q", name)
+	}
+	tabTo("Nerd", 0)
+	h.press(key.NameSpace, 0)
+	tabTo("No prompts", key.ModShift)
+	h.press(key.NameSpace, 0)
+	tabTo("Nerd", 0)
+	if !assertFocusedSettingsInView(t, h).Checked {
+		t.Fatal("last group lost its selection")
+	}
+}
+
+func submitMountedSettingsDraft(t *testing.T, h *harness, read state.Call, version string) state.Call {
+	t.Helper()
+	h.click("Save")
+	c := h.call("config/batchWrite")
+	got := params[batchWrite](t, c)
+	want := []settingEdit{replaceEdit("approval", "yolo"), replaceEdit("icons", "nerd")}
+	if c.Endpoint != read.Endpoint || !c.Operation || got.ExpectedVersion != version || !slices.Equal(got.Edits, want) {
+		t.Fatalf("wrong Settings write: %+v %+v", c, got)
+	}
+	h.running(c)
+	h.settle()
+	if n := h.ax.Find(t, "Save", platform.RoleButton); !n.Disabled || n.Bounds.Empty() {
+		t.Fatalf("busy Save = %+v", n)
+	}
+	h.click("Save")
+	if !slices.Equal(h.methods(), []string{"config/batchWrite"}) {
+		t.Fatalf("busy save sent %q", h.methods())
+	}
+	return c
+}
+
+func TestSettingsMountedSaveRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		size  image.Point
+		scale float32
+	}{{image.Pt(320, 320), 2}, {image.Pt(900, 600), 1}} {
+		t.Run(tc.size.String(), func(t *testing.T) {
+			h := newHarness(t)
+			h.size, h.textScale, h.ax = tc.size, tc.scale, accesstest.New()
+			h.open(shell.Route{Panel: "settings"})
+			read := h.call("dalgona/settings/read")
+			h.take()
+			h.answer(read, reviewedSettingsPayload())
+			selectMountedSettingsDraft(t, h)
+			submitMountedSettingsDraft(t, h, read, originalRevision)
+			rejectSettingsWrite(h, &rpc.RPCError{Code: rpc.CodeInvalidParams, Message: "configuration is read-only"})
+			showSettingsError(t, h, "Could not save settings: configuration is read-only")
+			submitMountedSettingsDraft(t, h, read, originalRevision)
+			rejectSettingsWrite(h, &rpc.RPCError{Code: rpc.CodeInvalidRequest, Message: "settings changed"})
+			if !slices.Equal(h.methods(), []string{"dalgona/settings/read"}) {
+				t.Fatalf("conflict sent %q", h.methods())
+			}
+			reload := h.call("dalgona/settings/read")
+			h.take()
+			payload := reviewedSettingsPayload()
+			payload["version"] = latestRevision
+			payload["settings"].([]settingRow)[1].Value = "high"
+			h.answer(reload, payload)
+			if len(h.methods()) != 0 || h.closed != 0 {
+				t.Fatalf("conflict sent %q and closed %d times", h.methods(), h.closed)
+			}
+			retry := submitMountedSettingsDraft(t, h, read, latestRevision)
+			h.answer(retry, map[string]any{"status": "ok"})
+			if refresh := submitted[state.RefreshEndpoint](h.intents); len(refresh) != 1 || refresh[0].Endpoint != read.Endpoint || h.closed != 1 {
+				t.Fatalf("success refreshed %v and closed %d", refresh, h.closed)
+			}
+		})
+	}
+}
+
 func TestSettingsRejectionKeepsDraftAndVersion(t *testing.T) {
 	payload := sampleSettings("auto")
 	h := settingsPanelWithPayload(t, payload)
@@ -278,7 +366,7 @@ func checkSettingsRebase(t *testing.T, h *harness) {
 	if n, _ := h.node(semantic.RadioButton, "15"); !n.Desc.Selected {
 		t.Fatal("conflict lost the local reserve")
 	}
-	if got := h.panels.settings.roots.text(); got != "/external" {
+	if got := h.panels.settings.roots.Text(); got != "/external" {
 		t.Fatalf("conflict did not refresh untouched writable roots: %q", got)
 	}
 	h.click("Save")
@@ -377,5 +465,99 @@ func TestSettingsRejectInvalidRevisionBeforeSave(t *testing.T) {
 			continue
 		}
 		h.want("Incompatible settings response", "Try again")
+	}
+}
+
+func TestSettingsReadFailureRefreshesFocusAndShowsErrorAt320x320(t *testing.T) {
+	const cause = "settings file unavailable"
+	errorText := "Unable to read the settings: " + cause
+	for _, tc := range []struct {
+		name     string
+		pending  int
+		activate key.Name
+	}{
+		{"one pending frame, Enter", 1, key.NameReturn},
+		{"one pending frame, Space", 1, key.NameSpace},
+		{"several pending frames, Enter", 4, key.NameReturn},
+		{"several pending frames, Space", 4, key.NameSpace},
+	} {
+		for _, scale := range []float32{1, 2} {
+			t.Run(fmt.Sprintf("%s/%.0fx", tc.name, scale), func(t *testing.T) {
+				h := newHarness(t)
+				h.size, h.textScale = image.Pt(320, 320), scale
+				h.ax = accesstest.New()
+				h.panels.Opened(shell.Route{Panel: "settings"})
+				for range tc.pending {
+					h.frame()
+				}
+				h.fail(h.call("dalgona/settings/read"), cause)
+				h.wait(theme.MotionEnter)
+				checkSettingsReadFailureRecovery(t, h, settingsScrollViewport(t, h), errorText)
+				h.take()
+				h.press(tc.activate, 0)
+				if got := h.methods(); !slices.Equal(got, []string{"dalgona/settings/read"}) {
+					t.Errorf("%v after failed read sent %v, want one settings read", tc.activate, got)
+				}
+			})
+		}
+	}
+}
+
+func checkSettingsReadFailureRecovery(t *testing.T, h *harness, view image.Rectangle, errorText string) {
+	t.Helper()
+	retry := h.ax.Find(t, "Try again", platform.RoleButton)
+	if focus := h.ax.Tree.Snapshot().Focus(); focus != retry.ID {
+		t.Errorf("focus after read failure = %q, want Try again %q", focus, retry.ID)
+	}
+	button, ok := h.button("Try again")
+	if !ok || retry.Disabled || button.Desc.Bounds.Empty() || !button.Desc.Bounds.In(view) {
+		t.Errorf("retry action %v is not usable within %v", button.Desc.Bounds, view)
+	}
+	message, shown := h.nodeLabel(errorText)
+	if !shown || message.Desc.Bounds.Empty() || !message.Desc.Bounds.In(view) {
+		t.Errorf("read error %q at %v is not completely visible within %v", errorText, message.Desc.Bounds, view)
+	}
+}
+
+func TestSettingsReadFailurePreservesDeliberateNavigation(t *testing.T) {
+	h := newHarness(t)
+	h.size = image.Pt(900, 600)
+	h.ax = accesstest.New()
+	h.open(shell.Route{Panel: "settings"})
+	h.wait(theme.MotionEnter)
+	h.press(key.NameTab, 0)
+	selected := h.ax.Find(t, "MCP servers", platform.RoleButton)
+	if h.ax.Tree.Snapshot().Focus() != selected.ID {
+		t.Fatal("Tab did not move to MCP servers while settings loaded")
+	}
+	h.fail(h.call("dalgona/settings/read"), "settings file unavailable")
+	if focus := h.ax.Tree.Snapshot().Focus(); focus != selected.ID {
+		t.Fatalf("failed read took focus from %q to %q", selected.ID, focus)
+	}
+}
+
+func TestSettingsReadFailureKeepsReturnToEndpointsFocus(t *testing.T) {
+	for _, size := range []image.Point{image.Pt(900, 600), image.Pt(320, 320)} {
+		t.Run(size.String(), func(t *testing.T) {
+			h := newHarness(t)
+			h.size = size
+			h.ax = accesstest.New()
+			h.open(shell.Route{Panel: "settings"})
+			h.wait(theme.MotionEnter)
+			h.press(key.NameTab, 0)
+			selected := h.ax.Find(t, "MCP servers", platform.RoleButton)
+			if h.ax.Tree.Snapshot().Focus() != selected.ID {
+				t.Fatal("Tab did not move to MCP servers while settings loaded")
+			}
+			h.press(key.NameTab, key.ModShift)
+			endpoints := h.ax.Find(t, "Endpoints", platform.RoleButton)
+			if focus := h.ax.Tree.Snapshot().Focus(); focus != endpoints.ID {
+				t.Fatalf("Shift+Tab did not move to Endpoints, focus = %q, want %q", focus, endpoints.ID)
+			}
+			h.fail(h.call("dalgona/settings/read"), "settings file unavailable")
+			if focus := h.ax.Tree.Snapshot().Focus(); focus != endpoints.ID {
+				t.Fatalf("failed read took focus from Endpoints %q to %q", endpoints.ID, focus)
+			}
+		})
 	}
 }

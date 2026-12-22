@@ -5,8 +5,12 @@ package panel
 import (
 	"cmp"
 	"maps"
-	"strconv"
 	"strings"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 
 	"gioui.org/layout"
 
@@ -38,21 +42,21 @@ type presetPanel struct {
 	selected        string
 	presets         []rpc.PresetItem
 	roles           map[string]rpc.RoleOverrideState
-	choices         []Choice
-	threadScopeBtn  Button
-	globalScopeBtn  Button
-	resetPresetBtn  Button
-	applyBtn        Button
-	retryBtn        Button
+	choices         []form.Control
+	threadScopeBtn  form.Control
+	globalScopeBtn  form.Control
+	resetPresetBtn  form.Control
+	applyBtn        form.Control
+	retryBtn        form.Control
 	resettingPreset bool
 	editRole        string
-	roleEditBtns    [4]Button
-	roleResetBtns   [4]Button
-	roleModel       field
+	roleEditBtns    [4]form.Control
+	roleResetBtns   [4]form.Control
+	roleModel       form.Field
 	roleEffort      string
 	roleOptions     []rpc.ReasoningEffortOption
-	roleEffortBtns  []Button
-	roleSaveBtn     Button
+	roleEffortBtns  []form.Control
+	roleSaveBtn     form.Control
 	roleAction      string
 	readErr         string
 	saveErr         string
@@ -68,12 +72,12 @@ func (p *presetPanel) open(r shell.Route) {
 	*p = presetPanel{
 		thread:    r.Thread,
 		scope:     scope,
-		roleModel: newField("Role model", linePolicy),
+		roleModel: form.Field{Label: "Role model", Policy: linePolicy},
 	}
 }
 
 func (p *presetPanel) textInputFocused(gtx layout.Context) bool {
-	return p.roleModel.focused(gtx)
+	return p.roleModel.Focused(gtx)
 }
 
 func (p *presetPanel) release(out *[]state.Intent) {
@@ -82,7 +86,7 @@ func (p *presetPanel) release(out *[]state.Intent) {
 	p.roleCall.release(out)
 	p.decider.update.release(out)
 	p.decider.check.release(out)
-	p.roleModel.clear()
+	p.roleModel.Clear()
 }
 
 func (p *presetPanel) load(s *scene) {
@@ -120,7 +124,7 @@ func (p *presetPanel) applyListResult(res rpc.PresetListResult) {
 	p.advisor = res.Advisor
 	p.presets = res.Presets
 	p.roles = maps.Clone(res.Roles)
-	p.choices = make([]Choice, len(res.Presets))
+	p.choices = make([]form.Control, len(res.Presets))
 	if p.thread.Thread == "" {
 		p.scope = rpc.PresetScopeGlobal
 	} else if res.Scope != "" && p.scope == "" {
@@ -150,7 +154,7 @@ func (p *presetPanel) settleSave(s *scene) {
 		return
 	}
 	p.active = p.selected
-	s.announce(platform.AnnounceCompletion, "Preset set to "+p.selected)
+	s.announce(platform.AnnounceCompletion, messages.PanelPresetSet(p.selected))
 	s.close()
 }
 
@@ -176,7 +180,7 @@ func (p *presetPanel) settleRole(s *scene) {
 	}
 	p.roleDone = p.roleAction
 	p.editRole = ""
-	p.roleModel.clear()
+	p.roleModel.Clear()
 	s.refreshAfterSave(v, p.endpoint)
 	s.announce(platform.AnnounceCompletion, p.roleDone)
 }
@@ -268,7 +272,7 @@ func (p *presetPanel) handleRoleClicks(gtx layout.Context, s *scene) {
 }
 
 func (p *presetPanel) handleRoleEditorClicks(gtx layout.Context, s *scene) {
-	ev := p.roleModel.update(gtx, s.frame)
+	ev := p.roleModel.Update(gtx, s.frame.RequestDismiss)
 	for i, effort := range p.roleOptions {
 		if p.roleEffortBtns[i].Clicked(gtx) {
 			p.toggleRoleEffort(effort.ReasoningEffort)
@@ -276,16 +280,16 @@ func (p *presetPanel) handleRoleEditorClicks(gtx layout.Context, s *scene) {
 	}
 	p.updateRoleOptions(s)
 	if len(p.roleEffortBtns) < len(p.roleOptions) {
-		p.roleEffortBtns = make([]Button, len(p.roleOptions))
+		p.roleEffortBtns = make([]form.Control, len(p.roleOptions))
 	}
-	if (p.roleSaveBtn.Clicked(gtx) || ev.submit) && !p.roleCall.running() {
+	if (p.roleSaveBtn.Clicked(gtx) || ev.Submit) && !p.roleCall.running() {
 		p.startRoleSave(s)
 	}
 }
 
 func (p *presetPanel) updateRoleOptions(s *scene) {
 	ep, _ := endpointView(s.env.View, p.endpoint)
-	id := cmp.Or(strings.TrimSpace(p.roleModel.text()), p.roleState(p.editRole).Model, ep.Config.Model)
+	id := cmp.Or(strings.TrimSpace(p.roleModel.Text()), p.roleState(p.editRole).Model, ep.Config.Model)
 	p.roleOptions = nil
 	if id == "" {
 		return
@@ -319,14 +323,14 @@ func declaredRoleEffort(model rpc.Model, selected string) string {
 func (p *presetPanel) openRoleEditor(role string) {
 	if p.editRole == role {
 		p.editRole = ""
-		p.roleModel.clear()
+		p.roleModel.Clear()
 		return
 	}
 	st := p.roleState(role)
 	p.editRole = role
 	p.roleEffort = st.Effort
 	p.roleErr, p.roleDone = "", ""
-	if ed := p.roleModel.ensure(); ed != nil {
+	if ed := p.roleModel.Ensure(); ed != nil {
 		_ = ed.SetDraft(textinput.Draft{Text: st.Model})
 	}
 }
@@ -342,7 +346,7 @@ func (p *presetPanel) toggleRoleEffort(effort string) {
 
 func (p *presetPanel) startRoleReset(s *scene, role string) {
 	p.roleErr, p.roleDone = "", ""
-	p.roleAction = "Reset " + role + " role override."
+	p.roleAction = messages.PanelRoleReset(role)
 	p.roleCall.start(s, request{
 		endpoint: p.endpoint,
 		method:   rpc.MethodRoleSet,
@@ -356,7 +360,7 @@ func (p *presetPanel) startRoleReset(s *scene, role string) {
 }
 
 func (p *presetPanel) startRoleSave(s *scene) {
-	model := strings.TrimSpace(p.roleModel.text())
+	model := strings.TrimSpace(p.roleModel.Text())
 	if model != p.roleState(p.editRole).Model && p.roleOptions == nil {
 		p.roleEffort = ""
 	}
@@ -365,11 +369,11 @@ func (p *presetPanel) startRoleSave(s *scene) {
 		return
 	}
 	if err := linePolicy.Check(model); err != nil {
-		p.roleModel.fault = faultNotice(err, linePolicy)
+		p.roleModel.Fault = form.FaultNotice(err, linePolicy)
 		return
 	}
 	p.roleErr, p.roleDone = "", ""
-	p.roleAction = "Updated " + p.editRole + " role."
+	p.roleAction = messages.PanelRoleUpdated(p.editRole)
 	p.roleCall.start(s, request{
 		endpoint: p.endpoint,
 		method:   rpc.MethodRoleSet,
@@ -394,7 +398,7 @@ func (p *presetPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	p.updateDecider(gtx, s)
 	content := append(p.decider.rows(s), p.body(s)...)
 	if p.saveErr != "" {
-		content = append(content, s.alert("Could not switch preset: "+p.saveErr))
+		content = append(content, s.alert(messages.PanelSwitchPresetFailed(p.saveErr)))
 	}
 	p.applyBtn.Disabled = !p.loaded || p.selected == "" || p.selected == p.effectiveActive()
 	p.applyBtn.Busy = ""
@@ -402,7 +406,7 @@ func (p *presetPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 		p.applyBtn.Busy = "Applying"
 	}
 	actions := []layout.Widget{func(gtx layout.Context) layout.Dimensions {
-		return p.applyBtn.Layout(gtx, s.frame, s.env, "Apply preset", Point)
+		return p.applyBtn.Button(gtx, s.frame.Focusable, s.env, "Apply preset", chrome.ButtonPoint)
 	}}
 	n, row := rows(content)
 	return s.show(gtx, Content{
@@ -418,9 +422,9 @@ func (p *presetPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 func (p *presetPanel) body(s *scene) []layout.Widget {
 	if p.readErr != "" {
 		return []layout.Widget{
-			s.alert("Could not load presets: " + p.readErr),
+			s.alert(messages.PanelLoadPresetsFailed(p.readErr)),
 			func(gtx layout.Context) layout.Dimensions {
-				return p.retryBtn.Layout(gtx, s.frame, s.env, "Try again", Secondary)
+				return p.retryBtn.Button(gtx, s.frame.Focusable, s.env, "Try again", chrome.ButtonSecondary)
 			},
 		}
 	}
@@ -434,9 +438,9 @@ func (p *presetPanel) body(s *scene) []layout.Widget {
 }
 
 func (p *presetPanel) scopeRows(s *scene) []layout.Widget {
-	threadKind, globalKind := Secondary, Quiet
+	threadKind, globalKind := chrome.ButtonSecondary, chrome.ButtonQuiet
 	if p.scope == rpc.PresetScopeGlobal {
-		threadKind, globalKind = Quiet, Secondary
+		threadKind, globalKind = chrome.ButtonQuiet, chrome.ButtonSecondary
 	}
 	busy := p.save.running() || p.roleCall.running()
 	p.threadScopeBtn.Disabled = p.thread.Thread == "" || busy
@@ -444,14 +448,14 @@ func (p *presetPanel) scopeRows(s *scene) []layout.Widget {
 	out := []layout.Widget{
 		s.legend("Scope"),
 		func(gtx layout.Context) layout.Dimensions {
-			return flow(gtx, []layout.Widget{
+			return form.Flow(gtx, theme.Space3,
 				func(gtx layout.Context) layout.Dimensions {
-					return p.threadScopeBtn.Layout(gtx, s.frame, s.env, "This thread", threadKind)
+					return p.threadScopeBtn.Button(gtx, s.frame.Focusable, s.env, "This thread", threadKind)
 				},
 				func(gtx layout.Context) layout.Dimensions {
-					return p.globalScopeBtn.Layout(gtx, s.frame, s.env, "Global default", globalKind)
+					return p.globalScopeBtn.Button(gtx, s.frame.Focusable, s.env, "Global default", globalKind)
 				},
-			})
+			)
 		},
 	}
 	if note := p.activePresetNote(); note != "" {
@@ -463,7 +467,7 @@ func (p *presetPanel) scopeRows(s *scene) []layout.Widget {
 			p.resetPresetBtn.Busy = "Resetting"
 		}
 		out = append(out, func(gtx layout.Context) layout.Dimensions {
-			return p.resetPresetBtn.Layout(gtx, s.frame, s.env, "Reset preset", Quiet)
+			return p.resetPresetBtn.Button(gtx, s.frame.Focusable, s.env, "Reset preset", chrome.ButtonQuiet)
 		})
 	}
 	return out
@@ -475,9 +479,9 @@ func (p *presetPanel) activePresetNote() string {
 		return ""
 	}
 	if p.scope == rpc.PresetScopeThread && p.presetInherited && p.globalActive != "" {
-		return "Active preset: " + active + " · Inherited from global default"
+		return messages.PanelInheritedPreset(active)
 	}
-	return "Active preset: " + active
+	return messages.PanelActivePreset(active)
 }
 
 func (p *presetPanel) canResetPreset() bool {
@@ -494,7 +498,7 @@ func (p *presetPanel) presetListRows(s *scene) []layout.Widget {
 		idx := i
 		item := p.presets[idx]
 		out = append(out, func(gtx layout.Context) layout.Dimensions {
-			return p.choices[idx].Layout(gtx, s.frame, s.env, Option{
+			return p.choices[idx].Radio(gtx, s.frame.Focusable, s.env, form.Option{
 				Label:       item.Name,
 				Description: presetDescription(item),
 				Marker:      presetMarker(item, active),
@@ -519,15 +523,15 @@ func (p *presetPanel) roleRows(s *scene) []layout.Widget {
 		out = append(out, s.para(p.roleDone))
 	}
 	if p.roleErr != "" {
-		out = append(out, s.alert("Could not update role: "+p.roleErr))
+		out = append(out, s.alert(messages.PanelUpdateRoleFailed(p.roleErr)))
 	}
 	return out
 }
 
 func (p *presetPanel) roleSummaryRow(s *scene, idx int, role string, st rpc.RoleOverrideState) layout.Widget {
-	editKind := Quiet
+	editKind := chrome.ButtonQuiet
 	if p.editRole == role {
-		editKind = Secondary
+		editKind = chrome.ButtonSecondary
 	}
 	p.roleResetBtns[idx].Disabled = st.Inherited || p.roleCall.running()
 	if role == rpc.PresetRoleDefault && p.scope == rpc.PresetScopeThread && st.Effort == "auto" {
@@ -541,11 +545,11 @@ func (p *presetPanel) roleSummaryRow(s *scene, idx int, role string, st rpc.Role
 			layout.Flexed(1, s.code(summary)),
 			layout.Rigid(layout.Spacer{Width: dpUnit(theme.Space2)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return p.roleEditBtns[idx].Layout(gtx, s.frame, s.env, "Edit "+role, editKind)
+				return p.roleEditBtns[idx].Button(gtx, s.frame.Focusable, s.env, messages.PanelEditRole(role), editKind)
 			}),
 			layout.Rigid(layout.Spacer{Width: dpUnit(theme.Space1)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return p.roleResetBtns[idx].Layout(gtx, s.frame, s.env, "Reset "+role, Quiet)
+				return p.roleResetBtns[idx].Button(gtx, s.frame.Focusable, s.env, messages.PanelResetRole(role), chrome.ButtonQuiet)
 			}),
 		)
 	}
@@ -553,17 +557,17 @@ func (p *presetPanel) roleSummaryRow(s *scene, idx int, role string, st rpc.Role
 
 func (p *presetPanel) roleEditorRows(s *scene) []layout.Widget {
 	out := []layout.Widget{
-		func(gtx layout.Context) layout.Dimensions { return p.roleModel.layout(gtx, s) },
+		func(gtx layout.Context) layout.Dimensions { return p.roleModel.Layout(gtx, s.frame.Focusable, s.env) },
 		func(gtx layout.Context) layout.Dimensions {
 			btns := make([]layout.Widget, 0, len(p.roleOptions)+1)
 			for i, effort := range p.roleOptions {
 				label := effort.ReasoningEffort
-				kind := Quiet
+				kind := chrome.ButtonQuiet
 				if p.roleEffort == label {
-					kind = Secondary
+					kind = chrome.ButtonSecondary
 				}
 				btns = append(btns, func(gtx layout.Context) layout.Dimensions {
-					return p.roleEffortBtns[i].Layout(gtx, s.frame, s.env, label, kind)
+					return p.roleEffortBtns[i].Button(gtx, s.frame.Focusable, s.env, label, kind)
 				})
 			}
 			p.roleSaveBtn.Busy = ""
@@ -571,9 +575,9 @@ func (p *presetPanel) roleEditorRows(s *scene) []layout.Widget {
 				p.roleSaveBtn.Busy = "Saving"
 			}
 			btns = append(btns, func(gtx layout.Context) layout.Dimensions {
-				return p.roleSaveBtn.Layout(gtx, s.frame, s.env, "Save role", Secondary)
+				return p.roleSaveBtn.Button(gtx, s.frame.Focusable, s.env, "Save role", chrome.ButtonSecondary)
 			})
-			return flow(gtx, btns)
+			return form.Flow(gtx, theme.Space3, btns...)
 		},
 	}
 	return out
@@ -650,19 +654,19 @@ func presetContext(s *scene, thread state.ThreadKey, ep client.EndpointID) strin
 func presetDescription(item rpc.PresetItem) string {
 	var parts []string
 	if item.Default != "" {
-		parts = append(parts, "default "+item.Default)
+		parts = append(parts, messages.PanelPresetDefault(item.Default))
 	}
 	if item.Slow != "" {
-		parts = append(parts, "slow "+item.Slow)
+		parts = append(parts, messages.PanelPresetSlow(item.Slow))
 	}
 	if item.Smol != "" {
-		parts = append(parts, "smol "+item.Smol)
+		parts = append(parts, messages.PanelPresetSmol(item.Smol))
 	}
 	if advisor := cmp.Or(item.Advisor, item.Roles[rpc.PresetRoleAdvisor].Model); advisor != "" {
-		parts = append(parts, "advisor "+advisor)
+		parts = append(parts, messages.PanelPresetAdvisor(advisor))
 	}
 	if len(item.Roles) > 0 {
-		parts = append(parts, strconv.Itoa(len(item.Roles))+" roles")
+		parts = append(parts, messages.PanelPresetRoles(len(item.Roles)))
 	}
 	return strings.Join(parts, " · ")
 }

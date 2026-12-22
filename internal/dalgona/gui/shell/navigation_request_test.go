@@ -13,7 +13,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
-const nextWaitingCommand = "Next waiting thread"
+const nextWaitingCommand = "Next request"
 
 func waitingRouteSnapshot(lane int, head string) (state.Snapshot, *state.ThreadView) {
 	s := requestLanes()
@@ -155,7 +155,7 @@ func TestWaitingNoticeRetiresQuietlyWithoutAnActivePress(t *testing.T) {
 func TestWaitingActionsRejectDisappearedTarget(t *testing.T) {
 	previous, _ := waitingRouteSnapshot(1, "first")
 	empty := requestLanes()
-	const other = "Next waiting thread notes"
+	const other = "Next request notes"
 	addRequestThread(&empty, empty.Endpoints[0].Link, "notes", other)
 	before, after := previous.View(), empty.View()
 	t.Run("notice click", func(t *testing.T) {

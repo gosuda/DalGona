@@ -5,7 +5,6 @@ package composer
 import (
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"image"
 	"strings"
 
@@ -13,6 +12,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
@@ -52,7 +52,7 @@ func (img *chipImage) inspect(c state.Attachment) {
 		return
 	}
 	img.format = header.Format
-	img.details = fmt.Sprintf("%s · %s · %d × %d pixels · %s", c.Name, strings.ToUpper(header.Format.String()), header.Width, header.Height, byteSize(len(img.data)))
+	img.details = messages.ComposerImageDetails(c.Name, strings.ToUpper(header.Format.String()), image.Pt(header.Width, header.Height), byteSize(len(img.data)))
 }
 
 func (d *Dock) chipImage(gtx layout.Context, c state.Attachment, open bool) *chipImage {
@@ -147,13 +147,13 @@ func (img *chipImage) thumbnail(gtx layout.Context, palette theme.Palette, name 
 		return layout.Dimensions{Size: box}
 	}
 	return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return img.thumb.paint.Layout(gtx, box, "Thumbnail of "+name)
+		return img.thumb.paint.Layout(gtx, box, messages.ComposerThumbnail(name))
 	})
 }
 
 func (img *chipImage) preview(gtx layout.Context, name string) layout.Dimensions {
 	side := gtx.Constraints.Max.X
-	return img.full.paint.Layout(gtx, image.Pt(side, side), "Preview of "+name)
+	return img.full.paint.Layout(gtx, image.Pt(side, side), messages.ComposerPreview(name))
 }
 
 func (d *Dock) releaseChip(id string) {

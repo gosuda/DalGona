@@ -51,6 +51,7 @@ type Read struct {
 
 type Replica struct {
 	term          *vtstate.Terminal
+	selectionRow  []vtstate.Cell
 	nextOffset    uint64
 	resizeOrdinal uint64
 }
@@ -68,6 +69,7 @@ func (r *Replica) Refresh(info CheckpointInfo, body []byte) error {
 	if err != nil {
 		return err
 	}
+	clear(r.selectionRow)
 	r.term, r.nextOffset, r.resizeOrdinal = term, info.NextOffset, info.ResizeOrdinal
 	return nil
 }

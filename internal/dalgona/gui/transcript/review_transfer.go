@@ -16,16 +16,17 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 )
 
 func (r *reviewer) startCopy() {
 	l, err := r.logical(reviewTransfer)
 	if err != nil {
-		r.setStatus("Copy all failed: " + err.Error())
+		r.setStatus(messages.ReaderCopyAllFailed(err.Error()))
 		return
 	}
-	r.setStatus("Copying the full text")
+	r.setStatus(messages.ReaderCopyingFullText)
 	r.stageCopy(l, l.write)
 }
 
@@ -166,31 +167,31 @@ func (r *reviewer) flushCopy(gtx layout.Context) {
 	}
 	if r.spill != nil {
 		r.spill, r.t.pendingCopy = nil, nil
-		r.t.notice = "Copied the selection."
+		r.t.notice = messages.ReaderCopiedSelection
 		if err != nil {
-			r.t.notice = "Copy failed: " + err.Error()
+			r.t.notice = messages.ReaderCopyFailed(err.Error())
 		}
 		return
 	}
 	if err != nil {
-		r.setStatus("Copy all failed: " + err.Error())
+		r.setStatus(messages.ReaderCopyAllFailed(err.Error()))
 		return
 	}
-	r.setStatus("Copied the full text: " + byteSize(uint64(copy.size))) //nolint:gosec // size is a count of bytes successfully written.
+	r.setStatus(messages.ReaderCopiedFullText(byteSize(uint64(copy.size)))) //nolint:gosec // size is a count of bytes successfully written.
 }
 
 func (r *reviewer) startExport() {
 	save := r.t.deps.Save
 	if save == nil {
-		r.setStatus("Export failed: " + errNoSave.Error())
+		r.setStatus(messages.ReaderExportFailed(errNoSave.Error()))
 		return
 	}
 	l, err := r.logical(reviewTransfer)
 	if err != nil {
-		r.setStatus("Export failed: " + err.Error())
+		r.setStatus(messages.ReaderExportFailed(err.Error()))
 		return
 	}
-	r.setStatus("Choose where to save the full text")
+	r.setStatus(messages.ReaderChooseFullTextDestination)
 	r.start("export", func(ctx context.Context, gen uint64) {
 		defer l.releaseInline()
 		choice, err := save(ctx, platform.DialogRequest{Kind: platform.DialogSaveFile, Title: "Export full text", SuggestedName: "full-text.txt"})
@@ -202,32 +203,32 @@ func (r *reviewer) startExport() {
 			return l.write(ctx, logicalPager{r: r, l: l}, w)
 		})
 		if err != nil {
-			r.commit(gen, func() { r.status = "Export failed; the destination was not replaced: " + err.Error() })
+			r.commit(gen, func() { r.status = messages.ReaderDestinationUnchanged(err.Error()) })
 			return
 		}
-		r.commit(gen, func() { r.status = "Exported the full text to " + choice.Files[0] })
+		r.commit(gen, func() { r.status = messages.ReaderExportedFullText(choice.Files[0]) })
 	})
 }
 
 func exportOutcome(err error, choice platform.DialogResult) string {
 	switch {
 	case err != nil:
-		return "Export failed: " + err.Error()
+		return messages.ReaderExportFailed(err.Error())
 	case choice.Cancelled:
-		return "Export stopped."
+		return messages.ReaderExportStopped
 	}
-	return "Export failed: choose exactly one destination file."
+	return messages.ReaderChooseOneDestination
 }
 
 func (r *reviewer) startFind() {
 	query := r.find.Draft().Text
 	if query == "" {
-		r.setStatus("Type text to find.")
+		r.setStatus(messages.ReaderFindPrompt)
 		return
 	}
 	l, err := r.logical(reviewDisplay)
 	if err != nil {
-		r.setStatus("Find failed: " + err.Error())
+		r.setStatus(messages.ReaderFindFailed(err.Error()))
 		return
 	}
 	fields := len(r.fields)
@@ -235,11 +236,10 @@ func (r *reviewer) startFind() {
 		defer l.releaseInline()
 		count, first, err := l.find(ctx, logicalPager{r: r, l: l}, query)
 		if err != nil {
-			r.commit(gen, func() { r.status = "Find stopped: " + err.Error() })
+			r.commit(gen, func() { r.status = messages.ReaderFindStopped(err.Error()) })
 			return
 		}
-		scope := "in " + countLabel(fields, "section", "sections") + " of the full text"
-		status := countLabel(count, "match", "matches") + " " + scope
+		status := messages.ReaderFullTextMatches(count, fields)
 		r.commit(gen, func() {
 			r.status = status
 			if first != nil {

@@ -796,6 +796,7 @@ MCP authentication binds registration and credentials to the canonical resource 
 It retains the existing `mcp-<name>` key, lock, private mode, and atomic write rules.
 Changing the resource or configured client identifier invalidates the previous usable binding.
 The native login transaction becomes an additional authorized writer of the existing registration format.
+MCP logout MUST remove the stored credential even when the OAuth registration is unreadable or malformed.
 
 Reporter App authorization uses its separate restricted identity.
 It requires valid reporting consent and the configured method before authorization begins.
@@ -1221,7 +1222,7 @@ A row is `{cells, softWrapped}` and contains exactly `columns` cells.
 A cell is `{text, width, style, link?}`.
 Width is zero for a wide-character continuation, otherwise one or two.
 Style and link indices MUST reference existing entries.
-A cursor is `{row, column, wrapPending}` with positions inside its screen.
+An active or saved cursor `{row, column, wrapPending}` stays on-screen and MAY retain a pending wrap at the screen edge or a right margin.
 A saved cursor also records its style, an optional `link`, origin mode, and character set state.
 Margins are inclusive `{top, bottom, left, right}` positions inside the screen.
 Colors are `{kind:"default"}`, `{kind:"indexed", index}`, or `{kind:"rgb", red, green, blue}`.
@@ -1519,7 +1520,10 @@ Every reply uses `rpc.Marshal` so empty arrays encode as `[]`.
 When running under the dalgona daemon, `dalgona/topology/read` merges the thread topology with any active `agent.TopologySnapshot` recorded for that thread.
 The daemon wires an opt-in read-only LSP bridge in [lsp.go](../../../internal/dalgona/daemon/lsp.go) for `dalgona/lsp/query`.
 The bridge pools long-lived server sessions by workspace root and command with bounded idle eviction and clean shutdown on daemon close.
-Pooled sessions sync file text incrementally with `didOpen` and `didChange`.
+The bridge records document changes only after sending `didOpen`, `didChange`, or `didClose` successfully.
+Document versions MUST increase across opens and changes on the same server connection, including when a closed document reopens.
+The bridge MUST ignore pushed diagnostics that specify a version other than the current document version.
+After dispatch begins, only a timeout waiting for a reply permits reuse of a live server after an error.
 When a query fails and the bridge retires its server, queued queries MUST NOT reuse that server.
 A query that times out in the queue MUST NOT interrupt the active query.
 The LSP reader handles server-to-client requests and notifications without matching them against pending client request identifiers.

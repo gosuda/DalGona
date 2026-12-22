@@ -7,6 +7,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"image"
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -57,7 +58,7 @@ func presetUsageCases() []cases.Case {
 		}},
 		{Component: 24, Route: "usage", State: "retrying", Step: "refresh", Scene: guitest.Scene{Panel: "usage", Label: "Could not read usage", Setup: retryUsage}, Exercise: func(t *testing.T, r *guitest.Rig) {
 			require(t, r.Click("Refresh"))
-			require(t, r.Wait("Refreshing", "Loading spend"))
+			require(t, r.Wait("Loading spend"))
 			refreshing(t, r)
 		}},
 	}
@@ -136,15 +137,42 @@ func usageSummary(t *testing.T, r *guitest.Rig) {
 func usageQuotas(t *testing.T, r *guitest.Rig) {
 	usageSummary(t, r)
 	before := button(t, r, "Refresh").Bounds
-	scrollToText(t, r, "google · unavailable")
+	showPanelText(t, r, "google · unavailable")
 	if before != button(t, r, "Refresh").Bounds || !r.HasLabel("Thread: Polish desktop chrome surfaces on Local") {
 		t.Fatal("the quota list displaced the thread context or refresh button")
 	}
 }
 
+func showPanelText(t *testing.T, r *guitest.Rig, label string) {
+	t.Helper()
+	scrollToText(t, r, label)
+	view := body(t, r)
+	bounds := panelTextBounds(t, r, label)
+	if !bounds.In(view) {
+		wheel(t, r, float32(bounds.Min.Y-view.Min.Y))
+		bounds = panelTextBounds(t, r, label)
+		view = body(t, r)
+	}
+	if !bounds.In(view) {
+		t.Fatalf("%q at %v clipped by body %v", label, bounds, view)
+	}
+}
+
+func panelTextBounds(t *testing.T, r *guitest.Rig, label string) image.Rectangle {
+	t.Helper()
+	for _, node := range r.Nodes {
+		if node.Desc.Label == label && !node.Desc.Bounds.Empty() {
+			return node.Desc.Bounds
+		}
+	}
+	t.Fatalf("missing panel text %q", label)
+	return image.Rectangle{}
+}
+
 func refreshing(t *testing.T, r *guitest.Rig) {
 	dialog(t, r, "Usage")
-	refresh := r.Access.Find(t, "Refreshing", platform.RoleButton)
+	require(t, r.WaitBusy("Refresh", "Refreshing"))
+	refresh := r.Access.Find(t, "Refresh", platform.RoleButton)
 	if !refresh.Disabled || refresh.Bounds.Empty() || r.HasLabel("Could not read usage") {
 		t.Fatal("pending read must replace the error and disable Refresh")
 	}

@@ -286,6 +286,45 @@ test("oversize webhook payload returns 413", async () => {
 	assert.equal((await pull(env)).items.length, 0);
 });
 
+test("chunked webhook over 1048576 bytes returns 413 and stops reading", async () => {
+	const { env } = createHarness();
+	const chunk = new Uint8Array(65536).fill(7);
+	const limit = 8 * 1048576;
+	let pulled = 0;
+	let cancelled = false;
+	const body = new ReadableStream<Uint8Array>({
+		pull(controller) {
+			if (pulled >= limit) {
+				controller.close();
+				return;
+			}
+			pulled += chunk.byteLength;
+			controller.enqueue(chunk.slice());
+		},
+		cancel() {
+			cancelled = true;
+		},
+	});
+	const request = new Request("https://example/daltoki/webhook", {
+		method: "POST",
+		headers: {
+			"X-GitHub-Delivery": "delivery-1",
+			"X-GitHub-Event": "issues",
+			"X-Hub-Signature-256": sign(WEBHOOK_SECRET, new Uint8Array(0)),
+			"Content-Type": "application/json",
+		},
+		body,
+		duplex: "half",
+	} as RequestInit);
+	assert.equal(request.headers.get("Content-Length"), null);
+	const response = await handleDaltokiWebhook(request, env);
+	assert.equal(response.status, 413);
+	assert.equal(await response.text(), "daltoki: webhook exceeds 1048576 bytes");
+	assert.ok(pulled < 2 * 1048576, `pulled ${pulled} bytes`);
+	assert.ok(cancelled);
+	assert.equal((await pull(env)).items.length, 0);
+});
+
 test("missing delivery headers return 400", async () => {
 	const { env } = createHarness();
 	const request = new Request("https://example/daltoki/webhook", {

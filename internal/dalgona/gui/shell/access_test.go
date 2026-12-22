@@ -61,7 +61,7 @@ func TestAccessibilityFocusMovesGioFocusAndFollowsIt(t *testing.T) {
 	h.router.Source().Execute(key.FocusCmd{Tag: &h.shell.nav.start})
 	h.frame(v)
 	got, ok := h.ax.Tree.Snapshot().Node(h.ax.Tree.Snapshot().Focus())
-	if !ok || got.ID == menu.ID || got.Name != "Start thread" {
+	if !ok || got.ID == menu.ID || got.Name != "New thread" {
 		t.Fatalf("new Gio focus was not shown in the snapshot: %+v", got)
 	}
 }

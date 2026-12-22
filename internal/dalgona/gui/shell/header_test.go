@@ -4,13 +4,18 @@ package shell
 
 import (
 	"image"
+	"strings"
 	"testing"
 	"time"
 
+	"gioui.org/f32"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
@@ -75,6 +80,94 @@ func assertRenameSubmitted(t *testing.T, intents []state.Intent, wantKey state.T
 	params, ok := called.Params.(rpc.ThreadNameSetParams)
 	if !ok || params.ThreadID != wantKey.Thread || params.Name != wantName {
 		t.Fatalf("thread/name/set params = %#v", called.Params)
+	}
+}
+
+func TestHeaderConnectedTitleDragAndKeyboardSelectWithoutRename(t *testing.T) {
+	h := newHarness(t)
+	h.ax = accesstest.New()
+	h.size = image.Pt(320, 320)
+	h.metric.PxPerSp = 2
+	key1 := state.ThreadKey{Endpoint: local, Thread: "t1"}
+	const title = "Review the workspace before publishing"
+	tv := openThread(key1, title)
+	tv.Phase = client.PhaseConnected
+	snap := connectedView(summary("t1", title, ""))
+	snap.Threads = []*state.ThreadView{tv}
+	v := snap.View()
+	h.shell.Adopt(key1)
+	h.settle(v)
+
+	selected := dragSelectTitle(t, h, v, title)
+	requireTitleClipboard(t, h, v, selected)
+	selectAllTitle(t, h, v, title)
+	requireTitleClipboard(t, h, v, title)
+	startTitleRenameByKeyboard(t, h, v)
+	startTitleRenameNatively(t, h, v, title)
+}
+
+func dragSelectTitle(t *testing.T, h *harness, v *state.View, title string) string {
+	t.Helper()
+	bounds := h.region(title)
+	y := float32((bounds.Min.Y + bounds.Max.Y) / 2)
+	startX := float32(bounds.Min.X + bounds.Dx()/3)
+	endX := float32(bounds.Min.X + 2*bounds.Dx()/3)
+	h.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(startX, y)})
+	h.frame(v)
+	h.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(endX, y)})
+	h.frame(v)
+	h.router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(endX, y)})
+	h.settle(v)
+	selected := h.shell.menu.title.SelectedText()
+	if h.shell.renaming || selected == "" || !strings.Contains(title, selected) {
+		t.Fatalf("drag selection %q, renaming %v", selected, h.shell.renaming)
+	}
+	return selected
+}
+
+func requireTitleClipboard(t *testing.T, h *harness, v *state.View, want string) {
+	t.Helper()
+	h.press(v, "C", key.ModShortcut)
+	if _, content, ok := h.router.WriteClipboard(); !ok || string(content) != want {
+		t.Fatalf("clipboard = %q, %v, want %q", content, ok, want)
+	}
+}
+
+func selectAllTitle(t *testing.T, h *harness, v *state.View, title string) {
+	t.Helper()
+	h.press(v, "A", key.ModShortcut)
+	h.settle(v)
+	if got := h.shell.menu.title.SelectedText(); got != title || h.shell.renaming {
+		t.Fatalf("keyboard selection %q, renaming %v, want full title %q", got, h.shell.renaming, title)
+	}
+}
+
+func startTitleRenameByKeyboard(t *testing.T, h *harness, v *state.View) {
+	t.Helper()
+	h.focus(v, &h.shell.titleBtn)
+	h.press(v, key.NameReturn, 0)
+	if !h.shell.renaming {
+		t.Fatal("keyboard activation on the title button did not start rename")
+	}
+	h.settle(v)
+	h.press(v, key.NameReturn, 0)
+	if h.shell.renaming {
+		t.Fatal("Enter did not finish inline rename")
+	}
+}
+
+func startTitleRenameNatively(t *testing.T, h *harness, v *state.View, title string) {
+	t.Helper()
+	node := h.ax.Find(t, "Rename "+title, platform.RoleButton)
+	h.ax.Request(t, node, platform.ActionActivate)
+	h.settle(v)
+	if !h.shell.renaming {
+		t.Fatal("native activation of the title did not start rename")
+	}
+	h.settle(v)
+	h.press(v, key.NameReturn, 0)
+	if h.shell.renaming {
+		t.Fatal("Enter did not finish inline rename after native activation")
 	}
 }
 
@@ -206,7 +299,7 @@ func TestEnvTextInputFocusedAndModalDismissesFolderPopover(t *testing.T) {
 	h.shell.closePanel()
 	h.frame(v)
 	h.click(v, "dalgona")
-	h.shell.navigate(key2, false)
+	h.shell.Show(key2)
 	h.frame(v)
 	if h.shell.band.folderOpen {
 		t.Fatal("navigating to another thread must dismiss folder popover")

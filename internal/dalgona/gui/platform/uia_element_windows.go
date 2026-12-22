@@ -15,26 +15,27 @@ import (
 const uiaServerSideProvider int32 = 2
 
 type uiaElement struct {
-	simple    uiaInterface
-	fragment  uiaInterface
-	root      uiaInterface
-	invoke    uiaInterface
-	value     uiaInterface
-	toggle    uiaInterface
-	selection uiaInterface
-	expand    uiaInterface
-	scroll    uiaInterface
-	text      uiaInterface
-	grid      uiaInterface
-	gridItem  uiaInterface
-	table     uiaInterface
-	tableItem uiaInterface
-	refs      uiaReferences
-	bridge    *uiaBridge
-	id        NodeID
-	role      Role
-	window    bool
-	gone      atomic.Bool
+	simple     uiaInterface
+	fragment   uiaInterface
+	root       uiaInterface
+	invoke     uiaInterface
+	value      uiaInterface
+	rangeValue uiaInterface
+	toggle     uiaInterface
+	selection  uiaInterface
+	expand     uiaInterface
+	scroll     uiaInterface
+	text       uiaInterface
+	grid       uiaInterface
+	gridItem   uiaInterface
+	table      uiaInterface
+	tableItem  uiaInterface
+	refs       uiaReferences
+	bridge     *uiaBridge
+	id         NodeID
+	role       Role
+	window     bool
+	gone       atomic.Bool
 }
 
 type uiaPatternSlot struct {
@@ -46,6 +47,7 @@ type uiaPatternSlot struct {
 var uiaPatternSlots = []uiaPatternSlot{
 	{&uiaIIDInvoke, uiaInvokePattern, func(el *uiaElement) *uiaInterface { return &el.invoke }},
 	{&uiaIIDValue, uiaValuePattern, func(el *uiaElement) *uiaInterface { return &el.value }},
+	{&uiaIIDRangeValue, uiaRangeValuePattern, func(el *uiaElement) *uiaInterface { return &el.rangeValue }},
 	{&uiaIIDToggle, uiaTogglePattern, func(el *uiaElement) *uiaInterface { return &el.toggle }},
 	{&uiaIIDSelectionItem, uiaSelectionItemPattern, func(el *uiaElement) *uiaInterface { return &el.selection }},
 	{&uiaIIDExpandCollapse, uiaExpandCollapsePattern, func(el *uiaElement) *uiaInterface { return &el.expand }},
@@ -65,6 +67,7 @@ func newUIAElement(b *uiaBridge, id NodeID, role Role) *uiaElement {
 	el.root = uiaInterface{&v.root[0], el}
 	el.invoke = uiaInterface{&v.invoke[0], el}
 	el.value = uiaInterface{&v.value[0], el}
+	el.rangeValue = uiaInterface{&v.rangeValue[0], el}
 	el.toggle = uiaInterface{&v.toggle[0], el}
 	el.selection = uiaInterface{&v.selection[0], el}
 	el.expand = uiaInterface{&v.expand[0], el}

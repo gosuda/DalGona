@@ -6,13 +6,16 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/jsontext"
+	"image"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"gioui.org/f32"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	"gioui.org/io/transfer"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -58,11 +61,22 @@ func paste(t *testing.T, r *guitest.Rig) {
 
 func expand(t *testing.T, r *guitest.Rig) {
 	paste(t, r)
-	r.Access.Request(t, button(t, r, "Show"), platform.ActionActivate)
+	before := r.View.Draft(draft).Attachments[0]
+	r.Access.Request(t, attachmentAction(t, r, "Show"), platform.ActionActivate)
 	check(t, r.Advance(0))
 	if button(t, r, "Hide").Description != "Pasted text · 10 lines" {
 		t.Fatal("the expanded preview must offer to hide the pasted text")
 	}
+	after := r.View.Draft(draft)
+	if before.ID == "" || len(after.Attachments) != 1 || after.Attachments[0] != before || after.Text != typed {
+		t.Fatalf("preview changed the pasted draft: %+v", after)
+	}
+	for _, n := range r.Nodes {
+		if n.Desc.Label == before.Text && !n.Desc.Bounds.Intersect(dockBounds(t, r)).Empty() {
+			return
+		}
+	}
+	t.Fatal("expanded pasted text is not visible in the dock")
 }
 
 func removeText(t *testing.T, r *guitest.Rig) {
@@ -77,7 +91,7 @@ func removeImage(t *testing.T, r *guitest.Rig) {
 
 func removeChip(t *testing.T, r *guitest.Rig) {
 	t.Helper()
-	r.Access.Request(t, button(t, r, "Remove"), platform.ActionActivate)
+	r.Access.Request(t, attachmentAction(t, r, "Remove"), platform.ActionActivate)
 	check(t, r.Until("attachment removed without erasing typed text", func() bool {
 		d := r.View.Draft(draft)
 		return d.Text == typed && len(d.Attachments) == 0
@@ -131,11 +145,77 @@ func correctImage(t *testing.T, r *guitest.Rig) {
 	r.Owner.Submit(state.PutDraft{Key: draft, Draft: state.Draft{Revision: 1, Text: typed, Attachments: []state.Attachment{chip}}})
 	check(t, r.Until("restored image on incompatible model", func() bool { return r.View.Draft(draft).Text == typed }))
 	check(t, r.Key(key.NameReturn, 0))
-	d := r.View.Draft(draft)
-	if len(d.Attachments) != 1 || d.Attachments[0] != chip || d.Text != typed || len(r.View.Mutations()) != 0 {
-		t.Fatalf("incompatible send consumed the draft: %+v", d)
-	}
-	if button(t, r, "Change model").Description != refusal || r.Access.Find(t, refusal, platform.RoleError).Target != r.Access.Find(t, "Message", platform.RoleTextField).ID {
+	checkImageDraft(t, r, chip)
+	correction := r.Access.Find(t, "Change model", platform.RoleButton)
+	if correction.Disabled || correction.Description != refusal || r.Access.Find(t, refusal, platform.RoleError).Target != r.Access.Find(t, "Message", platform.RoleTextField).ID {
 		t.Fatal("incompatible image needs a model correction tied to the message")
 	}
+	revealCorrectionToolbar(t, r)
+	recovery := attachmentAction(t, r, "Change model")
+	if recovery.Description != refusal {
+		t.Fatal("revealing model recovery changed the correction")
+	}
+	checkImageDraft(t, r, chip)
+}
+
+func checkImageDraft(t *testing.T, r *guitest.Rig, chip state.Attachment) {
+	t.Helper()
+	d := r.View.Draft(draft)
+	if len(d.Attachments) != 1 || d.Attachments[0] != chip || d.Text != typed || len(r.View.Mutations()) != 0 {
+		t.Fatalf("incompatible image draft changed or sent: %+v", d)
+	}
+}
+
+func revealCorrectionToolbar(t *testing.T, r *guitest.Rig) {
+	t.Helper()
+	check(t, r.Advance(0))
+	if attachmentBounds(t, r, "Change model") == r.Access.Find(t, "Change model", platform.RoleButton).Bounds {
+		return
+	}
+	revealDockRow(t, r, attachmentBounds(t, r, "Send"))
+	send := attachmentBounds(t, r, "Send")
+	action := attachmentBounds(t, r, "Change model")
+	if delta := action.Min.Y - send.Min.Y; delta < 0 {
+		point := image.Pt(action.Min.X+action.Dx()/2, send.Min.Y+send.Dy()/2)
+		scrollAttachment(t, r, point, delta)
+	}
+}
+
+func attachmentBounds(t *testing.T, r *guitest.Rig, name string) image.Rectangle {
+	t.Helper()
+	action, ok := r.Button(name)
+	if !ok || action.Desc.Bounds.Empty() {
+		t.Fatalf("missing attachment action %q", name)
+	}
+	return action.Desc.Bounds
+}
+
+func revealDockRow(t *testing.T, r *guitest.Rig, row image.Rectangle) {
+	t.Helper()
+	dock := dockBounds(t, r)
+	if delta := row.Max.Y - dock.Max.Y; delta > 0 {
+		scrollAttachment(t, r, image.Pt(dock.Min.X, dock.Min.Y+dock.Dy()/2), delta)
+	}
+}
+
+func scrollAttachment(t *testing.T, r *guitest.Rig, point image.Point, delta int) {
+	t.Helper()
+	check(t, r.Input(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: f32.Pt(float32(point.X), float32(point.Y)), Scroll: f32.Pt(0, float32(delta))}))
+	check(t, r.Advance(0))
+}
+
+func attachmentAction(t *testing.T, r *guitest.Rig, name string) platform.SemanticNode {
+	t.Helper()
+	revealDockRow(t, r, attachmentBounds(t, r, name))
+	check(t, r.Until("attachment action visible in the dock", func() bool {
+		shown, found := r.Button(name)
+		return found && !shown.Desc.Bounds.Empty() && shown.Desc.Bounds.In(dockBounds(t, r)) && r.Access.Find(t, name, platform.RoleButton).Bounds == shown.Desc.Bounds
+	}))
+	node := button(t, r, name)
+	shown := attachmentBounds(t, r, name)
+	if node.Bounds.Empty() || node.Bounds != shown {
+		t.Fatalf("attachment action %q not fully visible: native %v, Gio %v", name, node.Bounds, shown)
+	}
+	t.Logf("%q visible: dock %v, Gio %v, native %v", name, dockBounds(t, r), shown, node.Bounds)
+	return node
 }

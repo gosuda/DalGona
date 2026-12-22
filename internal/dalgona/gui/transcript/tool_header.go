@@ -10,6 +10,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
@@ -56,7 +57,7 @@ func (t *Transcript) toolNotes(env shell.Env, r *row, lines []layout.FlexChild) 
 	}
 	if r.entry.Kind == KindCommand && r.sheet.full {
 		if cwd := metaText(r.entry.Item.Header, "cwd"); cwd != "" {
-			lines = append(lines, layout.Rigid(t.caption(env, "Directory: "+summaryText(cwd), t.palette.Dim)))
+			lines = append(lines, layout.Rigid(t.caption(env, messages.ReaderDirectory(summaryText(cwd)), t.palette.Dim)))
 		}
 	}
 	return lines

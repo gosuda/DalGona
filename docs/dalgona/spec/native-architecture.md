@@ -112,6 +112,7 @@ There is no separate `internal/dalgona/gui/keyword` package.
 | `internal/dalgona/remote` | Thread binding, box ledger, archive policy, pull, and runner garbage collection. | GUI implementation. |
 | `internal/dalgona/sandboxsvc` | Service construction and service-level transport capabilities. | Journal or thread projections. |
 | `internal/dalgona/gui` | Native application state and user interaction. | Backend implementation packages. |
+| `internal/dalgona/gui/form` | Shared editing, validation, option groups, and actions for panels and management tools. | Panel hosts, management routes, RPC, and lifecycle clients. |
 
 `client` is justified by one invariant: connection trust and backend identity remain consistent for each independent endpoint generation.
 It MUST NOT wrap every RPC method or become a second client SDK.
@@ -266,6 +267,7 @@ The daemon MUST discard unused grants on restart.
 The daemon MUST store device credential digests, not their plaintext values.
 The client MUST store its credential atomically in an owner-only file before publishing the endpoint.
 It MUST reread that credential for every connection attempt.
+After a publication error, the client MUST retain the credential if settings reference it or cannot be read.
 Device credentials and pairing grants MUST NOT enter URLs, process arguments, logs, or frontend restore state.
 Admission and revocation MUST share one authority so a revoked credential cannot race into a new connection.
 An uncertain credential-store write MUST fail closed.

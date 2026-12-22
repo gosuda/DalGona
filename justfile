@@ -357,6 +357,11 @@ desktop-check-static:
         echo "desktop-check-static: editor depends on a native platform adapter" >&2
         exit 1
     fi
+    form_deps=$(go list -tags "$tags" -deps ./internal/dalgona/gui/form)
+    if grep -Eq '^github\.com/gosuda/dalgona/internal/(dal/rpc|dalgona/client)(/|$)' <<<"$form_deps"; then
+        echo "desktop-check-static: form depends on RPC or lifecycle clients" >&2
+        exit 1
+    fi
     native_deps=$(go list -tags "$tags" -deps ./internal/dalgona/gui/platform)
     if grep -Eq '^(github\.com/gosuda/dalgona/internal/dalgona/gui/editor|gioui\.org/(layout|widget))(/|$)' <<<"$native_deps"; then
         echo "desktop-check-static: native input depends on widget layout" >&2
@@ -453,10 +458,10 @@ desktop-smoke backend:
     locale=${LC_ALL:-${LC_CTYPE:-${LANG:-}}}
     missing=""
     for fact in "edition:$edition" "OS build:$build" "GPU (DALGONA_HOST_GPU):$gpu" "graphics driver (DALGONA_HOST_DRIVER):$driver" \
-        "locale (LANG):$locale" "input method (DALGONA_INPUT_METHOD):$input" "installed updates (DALGONA_HOST_UPDATES, one per line):$updates" \
-        "installation image digest (DALGONA_IMAGE_DIGEST=sha256:...):${DALGONA_IMAGE_DIGEST:-}"; do
+        "locale (LANG):$locale" "input method (DALGONA_INPUT_METHOD):$input" "installed updates (DALGONA_HOST_UPDATES, one per line):$updates"; do
         [ -n "${fact#*:}" ] || missing="$missing; ${fact%%:*}"
     done
+    [ -n "${DALGONA_IMAGE_DIGEST:-}" ] || missing="$missing; installation image digest (DALGONA_IMAGE_DIGEST=sha256:...)"
     if [ "$goos" = linux ]; then
         for fact in "compositor (DALGONA_COMPOSITOR):$compositor" "portal backend (DALGONA_PORTAL_BACKEND):$portal" "desktop packages:$packages"; do
             [ -n "${fact#*:}" ] || missing="$missing; ${fact%%:*}"
@@ -472,7 +477,7 @@ desktop-smoke backend:
                 "$(json_str "$(go env GOVERSION)")" "$(json_str "$(go list -m gioui.org | awk '{ print $2 }')")"
             printf '  "host": {\n    "os": %s,\n    "arch": %s,\n' "$(json_str "$goos")" "$(json_str "$(go env GOARCH)")"
             printf '    "edition": %s,\n    "build": %s,\n    "updates": %s,\n' "$(json_str "$edition")" "$(json_str "$build")" "$(printf '%s\n' "$updates" | json_list)"
-            printf '    "image_digest": %s,\n    "execution": %s,\n' "$(json_str "$DALGONA_IMAGE_DIGEST")" "$(json_str "${DALGONA_EXECUTION:-native}")"
+            printf '    "image_digest": %s,\n    "execution": %s,\n' "$(json_str "${DALGONA_IMAGE_DIGEST:-}")" "$(json_str "${DALGONA_EXECUTION:-native}")"
             printf '    "display": {"backend": %s, "virtual": %s},\n' "$(json_str "$display_backend")" "$(json_str "$virtual")"
             printf '    "gpu": %s,\n    "driver": %s,\n    "locale": %s,\n    "input_method": %s' "$(json_str "$gpu")" "$(json_str "$driver")" "$(json_str "$locale")" "$(json_str "$input")"
             if [ "$goos" = linux ]; then
@@ -805,6 +810,7 @@ live-browser-dalgona:
     #!/usr/bin/env bash
     set -euo pipefail
     w={{quote(live_root_dalgona)}}
+    npm --prefix web run sync
     DALGONA_STUB_RECORD="$w/requests.jsonl" node web/checks/run.mjs "$(<"$w/web.url")"
 
 live-tui-e2e:

@@ -108,7 +108,7 @@ type EnterMotion struct {
 }
 
 func (m *EnterMotion) Trigger() {
-	if m.progress.target != 0 || !m.progress.initialized {
+	if !m.progress.initialized || (m.progress.target != 0 && !m.progress.active) {
 		m.progress.Jump(0)
 	}
 	m.progress.Set(1, false)
@@ -118,7 +118,7 @@ func (m *EnterMotion) Exit(gtx layout.Context, still bool) float32 {
 	if !m.progress.initialized {
 		return 0
 	}
-	m.progress.Set(0, still)
+	m.progress.set(0, still, theme.MotionQuick)
 	return m.progress.Value(gtx, still)
 }
 
@@ -154,6 +154,10 @@ func (t *Transition) Jump(value float32) {
 }
 
 func (t *Transition) Set(target float32, still bool) {
+	t.set(target, still, theme.MotionEnter)
+}
+
+func (t *Transition) set(target float32, still bool, full time.Duration) {
 	if !t.initialized || still {
 		t.Jump(target)
 		return
@@ -164,7 +168,7 @@ func (t *Transition) Set(target float32, still bool) {
 	t.from = t.current
 	t.target = target
 	distance := max(target-t.from, t.from-target)
-	t.duration = time.Duration(float64(theme.MotionEnter) * float64(distance))
+	t.duration = time.Duration(float64(full) * float64(distance))
 	if t.duration == 0 {
 		t.Jump(target)
 		return
@@ -174,26 +178,38 @@ func (t *Transition) Set(target float32, still bool) {
 }
 
 func (t *Transition) Value(gtx layout.Context, still bool) float32 {
-	if !t.active {
-		return t.target
-	}
-	if still {
+	if still && t.active {
 		t.Jump(t.target)
-		return t.target
+	} else {
+		t.advance(gtx.Now)
+	}
+	if t.active {
+		gtx.Execute(op.InvalidateCmd{})
+	}
+	return t.current
+}
+
+func (t Transition) SampleTarget(now time.Time, target float32, still bool) (float32, bool) {
+	t.Set(target, still)
+	t.advance(now)
+	return t.current, t.active
+}
+
+func (t *Transition) advance(now time.Time) {
+	if !t.active {
+		return
 	}
 	if t.pending {
-		t.start = gtx.Now
+		t.start = now
 		t.pending = false
 	}
-	elapsed := max(0, gtx.Now.Sub(t.start))
+	elapsed := max(0, now.Sub(t.start))
 	if elapsed >= t.duration {
 		t.Jump(t.target)
-		return t.target
+		return
 	}
-	gtx.Execute(op.InvalidateCmd{})
 	u := EaseOut(float32(elapsed) / float32(t.duration))
 	t.current = t.from + (t.target-t.from)*u
-	return t.current
 }
 
 func (t *Transition) Active() bool {

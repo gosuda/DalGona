@@ -125,37 +125,83 @@ type atspiActionInfo struct {
 
 var atspiActionProperties = map[string]atspiProperty{
 	"version":  atspiConstant(uint32(1)),
-	"NActions": atspiConstant(int32(1)),
+	"NActions": atspiRead(func(o *atspiObject) any { return clampInt32(len(o.actionKinds())) }),
 }
 
 var atspiActionMembers = map[string]atspiMember{
-	"GetDescription":   {in: []any{int32(0)}, out: []any{""}, call: atspiActionField(func(n SemanticNode) string { return n.Action })},
-	"GetName":          {in: []any{int32(0)}, out: []any{""}, call: atspiActionField(func(SemanticNode) string { return atspiActionName })},
-	"GetLocalizedName": {in: []any{int32(0)}, out: []any{""}, call: atspiActionField(func(n SemanticNode) string { return n.Action })},
-	"GetKeyBinding":    {in: []any{int32(0)}, out: []any{""}, call: atspiActionField(func(SemanticNode) string { return "" })},
+	"GetDescription": {in: []any{int32(0)}, out: []any{""}, call: func(o *atspiObject, args []any) ([]any, error) {
+		kind, err := o.actionAt(args[0].(int32))
+		if err != nil {
+			return nil, err
+		}
+		return []any{atspiActionDescriptionFor(o.node, kind)}, nil
+	}},
+	"GetName": {in: []any{int32(0)}, out: []any{""}, call: func(o *atspiObject, args []any) ([]any, error) {
+		kind, err := o.actionAt(args[0].(int32))
+		if err != nil {
+			return nil, err
+		}
+		return []any{atspiActionNameFor(kind)}, nil
+	}},
+	"GetLocalizedName": {in: []any{int32(0)}, out: []any{""}, call: func(o *atspiObject, args []any) ([]any, error) {
+		kind, err := o.actionAt(args[0].(int32))
+		if err != nil {
+			return nil, err
+		}
+		return []any{atspiActionDescriptionFor(o.node, kind)}, nil
+	}},
+	"GetKeyBinding": {in: []any{int32(0)}, out: []any{""}, call: func(o *atspiObject, args []any) ([]any, error) {
+		if _, err := o.actionAt(args[0].(int32)); err != nil {
+			return nil, err
+		}
+		return []any{""}, nil
+	}},
 	"GetActions": {out: []any{[]atspiActionInfo{}}, call: atspiAnswer(func(o *atspiObject) any {
-		return []atspiActionInfo{{Name: o.node.Action, Description: o.node.Action}}
+		kinds := o.actionKinds()
+		actions := make([]atspiActionInfo, 0, len(kinds))
+		for _, kind := range kinds {
+			actions = append(actions, atspiActionInfo{Name: atspiActionDescriptionFor(o.node, kind), Description: atspiActionDescriptionFor(o.node, kind)})
+		}
+		return actions
 	})},
 	"DoAction": {in: []any{int32(0)}, out: []any{false}, call: func(o *atspiObject, args []any) ([]any, error) {
-		if err := atspiActionIndex(args[0].(int32)); err != nil {
+		kind, err := o.actionAt(args[0].(int32))
+		if err != nil {
 			return nil, err
+		}
+		if kind == ActionIncrement || kind == ActionDecrement {
+			return o.requestRelative(kind)
 		}
 		return o.request(ActionActivate, "", textinput.Range{})
 	}},
 }
 
-func atspiActionIndex(index int32) error {
-	if index != 0 {
-		return atspiInvalid("action %d does not exist because the object has one action; use index 0", index)
+func (o *atspiObject) actionKinds() []AccessibilityAction {
+	var kinds []AccessibilityAction
+	if o.node.Action != "" {
+		kinds = append(kinds, ActionActivate)
 	}
-	return nil
+	if o.adjustable() {
+		kinds = append(kinds, ActionIncrement, ActionDecrement)
+	}
+	return kinds
 }
 
-func atspiActionField(field func(SemanticNode) string) func(o *atspiObject, args []any) ([]any, error) {
-	return func(o *atspiObject, args []any) ([]any, error) {
-		if err := atspiActionIndex(args[0].(int32)); err != nil {
-			return nil, err
-		}
-		return []any{field(o.node)}, nil
+func (o *atspiObject) actionAt(index int32) (AccessibilityAction, error) {
+	kinds := o.actionKinds()
+	if index < 0 || int(index) >= len(kinds) {
+		return 0, atspiInvalid("action %d does not exist because the object has %d actions; use a valid action index", index, len(kinds))
 	}
+	return kinds[index], nil
+}
+
+func atspiActionNameFor(kind AccessibilityAction) string {
+	return [...]string{ActionActivate: atspiActionName, ActionIncrement: "increment", ActionDecrement: "decrement"}[kind]
+}
+
+func atspiActionDescriptionFor(n SemanticNode, kind AccessibilityAction) string {
+	if kind == ActionActivate {
+		return n.Action
+	}
+	return atspiActionNameFor(kind)
 }

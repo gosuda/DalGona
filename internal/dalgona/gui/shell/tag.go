@@ -18,7 +18,7 @@ import (
 	"github.com/gosuda/dalgona/internal/uilanguage"
 )
 
-const breathFrameInterval = 40 * time.Millisecond
+const breathFrameInterval = 84 * time.Millisecond
 
 func (t Tag) Layout(gtx layout.Context, env Env) layout.Dimensions {
 	return drawTag(gtx, tagDraw{shaper: env.Shaper, name: env.Theme, hue: env.Theme.Point(env.Thread.Thread), tag: t, still: env.Still, inactive: env.Inactive})
@@ -31,11 +31,17 @@ type tagDraw struct {
 	tag      Tag
 	still    bool
 	inactive bool
+	compact  bool
 }
 
 func drawTag(gtx layout.Context, a tagDraw) layout.Dimensions {
 	p := a.name.Palette()
 	st := chrome.TextStyle{Face: platform.TitleFace, Weight: theme.WeightControl, Size: theme.SizeSmall, Leading: theme.LeadingTight, Tracking: theme.TrackingBody, Color: p.Dim, MaxLines: 1}
+	pad := theme.Space2
+	if a.compact {
+		st.Size = theme.SizeCaption
+		pad = theme.Space1
+	}
 	if a.tag.Word == uilanguage.Failed {
 		st.Weight, st.Color = theme.WeightStrong, p.FailedText
 		return labelled(gtx, a.tag.Label(), func(gtx layout.Context) layout.Dimensions { return chrome.PaintText(gtx, a.shaper, st, a.tag.Label()) })
@@ -48,7 +54,7 @@ func drawTag(gtx layout.Context, a tagDraw) layout.Dimensions {
 		fill, st.Color = a.hue.Fill, a.hue.Ink
 	}
 	return labelled(gtx, a.tag.Label(), func(gtx layout.Context) layout.Dimensions {
-		return tagBox(gtx, fill, func(gtx layout.Context) layout.Dimensions {
+		return tagBox(gtx, fill, pad, func(gtx layout.Context) layout.Dimensions {
 			if a.tag.Word != uilanguage.Working {
 				return chrome.PaintText(gtx, a.shaper, st, a.tag.Label())
 			}
@@ -57,8 +63,8 @@ func drawTag(gtx layout.Context, a tagDraw) layout.Dimensions {
 	})
 }
 
-func tagBox(gtx layout.Context, fill color.NRGBA, content layout.Widget) layout.Dimensions {
-	pad := chrome.Dp(gtx, theme.Space2)
+func tagBox(gtx layout.Context, fill color.NRGBA, inset theme.Dp, content layout.Widget) layout.Dimensions {
+	pad := chrome.Dp(gtx, inset)
 	inner := gtx
 	inner.Constraints.Min = image.Point{}
 	inner.Constraints.Max.X = max(0, gtx.Constraints.Max.X-2*pad)
@@ -84,7 +90,14 @@ func liveContent(gtx layout.Context, st chrome.TextStyle, a tagDraw) layout.Dime
 		gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(breathFrameInterval)})
 		alpha = breath(gtx.Now)
 	}
-	return row(gtx, theme.Space2,
+	gap := theme.Space2
+	if a.compact {
+		gap = theme.Space1
+		if !t.Retry.IsZero() {
+			clock = formatDuration(max(0, t.Retry.Sub(gtx.Now)).Truncate(time.Second))
+		}
+	}
+	return row(gtx, gap,
 		func(gtx layout.Context) layout.Dimensions { return dot(gtx, st.Color, alpha) },
 		func(gtx layout.Context) layout.Dimensions { return chrome.PaintText(gtx, a.shaper, st, t.Label()) },
 		func(gtx layout.Context) layout.Dimensions { return elapsedField(gtx, a.shaper, st, clock) },

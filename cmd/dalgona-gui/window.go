@@ -57,6 +57,7 @@ type window struct {
 	panels      *panel.Panels
 	terminal    windowTerminals
 	files       windowFiles
+	servers     *manage.Servers
 	dialogs     *dialogRouter
 	activations chan state.ThreadKey
 	title       string
@@ -228,6 +229,7 @@ func (win *window) build() error {
 	managed := manage.New(win.app.hub)
 	win.terminal = managed.Terminal
 	win.files = managed.Files
+	win.servers = managed.Servers
 	win.frame = shell.New(shell.Config{
 		Shaper: shaper, Window: win.id, Submit: win.app.owner.Submit, Announce: win.tree.Announce,
 		Clipboard: win.native.Clipboard, Wake: win.w.Invalidate, NewWindow: win.app.newWindow, CloseWindow: win.requestClose,
@@ -235,7 +237,7 @@ func (win *window) build() error {
 		DrawerWidth: win.windowFrame.DrawerWidth, OnDrawerChange: win.persistDrawer,
 		Parts: shell.Parts{
 			Transcript: views, Composer: dock, Request: decision.NewDock(),
-			Panels: panelRoutes(win.panels, managed), Settlers: []shell.Settler{win.panels},
+			Panels: panelRoutes(win.panels, managed), Settlers: []shell.Settler{win.panels, managed.Files},
 		},
 	})
 	return nil
@@ -289,17 +291,24 @@ func (win *window) closeSessions() {
 	if win.files != nil {
 		win.files.Close()
 	}
+	if win.servers != nil {
+		win.servers.Close()
+	}
 }
 
 func (win *window) handle(e event.Event) (bool, error) {
-	if err := win.native.HandleEvent(win.ctx, e); err != nil {
+	var err error
+	if view, ok := e.(app.ViewEvent); ok {
+		err = win.dialogs.handoff(win.ctx, view, win.panels)
+	} else {
+		err = win.native.HandleEvent(win.ctx, e)
+	}
+	if err != nil {
 		slog.Warn("desktop integration", "window", win.id, "error", err)
 	}
 	switch e := e.(type) {
 	case app.DestroyEvent:
 		return true, e.Err
-	case app.ViewEvent:
-		win.dialogs.deliver(desktop.DialogOutcome{Err: desktop.ErrNoView}, win.panels)
 	case app.ConfigEvent:
 		win.configureWindow(e.Config)
 	case *app.ClosingEvent:
@@ -539,7 +548,10 @@ func (d *dialogRouter) open(req platform.DialogRequest, owner dialogOwner, wait 
 func (d *dialogRouter) choose(ctx context.Context, req platform.DialogRequest) (platform.DialogResult, error) {
 	wait := make(chan desktop.DialogOutcome, 1)
 	d.mu.Lock()
-	err := d.open(req, chooserDialog, wait)
+	err := ctx.Err()
+	if err == nil {
+		err = d.open(req, chooserDialog, wait)
+	}
 	d.mu.Unlock()
 	if err != nil {
 		return platform.DialogResult{}, err
@@ -573,16 +585,30 @@ func (d *dialogRouter) drain(panels *panel.Panels) {
 	}
 }
 
-func (d *dialogRouter) take() (dialogOwner, chan desktop.DialogOutcome) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
+func (d *dialogRouter) takeLocked() (dialogOwner, chan desktop.DialogOutcome) {
 	owner, wait := d.owner, d.waiting
 	d.owner, d.waiting = noDialog, nil
 	return owner, wait
 }
 
+func (d *dialogRouter) handoff(ctx context.Context, view app.ViewEvent, panels *panel.Panels) error {
+	d.mu.Lock()
+	owner, wait := d.takeLocked()
+	err := d.native.HandleEvent(ctx, view)
+	d.mu.Unlock()
+	notifyDialog(owner, wait, desktop.DialogOutcome{Err: desktop.ErrNoView}, panels)
+	return err
+}
+
 func (d *dialogRouter) deliver(out desktop.DialogOutcome, panels *panel.Panels) {
-	switch owner, wait := d.take(); owner {
+	d.mu.Lock()
+	owner, wait := d.takeLocked()
+	d.mu.Unlock()
+	notifyDialog(owner, wait, out, panels)
+}
+
+func notifyDialog(owner dialogOwner, wait chan desktop.DialogOutcome, out desktop.DialogOutcome, panels *panel.Panels) {
+	switch owner {
 	case chooserDialog:
 		wait <- out
 	case panelDialog:

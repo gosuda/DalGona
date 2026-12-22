@@ -315,6 +315,25 @@ describe("sidebar project grouping and triage", () => {
 		cleanup();
 	});
 
+	test("groups normalized paths and distinguishes projects sharing a basename", () => {
+		const { container } = render(ThreadList, {
+			props: props([
+				{ ...thread, id: "1", title: "Build", cwd: "/home/dev/api/" },
+				{ ...thread, id: "2", title: "Deploy", cwd: "/srv/other/api" },
+				{ ...thread, id: "3", title: "Test", cwd: "/home/dev/api" },
+			]),
+		});
+		expect(rowTitles(container)).toEqual(["Build", "Test", "Deploy"]);
+		expect(
+			within(screen.getByRole("region", { name: "dev/api" })).getAllByRole(
+				"button",
+			),
+		).toHaveLength(2);
+		expect(
+			screen.getByRole("region", { name: "other/api" }).textContent,
+		).toContain("Deploy");
+	});
+
 	test("puts the waiting partition first and pins waiting exceptions outside the query", async () => {
 		const alpha: ThreadSummary = {
 			...thread,
@@ -439,6 +458,32 @@ describe("thread list state filters and request intent", () => {
 	afterEach(() => {
 		cleanup();
 		localStorage.clear();
+	});
+
+	test("pins both requested and flagged threads outside the search and filters idle matches under Waiting", async () => {
+		const { container } = render(ThreadList, {
+			props: props(
+				[
+					{ ...thread, id: "1", title: "Build" },
+					{ ...thread, id: "2", title: "Deploy" },
+					{
+						...thread,
+						id: "3",
+						title: "Test",
+						status: "active",
+						activeFlags: ["waitingOnUserInput"],
+					},
+				],
+				{ requests: [approval("2", 7)] },
+			),
+		});
+		await fireEvent.input(
+			screen.getByRole("searchbox", { name: "Filter sidebar threads" }),
+			{ target: { value: "build" } },
+		);
+		expect(rowTitles(container)).toEqual(["Deploy", "Test", "Build"]);
+		await fireEvent.click(stateFilterButton("Waiting 2"));
+		expect(rowTitles(container)).toEqual(["Deploy", "Test"]);
 	});
 
 	test("hands off main thread focus when a working thread finishes", async () => {

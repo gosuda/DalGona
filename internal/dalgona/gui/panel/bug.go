@@ -3,8 +3,13 @@
 package panel
 
 import (
-	"fmt"
 	"strings"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 
 	"gioui.org/layout"
 
@@ -19,7 +24,7 @@ type bugPanel struct {
 	thread      state.ThreadKey
 	endpoint    client.EndpointID
 	openLink    func(string) error
-	note        field
+	note        form.Field
 	call        pending
 	hasResult   bool
 	submitted   bool
@@ -27,12 +32,12 @@ type bugPanel struct {
 	errText     string
 	statusMsg   string
 	consent     bool
-	consentChk  Check
-	bundleBtn   Button
-	submitBtn   Button
-	copyPathBtn Button
-	issueBtn    Button
-	failuresBtn Button
+	consentChk  form.Control
+	bundleBtn   form.Control
+	submitBtn   form.Control
+	copyPathBtn form.Control
+	issueBtn    form.Control
+	failuresBtn form.Control
 }
 
 func (b *bugPanel) open(r shell.Route) {
@@ -40,7 +45,7 @@ func (b *bugPanel) open(r shell.Route) {
 	*b = bugPanel{
 		thread:   r.Thread,
 		openLink: openLink,
-		note:     newField("Short problem note (optional)", linePolicy),
+		note:     form.Field{Label: "Short problem note (optional)", Policy: linePolicy},
 	}
 }
 
@@ -49,7 +54,7 @@ func (b *bugPanel) release(out *[]state.Intent) {
 }
 
 func (b *bugPanel) textInputFocused(gtx layout.Context) bool {
-	return b.note.focused(gtx)
+	return b.note.Focused(gtx)
 }
 
 func (b *bugPanel) runBundle(s *scene, submit bool) {
@@ -60,7 +65,7 @@ func (b *bugPanel) runBundle(s *scene, submit bool) {
 		return state.BugBundleCall(id, b.endpoint, rpc.BugBundleParams{
 			ThreadID: b.thread.Thread,
 			Submit:   submit,
-			Note:     strings.TrimSpace(b.note.text()),
+			Note:     strings.TrimSpace(b.note.Text()),
 		})
 	})
 }
@@ -86,7 +91,7 @@ func (b *bugPanel) settle(s *scene) {
 }
 
 func (b *bugPanel) handleClicks(gtx layout.Context, s *scene) {
-	b.note.update(gtx, s.frame)
+	b.note.Update(gtx, s.frame.RequestDismiss)
 	if b.consentChk.Clicked(gtx) {
 		b.consent = !b.consent
 	}
@@ -148,13 +153,13 @@ func (b *bugPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	b.submitBtn.Disabled = !b.consent
 	actions := []layout.Widget{
 		func(gtx layout.Context) layout.Dimensions {
-			return b.bundleBtn.Layout(gtx, s.frame, s.env, "Create masked bundle", Point)
+			return b.bundleBtn.Button(gtx, s.frame.Focusable, s.env, "Create masked bundle", chrome.ButtonPoint)
 		},
 		func(gtx layout.Context) layout.Dimensions {
-			return b.submitBtn.Layout(gtx, s.frame, s.env, "Submit with consent", Secondary)
+			return b.submitBtn.Button(gtx, s.frame.Focusable, s.env, "Submit with consent", chrome.ButtonSecondary)
 		},
 		func(gtx layout.Context) layout.Dimensions {
-			return b.failuresBtn.Layout(gtx, s.frame, s.env, "Inspect failures", Quiet)
+			return b.failuresBtn.Button(gtx, s.frame.Focusable, s.env, "Inspect failures", chrome.ButtonQuiet)
 		},
 	}
 	return s.show(gtx, Content{
@@ -171,10 +176,10 @@ func (b *bugPanel) body(s *scene) []layout.Widget {
 	out := []layout.Widget{
 		s.legend("Tier 1 · Local secret-masked bundle"),
 		s.note("Creates a local diagnostic bundle with secrets masked and a pre-filled issue URL without sending data."),
-		func(gtx layout.Context) layout.Dimensions { return b.note.layout(gtx, s) },
+		func(gtx layout.Context) layout.Dimensions { return b.note.Layout(gtx, s.frame.Focusable, s.env) },
 		s.legend("Tier 2 · Consented submission"),
 		func(gtx layout.Context) layout.Dimensions {
-			return b.consentChk.Layout(gtx, s.frame, s.env, Option{
+			return b.consentChk.Check(gtx, s.frame.Focusable, s.env, form.Option{
 				Label:       "I consent to sending the masked diagnostic bundle",
 				Description: "Required before Submit with consent is enabled.",
 				Selected:    b.consent,
@@ -195,23 +200,23 @@ func (b *bugPanel) body(s *scene) []layout.Widget {
 
 func (b *bugPanel) resultWidgets(s *scene) []layout.Widget {
 	out := []layout.Widget{
-		s.legend(fmt.Sprintf("Bundle ready · %d secrets masked", b.result.RedactedCount)),
+		s.legend(messages.PanelBundleReady(b.result.RedactedCount)),
 		s.code(b.result.BundlePath),
 	}
 	var rowBtns []layout.Widget
 	if b.result.BundlePath != "" {
 		rowBtns = append(rowBtns, func(gtx layout.Context) layout.Dimensions {
-			return b.copyPathBtn.Layout(gtx, s.frame, s.env, "Copy bundle path", Secondary)
+			return b.copyPathBtn.Button(gtx, s.frame.Focusable, s.env, "Copy bundle path", chrome.ButtonSecondary)
 		})
 	}
 	if b.result.IssueURL != "" {
 		out = append(out, s.code(b.result.IssueURL))
 		rowBtns = append(rowBtns, func(gtx layout.Context) layout.Dimensions {
-			return b.issueBtn.Layout(gtx, s.frame, s.env, "Open issue draft", Secondary)
+			return b.issueBtn.Button(gtx, s.frame.Focusable, s.env, "Open issue draft", chrome.ButtonSecondary)
 		})
 	}
 	if len(rowBtns) > 0 {
-		out = append(out, func(gtx layout.Context) layout.Dimensions { return flow(gtx, rowBtns) })
+		out = append(out, func(gtx layout.Context) layout.Dimensions { return form.Flow(gtx, theme.Space3, rowBtns...) })
 	}
 	return out
 }

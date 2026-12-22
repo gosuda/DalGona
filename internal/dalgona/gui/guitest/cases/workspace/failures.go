@@ -7,7 +7,11 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"image"
 	"testing"
+
+	"gioui.org/f32"
+	"gioui.org/io/pointer"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
@@ -55,7 +59,7 @@ func restricted(f *guitest.Fixture) error {
 }
 
 func records(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Wait(record, "Enable reporting", "Send masked failure excerpts."))
+	observe(t, r, record, "Enable reporting", "Send masked failure excerpts.")
 	if !button(t, r, "Failures on local · Connected", enabled).Selected || !button(t, r, "Report with gh", enabled).Selected {
 		t.Fatal("wrong endpoint or reporter selected")
 	}
@@ -64,18 +68,18 @@ func records(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 }
 
 func loadingRecords(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Wait("Loading failure records", "Enable reporting"))
+	observe(t, r, "Loading failure records", "Enable reporting")
 	return button(t, r, "Reload", disabled)
 }
 
 func emptyRecords(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Wait("No failure records on local.", "Enable reporting"))
+	observe(t, r, "No failure records on local.", "Enable reporting")
 	button(t, r, "Enable reporting", disabled)
 	return button(t, r, "Reload", enabled)
 }
 
 func failedRecords(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Wait("Failure records did not load:", "Enable reporting"))
+	observe(t, r, "Failure records did not load:", "Enable reporting")
 	if r.HasLabel("No failure records") {
 		t.Fatal("unavailable records reported as an empty history")
 	}
@@ -84,30 +88,69 @@ func failedRecords(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 
 func reloadRecords(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	failedRecords(t, r)
-	require(t, r.Click("Reload"))
-	return emptyRecords(t, r)
+	observe(t, r, "Failure records did not load:")
+	click(t, r, "Reload")
+	require(t, r.Until("failure records reload on local", func() bool {
+		return r.HasLabel("No failure records on local.") && !r.HasLabel("Failure records did not load:")
+	}))
+	target := emptyRecords(t, r)
+	readReloadResult(t, r, "No failure records on local.")
+	return target
+}
+
+func readReloadResult(t *testing.T, r *guitest.Rig, label string) {
+	t.Helper()
+	observe(t, r, label)
+	area := viewport(t, r)
+	row := func() image.Rectangle {
+		for _, n := range r.Nodes {
+			if n.Desc.Label == label && n.Desc.Bounds.Overlaps(area) {
+				return n.Desc.Bounds
+			}
+		}
+		t.Fatalf("missing reload result %q in %v", label, area)
+		return image.Rectangle{}
+	}
+	if b := row(); !b.In(area) {
+		wheel(t, r, area, b.Min.Y-area.Min.Y)
+	}
+	b := row()
+	here := b.Min.Add(b.Size().Div(2))
+	require(t, r.Input(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(float32(here.X), float32(here.Y))}))
+	require(t, r.Wait(label))
+	if result := row(); !result.In(area) {
+		t.Fatalf("reload result clipped: %v in %v", result, area)
+	}
 }
 
 func blockedRecords(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Wait("does not offer failure records", "does not offer failure reporting"))
+	observe(t, r, "does not offer failure records", "does not offer failure reporting")
 	if r.HasLabel("Enable reporting") || r.HasLabel("Report with gh") {
 		t.Fatal("missing reporting feature offered configuration")
 	}
 	return button(t, r, "Failures on local · Connected", enabled)
 }
 
+func requestRecord(t *testing.T, r *guitest.Rig, row, result string) {
+	t.Helper()
+	click(t, r, row)
+	require(t, r.Wait(result))
+}
+
 func readRecord(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	records(t, r)
-	require(t, r.Click(record))
-	require(t, r.Wait("Record failure-1 on local", "Error: unavailable", "Output: unavailable", "Arguments: unavailable"))
+	const result = "Record failure-1 on local"
+	requestRecord(t, r, record, result)
+	observe(t, r, result, "Error: unavailable", "Output: unavailable", "Arguments: unavailable")
 	button(t, r, "Enable reporting", disabled)
 	return button(t, r, "Export record", enabled)
 }
 
 func gone(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	n := records(t, r)
-	require(t, r.Click(record))
-	require(t, r.Wait("The record is gone"))
+	const result = "The record is gone"
+	requestRecord(t, r, record, result)
+	observe(t, r, result)
 	if r.HasLabel("Export record") {
 		t.Fatal("removed record offered for export")
 	}
@@ -115,7 +158,7 @@ func gone(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 }
 
 func reporting(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Wait(record, "Reporting is restricted (policy)", "2 reports have an uncertain delivery", "Reporting is unavailable"))
+	observe(t, r, record, "Reporting is restricted (policy)", "2 reports have an uncertain delivery", "Reporting is unavailable")
 	if r.HasLabel("Enable reporting") || r.HasLabel("Type yes") {
 		t.Fatal("unavailable reporter accepted consent")
 	}
@@ -142,9 +185,10 @@ func excerpt(f *guitest.Fixture) error {
 
 func readExcerpt(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	const row = "2026-09-20T12:00:00Z · tool_error · read · local only"
-	require(t, r.Wait(row, "Enable reporting"))
-	require(t, r.Click(row))
-	require(t, r.Wait("Record failure-2 on local", "Error: Access to [masked] was denied", "Arguments: [masked]"))
+	observe(t, r, row, "Enable reporting")
+	const result = "Record failure-2 on local"
+	requestRecord(t, r, row, result)
+	observe(t, r, result, "Error: Access to [masked] was denied", "Arguments: [masked]")
 	button(t, r, "Enable reporting", disabled)
 	return button(t, r, "Export record", enabled)
 }

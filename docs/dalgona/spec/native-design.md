@@ -232,6 +232,8 @@ The native client MUST register these additional bindings.
 | `figureDefaultHeight` | 180 dp | Initial height for a figure with unknown dimensions. |
 | `figureMinHeight` | 64 dp | Lower bound for a pending figure. |
 | `figureMaxHeight` | 480 dp | Upper bound for a pending figure. |
+| `tableCellPadY` | 6 dp | Vertical padding inside a Markdown table cell. |
+| `tableMinColWidth` | 48 dp | Minimum width of a Markdown table column. |
 
 Native geometry tokens MUST bind the diff-line radius to 3 dp and the nested radius to `max(0, outer radius minus inset)`.
 Send MUST use a 6 dp radius inside the field's 14 dp radius.
@@ -245,7 +247,7 @@ Minimum heights MUST expand when scaled text or wrapped content needs more space
 The native `inputTextSize` overrides the generic 15-pixel Field input value only for editable native form text.
 This override implements the stronger 16-pixel form requirement in [the web contract](web.md#accessibility).
 It MUST NOT change the 15-sp prose size.
-Multiline native text MUST use at least 1.4 leading, with prose, lists, headings and notices limited to 40 em and 75 grapheme clusters per line.
+Multiline native text MUST use at least 1.4 leading, with prose, lists, headings and notices limited to 40 em and 75 grapheme clusters per line. The prose limit MUST NOT narrow code or table width.
 No existing browser or terminal token changes in this PR.
 
 ## V06: Shell and responsive layout
@@ -253,8 +255,11 @@ No existing browser or terminal token changes in this PR.
 The main shell MUST follow [App.svelte](../../../web/src/lib/components/App.svelte).
 Above `shellStackWidth`, it MUST contain a collapsible, drag-resizable sidebar and a workspace.
 Navigation MUST default to 272 dp wide and start collapsed on first entry into an active thread.
+A saved width and collapse choice MUST take precedence.
+Entering a thread MUST NOT save a default as a user preference.
 Docked navigation MUST stay between 200 and 420 dp and use at most 30% of the window width.
 Docking MUST leave at least 480 dp for the workspace after accounting for inspection.
+The inspection drawer MUST take its requested width within its limits before navigation uses the remaining space.
 If docking cannot fit, navigation MUST overlay the workspace without changing saved preferences.
 Sidebar width and collapsed state MUST persist alongside the window frame.
 The sidebar header, thread filter input, and Waiting filter pill MUST stay pinned above the scrollable thread list.
@@ -294,6 +299,10 @@ Its drag-resizable left edge MUST default to `drawerDefaultWidth`, clamp within 
 Drawer width MAY persist alongside the window frame, and drawer slide motion MUST settle within `motionEnter` with zero idle frames.
 Below `drawerDockWidth`, inspection routes MUST open in the centered modal panel shell and transfer across `drawerDockWidth` without dropping live state.
 Inspection and full output MUST share one host and preserve operation, position and input owner across presentation changes.
+A crossing in either direction MUST transfer the same operation without reopening or restarting it.
+The transfer MUST keep the same terminal lease, dirty draft, clean review source, selection, scroll, and logical focus.
+A distinct modal MUST hide a docked inspector without discarding its lease, dirty draft, or clean review state.
+The hidden inspector MUST resume unchanged when the covering modal closes.
 Displaying changes MUST NOT start review work.
 Opening inspection or full output MUST NOT permanently add workspace columns.
 Closing a panel MUST restore the prior transcript position and composer draft.
@@ -330,6 +339,7 @@ Scrollbars MUST use `line` at rest and `strong` when hovered or dragged.
 Interactive controls MUST emit native pointer cursors: pointer hand on buttons and rows, text beam on editors, and column resize on dividers.
 The sidebar and inspection drawer MUST expose named, focusable separators with visible focus rings and current widths in dp.
 Left and Right MUST move the divider by 8 dp, or 32 dp with Shift. Home and End MUST select minimum and maximum widths.
+Escape MUST restore the saved width from before the current keyboard edit or drag, even under a temporary width limit.
 Keyboard focus MUST reveal tooltips immediately. Escape MUST dismiss the tooltip until focus and hover leave.
 A tooltip MUST NOT take Escape from an open dialog.
 Divider limits MUST reflect available space. At maximum width, the separator MUST report that limit to assistive technology.
@@ -345,8 +355,10 @@ Wide review, changes, file, terminal, and management panels MUST retain `modalMa
 When docked in the right inspection drawer, the common panel MUST omit the scrim, outer modal margin, and enter-scale animation.
 Modal panels MUST scale from `enterScale` over `motionEnter` for eligible pointer entry and settle immediately for keyboard entry or reduced motion.
 They MUST show a scrollbar on body overflow.
-On dismissal, desktop modal panels, the palette and decision cards MUST release input and semantics immediately.
+On dismissal, desktop modal panels, the palette and decision cards MUST release input, semantics, and live work immediately.
 Only inert, non-sensitive pointer paint MAY reverse from its displayed value for up to 120 ms.
+A reverse dismissal MUST start from the sampled live value and scale duration by remaining distance.
+Reopening during reversal MUST start at the displayed value without a jump.
 Painting MUST stop immediately for keyboard dismissal, protected content or reduced motion.
 Clicking the backdrop scrim outside a clean or read-only modal MAY dismiss it through the unified dismiss callback.
 At minimum window dimensions, clearance MUST shrink before required controls become unreachable.
@@ -445,11 +457,14 @@ Virtualization MUST preserve selection across rows outside the viewport.
 Copy MUST use the text projection and line endings defined by the document contract.
 Styling, wrapping, resizing, and incoming output MUST NOT silently change selected content.
 The UI MUST visibly separate a new output indicator from the user's reading position.
+A confirmation MUST keep the selected Find line fully visible unless the user scrolls away.
 
 The transcript MUST follow while its end is within `followDistance`.
 A user scroll away MUST suspend following.
 Incoming content MUST preserve the selected visible anchor and its offset.
 First visits MUST follow the tail and Back MUST restore the prior draft, anchor and focus.
+A loading view MUST NOT replace the saved reading position before the original content returns.
+The painted row, its hit target and its accessible bounds MUST share the same physical origin.
 Jump to latest MUST restore following and focus the latest row without a second scroll.
 Displaying that action MUST NOT move focus.
 

@@ -8,11 +8,11 @@ import (
 	"unicode/utf8"
 	"weak"
 
-	"gioui.org/widget"
-
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
@@ -30,24 +30,23 @@ const (
 )
 
 const (
-	synthTurn       = "\x00thread"
-	itemHistory     = "\x00history"
-	itemOutcome     = "\x00outcome"
-	itemReview      = "\x00review"
-	itemPlanPanel   = "\x00plan"
-	itemChildren    = "\x00children"
-	outcomeWorking  = "Working · new output appears here"
-	outcomeStopped  = "Turn interrupted. Send a message to continue."
-	historyIdle     = "Earlier turns are not loaded."
-	historyLoading  = "Loading earlier turns"
-	turnFailedLatch = ". Send your message again to retry, or start a new thread."
+	synthTurn      = "\x00thread"
+	itemHistory    = "\x00history"
+	itemOutcome    = "\x00outcome"
+	itemReview     = "\x00review"
+	itemPlanPanel  = "\x00plan"
+	itemChildren   = "\x00children"
+	outcomeWorking = "Working · new output appears here"
+	outcomeStopped = "Turn interrupted. Send a message to continue."
+	historyIdle    = "Earlier turns are not loaded."
+	historyLoading = "Loading earlier turns"
 )
 
 type childLink struct {
 	key   state.ThreadKey
 	title string
 	state string
-	open  widget.Clickable
+	open  form.Control
 }
 
 type row struct {
@@ -64,12 +63,12 @@ type row struct {
 	latest         bool
 	children       []*childLink
 	field          *viewField
-	open           widget.Clickable
+	open           form.Control
 	openTip        chrome.Tooltip
-	retry          widget.Clickable
-	toggle         widget.Clickable
-	fresh          widget.Clickable
-	older          widget.Clickable
+	retry          form.Control
+	toggle         form.Control
+	fresh          form.Control
+	older          form.Control
 	hoverTag       struct{ _ byte }
 	hoverFrame     uint64
 	hovered        bool
@@ -134,6 +133,7 @@ func (t *Transcript) desired(tv *state.ThreadView, p *pane, v *state.View) []*ro
 	for id, r := range p.rows {
 		if r.used != p.frame {
 			t.releaseImages(r)
+			t.cancelHighlights(r)
 			r.stopParse()
 			delete(p.rows, id)
 		}
@@ -184,7 +184,7 @@ func outcomeText(turn state.TurnView, latest bool) string {
 	switch turn.Status {
 	case rpc.StatusInProgress:
 		if turn.RetryError != nil {
-			return "Retrying after an error: " + turn.RetryError.Message
+			return messages.ReaderRetrying(turn.RetryError.Message)
 		}
 		if latest {
 			return outcomeWorking
@@ -199,17 +199,14 @@ func outcomeText(turn state.TurnView, latest bool) string {
 }
 
 func failureText(turn state.TurnView, latest bool) string {
-	message := "The turn failed"
+	var cause *string
 	if turn.Error != nil {
-		message += ": " + turn.Error.Message
+		cause = &turn.Error.Message
 	}
 	if latest {
-		return message + turnFailedLatch
+		return messages.ReaderLatestTurnFailed(cause)
 	}
-	if turn.Error == nil {
-		return message + "."
-	}
-	return message
+	return messages.ReaderTurnFailed(cause)
 }
 
 func childLinks(prev []*childLink, children []state.Child, v *state.View) []*childLink {

@@ -160,6 +160,7 @@ func (c atspiChange) node(n SemanticNode) {
 	path := atspiNodePath(n.ID)
 	c.children(path, c.previous.Children(n.ID), c.next.Children(n.ID))
 	c.properties(path, old, n)
+	c.value(path, old, n)
 	c.stateChanges(path, atspiNodeStates(old, c.before.context(old)), atspiNodeStates(n, c.after.context(n)))
 	c.selection(path, old, n)
 	c.text(path, old, n)
@@ -251,6 +252,17 @@ func (c atspiChange) properties(path dbus.ObjectPath, old, n SemanticNode) {
 	}
 }
 
+func (c atspiChange) value(path dbus.ObjectPath, old, n SemanticNode) {
+	current, ok := n.RangeValue()
+	if !ok {
+		return
+	}
+	if before, was := old.RangeValue(); was && before == current {
+		return
+	}
+	c.bus.emit(atspiEvent{path: path, member: "PropertyChange", detail: "accessible-value", value: float64(current)})
+}
+
 func (c atspiChange) stateChanges(path dbus.ObjectPath, before, after atspiStates) {
 	for _, s := range atspiStateEvents {
 		if on := after.has(s.state); on != before.has(s.state) {
@@ -291,6 +303,12 @@ func (c atspiChange) activation(member string, active int32) {
 }
 
 func (c atspiChange) text(path dbus.ObjectPath, old, n SemanticNode) {
+	if _, ok := old.RangeValue(); ok {
+		return
+	}
+	if _, ok := n.RangeValue(); ok {
+		return
+	}
 	before, after := atspiTextOf(old), atspiTextOf(n)
 	if before == after {
 		return

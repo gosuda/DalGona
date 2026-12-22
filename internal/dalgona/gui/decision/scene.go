@@ -93,9 +93,9 @@ func (sc *scene) place(d state.Decision, open state.ThreadKey, owner *state.Thre
 }
 
 func (sc scene) resolution(key state.RequestKey) (state.ResolvedRequest, bool) {
-	for i := len(sc.resolved) - 1; i >= 0; i-- {
-		if sc.resolved[i].Key == key {
-			return sc.resolved[i], true
+	for _, resolution := range slices.Backward(sc.resolved) {
+		if resolution.Key == key {
+			return resolution, true
 		}
 	}
 	return state.ResolvedRequest{}, false

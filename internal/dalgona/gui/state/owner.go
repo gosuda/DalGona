@@ -18,18 +18,19 @@ const (
 )
 
 type Owner struct {
-	port       Port
-	invalidate func()
-	stateDir   string
-	inbox      chan message
-	done       chan struct{}
-	view       atomic.Pointer[View]
-	machine    *machine
-	ctx        context.Context
-	links      map[client.Link]linkScope
-	cancels    map[uint64]context.CancelFunc
-	saves      chan restoreImage
-	saving     sync.WaitGroup
+	port        Port
+	requestTime func(context.Context) time.Time
+	invalidate  func()
+	stateDir    string
+	inbox       chan message
+	done        chan struct{}
+	view        atomic.Pointer[View]
+	machine     *machine
+	ctx         context.Context
+	links       map[client.Link]linkScope
+	cancels     map[uint64]context.CancelFunc
+	saves       chan restoreImage
+	saving      sync.WaitGroup
 }
 
 type linkScope struct {
@@ -39,11 +40,18 @@ type linkScope struct {
 
 func New(invalidate func(), stateDir string) *Owner {
 	o := &Owner{
-		invalidate: invalidate, stateDir: stateDir, inbox: make(chan message, inboxSize), done: make(chan struct{}),
+		requestTime: rpc.ClientRequestTime, invalidate: invalidate, stateDir: stateDir, inbox: make(chan message, inboxSize), done: make(chan struct{}),
 		machine: newMachine(), links: map[client.Link]linkScope{}, cancels: map[uint64]context.CancelFunc{},
 		saves: make(chan restoreImage, 1),
 	}
 	o.view.Store(o.machine.view())
+	return o
+}
+
+func NewReplay(invalidate func(), stateDir string, now func() time.Time) *Owner {
+	o := New(invalidate, stateDir)
+	o.machine.now = now
+	o.requestTime = func(context.Context) time.Time { return now() }
 	return o
 }
 
@@ -54,7 +62,7 @@ func (o *Owner) Submit(intent Intent) { o.post(intent) }
 func (o *Owner) PhaseChanged(change client.PhaseChange) { o.post(phaseMsg{change: change}) }
 
 func (o *Owner) Notified(link client.Link, method string, params jsontext.Value) {
-	o.post(notifyMsg{link: link, method: method, params: params, at: time.Now()})
+	o.post(notifyMsg{link: link, method: method, params: params, at: o.machine.now()})
 }
 
 func requestIDOf(method string, params jsontext.Value) (string, error) {
@@ -75,7 +83,7 @@ func (d requestDelivery) apply(m *machine) {
 }
 
 func (o *Owner) Requested(ctx context.Context, link client.Link, method string, params jsontext.Value) (any, error) {
-	at := rpc.ClientRequestTime(ctx)
+	at := o.requestTime(ctx)
 	requestID, err := requestIDOf(method, params)
 	if err != nil {
 		return nil, err
@@ -228,7 +236,7 @@ func (e callEffect) run(o *Owner) {
 		err := o.port.Call(ctx, e.link, e.method, e.params, &raw)
 		msg := resultMsg{ticket: e.ticket, endpoint: e.link.Endpoint, raw: raw, err: err}
 		if e.method == methodOpen {
-			msg.at = time.Now()
+			msg.at = o.machine.now()
 		}
 		o.post(msg)
 	}()

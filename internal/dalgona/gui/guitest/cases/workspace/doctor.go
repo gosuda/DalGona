@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 )
@@ -59,14 +60,14 @@ func checks(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 }
 
 func blockedChecks(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Wait("does not offer diagnostics"))
+	observe(t, r, "does not offer diagnostics")
 	button(t, r, online, disabled)
 	return button(t, r, local, disabled)
 }
 
 func checking(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Click(local))
-	require(t, r.Wait("Running Local checks for local", "Stop checks"))
+	click(t, r, local)
+	observe(t, r, "Running Local checks for local", "Stop checks")
 	button(t, r, local, disabled)
 	button(t, r, online, disabled)
 	return button(t, r, "Stop checks", enabled)
@@ -74,8 +75,8 @@ func checking(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 
 func stopChecks(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	checking(t, r)
-	require(t, r.Click("Stop checks"))
-	require(t, r.Wait("Checks stopped; no result is shown as complete."))
+	click(t, r, "Stop checks")
+	observe(t, r, "Checks stopped; no result is shown as complete.")
 	if r.HasLabel("Copy diagnostics") || r.HasLabel("Stop checks") {
 		t.Fatal("cancelled run remained active or produced a report")
 	}
@@ -83,8 +84,8 @@ func stopChecks(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 }
 
 func failedChecks(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Click(local))
-	require(t, r.Wait("Checks failed for local:"))
+	click(t, r, local)
+	observe(t, r, "Checks failed for local:")
 	if r.HasLabel("Export diagnostics") {
 		t.Fatal("failed diagnostic run offered an export")
 	}
@@ -93,22 +94,26 @@ func failedChecks(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 
 func retryChecks(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	failedChecks(t, r)
-	require(t, r.Click(local))
-	require(t, r.Wait("Local checks for local", "OK · Configuration · Valid", "Exit code 0"))
+	click(t, r, local)
+	observe(t, r, "Local checks for local", "OK · Configuration · Valid", "Exit code 0")
 	return button(t, r, "Export diagnostics", enabled)
 }
 
 func onlineChecks(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Click(online))
-	require(t, r.Wait("Online checks for local", "OK · Configuration · Valid", "Failed · Provider · No response", "Exit code 1"))
+	click(t, r, online)
+	observe(t, r, "Online checks for local", "OK · Configuration · Valid", "Failed · Provider · No response", "Exit code 1")
 	button(t, r, "Copy diagnostics", enabled)
 	return button(t, r, "Export diagnostics", enabled)
 }
 
 func offlineChecks(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	require(t, r.Fixture.Disconnect(guitest.EndpointID))
-	require(t, r.Wait("Diagnose local · Offline"))
-	require(t, r.Click(local))
-	require(t, r.Wait("run on this computer while the daemon is not connected", "OK · Desktop · Bundled fonts loaded", "Exit code 0"))
+	require(t, r.Until("local endpoint offline", func() bool {
+		ep, ok := r.View.Endpoint(guitest.EndpointID)
+		return ok && ep.Phase == client.PhaseOffline && !ep.Live && r.HasLabel("Diagnose local · Offline")
+	}))
+	observe(t, r, "Diagnose local · Offline")
+	click(t, r, local)
+	observe(t, r, "run on this computer while the daemon is not connected", "OK · Desktop · Bundled fonts loaded", "Exit code 0")
 	return button(t, r, "Export diagnostics", enabled)
 }

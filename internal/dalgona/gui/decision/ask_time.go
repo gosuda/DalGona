@@ -3,13 +3,13 @@
 package decision
 
 import (
-	"fmt"
 	"strings"
 	"time"
 
 	"gioui.org/layout"
 	"gioui.org/op"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
@@ -40,14 +40,13 @@ func (p pending) sameOffer(next pending) bool {
 
 func (p pending) countdown(gtx layout.Context) string {
 	left := max(0, p.deadline.Sub(gtx.Now))
-	seconds := left / time.Second
-	if left%time.Second != 0 {
-		seconds++
+	var seconds int64
+	if left > 0 {
+		boundary := (left - time.Nanosecond).Truncate(time.Second)
+		seconds = int64(boundary/time.Second) + 1
+		gtx.Execute(op.InvalidateCmd{At: p.deadline.Add(-boundary)})
 	}
-	if seconds > 0 {
-		gtx.Execute(op.InvalidateCmd{At: p.deadline.Add(-(seconds - 1) * time.Second)})
-	}
-	return fmt.Sprintf("%d:%02d left", seconds/60, seconds%60)
+	return messages.DecisionCountdown(seconds)
 }
 
 func (d *Dock) waitingAsks(ps paints) layout.Widget {
@@ -58,7 +57,7 @@ func (d *Dock) waitingAsks(ps paints) layout.Widget {
 		var lines []string
 		for _, p := range d.queued {
 			if p.view.Key != d.shownID && !p.deadline.IsZero() {
-				lines = append(lines, "Queued question · "+p.countdown(gtx))
+				lines = append(lines, messages.DecisionQueuedQuestion(p.countdown(gtx)))
 			}
 		}
 		if len(lines) == 0 {
@@ -81,8 +80,5 @@ func (label resolutionLabel) text(r state.ResolvedRequest) string {
 	if r.Method != methodQuestion || !label.neutral {
 		return resolutionText(r, label.endpoint)
 	}
-	if outcome, ok := questionOutcomes[r.Resolution]; ok {
-		return outcome.here + " on " + label.endpoint
-	}
-	return "Question resolved on " + label.endpoint
+	return messages.DecisionResolution{Resolution: r.Resolution, Endpoint: label.endpoint, Neutral: true}.Question()
 }

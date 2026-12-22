@@ -16,6 +16,71 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
+func TestDetourDraftPosition(t *testing.T) {
+	h := idleHarness(t, Host{})
+	t.Cleanup(h.dock.Close)
+	h.ax = accesstest.New()
+	h.typeText("éx!")
+	original := lastPut(h)
+	h.view.drafts[testKey] = original
+	for _, away := range []state.DraftKey{{Endpoint: testEndpoint, Window: testWindow, Thread: "other"}, {Endpoint: "remote", Window: testWindow, Thread: testThread}, {Endpoint: testEndpoint, Window: "other", Thread: testThread}} {
+		h.router.Queue(key.SelectionEvent{Start: 1, End: 2})
+		h.frame()
+		h.view.drafts[away] = original
+		h.env.Thread = state.ThreadKey{Endpoint: away.Endpoint, Thread: away.Thread}
+		h.env.Window = away.Window
+		h.frame()
+		requireUnsentMessage(h, "éx!", 4, 4)
+		h.router.Queue(key.SelectionEvent{Start: 1, End: 1})
+		h.frame()
+		h.env.Thread, h.env.Window = testThreadKey, testWindow
+		h.frame()
+		requireUnsentMessage(h, "éx!", 2, 3)
+		h.env.Thread.Thread = "elsewhere"
+		h.frame()
+		h.env.Thread = state.ThreadKey{Endpoint: away.Endpoint, Thread: away.Thread}
+		h.env.Window = away.Window
+		h.frame()
+		requireUnsentMessage(h, "éx!", 2, 2)
+		h.env.Thread, h.env.Window = testThreadKey, testWindow
+		h.frame()
+	}
+}
+
+func TestDetourExternalDraft(t *testing.T) {
+	for _, next := range []state.Draft{{Text: "éx!", Revision: 6}, {Text: "éy!", Revision: 5}, {Revision: 6}} {
+		h := idleHarness(t, Host{})
+		t.Cleanup(h.dock.Close)
+		h.view.drafts[testKey] = state.Draft{Text: "éx!", Revision: 5}
+		h.frame()
+		h.router.Queue(key.SelectionEvent{Start: 1, End: 2})
+		h.frame()
+		h.env.Thread.Thread = "away"
+		h.frame()
+		h.view.drafts[testKey] = next
+		h.env.Thread = testThreadKey
+		h.frame()
+		end := len(next.Text)
+		if got := h.dock.editor.Draft(); got.Text != next.Text || got.Selection != (textinput.Range{Start: end, End: end}) {
+			t.Fatalf("return to %+v yielded %+v", next, got)
+		}
+	}
+}
+
+func TestDetourPreeditGuard(t *testing.T) {
+	h := composingMessage(t)
+	guard, ok := any(h.dock).(interface{ Composing() bool })
+	if !ok || !guard.Composing() {
+		t.Fatal("message preedit did not guard navigation")
+	}
+	h.router.Queue(key.EditEvent{Range: key.Range{Start: 1, End: 3}, Text: "漢"}, key.CompositionEvent{Start: -1, End: -1}, key.SelectionEvent{Start: 2, End: 2})
+	h.frame()
+	requireUnsentMessage(h, "é漢!", 5, 5)
+	if guard.Composing() {
+		t.Fatal("navigation still guarded after commit")
+	}
+}
+
 func composingMessage(t *testing.T) *harness {
 	t.Helper()
 	h := newHarness(t, Host{})

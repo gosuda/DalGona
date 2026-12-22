@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"image"
 	"image/color"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,12 +21,12 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/unit"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/textinput"
-	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -55,18 +56,23 @@ func (f *frame) stack(w layout.Widget) layout.Dimensions {
 	return dims
 }
 
-func rowFrame(gtx layout.Context, env shell.Env, p *pane, i int) (*frame, int, int) {
-	ref := p.vp.Row(i)
-	r := p.order[ref.Entry]
+func readingColumn(gtx layout.Context) (int, int) {
 	size := gtx.Constraints.Max
 	pad := chrome.Dp(gtx, theme.Space6)
 	column := max(min(size.X-2*pad, chrome.Dp(gtx, theme.TranscriptMaxWidth)), chrome.Dp(gtx, theme.Space8))
+	return (size.X - column) / 2, column
+}
+
+func rowFrame(gtx layout.Context, env shell.Env, p *pane, i int) (*frame, int, int) {
+	ref := p.vp.Row(i)
+	r := p.order[ref.Entry]
+	x0, column := readingColumn(gtx)
 	indent := 0
 	if r.entry.Nested {
 		indent = chrome.Dp(gtx, theme.Space5)
 	}
 	inner := chrome.Dp(gtx, theme.Space3)
-	x0 := (size.X-column)/2 + indent
+	x0 += indent
 	return &frame{gtx: gtx, env: env, pane: p, row: r, ref: ref, column: max(column-indent-2*inner, 1)}, x0, column
 }
 
@@ -81,11 +87,11 @@ func (t *Transcript) layoutRow(gtx layout.Context, env shell.Env, p *pane, i int
 	ref, r := f.ref, f.row
 	inner := chrome.Dp(gtx, theme.Space3)
 	first := ref.Block <= 0 && ref.Row == 0
-	last := i+1 >= p.vp.Rows() || p.vp.Row(i+1).Entry != ref.Entry
+	last := segmentLast(p, r, ref)
 	info := placed{index: i, ref: ref, row: r, block: ref.Block, last: last}
 	gap := 0
-	if first && ref.Entry > 0 {
-		gap = chrome.Dp(gtx, theme.Space5)
+	if first && ref.Entry > 0 && t.turnHead(p, r, ref) {
+		gap = chrome.Dp(gtx, theme.Space4)
 	}
 	if r.hoverFrame != p.frame {
 		r.hoverFrame = p.frame
@@ -98,12 +104,12 @@ func (t *Transcript) layoutRow(gtx layout.Context, env shell.Env, p *pane, i int
 	content := macro.Stop()
 	height := gap + f.y
 	cardArea := image.Rect(x0, gap, x0+f.column+2*inner, height)
-	t.card(gtx, env, r, cardArea, cardSegmentEdges{first: first, last: last})
+	t.card(gtx, r, cardArea)
 	if i == p.vp.Rows()-1 {
 		t.lastFocus(gtx, p, image.Rect(x0, 0, x0+column, height))
 	}
-	registerRowHover(gtx, r, cardArea)
 	content.Add(gtx.Ops)
+	registerRowHover(gtx, r, cardArea)
 	info.focusTags = f.focusTags
 	info.height = height
 	return info
@@ -147,13 +153,14 @@ func (t *Transcript) lastFocus(gtx layout.Context, p *pane, area image.Rectangle
 	}
 }
 
-func (t *Transcript) card(gtx layout.Context, env shell.Env, r *row, area image.Rectangle, edges cardSegmentEdges) {
+func (t *Transcript) card(gtx layout.Context, r *row, area image.Rectangle) {
 	if r.synth != synthNone {
 		return
 	}
 	switch r.entry.Kind {
 	case KindUser:
-		paintCardSegment(gtx, env.Theme, area, chrome.Dp(gtx, theme.RadiusCard), edges)
+		area.Max.X = area.Min.X + chrome.Dp(gtx, theme.SelectionBarWidth)
+		chrome.FillRect(gtx, t.palette.Strong, area)
 	case KindAdvisor:
 		edge := area
 		edge.Max.X = edge.Min.X + chrome.Dp(gtx, theme.SelectionBarWidth)
@@ -227,7 +234,7 @@ func (t *Transcript) paintText(f *frame, b document.Block, diff diffLine, line i
 	gtx, r, ref := f.gtx, f.row, f.ref
 	role := r.role(line)
 	at := image.Pt(0, f.y)
-	width := f.column - t.extrasWidth(f, line) - gutterWidth(gtx, diff)
+	width := t.textWidth(f, diff, line)
 	at.X = gutterWidth(gtx, diff)
 	t.diffGutter(gtx, f.env, image.Pt(0, f.y), diff.old, 0)
 	t.diffGutter(gtx, f.env, image.Pt(gutterCell(gtx), f.y), diff.new, 1)
@@ -256,6 +263,125 @@ func textContext(gtx layout.Context, width int) layout.Context {
 	return gtx
 }
 
+const (
+	proseLineClusters = 75
+	proseLineEm       = 40
+)
+
+func (t *Transcript) textWidth(f *frame, d diffLine, line int) int {
+	return f.column - t.extrasWidth(f, line) - gutterWidth(f.gtx, d)
+}
+
+func proseBlock(b document.Block) bool {
+	switch b.Kind {
+	case document.KindParagraph, document.KindHeading, document.KindNotice:
+		return true
+	case document.KindCode, document.KindTable, document.KindRule, document.KindHTML, document.KindFigure, document.KindMath, document.KindDiff:
+		return false
+	}
+	return false
+}
+
+func proseCandidate(rl *document.RowLayout, inset, emBound float32) (int, bool) {
+	candText := float32(math.MaxFloat32)
+	violated := false
+	for _, ln := range rl.Lines {
+		switch {
+		case ln.Clusters.Len() > proseLineClusters:
+			sum := float32(0)
+			for _, ci := range rl.Order[ln.Clusters.Start : ln.Clusters.Start+proseLineClusters-1] {
+				sum += rl.Clusters[ci].Advance
+			}
+			candText = min(candText, sum)
+			violated = true
+		case emBound > 0 && ln.Width > emBound:
+			candText = min(candText, emBound)
+			violated = true
+		}
+	}
+	if !violated {
+		return 0, false
+	}
+	return int(math.Ceil(float64(inset+candText))) - 1, true
+}
+
+func capProse(gtx layout.Context, f *frame, b document.Block, typo document.Typography, rl *document.RowLayout) *document.RowLayout {
+	inset := proseInsetPx(gtx, b)
+	emBound := float32(proseLineEm) * proseEmPx(gtx, b)
+	width := gtx.Constraints.Max.X
+	for {
+		cand, violated := proseCandidate(rl, inset, emBound)
+		if !violated || width <= 1 {
+			return rl
+		}
+		if cand < 1 || cand >= width {
+			return rl
+		}
+		width = cand
+		cgtx := gtx
+		cgtx.Constraints.Max.X = width
+		rl = document.ShapeRow(cgtx, f.env.Shaper, b, f.ref.Row, typo)
+	}
+}
+
+func segmentLast(p *pane, r *row, ref document.RowRef) bool {
+	if r.doc == nil || r.doc.Len() == 0 {
+		return true
+	}
+	if ref.Hidden > 0 {
+		return foldTailLast(p, r, ref)
+	}
+	last := docLastRow(r.doc)
+	return ref.Block == last.Block && ref.Row == last.Row && ref.Hidden == 0
+}
+
+func docLastRow(d *document.Document) document.RowRef {
+	for b := d.Len() - 1; b >= 0; b-- {
+		if rows := d.Block(b).Rows; len(rows) > 0 {
+			return document.RowRef{Block: b, Row: len(rows) - 1}
+		}
+	}
+	return document.RowRef{}
+}
+
+func foldTailLast(p *pane, r *row, ref document.RowRef) bool {
+	last := docLastRow(r.doc)
+	folds := r.folds.list(r.doc)
+	i := sort.Search(len(folds), func(i int) bool { return folds[i].Blocks.Start >= ref.Block })
+	for ; i < len(folds) && folds[i].Blocks.Start == ref.Block; i++ {
+		f := folds[i]
+		if f.Rows-1 == ref.Hidden && p.scope.Folded(f.Key) {
+			return f.Blocks.Start <= last.Block && last.Block < f.Blocks.End
+		}
+	}
+	return false
+}
+
+func (t *Transcript) turnHead(p *pane, r *row, ref document.RowRef) bool {
+	if ref.Entry <= 0 || ref.Entry >= len(p.order) {
+		return false
+	}
+	if p.order[ref.Entry-1].id.Turn == r.id.Turn || p.order[ref.Entry-1].synth == synthHistory || r.synth != synthNone {
+		return false
+	}
+	for _, it := range r.turn.Items {
+		if owner, ok := nestedOwner(it.Key.Item); ok && r.hasTurnItem(owner) {
+			continue
+		}
+		return it.Key.Item == r.id.Item
+	}
+	return false
+}
+
+func (r *row) hasTurnItem(id string) bool {
+	for _, it := range r.turn.Items {
+		if it.Key.Item == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *Transcript) navigationLayout(gtx layout.Context, env shell.Env, p *pane, i int, measured map[int]laid) (*document.Flow, int, bool) {
 	f, _, _ := rowFrame(gtx, env, p, i)
 	if f.ref.Block < 0 || f.ref.Block >= f.row.doc.Len() {
@@ -280,7 +406,7 @@ func (t *Transcript) navRowWidth(f *frame, b document.Block, d diffLine, line in
 	if b.Kind == document.KindCode {
 		return max(f.column-2*chrome.Dp(f.gtx, theme.Space3), 1)
 	}
-	return f.column - t.extrasWidth(f, line) - gutterWidth(f.gtx, d)
+	return t.textWidth(f, d, line)
 }
 
 func placedTextY(items []placed, i int, rl *document.RowLayout) int {
@@ -297,7 +423,7 @@ func (t *Transcript) foldNote(f *frame) {
 		return
 	}
 	f.stack(func(gtx layout.Context) layout.Dimensions {
-		return chrome.DrawText(gtx, f.env.Shaper, caption(t.palette.Dim), "… "+countLabel(f.ref.Hidden, "more line", "more lines")+" folded")
+		return chrome.DrawText(gtx, f.env.Shaper, caption(t.palette.Dim), messages.FoldedLines(f.ref.Hidden))
 	})
 }
 
@@ -311,7 +437,7 @@ func (t *Transcript) shape(gtx layout.Context, f *frame, b document.Block, role 
 	ref := f.ref
 	key := geometryKey(f.row.doc, ref.Block, ref.Row)
 	key.Width, key.Scale, key.TextScale, key.Roles = gtx.Constraints.Max.X, gtx.Metric.PxPerDp, gtx.Metric.PxPerSp, uint32(role)
-	typo := typography(1)
+	typo := typography()
 	if t.mathReady() {
 		typo.Inline = t.inlineBox(gtx)
 		key.Inline = formulaBoxes(typo.Inline, b, b.Rows[ref.Row])
@@ -329,6 +455,9 @@ func (t *Transcript) shape(gtx layout.Context, f *frame, b document.Block, role 
 		typo.TableColumns = cachedTableColumns(gtx, f, b, typo)
 	}
 	rl := document.ShapeRow(gtx, f.env.Shaper, b, ref.Row, typo)
+	if proseBlock(b) {
+		rl = capProse(gtx, f, b, typo, rl)
+	}
 	t.geometry.Put(key, rl, rl.Bytes())
 	return rl
 }
@@ -466,7 +595,7 @@ func (t *Transcript) underline(gtx layout.Context, r *row, b document.Block, row
 }
 
 type rowAction struct {
-	click *widget.Clickable
+	click *form.Control
 	name  string
 	act   func(f *frame)
 }
@@ -504,7 +633,7 @@ func (t *Transcript) extras(f *frame, line, height, width int) {
 	stack.Pop()
 }
 
-func (t *Transcript) meta(gtx layout.Context, env shell.Env, words ...string) layout.FlexChild {
+func (t *Transcript) meta(env shell.Env, words ...string) layout.FlexChild {
 	text := strings.Join(nonEmpty(words), " · ")
 	return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		if text == "" {
@@ -560,30 +689,36 @@ func (t *Transcript) header(gtx layout.Context, env shell.Env, p *pane, r *row) 
 }
 
 func (t *Transcript) collapsibleHeader(gtx layout.Context, env shell.Env, p *pane, r *row) layout.Dimensions {
-	left := t.collapsibleLeft(gtx, env, p, r)
-	var rowChildren []layout.FlexChild
-	rowChildren = append(rowChildren, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+	left := t.collapsibleLeft(env, p, r)
+	header := layout.Flex{Alignment: layout.Middle}
+	leading := func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = 0
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx, left...)
-	}))
+	}
+	first := layout.Flexed(1, leading)
+	if r.sheet.full && gtx.Constraints.Max.X < gtx.Sp(unit.Sp(theme.SizeSmall*15)) {
+		header = layout.Flex{Axis: layout.Vertical}
+		first = layout.Rigid(leading)
+	}
+	rowChildren := []layout.FlexChild{first}
 	if r.sheet.full {
-		rowChildren = append(rowChildren, t.headerOpenAction(gtx, r))
+		rowChildren = append(rowChildren, t.headerOpenAction(r))
 	}
 	bottom := unit.Dp(0)
 	if r.sheet.source != "" {
 		bottom = unit.Dp(theme.Space1)
 	}
 	return layout.Inset{Bottom: bottom}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx, rowChildren...)
+		return header.Layout(gtx, rowChildren...)
 	})
 }
 
-func (t *Transcript) collapsibleLeft(gtx layout.Context, env shell.Env, p *pane, r *row) []layout.FlexChild {
+func (t *Transcript) collapsibleLeft(env shell.Env, p *pane, r *row) []layout.FlexChild {
 	left := []layout.FlexChild{layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		return t.toggleButton(gtx, p, r, "Thinking")
 	})}
 	if r.sheet.thinkingLines > 0 {
-		left = append(left, t.meta(gtx, env, countLabel(r.sheet.thinkingLines, "line", "lines")))
+		left = append(left, t.meta(env, countLabel(r.sheet.thinkingLines, "line", "lines")))
 	}
 	if dur := durationWord(r.entry); dur != "" {
 		left = append(left, t.tabularMeta(env, dur))
@@ -599,7 +734,7 @@ func (t *Transcript) tabularMeta(env shell.Env, text string) layout.FlexChild {
 	})
 }
 
-func (t *Transcript) headerOpenAction(gtx layout.Context, r *row) layout.FlexChild {
+func (t *Transcript) headerOpenAction(r *row) layout.FlexChild {
 	return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		if r.open.Clicked(gtx) {
 			t.openReview(gtx, r, &r.open)
@@ -657,7 +792,7 @@ func exitWord(e Entry) string {
 	if e.Kind != KindCommand || e.Facts.exit == nil {
 		return ""
 	}
-	return "exit " + strconv.FormatInt(*e.Facts.exit, 10)
+	return messages.ReaderExit(*e.Facts.exit)
 }
 
 func durationWord(e Entry) string {
@@ -665,7 +800,7 @@ func durationWord(e Entry) string {
 		return ""
 	}
 	if ms := *e.Facts.duration; toolKind(e.Kind) && ms < 60_000 && ms%1000 != 0 {
-		return strconv.FormatInt(ms, 10) + " ms"
+		return messages.ReaderMilliseconds(ms)
 	}
 	return formatDuration(*e.Facts.duration)
 }
@@ -702,9 +837,11 @@ func (t *Transcript) toggleButton(gtx layout.Context, p *pane, r *row, name stri
 		gtx.Execute(op.InvalidateCmd{})
 	}
 	radius := chrome.Dp(gtx, theme.RadiusEdit)
-	return chrome.Clickable(gtx, &r.toggle, t.palette.Text, radius, func(gtx layout.Context) layout.Dimensions {
-		semantic.Button.Add(gtx.Ops)
-		semantic.LabelOp(name).Add(gtx.Ops)
+	n := platform.SemanticNode{Role: platform.RoleButton, Name: name, Selected: expanded, Expandable: true, Expanded: expanded, Action: "toggle"}
+	if toolKind(r.entry.Kind) {
+		n.Description = strings.Join(nonEmpty([]string{entryHeaderTitle(r), r.sheet.target, stateWord(t.displayStatus(r.entry))}), " · ")
+	}
+	return r.toggle.Custom(gtx, form.CustomFace{Ring: t.palette.Text, Radius: radius, Node: n}, func(gtx layout.Context, hovered bool) layout.Dimensions {
 		semantic.SelectedOp(expanded).Add(gtx.Ops)
 		mark := "▸ "
 		if expanded {
@@ -713,19 +850,14 @@ func (t *Transcript) toggleButton(gtx layout.Context, p *pane, r *row, name stri
 		pad := layout.Inset{Top: unit.Dp(theme.Space1 / 2), Bottom: unit.Dp(theme.Space1 / 2), Left: unit.Dp(theme.Space1), Right: unit.Dp(theme.Space1)}
 		macro := op.Record(gtx.Ops)
 		dims := pad.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return chrome.PaintText(gtx, t.env.Shaper, caption(t.palette.Text), mark+name)
+			return chrome.PaintText(gtx, t.env.Shaper, caption(t.palette.Dim), mark+name)
 		})
 		call := macro.Stop()
-		if r.toggle.Hovered() {
+		if hovered {
 			chrome.FillRRect(gtx, t.palette.Tone, image.Rectangle{Max: dims.Size}, radius)
 		}
 		call.Add(gtx.Ops)
 		chrome.Cursor(gtx, image.Rectangle{Max: dims.Size}, pointer.CursorPointer)
-		n := platform.SemanticNode{Role: platform.RoleButton, Name: name, Selected: expanded, Expandable: true, Expanded: expanded, Action: "toggle"}
-		if toolKind(r.entry.Kind) {
-			n.Description = strings.Join(nonEmpty([]string{entryHeaderTitle(r), r.sheet.target, stateWord(t.displayStatus(r.entry))}), " · ")
-		}
-		access.Add(gtx, image.Rectangle{Max: dims.Size}, n, access.Actions{Click: &r.toggle})
 		return dims
 	})
 }
@@ -757,11 +889,11 @@ func (t *Transcript) diffGutter(gtx layout.Context, env shell.Env, at image.Poin
 	word := strconv.Itoa(number)
 	dims := chrome.PaintText(gtx, env.Shaper, mono(t.palette.Dim), word)
 	defer clip.Rect{Max: dims.Size}.Push(gtx.Ops).Pop()
-	prefix := "Old line "
 	if side == 1 {
-		prefix = "New line "
+		semantic.LabelOp(messages.ReaderNewLine(number)).Add(gtx.Ops)
+	} else {
+		semantic.LabelOp(messages.ReaderOldLine(number)).Add(gtx.Ops)
 	}
-	semantic.LabelOp(prefix + word).Add(gtx.Ops)
 }
 
 type splitCell struct {
@@ -866,7 +998,7 @@ func (t *Transcript) splitGeometry(f *frame, b document.Block, d diffLine) *spli
 		if !ok {
 			part := b
 			part.Rows = []document.Span{sub}
-			rl = document.ShapeRow(textContext(f.gtx, infinite), f.env.Shaper, part, 0, typography(1))
+			rl = document.ShapeRow(textContext(f.gtx, infinite), f.env.Shaper, part, 0, typography())
 			t.geometry.Put(key, rl, rl.Bytes())
 		}
 		c.layout = rl

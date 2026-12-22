@@ -66,7 +66,7 @@ func TestSaveAsConflictTheirVersionAdoptsTheAttemptedDestination(t *testing.T) {
 	r.settle(p, &p.work)
 	r.click(p, "Use their version")
 	r.settle(p, &p.work)
-	if got := p.doc.text.text(); got != "remove me" {
+	if got := p.doc.text.Text(); got != "remove me" {
 		t.Fatalf("after Use their version the buffer holds %q, want the destination file", got)
 	}
 	if p.doc.path != "c.txt" || p.doc.dirty() {
@@ -248,7 +248,7 @@ func TestFileLoadKeepsItsStartingWorkspaceAcrossPages(t *testing.T) {
 		}
 		p.lease = orig
 	}
-	if got := p.doc.text.text(); got != "hello world" {
+	if got := p.doc.text.Text(); got != "hello world" {
 		t.Fatalf("loaded text %q, want the exact file bytes", got)
 	}
 }
@@ -359,19 +359,19 @@ func TestCancelledSignInResolvesThroughAuthoritativeStatus(t *testing.T) {
 	r.daemon.onAt(remoteEndpoint, rpc.MethodAuthStatus, func(call) (any, error) {
 		return rpc.AuthStatus{TransactionID: "tx-7", Target: zetaTarget(), State: "failed"}, nil
 	})
-	r.click(p, "Sign-in for zeta")
+	r.click(p, "Log in to zeta")
 	r.settle(p, &p.work)
-	r.click(p, "Sign in with Paste the redirect or code")
+	r.click(p, "Log in with a redirect URL or code")
 	r.settle(p, &p.work)
 	r.typeInto(p, "Redirect URL or authorization code", "code-123")
-	r.click(p, "Stop sign-in")
+	r.click(p, "Stop login")
 	r.settle(p, &p.work)
-	if got := p.auth.input.text(); got != "" {
-		t.Fatalf("a cancelled sign-in kept %q; the fields must clear", got)
+	if got := p.auth.input.Text(); got != "" {
+		t.Fatalf("a cancelled login kept %q; the fields must clear", got)
 	}
-	r.mustShow("Sign-in failed")
+	r.mustShow("Login failed")
 	if n := len(r.daemon.sent(rpc.MethodAuthSubmit)); n != 0 {
-		t.Fatalf("a cancelled sign-in submitted %d responses", n)
+		t.Fatalf("a cancelled login submitted %d responses", n)
 	}
 }
 
@@ -496,9 +496,9 @@ func TestManualCodeSubmitAllowedWhileWaiting(t *testing.T) {
 		done = true
 		return rpc.AuthStatus{TransactionID: "tx-1", Target: zetaTarget(), State: "succeeded"}, nil
 	})
-	r.click(p, "Sign-in for zeta")
+	r.click(p, "Log in to zeta")
 	r.settle(p, &p.work)
-	r.click(p, "Sign in with Paste the redirect or code")
+	r.click(p, "Log in with a redirect URL or code")
 	eventually(t, "the manual challenge appears", func() bool {
 		r.frame(p)
 		return p.auth.status != nil

@@ -3,6 +3,7 @@
 package manage
 
 import (
+	"encoding/json/jsontext"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
 type mcpFixture struct {
@@ -105,7 +107,7 @@ func TestServersMatchRuntimeRowsByExactNameAndSourceOfTheShownVersion(t *testing
 	if got := params[rpc.MCPStatusListParams](t, statuses[0]); got.ThreadID != "t1" || got.ConfigVersion != "v1" {
 		t.Fatalf("runtime status params %+v; want thread t1 and the displayed version v1", got)
 	}
-	if n := r.count("Connected with 1 tools."); n != 1 {
+	if n := r.count("Connected with 1 tool."); n != 1 {
 		t.Fatalf("the effective project gamma must show its runtime once, shown %d times", n)
 	}
 	r.mustHide("Connected with 2 tools.")
@@ -151,13 +153,17 @@ func TestServersReportMissingProvenanceAsIncompatible(t *testing.T) {
 	r.mustHide("Connected with")
 }
 
-func TestServersWritePreservesRedactedValuesAndKeepsEditsOnAConflict(t *testing.T) {
-	fixture := &mcpFixture{
+func changingInventory() *mcpFixture {
+	return &mcpFixture{
 		versions: []rpc.MCPConfigInventory{alphaInventory("v1"), alphaInventory("v2"), alphaInventory("v3")},
 		statuses: map[string]rpc.MCPStatusListResult{
 			"v1": {ConfigVersion: "v1"}, "v2": {ConfigVersion: "v2"}, "v3": {ConfigVersion: "v3"},
 		},
 	}
+}
+
+func TestServersWritePreservesRedactedValuesAndKeepsEditsOnAConflict(t *testing.T) {
+	fixture := changingInventory()
 	r, p := serversRig(t, fixture)
 	writes := 0
 	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigWrite, func(call) (any, error) {
@@ -188,8 +194,8 @@ func TestServersWritePreservesRedactedValuesAndKeepsEditsOnAConflict(t *testing.
 
 func checkConflictKept(t *testing.T, p *Servers) {
 	t.Helper()
-	if !p.editor.open || p.editor.command.text() != "alpha-mcp2" {
-		t.Fatalf("a conflict closed the editor or lost the edit: open=%v command=%q", p.editor.open, p.editor.command.text())
+	if !p.editor.open || p.editor.command.Text() != "alpha-mcp2" {
+		t.Fatalf("a conflict closed the editor or lost the edit: open=%v command=%q", p.editor.open, p.editor.command.Text())
 	}
 }
 
@@ -198,18 +204,20 @@ func checkConfigWrites(t *testing.T, sent []call) {
 	if len(sent) != 2 {
 		t.Fatalf("config/write sent %d times, want 2", len(sent))
 	}
-	for i, want := range []string{"v1", "v2"} {
-		checkConfigWrite(t, i, sent[i], want)
+	stale := checkConfigWrite(t, 0, sent[0], "v1")
+	if checkConfigWrite(t, 1, sent[1], "v2") == stale {
+		t.Fatal("saving after Reload reused the operation ID bound to the stale version")
 	}
 }
 
-func checkConfigWrite(t *testing.T, i int, c call, wantVersion string) {
+func checkConfigWrite(t *testing.T, i int, c call, wantVersion string) string {
 	t.Helper()
 	got := params[rpc.MCPConfigWriteParams](t, c)
 	if c.link.Endpoint != remoteEndpoint || got.ExpectedVersion != wantVersion || got.OperationID == "" {
 		t.Fatalf("write %d went to %s with %+v; want builder, expected version %s and an operation id", i+1, c.link.Endpoint, got, wantVersion)
 	}
 	checkConfigEdit(t, i, got)
+	return got.OperationID
 }
 
 func checkConfigEdit(t *testing.T, i int, got rpc.MCPConfigWriteParams) {
@@ -267,6 +275,26 @@ func checkAuthSubmit(t *testing.T, submit []call) {
 	}
 }
 
+func checkAuthRetryAfterCancel(t *testing.T, r *rig, p *Servers) {
+	t.Helper()
+	if r.button("Try again with a redirect URL or code").Desc.Disabled {
+		t.Fatal("the retry with a redirect URL or code must be enabled after cancel")
+	}
+	r.click(p, "Try again with a redirect URL or code")
+	r.settle(p, &p.work)
+	starts := r.daemon.sent(rpc.MethodAuthStart)
+	if len(starts) != 2 {
+		t.Fatalf("auth/start sent %d times, want 2", len(starts))
+	}
+	checkAuthStart(t, starts[1:])
+	first := params[rpc.AuthStartParams](t, starts[0])
+	second := params[rpc.AuthStartParams](t, starts[1])
+	if second.OperationID == first.OperationID {
+		t.Fatal("retry reused the cancelled operation identity")
+	}
+	r.mustShow("Waiting for your input.")
+}
+
 func signInFixture() *mcpFixture {
 	inv := rpc.MCPConfigInventory{Version: "v1", Servers: []rpc.MCPServer{{Name: "zeta", Source: "user", Editable: true, Effective: true, Config: rpc.MCPConfig{Kind: rpc.MCPKindHTTP, URL: "https://mcp.example/zeta", OAuth: true}}}}
 	return &mcpFixture{versions: []rpc.MCPConfigInventory{inv}, statuses: map[string]rpc.MCPStatusListResult{"v1": {ConfigVersion: "v1", Data: []rpc.MCPServerRuntime{
@@ -300,12 +328,12 @@ func TestServerSignInUsesTheExactMCPTargetAndAReachableFlow(t *testing.T) {
 		done = true
 		return rpc.AuthStatus{TransactionID: "tx-1", Target: zetaTarget(), State: "succeeded"}, nil
 	})
-	r.click(p, "Sign-in for zeta")
+	r.click(p, "Log in to zeta")
 	r.settle(p, &p.work)
 	checkProviders(t, r)
-	r.mustShow("zeta: not signed in.")
-	r.mustHide("Sign in with Browser sign-in")
-	r.click(p, "Sign in with Paste the redirect or code")
+	r.mustShow("zeta: not logged in.")
+	r.mustHide("Log in with the browser")
+	r.click(p, "Log in with a redirect URL or code")
 	r.settle(p, &p.work)
 	checkAuthStart(t, r.daemon.sent(rpc.MethodAuthStart))
 	r.mustShow("https://idp.example/authorize")
@@ -313,13 +341,13 @@ func TestServerSignInUsesTheExactMCPTargetAndAReachableFlow(t *testing.T) {
 	r.click(p, "Submit Redirect URL or authorization code")
 	r.settle(p, &p.work)
 	checkAuthSubmit(t, r.daemon.sent(rpc.MethodAuthSubmit))
-	if p.auth.input.text() != "" {
+	if p.auth.input.Text() != "" {
 		t.Fatal("the code field must clear when the flow ends")
 	}
 	if n := len(r.daemon.sent(rpc.MethodAuthProviders)); n != 2 {
-		t.Fatalf("success must reload the sign-in state once; providers read %d times", n)
+		t.Fatalf("success must reload the login state once; providers read %d times", n)
 	}
-	r.mustShow("zeta: signed in as ops@example.")
+	r.mustShow("zeta: logged in as ops@example.")
 }
 
 func TestServerSignInCancelSendsTheTransaction(t *testing.T) {
@@ -333,20 +361,21 @@ func TestServerSignInCancelSendsTheTransaction(t *testing.T) {
 			Status string `json:"status"`
 		}{Status: "cancelled"}, nil
 	})
-	r.click(p, "Sign-in for zeta")
+	r.click(p, "Log in to zeta")
 	r.settle(p, &p.work)
-	r.click(p, "Sign in with Paste the redirect or code")
+	r.click(p, "Log in with a redirect URL or code")
 	r.settle(p, &p.work)
-	r.click(p, "Stop sign-in")
+	r.click(p, "Stop login")
 	r.settle(p, &p.work)
 	cancels := r.daemon.sent(rpc.MethodAuthCancel)
 	if len(cancels) != 1 || cancels[0].link.Endpoint != remoteEndpoint || params[rpc.AuthTransactionParams](t, cancels[0]).TransactionID != "tx-7" {
 		t.Fatalf("auth/cancel calls %+v; want tx-7 on builder", cancels)
 	}
-	r.mustShow("Sign-in stopped; no credential changed.")
+	r.mustShow("Login stopped; no credential changed.")
 	if n := len(r.daemon.sent(rpc.MethodAuthSubmit)); n != 0 {
-		t.Fatalf("a cancelled sign-in submitted %d responses", n)
+		t.Fatalf("a cancelled login submitted %d responses", n)
 	}
+	checkAuthRetryAfterCancel(t, r, p)
 }
 
 func TestServersPointOneActionWithTheEditorAndASignInOpen(t *testing.T) {
@@ -356,9 +385,9 @@ func TestServersPointOneActionWithTheEditorAndASignInOpen(t *testing.T) {
 		return rpc.AuthStatus{TransactionID: "tx-7", Target: zetaTarget(), State: "awaitingInput", Challenge: &rpc.AuthChallenge{Kind: "manual"}}, nil
 	})
 	r.click(p, "Add user server")
-	r.click(p, "Sign-in for zeta")
+	r.click(p, "Log in to zeta")
 	r.settle(p, &p.work)
-	r.click(p, "Sign in with Paste the redirect or code")
+	r.click(p, "Log in with a redirect URL or code")
 	r.settle(p, &p.work)
 	if r.button("Save server").Desc.Disabled || r.button("Submit Redirect URL or authorization code").Desc.Disabled {
 		t.Fatal("Save server and Submit must both be enabled")
@@ -371,5 +400,611 @@ func TestServersKeepTheFrameCloseActionAndCloseOnce(t *testing.T) {
 	r.click(p, "Close")
 	if r.closed != 1 {
 		t.Fatalf("Close closed the MCP server panel %d times, want once", r.closed)
+	}
+}
+
+func TestServersLateWriteNeverReloadsTheNewTargetThroughTheOldEndpoint(t *testing.T) {
+	fixture := changingInventory()
+	r, p := serversRig(t, fixture)
+	r.daemon.onAt(localEndpoint, rpc.MethodMCPConfigRead, fixture.read)
+	r.daemon.onAt(localEndpoint, rpc.MethodMCPStatusList, fixture.status)
+	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigWrite, func(call) (any, error) {
+		return rpc.MCPConfigWriteResult{Version: "v3"}, nil
+	})
+	gate := r.daemon.gate(rpc.MethodMCPConfigWrite)
+	r.click(p, "Edit alpha")
+	r.frame(p)
+	r.typeInto(p, "Command", "alpha-mcp2")
+	r.click(p, "Save server")
+	waitSent(t, r.daemon, rpc.MethodMCPConfigWrite, 1)
+
+	p.Opened(shell.Route{Panel: "mcp", Thread: localThread})
+	r.frame(p)
+	r.frame(p)
+	waitSent(t, r.daemon, rpc.MethodMCPConfigRead, 2)
+	countBuilderReads := func() int {
+		n := 0
+		for _, c := range r.daemon.sent(rpc.MethodMCPConfigRead) {
+			if c.link.Endpoint == remoteEndpoint {
+				n++
+			}
+		}
+		return n
+	}
+	builderReads := countBuilderReads()
+	close(gate)
+	r.settle(p, &p.work)
+	if after := countBuilderReads(); after != builderReads {
+		t.Fatalf("late write reloaded through the old endpoint: builder reads=%d, want unchanged %d after the gated write settled", after, builderReads)
+	}
+	if len(p.saved) != 0 {
+		t.Fatalf("late write marked %v saved on the new target", p.saved)
+	}
+	r.mustHide("Saved: alpha.")
+}
+
+func TestServersLateWriteFailureDoesNotSettleOnTheNewTarget(t *testing.T) {
+	fixture := changingInventory()
+	r, p := serversRig(t, fixture)
+	r.daemon.onAt(localEndpoint, rpc.MethodMCPConfigRead, fixture.read)
+	r.daemon.onAt(localEndpoint, rpc.MethodMCPStatusList, fixture.status)
+	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigWrite, func(call) (any, error) {
+		return nil, rpc.NativeKind(rpc.ErrorPermissionDenied)
+	})
+	gate := r.daemon.gate(rpc.MethodMCPConfigWrite)
+	r.click(p, "Edit alpha")
+	r.frame(p)
+	r.typeInto(p, "Command", "alpha-mcp2")
+	r.click(p, "Save server")
+	waitSent(t, r.daemon, rpc.MethodMCPConfigWrite, 1)
+
+	p.Opened(shell.Route{Panel: "mcp", Thread: localThread})
+	r.frame(p)
+	r.frame(p)
+	waitSent(t, r.daemon, rpc.MethodMCPConfigRead, 2)
+	close(gate)
+	r.settle(p, &p.work)
+	r.settle(p, &p.work)
+	if p.write.state != outcomeIdle {
+		t.Fatalf("late write failure settled on the new target: write state = %v, want %v", p.write.state, outcomeIdle)
+	}
+	if len(p.saved) != 0 {
+		t.Fatalf("late write failure marked %v saved on the new target", p.saved)
+	}
+	r.mustHide("Permission was declined")
+	r.mustHide("Saved: alpha.")
+}
+
+func TestServersWriteStillAppliesAfterASameTargetReload(t *testing.T) {
+	fixture := &mcpFixture{
+		versions: []rpc.MCPConfigInventory{alphaInventory("v1"), alphaInventory("v2"), alphaInventory("v3"), alphaInventory("v4")},
+		statuses: map[string]rpc.MCPStatusListResult{
+			"v1": {ConfigVersion: "v1"}, "v2": {ConfigVersion: "v2"}, "v3": {ConfigVersion: "v3"}, "v4": {ConfigVersion: "v4"},
+		},
+	}
+	r, p := serversRig(t, fixture)
+	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigWrite, func(call) (any, error) {
+		return rpc.MCPConfigWriteResult{Version: "v4"}, nil
+	})
+	gate := r.daemon.gate(rpc.MethodMCPConfigWrite)
+	r.click(p, "Edit alpha")
+	r.frame(p)
+	r.typeInto(p, "Command", "alpha-mcp2")
+	r.click(p, "Save server")
+	waitSent(t, r.daemon, rpc.MethodMCPConfigWrite, 1)
+
+	r.click(p, "Reload")
+	r.frame(p)
+	waitSent(t, r.daemon, rpc.MethodMCPConfigRead, 2)
+	r.frame(p)
+	r.frame(p)
+	close(gate)
+	r.settle(p, &p.work)
+	r.settle(p, &p.work)
+	if len(p.saved) != 1 || p.saved[0] != "alpha" {
+		t.Fatalf("write after a same-target reload marked %v saved, want [alpha]", p.saved)
+	}
+	if p.editor.open {
+		t.Fatal("a successful save must close the editor")
+	}
+	r.mustShow("Saved: alpha.")
+}
+
+func TestServersLateCheckOutcomeDoesNotApplyOnTheNewTarget(t *testing.T) {
+	fixture := changingInventory()
+	r, p := serversRig(t, fixture)
+	r.daemon.onAt(localEndpoint, rpc.MethodMCPConfigRead, fixture.read)
+	r.daemon.onAt(localEndpoint, rpc.MethodMCPStatusList, fixture.status)
+	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigWrite, func(call) (any, error) {
+		return nil, errTransportLost
+	})
+	r.daemon.onAt(remoteEndpoint, rpc.MethodOperationRead, func(call) (any, error) {
+		return rpc.OperationRecord{State: "succeeded", Method: rpc.MethodMCPConfigWrite, Result: jsontext.Value(`{"version":"v3"}`)}, nil
+	})
+	r.click(p, "Edit alpha")
+	r.frame(p)
+	r.typeInto(p, "Command", "alpha-mcp2")
+	r.click(p, "Save server")
+	r.settle(p, &p.work)
+	r.mustShow("Outcome unknown on builder")
+	gate := r.daemon.gate(rpc.MethodOperationRead)
+	r.click(p, "Check outcome")
+	waitSent(t, r.daemon, rpc.MethodOperationRead, 1)
+
+	p.Opened(shell.Route{Panel: "mcp", Thread: localThread})
+	r.frame(p)
+	r.frame(p)
+	waitSent(t, r.daemon, rpc.MethodMCPConfigRead, 2)
+	countBuilderReads := func() int {
+		n := 0
+		for _, c := range r.daemon.sent(rpc.MethodMCPConfigRead) {
+			if c.link.Endpoint == remoteEndpoint {
+				n++
+			}
+		}
+		return n
+	}
+	builderReads := countBuilderReads()
+	if builderReads != 1 {
+		t.Fatalf("builder reads=%d before the gated check settled, want 1", builderReads)
+	}
+	close(gate)
+	r.settle(p, &p.work)
+	r.settle(p, &p.work)
+	if after := countBuilderReads(); after != builderReads {
+		t.Fatalf("late check outcome reloaded through the old endpoint: builder reads=%d, want unchanged %d after the gated check settled", after, builderReads)
+	}
+	if len(p.saved) != 0 {
+		t.Fatalf("late check outcome marked %v saved on the new target", p.saved)
+	}
+	if p.write.state != outcomeIdle {
+		t.Fatalf("late check outcome settled on the new target: write state = %v, want %v", p.write.state, outcomeIdle)
+	}
+	if p.write.running() {
+		t.Fatal("late check outcome left the new target write running")
+	}
+	r.mustHide("Saved: alpha.")
+}
+
+func TestServersQueuedReceiptReloadsOnReconnectedLink(t *testing.T) {
+	r, p, _ := stableServerInventory().unresolvedEdit(t, "alpha", "Command", "alpha-mcp2")
+	r.daemon.onAt(remoteEndpoint, rpc.MethodOperationRead, func(call) (any, error) {
+		return rpc.OperationRecord{State: "succeeded", Method: rpc.MethodMCPConfigWrite, Result: jsontext.Value(`{"version":"v2"}`)}, nil
+	})
+	gate := r.daemon.gate(rpc.MethodOperationRead)
+	finish := sync.OnceFunc(func() { close(gate) })
+	defer finish()
+	r.click(p, "Check outcome")
+	waitSent(t, r.daemon, rpc.MethodOperationRead, 1)
+	finish()
+	p.work.running.Wait()
+	before := len(r.daemon.sent(rpc.MethodMCPConfigRead))
+	old := p.link
+	if err := r.daemon.Disconnect(remoteEndpoint); err != nil {
+		t.Fatal(err)
+	}
+	r.await(func(v *state.View) bool { return !bind(v, remoteEndpoint).live })
+	r.connect(remoteEndpoint)
+	r.settle(p, &p.work)
+	reads := r.daemon.sent(rpc.MethodMCPConfigRead)[before:]
+	if len(reads) != 1 || reads[0].link != p.link || p.link.Generation <= old.Generation {
+		t.Fatalf("inventory reads after reconnect: %+v, want one on %+v instead of %+v", reads, p.link, old)
+	}
+	r.mustShow("Saved: alpha.")
+	r.mustHide("Check outcome")
+}
+
+func TestServersLateWriteAfterReconnectDoesNotApply(t *testing.T) {
+	fixture := changingInventory()
+	r, p := serversRig(t, fixture)
+	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigWrite, func(call) (any, error) {
+		return rpc.MCPConfigWriteResult{Version: "v3"}, nil
+	})
+	gate := r.daemon.gate(rpc.MethodMCPConfigWrite)
+	r.click(p, "Edit alpha")
+	r.frame(p)
+	r.typeInto(p, "Command", "alpha-mcp2")
+	r.click(p, "Save server")
+	waitSent(t, r.daemon, rpc.MethodMCPConfigWrite, 1)
+
+	r.reconnectBuilder(p)
+	waitSent(t, r.daemon, rpc.MethodMCPConfigRead, 2)
+	reads := len(r.daemon.sent(rpc.MethodMCPConfigRead))
+	close(gate)
+	r.settle(p, &p.work)
+	r.settle(p, &p.work)
+	if len(p.saved) != 0 {
+		t.Fatalf("late write after reconnect marked %v saved", p.saved)
+	}
+	if p.write.state != outcomeUnknown {
+		t.Fatalf("late write after reconnect must stay checkable, not idle: write state = %v, want %v", p.write.state, outcomeUnknown)
+	}
+	if p.write.running() {
+		t.Fatal("late write after reconnect left the write running")
+	}
+	if n := len(r.daemon.sent(rpc.MethodMCPConfigRead)); n != reads {
+		t.Fatalf("late write after reconnect reloaded the inventory: config/read sent %d times, want %d unchanged since reconnect", n, reads)
+	}
+	if !p.editor.open || p.editor.command.Text() != "alpha-mcp2" {
+		t.Fatalf("late write after reconnect closed the editor or lost the edit: open=%v command=%q", p.editor.open, p.editor.command.Text())
+	}
+	if n := len(r.daemon.sent(rpc.MethodMCPConfigWrite)); n != 1 {
+		t.Fatalf("late write after reconnect sent %d config writes, want exactly 1", n)
+	}
+	r.mustShow("Outcome unknown on builder")
+	r.mustHide("Saved: alpha.")
+}
+
+func TestServersUnknownWriteSurvivesReconnectAndChecksOnOriginalEndpoint(t *testing.T) {
+	fixture := changingInventory()
+	r, p := serversRig(t, fixture)
+	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigWrite, func(call) (any, error) {
+		return nil, errTransportLost
+	})
+	r.click(p, "Edit alpha")
+	r.frame(p)
+	r.typeInto(p, "Command", "alpha-mcp2")
+	r.click(p, "Save server")
+	r.settle(p, &p.work)
+	r.mustShow("Outcome unknown on builder")
+	writes := r.daemon.sent(rpc.MethodMCPConfigWrite)
+	if len(writes) != 1 {
+		t.Fatalf("config/write sent %d times, want 1", len(writes))
+	}
+	opID := checkConfigWrite(t, 0, writes[0], "v1")
+
+	r.reconnectBuilder(p)
+	r.settle(p, &p.work)
+	r.mustShow("Outcome unknown on builder")
+	p.Opened(shell.Route{Panel: "mcp", Thread: remoteThread})
+	r.settle(p, &p.work)
+	if !r.button("Save server").Desc.Disabled {
+		t.Fatal("Save must stay disabled until the first write is checked")
+	}
+	if !p.editor.open || p.editor.command.Text() != "alpha-mcp2" {
+		t.Fatalf("reconnect closed the editor or lost the edit: open=%v command=%q", p.editor.open, p.editor.command.Text())
+	}
+	r.mustShow("Outcome unknown on builder")
+
+	r.click(p, "Save server")
+	r.settle(p, &p.work)
+	if n := len(r.daemon.sent(rpc.MethodMCPConfigWrite)); n != 1 {
+		t.Fatalf("Save server while the outcome is unknown dispatched a duplicate write: config/write sent %d times, want 1", n)
+	}
+
+	r.daemon.onAt(remoteEndpoint, rpc.MethodOperationRead, func(call) (any, error) {
+		return rpc.OperationRecord{State: "succeeded", Method: rpc.MethodMCPConfigWrite, Result: jsontext.Value(`{"version":"v3"}`)}, nil
+	})
+	r.click(p, "Check outcome")
+	r.settle(p, &p.work)
+	r.settle(p, &p.work)
+	r.requireReconnectedReceipt(writes[0], opID)
+	if p.editor.open {
+		t.Fatal("a successful check outcome must close the editor")
+	}
+	r.mustShow("Saved: alpha.")
+}
+
+func TestServersPendingRemovalDoesNotFollowAnotherEndpoint(t *testing.T) {
+	fixture := changingInventory()
+	r, p := serversRig(t, fixture)
+	r.daemon.onAt(localEndpoint, rpc.MethodMCPConfigRead, fixture.read)
+	r.daemon.onAt(localEndpoint, rpc.MethodMCPStatusList, fixture.status)
+	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigWrite, func(call) (any, error) {
+		return nil, errTransportLost
+	})
+	r.click(p, "Remove alpha")
+	r.settle(p, &p.work)
+	r.mustShow("Outcome unknown on builder")
+	p.Opened(shell.Route{Panel: "mcp", Thread: localThread})
+	r.settle(p, &p.work)
+	r.mustHide("Check outcome")
+	if r.button("Add user server").Desc.Disabled {
+		t.Fatal("a remote removal blocked adding a local server")
+	}
+	p.Opened(shell.Route{Panel: "mcp", Thread: remoteThread})
+	r.settle(p, &p.work)
+	r.mustShow("Outcome unknown on builder")
+	for _, label := range []string{"Add user server", "Edit alpha", "Remove alpha"} {
+		if !r.button(label).Desc.Disabled {
+			t.Fatalf("%s enabled before checking the first write", label)
+		}
+		r.click(p, label)
+	}
+	r.settle(p, &p.work)
+	if p.editor.open || len(r.daemon.sent(rpc.MethodMCPConfigWrite)) != 1 {
+		t.Fatal("an unchecked removal allowed a new edit or write")
+	}
+}
+
+func TestServersDelayedInventoryReadDoesNotStickLoadingAfterReconnect(t *testing.T) {
+	fixture := &mcpFixture{
+		versions: []rpc.MCPConfigInventory{alphaInventory("v1")},
+		statuses: map[string]rpc.MCPStatusListResult{"v1": {ConfigVersion: "v1"}},
+	}
+	r := newRig(t)
+	watchPoint(t)
+	r.daemon.thread(remoteThread, "Remote name", "", "/work/remote")
+	r.connect(localEndpoint, remoteEndpoint)
+	r.open(remoteThread)
+	r.thread = remoteThread
+	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigRead, fixture.read)
+	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPStatusList, fixture.status)
+	gate := r.daemon.gate(rpc.MethodMCPConfigRead)
+	p := r.panels.Servers
+	p.Opened(shell.Route{Panel: "mcp", Thread: remoteThread})
+	r.frame(p)
+	r.mustShow("Loading MCP configuration")
+	waitSent(t, r.daemon, rpc.MethodMCPConfigRead, 1)
+
+	r.reconnectBuilder(p)
+	waitSent(t, r.daemon, rpc.MethodMCPConfigRead, 2)
+
+	close(gate)
+	r.settle(p, &p.work)
+	r.settle(p, &p.work)
+	reads := r.daemon.sent(rpc.MethodMCPConfigRead)
+	if len(reads) != 2 {
+		t.Fatalf("config/read sent %d times, want 2", len(reads))
+	}
+	if reads[1].link.Endpoint != remoteEndpoint || reads[1].link.Generation <= reads[0].link.Generation {
+		t.Fatalf("second config/read went to %s on link %+v; want builder on a newer link generation than the first read on %+v", reads[1].link.Endpoint, reads[1].link, reads[0].link)
+	}
+	r.mustShow("Edit alpha")
+	r.mustHide("Loading MCP configuration")
+}
+
+func TestServersReconnectCannotRebaseAnUnsubmittedDraft(t *testing.T) {
+	fixture := changingInventory()
+	fixture.versions[1].Servers[0].Config.Args = []string{"--remote-change"}
+	r, p := serversRig(t, fixture)
+	r.click(p, "Edit alpha")
+	r.typeInto(p, "Command", "alpha-mcp2")
+	r.reconnectBuilder(p)
+	r.settle(p, &p.work)
+	r.click(p, "Save server")
+	r.settle(p, &p.work)
+	if writes := r.daemon.sent(rpc.MethodMCPConfigWrite); len(writes) != 0 {
+		t.Fatal("an automatic inventory refresh allowed an earlier draft to overwrite a concurrent change")
+	}
+	r.mustShow("Your edits are kept below")
+	checkConflictKept(t, p)
+	r.click(p, "Reload")
+	r.settle(p, &p.work)
+	if r.button("Save server").Desc.Disabled {
+		t.Fatal("the user could not save after explicitly reloading the configuration")
+	}
+	checkConflictKept(t, p)
+}
+
+func (m *mcpFixture) unresolvedEdit(t *testing.T, name, field, value string) (*rig, *Servers, string) {
+	t.Helper()
+	r, p := serversRig(t, m)
+	r.daemon.onAt(localEndpoint, rpc.MethodMCPConfigRead, m.read)
+	r.daemon.onAt(localEndpoint, rpc.MethodMCPStatusList, m.status)
+	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigWrite, func(call) (any, error) { return nil, errTransportLost })
+	r.click(p, "Edit "+name)
+	r.frame(p)
+	r.typeInto(p, field, value)
+	r.click(p, "Save server")
+	r.settle(p, &p.work)
+	r.mustShow("Outcome unknown on builder")
+	writes := r.daemon.sent(rpc.MethodMCPConfigWrite)
+	if len(writes) != 1 || writes[0].link.Endpoint != remoteEndpoint {
+		t.Fatalf("expected one write on builder, got %d", len(writes))
+	}
+	id := params[rpc.MCPConfigWriteParams](t, writes[0]).OperationID
+	p.Opened(shell.Route{Panel: "mcp", Thread: localThread})
+	r.settle(p, &p.work)
+	r.mustHide("Check outcome")
+	r.mustHide("Save server")
+	p.Opened(shell.Route{Panel: "mcp", Thread: remoteThread})
+	r.settle(p, &p.work)
+	r.mustShow("Outcome unknown on builder")
+	return r, p, id
+}
+
+func (r *rig) checkServerReceipt(p *Servers, id string, receipt rpc.OperationRecord) {
+	r.t.Helper()
+	writes := len(r.daemon.sent(rpc.MethodMCPConfigWrite))
+	r.daemon.onAt(remoteEndpoint, rpc.MethodOperationRead, func(call) (any, error) { return receipt, nil })
+	r.click(p, "Check outcome")
+	r.settle(p, &p.work)
+	r.settle(p, &p.work)
+	reads := r.daemon.sent(rpc.MethodOperationRead)
+	if len(reads) != 1 || reads[0].link.Endpoint != remoteEndpoint || id == "" || params[rpc.OperationParams](r.t, reads[0]).OperationID != id {
+		r.t.Fatalf("Check outcome did not resolve the original builder write: %+v", reads)
+	}
+	if len(r.daemon.sent(rpc.MethodMCPConfigWrite)) != writes {
+		r.t.Fatal("checking a receipt sent another write")
+	}
+}
+
+func TestServersReturnToPendingWriteKeepsTheSavedNameAndLogin(t *testing.T) {
+	r, p, id := signInFixture().unresolvedEdit(t, "zeta", "Server URL", "https://mcp.example/new")
+	r.checkServerReceipt(p, id, rpc.OperationRecord{State: "succeeded", Method: rpc.MethodMCPConfigWrite, Result: jsontext.Value(`{"version":"v1"}`)})
+	r.mustShow("Saved: zeta.")
+	r.mustShow("These saved servers need login: zeta.")
+	r.mustHide("Save server")
+}
+
+func TestServersReturnToFailedWriteKeepsTheDraftForReconciliation(t *testing.T) {
+	r, p, id := changingInventory().unresolvedEdit(t, "alpha", "Command", "alpha-mcp2")
+	r.checkServerReceipt(p, id, rpc.OperationRecord{State: "failed", Method: rpc.MethodMCPConfigWrite, Error: rpc.NativeKind(rpc.ErrorStaleRevision)})
+	r.mustShow("Your edits are kept below")
+	checkConflictKept(t, p)
+	r.mustHide("Saved: alpha.")
+}
+
+func TestServersInventoryFailureDoesNotHideAnUnresolvedWrite(t *testing.T) {
+	r, p := serversRig(t, changingInventory())
+	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigWrite, func(call) (any, error) { return nil, errTransportLost })
+	r.click(p, "Remove alpha")
+	r.settle(p, &p.work)
+	r.mustShow("Outcome unknown on builder")
+	writes := r.daemon.sent(rpc.MethodMCPConfigWrite)
+	id := params[rpc.MCPConfigWriteParams](t, writes[0]).OperationID
+	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigRead, func(call) (any, error) { return nil, rpc.NativeKind(rpc.ErrorUnavailable) })
+	r.reconnectBuilder(p)
+	r.settle(p, &p.work)
+	r.mustShow("MCP configuration did not load")
+	r.mustShow("Outcome unknown on builder")
+	r.checkServerReceipt(p, id, rpc.OperationRecord{State: "failed", Method: rpc.MethodMCPConfigWrite, Error: rpc.NativeKind(rpc.ErrorPermissionDenied)})
+	r.requireReconnectedReceipt(writes[0], id)
+	r.mustShow("Permission was declined")
+}
+
+func stableServerInventory() *mcpFixture {
+	return &mcpFixture{
+		versions: []rpc.MCPConfigInventory{alphaInventory("v1")},
+		statuses: map[string]rpc.MCPStatusListResult{"v1": {ConfigVersion: "v1"}},
+	}
+}
+
+func TestServersPendingWriteBlocksOtherThreadsOnlyOnTheSameEndpoint(t *testing.T) {
+	fixture := stableServerInventory()
+	r, p, id := fixture.unresolvedEdit(t, "alpha", "Command", "alpha-mcp2")
+	other := remoteThread
+	other.Thread = "another-thread"
+	r.daemon.thread(other, "Other workspace view", "", "/work/remote")
+	r.open(other)
+	p.Opened(shell.Route{Panel: "mcp", Thread: other})
+	r.settle(p, &p.work)
+	r.mustHide("Save server")
+	r.mustHide("Check outcome")
+	r.mustHide("alpha-mcp2")
+	for _, action := range []string{"Add user server", "Edit alpha", "Remove alpha"} {
+		if !r.button(action).Desc.Disabled {
+			t.Fatalf("%q allowed the other thread to write to the same configuration", action)
+		}
+		r.click(p, action)
+	}
+	r.mustShow("Return to thread " + remoteThread.Thread)
+	r.settle(p, &p.work)
+	p.Opened(shell.Route{Panel: "mcp", Thread: remoteThread})
+	r.settle(p, &p.work)
+	checkConflictKept(t, p)
+	r.checkServerReceipt(p, id, rpc.OperationRecord{State: "failed", Method: rpc.MethodMCPConfigWrite, Error: rpc.NativeKind(rpc.ErrorPermissionDenied)})
+	p.Opened(shell.Route{Panel: "mcp", Thread: other})
+	r.settle(p, &p.work)
+	if r.button("Edit alpha").Desc.Disabled {
+		t.Fatal("a completed receipt left the other thread blocked")
+	}
+}
+
+func TestServersPendingChangeExcludesOtherWindowsOnItsEndpoint(t *testing.T) {
+	fixture := stableServerInventory()
+	r, first, id := fixture.unresolvedEdit(t, "alpha", "Command", "alpha-mcp2")
+	second := New(r.hub).Servers
+	other := remoteThread
+	other.Thread = "other-window"
+	r.daemon.thread(other, "Other workspace view", "", "/work/remote")
+	r.open(other)
+	second.Opened(shell.Route{Panel: "mcp", Thread: other})
+	r.settle(second, &second.work)
+	r.mustHide("alpha-mcp2")
+	r.mustHide("Save server")
+	r.mustHide("Check outcome")
+	for _, action := range []string{"Remove alpha", "Edit alpha", "Add user server"} {
+		if !r.button(action).Desc.Disabled {
+			t.Errorf("another window allowed %s during a pending endpoint write", action)
+		}
+		r.click(second, action)
+	}
+	r.settle(second, &second.work)
+	if got := len(r.daemon.sent(rpc.MethodMCPConfigWrite)); got != 1 {
+		t.Fatalf("submitted %d configuration writes before resolving the first one", got)
+	}
+	second.Opened(shell.Route{Panel: "mcp", Thread: localThread})
+	r.settle(second, &second.work)
+	requireIndependentRemoval(t, r, second)
+	r.frame(first)
+	checkConflictKept(t, first)
+	r.checkServerReceipt(first, id, rpc.OperationRecord{State: "failed", Method: rpc.MethodMCPConfigWrite, Error: rpc.NativeKind(rpc.ErrorPermissionDenied)})
+	second.Opened(shell.Route{Panel: "mcp", Thread: other})
+	r.settle(second, &second.work)
+	if r.button("Edit alpha").Desc.Disabled {
+		t.Fatal("the other window remained blocked after terminal reconciliation")
+	}
+}
+
+func requireIndependentRemoval(t *testing.T, r *rig, p *Servers) {
+	t.Helper()
+	if r.button("Add user server").Desc.Disabled {
+		t.Fatal("an operation in a different window on builder blocked the local endpoint")
+	}
+	r.daemon.onAt(localEndpoint, rpc.MethodMCPConfigWrite, func(call) (any, error) {
+		return rpc.MCPConfigWriteResult{Version: "v2"}, nil
+	})
+	r.click(p, "Remove alpha")
+	r.settle(p, &p.work)
+	writes := r.daemon.sent(rpc.MethodMCPConfigWrite)
+	if len(writes) != 2 || writes[0].link.Endpoint != remoteEndpoint || writes[1].link.Endpoint != localEndpoint {
+		t.Fatalf("an unresolved builder write must permit one local removal, got %d writes", len(writes))
+	}
+	got := params[rpc.MCPConfigWriteParams](t, writes[1])
+	if len(got.Edits) != 1 || got.Edits[0].Action != "remove" || got.Edits[0].Name != "alpha" {
+		t.Fatalf("expected only the local alpha removal, got %+v", got.Edits)
+	}
+}
+
+func TestServersClosedWindowKeepsPendingWriteCheckableAfterReturn(t *testing.T) {
+	fixture := stableServerInventory()
+	r, first := serversRig(t, fixture)
+	r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigWrite, func(call) (any, error) { return nil, errTransportLost })
+	gate := r.daemon.gate(rpc.MethodMCPConfigWrite)
+	finish := sync.OnceFunc(func() { close(gate) })
+	defer finish()
+	r.click(first, "Edit alpha")
+	r.typeInto(first, "Command", "private-draft")
+	r.click(first, "Save server")
+	writes := waitSent(t, r.daemon, rpc.MethodMCPConfigWrite, 1)
+	id := params[rpc.MCPConfigWriteParams](t, writes[0]).OperationID
+	first.Close()
+	second := New(r.hub).Servers
+	second.Opened(shell.Route{Panel: "mcp", Thread: remoteThread})
+	r.settle(second, &second.work)
+	r.mustHide("Check outcome")
+	r.mustHide("private-draft")
+	if !r.button("Remove alpha").Desc.Disabled {
+		t.Fatal("closing the first window released an in-flight operation")
+	}
+	finish()
+	first.work.running.Wait()
+	r.frame(second)
+	r.mustShow("Outcome unknown on builder")
+	r.mustHide("Save server")
+	r.mustHide("private-draft")
+	r.checkServerReceipt(second, id, rpc.OperationRecord{State: "succeeded", Method: rpc.MethodMCPConfigWrite, Result: jsontext.Value(`{"version":"v2"}`)})
+	if r.button("Edit alpha").Desc.Disabled {
+		t.Fatal("a confirmed operation left the replacement window blocked")
+	}
+}
+
+func TestServersCheckedWriteVisibleDuringInventoryFailure(t *testing.T) {
+	for _, receipt := range []rpc.OperationRecord{
+		{State: "succeeded", Method: rpc.MethodMCPConfigWrite, Result: jsontext.Value(`{"version":"v3","restartRequiredServers":["alpha"]}`)},
+		{State: "failed", Method: rpc.MethodMCPConfigWrite, Error: rpc.NativeKind(rpc.ErrorStaleRevision)},
+	} {
+		t.Run(receipt.State, func(t *testing.T) {
+			r, p, id := changingInventory().unresolvedEdit(t, "alpha", "Command", "alpha-mcp2")
+			r.daemon.onAt(remoteEndpoint, rpc.MethodMCPConfigRead, func(call) (any, error) { return nil, rpc.NativeKind(rpc.ErrorUnavailable) })
+			r.click(p, "Reload")
+			r.settle(p, &p.work)
+			r.mustShow("MCP configuration did not load")
+			r.checkServerReceipt(p, id, receipt)
+			r.mustShow("MCP configuration did not load")
+			if receipt.State == "failed" {
+				r.mustShow("Your edits are kept below")
+				checkConflictKept(t, p)
+				if !r.button("Save server").Desc.Disabled {
+					t.Fatal("a failed refresh allowed a stale write")
+				}
+				return
+			}
+			r.mustShow("Saved: alpha.")
+			r.mustShow("Restart these workspace servers to use the new configuration: alpha.")
+			r.mustHide("Save server")
+		})
 	}
 }

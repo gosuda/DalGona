@@ -699,9 +699,10 @@ function closeFilesDrawer(restoreFocus = false): void {
 	filesDrawerOpen = false;
 	if (!restoreFocus) return;
 	void tick().then(() => {
-		if (filesTrigger?.isConnected && !filesTrigger.disabled) {
-			filesTrigger.focus();
-			return;
+		const target = narrowViewport.current ? moreTrigger : filesTrigger;
+		if (target?.isConnected && !target.disabled) {
+			target.focus({ preventScroll: true });
+			if (document.activeElement === target) return;
 		}
 		const fallback = messageOrTranscript();
 		fallback?.focus({ preventScroll: fallback.id === "transcript" });

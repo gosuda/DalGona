@@ -5,6 +5,11 @@ package panel
 import (
 	"fmt"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -22,8 +27,8 @@ type undoFilesPanel struct {
 	data       rpc.UndoFilesResult
 	readErr    string
 	applyErr   string
-	restoreBtn Button
-	retryBtn   Button
+	restoreBtn form.Control
+	retryBtn   form.Control
 }
 
 func (u *undoFilesPanel) open(r shell.Route) {
@@ -60,7 +65,7 @@ func (u *undoFilesPanel) settle(s *scene) {
 		}
 		u.data, u.restored, u.applyErr = res, true, ""
 		s.env.Submit(state.Refresh{Thread: u.thread})
-		s.announce(platform.AnnounceCompletion, fmt.Sprintf("Restored %d files", len(res.Files)))
+		s.announce(platform.AnnounceCompletion, messages.PanelFilesRestored(len(res.Files)))
 	}
 }
 
@@ -87,7 +92,7 @@ func (u *undoFilesPanel) layout(gtx layout.Context, s *scene) layout.Dimensions 
 	u.handleClicks(gtx, s)
 	content := u.body(s)
 	if u.applyErr != "" {
-		content = append(content, s.alert("Could not restore files: "+u.applyErr))
+		content = append(content, s.alert(messages.PanelRestoreFailed(u.applyErr)))
 	}
 	u.restoreBtn.Disabled = !u.loaded || len(u.data.Files) == 0 || u.restored
 	u.restoreBtn.Busy = ""
@@ -95,7 +100,7 @@ func (u *undoFilesPanel) layout(gtx layout.Context, s *scene) layout.Dimensions 
 		u.restoreBtn.Busy = "Restoring"
 	}
 	actions := []layout.Widget{func(gtx layout.Context) layout.Dimensions {
-		return u.restoreBtn.Layout(gtx, s.frame, s.env, "Restore files", Destructive)
+		return u.restoreBtn.Button(gtx, s.frame.Focusable, s.env, "Restore files", chrome.ButtonDestructive)
 	}}
 	n, row := rows(content)
 	return s.show(gtx, Content{
@@ -109,13 +114,13 @@ func (u *undoFilesPanel) layout(gtx layout.Context, s *scene) layout.Dimensions 
 
 func (u *undoFilesPanel) body(s *scene) []layout.Widget {
 	out := []layout.Widget{
-		s.note("Restores workspace files from pre-turn snapshots. Journal history stays intact; use /revert to rewind turns."),
+		s.note("Restores workspace files from pre-turn snapshots. Thread history stays intact; use /revert to rewind turns."),
 	}
 	if u.readErr != "" {
 		return append(out,
-			s.alert("Undo preview failed: "+u.readErr),
+			s.alert(messages.PanelUndoPreviewFailed(u.readErr)),
 			func(gtx layout.Context) layout.Dimensions {
-				return u.retryBtn.Layout(gtx, s.frame, s.env, "Try again", Secondary)
+				return u.retryBtn.Button(gtx, s.frame.Focusable, s.env, "Try again", chrome.ButtonSecondary)
 			},
 		)
 	}
@@ -125,9 +130,9 @@ func (u *undoFilesPanel) body(s *scene) []layout.Widget {
 	if len(u.data.Files) == 0 {
 		return append(out, s.para("No restorable file snapshots are available for the latest turn."))
 	}
-	heading := fmt.Sprintf("Turn %s · %d files ready to restore", u.data.TurnID, len(u.data.Files))
+	heading := messages.PanelRestorePreview(u.data.TurnID, len(u.data.Files))
 	if u.restored {
-		heading = fmt.Sprintf("Turn %s · Restored %d files", u.data.TurnID, len(u.data.Files))
+		heading = messages.PanelTurnRestored(u.data.TurnID, len(u.data.Files))
 	}
 	out = append(out, s.legend(heading))
 	for _, f := range u.data.Files {

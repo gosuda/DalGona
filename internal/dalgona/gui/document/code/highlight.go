@@ -1,12 +1,12 @@
 package code
 
 import (
-	"fmt"
 	"image/color"
 	"unicode/utf8"
 
 	"github.com/alecthomas/chroma/v3"
 	"github.com/alecthomas/chroma/v3/lexers"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
@@ -67,7 +67,7 @@ type EncodingError struct {
 }
 
 func (e *EncodingError) Error() string {
-	return fmt.Sprintf("code: refuse %s block of %d bytes: invalid UTF-8; send valid UTF-8 source", e.Language, e.Bytes)
+	return messages.CodeHighlightEncoding(e.Language, e.Bytes)
 }
 
 type BudgetError struct {
@@ -78,7 +78,7 @@ type BudgetError struct {
 }
 
 func (e *BudgetError) Error() string {
-	return fmt.Sprintf("code: %s: %s block of %d bytes exceeds the %d-byte highlighting budget; showing plain code", e.Name, e.Language, e.Bytes, e.Limit)
+	return messages.CodeHighlightBudget(e.Name, e.Language, e.Bytes, e.Limit)
 }
 
 func plain(source string) []Span {

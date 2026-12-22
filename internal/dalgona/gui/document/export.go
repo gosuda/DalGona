@@ -104,11 +104,13 @@ func (d *Document) WriteSource(i int, w io.Writer) error {
 	}
 	switch b.Kind {
 	case KindCode, KindFigure, KindMath, KindDiff, KindHTML:
-		_, err := io.WriteString(w, b.Projection.Text[b.Body.Start:b.Body.End])
+		_, err := io.WriteString(w, d.copyText(b.Projection, b.Body.Start, b.Body.End))
 		return err
 	case KindParagraph, KindHeading, KindTable, KindRule, KindNotice:
 		_, err := io.WriteString(w, d.source[b.Span.Start:b.Span.End])
 		return err
+	case quoteKeyKind:
+		return fmt.Errorf("%w: block kind %d has no source export", ErrExport, b.Kind)
 	}
 	return fmt.Errorf("%w: block kind %d has no source export", ErrExport, b.Kind)
 }

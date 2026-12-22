@@ -17,17 +17,15 @@ import (
 const (
 	tableMeasureRows   = 24
 	tableCellPadX      = unit.Dp(theme.Space3)
-	tableCellPadY      = unit.Dp(6)
-	tableMinColWidth   = unit.Dp(48)
+	tableCellPadY      = unit.Dp(theme.TableCellPadY)
+	tableMinColWidth   = unit.Dp(theme.TableMinColWidth)
 	tableBorderDefault = unit.Dp(theme.BorderWidth)
 )
 
 type tableRowLayout struct {
 	cols   []float32
-	padX   float32
-	padY   float32
+	border float32
 	header bool
-	last   bool
 }
 
 type tableCellRun struct {
@@ -72,13 +70,7 @@ func (r *RowLayout) shapeTableRow(gtx layout.Context, shaper *text.Shaper, t Typ
 	}
 	r.Flow = Arrange(r.block.Projection.Text, span, clusters, measure)
 	r.alignTableCells(cols, padX, padY)
-	r.table = &tableRowLayout{
-		cols:   cols,
-		padX:   padX,
-		padY:   padY,
-		header: r.row == 0,
-		last:   r.row == len(r.block.Rows)-1,
-	}
+	r.table = &tableRowLayout{cols: cols, border: float32(max(gtx.Dp(tableBorderDefault), 1)), header: r.row == 0}
 	r.width = max(r.width, cols[len(cols)-1]+inset)
 	return r
 }
@@ -293,15 +285,14 @@ func (r *RowLayout) paintTable(gtx layout.Context, shaper *text.Shaper, p Palett
 	t := r.table
 	w := t.cols[len(t.cols)-1]
 	h := r.Height
-	border := float32(max(gtx.Dp(tableBorderDefault), 1))
 	r.paintTableSurface(gtx, p, w, h)
 	for _, rect := range r.Highlight(selected) {
 		fill(gtx, p.Selection, rect)
 	}
 	for _, line := range r.Lines {
-		r.paintTableLine(gtx, shaper, p, line, border)
+		r.paintTableLine(gtx, shaper, p, line)
 	}
-	r.paintTableBorders(gtx, p, w, h, border)
+	r.paintTableBorders(gtx, p, w, h, t.border)
 }
 
 func (r *RowLayout) paintTableSurface(gtx layout.Context, p Palette, w, h float32) {
@@ -335,16 +326,23 @@ func (r *RowLayout) paintTableBorders(gtx layout.Context, p Palette, w, h, borde
 	}
 }
 
-func (r *RowLayout) paintTableLine(gtx layout.Context, shaper *text.Shaper, p Palette, line Line, border float32) {
-	runs := r.tableCellRuns(line)
-	cols := r.table.cols
-	for _, run := range runs {
-		if run.col+1 >= len(cols) || len(run.clusters) == 0 {
-			continue
-		}
-		left := int(cols[run.col] + border)
-		right := max(int(cols[run.col+1]-border), left)
-		area := clip.Rect(image.Rect(left, 0, right, int(r.Height+0.5))).Push(gtx.Ops)
+func (r *RowLayout) TableCellBounds(column int) image.Rectangle {
+	if r.table == nil || column < 0 || column >= len(r.table.cols)-1 {
+		return image.Rectangle{}
+	}
+	return r.tableCellClip(column).Add(image.Pt(int(r.Inset), 0))
+}
+
+func (r *RowLayout) tableCellClip(col int) image.Rectangle {
+	t := r.table
+	left := int(t.cols[col] + t.border)
+	right := max(int(t.cols[col+1]-t.border), left)
+	return image.Rect(left, 0, right, int(r.Height+0.5))
+}
+
+func (r *RowLayout) paintTableLine(gtx layout.Context, shaper *text.Shaper, p Palette, line Line) {
+	for _, run := range r.tableCellRuns(line) {
+		area := clip.Rect(r.tableCellClip(run.col)).Push(gtx.Ops)
 		r.paintTableCellClusters(gtx, shaper, p, line, run.clusters)
 		area.Pop()
 	}
