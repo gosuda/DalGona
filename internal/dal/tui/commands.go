@@ -287,13 +287,13 @@ func (m *model) interruptTurn(threadID, turnID string) tea.Cmd {
 	if command, handled := m.interruptCurrentTurn(threadID, turnID); handled {
 		return command
 	}
-	if m.thread.interruptOthers[threadID] == turnID {
+	if m.thread.interruptOthers[threadID].turnID == turnID {
 		return nil
 	}
 	if m.thread.interruptOthers == nil {
-		m.thread.interruptOthers = make(map[string]string)
+		m.thread.interruptOthers = make(map[string]interruptReceipt)
 	}
-	m.thread.interruptOthers[threadID] = turnID
+	m.thread.interruptOthers[threadID] = interruptReceipt{turnID: turnID}
 	return m.callInterrupt(threadID, turnID)
 }
 
@@ -323,10 +323,13 @@ func (m *model) clearPendingInterrupt() {
 }
 
 func (m *model) clearOtherInterruptFailure(msg resultMsg) bool {
-	if msg.turnID == "" || m.thread.interruptOthers[msg.text] != msg.turnID || (msg.text == m.thread.id && msg.turnID == m.thread.turnID) {
+	receipt := m.thread.interruptOthers[msg.text]
+	if msg.turnID == "" || receipt.turnID != msg.turnID || (msg.text == m.thread.id && msg.turnID == m.thread.turnID) {
 		return false
 	}
-	delete(m.thread.interruptOthers, msg.text)
+	if !receipt.acked {
+		delete(m.thread.interruptOthers, msg.text)
+	}
 	return true
 }
 
@@ -810,8 +813,16 @@ func (m *model) applyResultError(msg resultMsg) tea.Cmd {
 
 func (m *model) acknowledgeInterrupt(msg resultMsg) {
 	params := rpc.TurnInterruptParams{ThreadID: msg.text, TurnID: msg.turnID}
-	if params.TurnID != "" && params == m.thread.interruptSent {
+	if params.TurnID == "" {
+		return
+	}
+	if params == m.thread.interruptSent {
 		m.thread.interruptAcked = true
+		return
+	}
+	if receipt := m.thread.interruptOthers[msg.text]; receipt.turnID == msg.turnID {
+		receipt.acked = true
+		m.thread.interruptOthers[msg.text] = receipt
 	}
 }
 

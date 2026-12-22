@@ -145,10 +145,8 @@ func TestChildStopReceiptSurvivesMismatchedFailureAndRetriesAfterMatchingFailure
 	caller := new(fakeCaller)
 	m := runningModel(caller)
 	want := rpc.TurnInterruptParams{ThreadID: "child", TurnID: "turn-9"}
-	m, params := escOnCard(t, m, caller, childCardRequest)
-	if params != want {
-		t.Fatalf("turn/interrupt params = %#v, want %#v", params, want)
-	}
+	m, command := escOnCardHoldReply(t, m, childCardRequest)
+	failure := interruptReply(t, command)
 	m, _ = drive(t, m, resultMsg{op: "interrupt", text: "child", turnID: "turn-8", err: errors.New("turn turn-8 is not running")})
 	assertQuietRunning(t, m)
 	m = visitChildTurn(t, m)
@@ -157,7 +155,8 @@ func TestChildStopReceiptSurvivesMismatchedFailureAndRetriesAfterMatchingFailure
 	m = pressEscWhilePending(t, m)
 	assertInterruptParams(t, caller, want)
 	assertStopping(t, m)
-	m, _ = drive(t, m, resultMsg{op: "interrupt", text: "child", turnID: "turn-9", err: errors.New("turn turn-9 is not running")})
+	failure.err = errors.New("turn turn-9 is not running")
+	m, _ = drive(t, m, failure)
 	assertErrorNotice(t, m, "Interrupt failed: turn turn-9 is not running. If the turn is still running, press Esc twice, or press Esc once during a retry wait.")
 	assertNotStopping(t, m)
 	m = freshStopOnCurrentTurn(t, m, caller)
@@ -170,8 +169,10 @@ func TestChildStopReceiptExpiresOnMatchingFailureBeforeRevisit(t *testing.T) {
 	caller := new(fakeCaller)
 	m := runningModel(caller)
 	want := rpc.TurnInterruptParams{ThreadID: "child", TurnID: "turn-9"}
-	m, _ = escOnCard(t, m, caller, childCardRequest)
-	m, _ = drive(t, m, resultMsg{op: "interrupt", text: "child", turnID: "turn-9", err: errors.New("turn turn-9 is not running")})
+	m, command := escOnCardHoldReply(t, m, childCardRequest)
+	failure := interruptReply(t, command)
+	failure.err = errors.New("turn turn-9 is not running")
+	m, _ = drive(t, m, failure)
 	assertQuietRunning(t, m)
 	assertNotStopping(t, m)
 	m = visitChildTurn(t, m)
@@ -273,14 +274,13 @@ func TestInterleavedChildStopsKeepFirstReceiptAfterOtherChildFailure(t *testing.
 	if params != first {
 		t.Fatalf("turn/interrupt params = %#v, want %#v", params, first)
 	}
-	m, params = escOnCard(t, m, caller, childBCardRequest)
-	if params != second {
-		t.Fatalf("turn/interrupt params = %#v, want %#v", params, second)
-	}
+	m, command := escOnCardHoldReply(t, m, childBCardRequest)
+	failure := interruptReply(t, command)
 	assertInterruptParams(t, caller, first, second)
 	assertQuietRunning(t, m)
 	assertNotStopping(t, m)
-	m, _ = drive(t, m, resultMsg{op: "interrupt", text: "childB", turnID: "turn-4", err: errors.New("turn turn-4 is not running")})
+	failure.err = errors.New("turn turn-4 is not running")
+	m, _ = drive(t, m, failure)
 	assertQuietRunning(t, m)
 	assertNotStopping(t, m)
 	assertInterruptParams(t, caller, first, second)
@@ -303,4 +303,29 @@ func TestChildStopReceiptOnResumeSnapshot(t *testing.T) {
 	m = pressEscWhilePending(t, m)
 	assertStopping(t, m)
 	assertInterruptParams(t, caller, want)
+}
+
+func TestAcknowledgedChildStopSurvivesLateFailure(t *testing.T) {
+	t.Parallel()
+	for _, phase := range []string{"before promotion", "after promotion"} {
+		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+			caller := new(fakeCaller)
+			m, want := escOnCard(t, runningModel(caller), caller, childCardRequest)
+			if phase == "after promotion" {
+				m = visitChildTurn(t, m)
+			}
+			m, _ = drive(t, m, resultMsg{op: "interrupt", text: want.ThreadID, turnID: want.TurnID, err: errors.New("already stopping")})
+			if phase == "before promotion" {
+				if m.interruptTurn(want.ThreadID, want.TurnID) != nil {
+					t.Fatal("late error allowed another child interrupt")
+				}
+				m = visitChildTurn(t, m)
+			}
+			assertQuietRunning(t, m)
+			assertStopping(t, m)
+			m = pressEscWhilePending(t, m)
+			assertInterruptParams(t, caller, want)
+		})
+	}
 }

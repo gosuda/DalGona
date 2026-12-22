@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import FileChangeRow from "#lib/components/rows/FileChangeRow.svelte";
 import ToolCard from "#lib/components/rows/ToolCard.svelte";
 import type { FileChange, TranscriptItem } from "#lib/types.ts";
 import { parseNotification } from "#lib/validation.ts";
@@ -49,6 +50,36 @@ describe("file change row", () => {
 		{ aggregatedOutput: { text: "reason" } },
 	])("rejects malformed decline details %o", (invalid) => {
 		expect(() => completion({ ...declined, ...invalid })).toThrow();
+	});
+
+	test("Copy patch preserves joiners and whitespace while review escapes invisible characters", async () => {
+		const diff = "@@ -0,0 +1 @@\n+\t👩\u200d💻  \n";
+		const writeText = vi
+			.spyOn(navigator.clipboard, "writeText")
+			.mockResolvedValue(undefined);
+		try {
+			const { container } = render(FileChangeRow, {
+				props: {
+					item: {
+						id: "joined",
+						kind: "fileChange",
+						status: "completed",
+						review: null,
+						changes: [
+							{ path: "a\u200b.md", kind: "add", diff, diffOmitted: false },
+						],
+					},
+				},
+			});
+			expect(container.textContent).toContain("a<U+200B>.md");
+			expect(container.textContent).toContain("👩<U+200D>💻");
+			expect(container.textContent).not.toMatch(/[\u200b\u200d]/u);
+			await fireEvent.click(screen.getByRole("button", { name: "Copy patch" }));
+			expect(writeText).toHaveBeenCalledWith(diff);
+			expect(screen.getByRole("status").textContent).toBe("Patch copied");
+		} finally {
+			writeText.mockRestore();
+		}
 	});
 
 	test("expanding a long file reveals all lines without a second toggle", async () => {

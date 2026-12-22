@@ -30,7 +30,7 @@ function displayed(change: FileChange): FileChange {
 	{/if}
 {/if}
 {#each item.changes as change, index (`${index}:${change.path}`)}
-	<DiffCard change={displayed(change)} open limit={Number.POSITIVE_INFINITY} {view} {onInspectFlow} {onQuote} />
+	<DiffCard change={displayed(change)} clipboardPatch={change.diff} open limit={Number.POSITIVE_INFINITY} {view} {onInspectFlow} {onQuote} />
 {/each}
 {#if item.review !== null}
 	<p class="edit-review" data-verdict={item.review.verdict}>{approvalText(item.review.summary)}</p>

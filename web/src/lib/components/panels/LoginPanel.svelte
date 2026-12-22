@@ -138,7 +138,7 @@ $effect(() => {
 	const focus = untrack(() => session.loginFocus);
 	if (focus === null) return;
 	session.loginFocus = null;
-	picked = focus;
+	selectProvider(focus);
 });
 
 $effect(() => {
@@ -169,6 +169,7 @@ function providerStatusText(provider: LoginProvider): string {
 function selectProvider(id: string): void {
 	if (picked !== id) {
 		picked = id;
+		apiKey = "";
 		pickedMode = null;
 		pickedSignInFlow = null;
 		formError = null;
@@ -195,7 +196,23 @@ function submitKey(event: SubmitEvent): void {
 		return;
 	}
 	formError = null;
-	void session.startLogin(provider, "apiKey", apiKey);
+	void submitApiKey(provider, apiKey);
+}
+
+async function submitApiKey(provider: string, key: string): Promise<void> {
+	await session.startLogin(provider, "apiKey", key);
+	const result = session.login;
+	if (
+		result !== null &&
+		result.method === "apiKey" &&
+		result.provider === provider &&
+		!result.pending &&
+		result.error === null &&
+		picked === provider &&
+		apiKey === key
+	) {
+		apiKey = "";
+	}
 }
 
 function submitManual(event: SubmitEvent): void {

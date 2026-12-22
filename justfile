@@ -810,6 +810,7 @@ live-browser-dalgona:
     #!/usr/bin/env bash
     set -euo pipefail
     w={{quote(live_root_dalgona)}}
+    npm --prefix web run sync
     DALGONA_STUB_RECORD="$w/requests.jsonl" node web/checks/run.mjs "$(<"$w/web.url")"
 
 live-tui-e2e:

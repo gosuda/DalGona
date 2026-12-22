@@ -131,6 +131,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26.15.0"
+      - name: Install web browser dependencies
+        run: npm exec --yes --package="$(node -p 'require("./web/package.json").packageManager')" -- pnpm -C web --ignore-workspace install --frozen-lockfile --ignore-pnpmfile
       - name: Check the live web fixture in headless Chrome
         run: |
           unset GOCACHEPROG

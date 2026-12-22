@@ -331,6 +331,7 @@ export type AppNotification =
 	| {
 			readonly type: "fileChangesUpdated";
 			readonly threadId: string;
+			readonly turnId: string;
 			readonly itemId: string;
 			readonly changes: readonly FileChange[];
 	  }
@@ -601,6 +602,7 @@ export interface ApprovalRequest {
 	readonly threadId: string;
 	readonly turnId: string;
 	readonly itemId: string;
+	readonly cwd?: string;
 	readonly title: string;
 	readonly detail: string;
 	readonly reason: string | null;
@@ -928,6 +930,7 @@ export interface ThreadExportResult {
 
 export interface BugBundleResult {
 	readonly bundlePath: string;
+	readonly digest?: string;
 	readonly issueUrl?: string;
 	readonly redactedCount: number;
 }

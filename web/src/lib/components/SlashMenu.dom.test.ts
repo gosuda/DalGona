@@ -1,5 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/svelte";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { slashCommands } from "#lib/commands.ts";
 import SlashMenu from "#lib/components/SlashMenu.svelte";
 
 afterEach(() => {
@@ -143,6 +144,22 @@ describe("slash menu", () => {
 			.getAllByRole("option")
 			.map((option) => option.querySelector(".primary")?.textContent ?? "");
 	}
+
+	test("lists every slash command in declaration order for an empty query", () => {
+		render(SlashMenu, {
+			props: {
+				id: "command-list",
+				field: field(),
+				query: "",
+				active: 0,
+				onOpen: vi.fn(),
+				onClose: vi.fn(),
+			},
+		});
+		expect(listedNames()).toEqual(
+			slashCommands.map((command) => `/${command.name}`),
+		);
+	});
 
 	test("prefix matches precede substring matches, each in declaration order", () => {
 		render(SlashMenu, {

@@ -1,33 +1,19 @@
-import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
-import { accessSync, constants } from "node:fs";
+import { once } from "node:events";
 import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { join } from "node:path";
 import process from "node:process";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { evaluate, findBrowser, launch, openTab } from "./browser.mjs";
+import { quietButtons } from "./quiet-buttons.js";
+import { replayWorkbench } from "./workbench.js";
 
-const replyLimit = 30_000;
 const stateLimit = 30_000;
 const turnLimit = 90_000;
 const pollEvery = 100;
-const browserNames = [
-	"google-chrome-stable",
-	"google-chrome",
-	"chromium",
-	"chromium-browser",
-	"chrome-headless-shell",
-];
-const browserFlags = [
-	"--headless",
-	"--remote-debugging-pipe",
-	"--no-first-run",
-	"--no-default-browser-check",
-	"--disable-background-networking",
-	"--disable-component-update",
-	"--disable-extensions",
-	"--disable-sync",
-];
+const seededThreads = 40;
 const loopbackHosts = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const stopWords = new Set([
 	"Failed",
@@ -67,6 +53,7 @@ const scenarios = [
 			"band-rows.js",
 			"target-size.js",
 			"sidebar width cap",
+			"sidebar-cap.js",
 		],
 	},
 	{
@@ -103,6 +90,7 @@ const scenarios = [
 			"status-band.js",
 			"dock.js",
 			"sidebar width cap",
+			"sidebar-cap.js",
 			"state-tags.js",
 			"quiet-buttons.js",
 			"target-size.js",
@@ -138,160 +126,6 @@ function appUrl(args) {
 		throw new Error("want the http://127.0.0.1:<port>/#token=<token> URL");
 	}
 	return url.href;
-}
-
-function executable(path) {
-	try {
-		accessSync(path, constants.X_OK);
-		return true;
-	} catch {
-		return false;
-	}
-}
-
-function findBrowser() {
-	const chosen = process.env.CHROME_PATH ?? "";
-	if (chosen !== "") {
-		if (isAbsolute(chosen) && executable(chosen)) return chosen;
-		throw new Error("CHROME_PATH must name an executable by absolute path");
-	}
-	const dirs = (process.env.PATH ?? "").split(delimiter).filter(isAbsolute);
-	for (const name of browserNames) {
-		const found = dirs.map((dir) => join(dir, name)).find(executable);
-		if (found !== undefined) return found;
-	}
-	throw new Error("no Chrome or Chromium on PATH; set CHROME_PATH");
-}
-
-function launch(path, profile) {
-	const args = [...browserFlags, `--user-data-dir=${profile}`];
-	const child = spawn(path, args, {
-		stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"],
-	});
-	const pending = new Map();
-	const listeners = new Set();
-	const exit = Promise.withResolvers();
-	let failure = null;
-	let partial = [];
-	let stderr = "";
-	let next = 0;
-	const stop = (error) => {
-		failure ??= error;
-		for (const call of pending.values()) {
-			clearTimeout(call.timer);
-			call.reject(failure);
-		}
-		pending.clear();
-	};
-	const deliver = (message) => {
-		if (message.id === undefined) {
-			for (const listener of listeners) listener(message);
-			return;
-		}
-		const call = pending.get(message.id);
-		if (call === undefined) return;
-		pending.delete(message.id);
-		clearTimeout(call.timer);
-		if (message.error === undefined) {
-			call.resolve(message.result);
-			return;
-		}
-		const reason = `${call.method}: ${message.error.message}`;
-		call.reject(Object.assign(new Error(reason), { protocol: true }));
-	};
-	child.stderr.setEncoding("utf8");
-	child.stderr.on("data", (text) => {
-		stderr = `${stderr}${text}`.slice(-4096);
-	});
-	child.stdio[3].on("error", stop);
-	child.stdio[4].on("error", stop);
-	child.stdio[4].on("data", (chunk) => {
-		let rest = chunk;
-		for (let end = rest.indexOf(0); end !== -1; end = rest.indexOf(0)) {
-			partial.push(rest.subarray(0, end));
-			deliver(JSON.parse(Buffer.concat(partial).toString("utf8")));
-			partial = [];
-			rest = rest.subarray(end + 1);
-		}
-		if (rest.length > 0) partial.push(rest);
-	});
-	child.on("error", (error) => {
-		stop(error);
-		exit.resolve();
-	});
-	child.on("exit", (code, signal) => {
-		stop(new Error(`browser exited with ${signal ?? code}\n${stderr}`));
-		exit.resolve();
-	});
-	const send = (method, params, sessionId) => {
-		if (failure !== null) return Promise.reject(failure);
-		const id = ++next;
-		const { promise, resolve, reject } = Promise.withResolvers();
-		const timer = setTimeout(() => {
-			pending.delete(id);
-			reject(new Error(`${method}: no reply within ${replyLimit} ms`));
-		}, replyLimit);
-		pending.set(id, { method, resolve, reject, timer });
-		const message = JSON.stringify({ id, method, params, sessionId });
-		child.stdio[3].write(`${message}\0`);
-		return promise;
-	};
-	const close = async () => {
-		if (child.exitCode === null && child.signalCode === null) {
-			const timer = setTimeout(() => child.kill("SIGKILL"), replyLimit);
-			child.kill("SIGTERM");
-			await exit.promise;
-			clearTimeout(timer);
-		}
-		child.stdio[3].destroy();
-		child.stdio[4].destroy();
-		child.stderr.destroy();
-	};
-	return { send, close, listen: (listener) => listeners.add(listener) };
-}
-
-async function openTab(browser) {
-	const { targetId } = await browser.send("Target.createTarget", {
-		url: "about:blank",
-		newWindow: true,
-	});
-	const { sessionId } = await browser.send("Target.attachToTarget", {
-		targetId,
-		flatten: true,
-	});
-	const errors = [];
-	const sockets = new Set();
-	browser.listen(({ method, params, sessionId: from }) => {
-		if (from !== sessionId) return;
-		if (method === "Network.webSocketCreated") sockets.add(params.requestId);
-		if (method === "Network.webSocketClosed") sockets.delete(params.requestId);
-		if (method === "Runtime.exceptionThrown") {
-			const details = params.exceptionDetails;
-			errors.push(details.exception?.description ?? details.text);
-		}
-		if (method === "Runtime.consoleAPICalled" && params.type === "error") {
-			const words = params.args.map((arg) => arg.value ?? arg.description);
-			errors.push(`console.error ${words.join(" ")}`);
-		}
-	});
-	const send = (method, params) => browser.send(method, params, sessionId);
-	await send("Runtime.enable");
-	await send("Network.enable");
-	await send("Emulation.setFocusEmulationEnabled", { enabled: true });
-	return { send, errors, sockets };
-}
-
-async function evaluate(tab, expression) {
-	const reply = await tab.send("Runtime.evaluate", {
-		expression,
-		awaitPromise: true,
-		returnByValue: true,
-	});
-	const details = reply.exceptionDetails;
-	if (details !== undefined) {
-		throw new Error(details.exception?.description ?? details.text);
-	}
-	return reply.result.value;
 }
 
 function look(tab) {
@@ -365,12 +199,14 @@ async function say(tab, text) {
 async function seed(tab, url) {
 	await emulate(tab, desktop, false);
 	await load(tab, url);
-	await act(tab, "start first thread", startThread);
-	await until(tab, "first thread", opened);
-	await say(tab, "hello");
-	await until(tab, "hello turn", finished, turnLimit);
-	await act(tab, "start second thread", startThread);
-	await until(tab, "second thread", opened);
+	for (let count = 1; count < seededThreads; count += 1) {
+		await act(tab, `start thread ${count}`, startThread);
+		await until(tab, `thread ${count}`, opened);
+		await say(tab, "hello");
+		await until(tab, `hello turn ${count}`, finished, turnLimit);
+	}
+	await act(tab, "start long output thread", startThread);
+	await until(tab, "long output thread", opened);
 	await say(tab, "read a.txt");
 	await until(tab, "read turn", finished, turnLimit);
 	await say(tab, "long output");
@@ -427,14 +263,16 @@ async function scenario(tab, url, plan) {
 
 async function measure(tab, name) {
 	if (name === "quiet-buttons.js") {
-		await act(tab, "visible Agents button", () => {
-			const button = document.querySelector(".subagent-dock button.quiet");
-			return button?.getClientRects().length
-				? true
-				: "no visible Agents button";
-		});
+		const failures = await check(tab, name);
+		const hasDock = await evaluate(
+			tab,
+			'!!document.querySelector(".subagent-dock")',
+		);
+		if (hasDock)
+			failures.push("seeded thread without subagents shows an Agents dock");
+		return failures;
 	}
-	if (name !== "state-tags.js" && name !== "sidebar width cap")
+	if (!["state-tags.js", "sidebar width cap", "sidebar-cap.js"].includes(name))
 		return check(tab, name);
 	if (name === "sidebar width cap") {
 		await tab.send("Emulation.setSafeAreaInsetsOverride", {
@@ -495,12 +333,15 @@ function sidebarWidth() {
 		title.top < start.bottom &&
 		start.top < title.bottom
 	)
-		failures.push("Start thread overlaps the wordmark");
+		failures.push("New thread overlaps the wordmark");
 	return failures;
 }
 
 async function check(tab, name) {
-	const source = await readFile(new URL(name, import.meta.url), "utf8");
+	const source =
+		name === "quiet-buttons.js"
+			? `(${quietButtons})()`
+			: await readFile(new URL(name, import.meta.url), "utf8");
 	try {
 		return verdict(await evaluate(tab, source));
 	} catch (error) {
@@ -588,7 +429,9 @@ function seeded(page) {
 
 function snapshot() {
 	const one = (selector) => document.querySelector(selector);
-	const tag = one(".thread-title > .tag, .thread-title > .failed");
+	const tag = one(
+		".thread-title .identity-row > .tag, .thread-title .identity-row > .failed",
+	);
 	const start = one("#transcript .empty-state button");
 	const enabled = start?.getAttribute("aria-disabled") !== "true";
 	const prompt = document.getElementById("prompt");
@@ -614,12 +457,14 @@ function snapshot() {
 }
 
 function startThread() {
-	for (const button of document.querySelectorAll("#sidebar-nav button")) {
-		if (button.textContent.trim() !== "Start thread") continue;
+	for (const button of document.querySelectorAll(
+		"#sidebar-nav .brand-actions button",
+	)) {
+		if (button.textContent.trim() !== "New thread") continue;
 		button.click();
 		return true;
 	}
-	return "Start thread is missing";
+	return "New thread is missing";
 }
 
 function focusComposer() {
@@ -702,18 +547,7 @@ async function approval(tab, decision) {
 		(page) => page.deciding || page.word,
 	);
 	await act(tab, "settle approval", settle);
-	const point = await evaluate(
-		tab,
-		`(${approvalPoint})(${JSON.stringify(decision)})`,
-	);
-	for (const type of ["mousePressed", "mouseReleased"]) {
-		await tab.send("Input.dispatchMouseEvent", {
-			type,
-			...point,
-			button: "left",
-			clickCount: 1,
-		});
-	}
+	await decide(tab, decision);
 	await until(
 		tab,
 		`${decision} result`,
@@ -736,12 +570,78 @@ async function approval(tab, decision) {
 		throw new Error(`${decision} command: ${actual} (want ${expected})`);
 }
 
+async function decide(tab, decision) {
+	const point = await evaluate(
+		tab,
+		`(${approvalPoint})(${JSON.stringify(decision)})`,
+	);
+	for (const type of ["mousePressed", "mouseReleased"]) {
+		await tab.send("Input.dispatchMouseEvent", {
+			type,
+			...point,
+			button: "left",
+			clickCount: 1,
+		});
+	}
+}
+
+async function approvalActions(tab) {
+	const edits = `[...document.querySelectorAll("#transcript article.tool-item button.summary")]
+		.filter(
+			(row) =>
+				row.querySelector(".item-label")?.textContent.trim() === "Edit" &&
+				row.querySelector(".target")?.textContent.trim() === "alpha.md",
+		)`;
+	const before = await evaluate(tab, `${edits}.length`);
+	await say(tab, "edit three files");
+	await until(tab, "three-file approval", (page) => page.deciding || page.word);
+	const failures = [];
+	for (const view of [narrow, landscape, phone]) {
+		await emulate(tab, view, false);
+		await act(tab, "settle approval", settle);
+		for (const failure of await check(tab, "approval-actions.js"))
+			failures.push(`${describe({ view, forced: false })}: ${failure}`);
+	}
+	await decide(tab, "Decline");
+	await until(
+		tab,
+		"three-file decline",
+		(page) => (page.deciding ? "approval still open" : finished(page)),
+		turnLimit,
+	);
+	const actual = await evaluate(
+		tab,
+		`(() => {
+			const rows = ${edits};
+			if (rows.length !== ${before + 1}) return;
+			return rows[${before}].querySelector(":scope > .meta > .tag")?.textContent.trim();
+		})()`,
+	);
+	if (actual !== "Declined")
+		failures.push(`three-file edit: ${actual} (want Declined)`);
+	if (failures.length > 0)
+		throw new Error(`approval-actions.js: ${failures.join("; ")}`);
+	console.log("ok 320x568 667x375 375x812 approval-actions.js");
+}
+
 function approvalPoint(decision) {
 	const buttons = document.querySelectorAll(".request-actions button");
 	const button = [...buttons].find(
 		(item) => item.textContent.trim() === decision,
 	);
 	if (!button) throw new Error(`${decision} button missing`);
+	const card = button.closest("section.request-card");
+	if (!card) throw new Error("approval card missing");
+	if (
+		card.scrollHeight > card.clientHeight &&
+		["auto", "scroll"].includes(getComputedStyle(card).overflowY)
+	) {
+		const frame = card.getBoundingClientRect();
+		const rect = button.getBoundingClientRect();
+		card.scrollTop +=
+			Math.min(0, rect.top - frame.top) +
+			Math.max(0, rect.bottom - frame.bottom);
+	}
 	const box = button.getBoundingClientRect();
 	const x = box.left + box.width / 2;
 	const y = box.top + box.height / 2;
@@ -758,12 +658,12 @@ async function liveChecks(tab, url) {
 	await emulate(tab, phone, false);
 	await approval(tab, "Decline");
 	console.log("ok 375x812 coarse decline pending call");
+	await approvalActions(tab);
 	await reducedMotion(tab);
 	await settingsReload(tab, url);
 	await controlEdges(tab);
 	await modelEffort(tab);
 	await modelMentions(tab);
-	await runningExit(tab);
 	if (tab.errors.length > 0)
 		throw new Error(`page errors: ${tab.errors.join("; ")}`);
 }
@@ -1007,6 +907,19 @@ async function reducedMotion(tab) {
 	console.log("ok 1280x800 reduce reduced-motion.js");
 }
 
+async function mountCheck(name, args = []) {
+	const child = spawn(
+		process.execPath,
+		[fileURLToPath(new URL(name, import.meta.url)), ...args],
+		{
+			cwd: fileURLToPath(new URL("../", import.meta.url)),
+			stdio: "inherit",
+		},
+	);
+	const [code, signal] = await once(child, "exit");
+	return code === 0 ? [] : [`exited with ${code ?? signal}`];
+}
+
 async function run(browser, url) {
 	const { product } = await browser.send("Browser.getVersion");
 	console.log(`browser ${product}`);
@@ -1024,7 +937,52 @@ async function run(browser, url) {
 			if (failures.length > 0) failed += 1;
 		}
 	}
-	await liveChecks(tab, url);
+	for (const name of [
+		"settings-search.js",
+		"mounts/ChangedFilesDrawer.mjs",
+		"mounts/CommandPalette.mjs",
+		"mounts/Composer.mjs",
+		"mounts/DecisionHost.mjs",
+		"mounts/Panel.mjs",
+		"mounts/ThreadHeader.mjs",
+		"mounts/ThreadIdentity.mjs",
+		"mounts/ThreadList.mjs",
+	]) {
+		const failures = await mountCheck(name);
+		console.log(`${failures.length === 0 ? "ok" : "FAIL"} ${name}`);
+		for (const failure of failures) console.log(`  ${failure}`);
+		if (failures.length > 0) failed += 1;
+	}
+	const dom = await mountCheck("../node_modules/vitest/vitest.mjs", [
+		"run",
+		"src/lib/components/Workbench.dom.test.ts",
+	]);
+	if (dom.length) throw new Error(`Workbench DOM: ${dom.join("; ")}`);
+	await replayWorkbench({
+		browser,
+		tab,
+		url,
+		emulate,
+		load,
+		act,
+		until,
+		showThreads,
+		openFirstThread,
+		seeded,
+		settle,
+		focusComposer,
+		openSettings,
+		startThread,
+		opened,
+		say,
+		decide,
+		liveChecks,
+	});
+	await emulate(tab, desktop, false);
+	await act(tab, "settle before exit", settle);
+	await runningExit(tab);
+	if (tab.errors.length > 0)
+		throw new Error(`page errors during exit: ${tab.errors.join("; ")}`);
 	console.log(`web checks: ${failed} failed`);
 	return failed === 0;
 }

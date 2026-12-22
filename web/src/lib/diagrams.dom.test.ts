@@ -26,6 +26,24 @@ afterEach(() => {
 });
 
 describe("renderDiagram svg sanitization", () => {
+	test.each(["M0 1L2 3", "m 0 0 4 3", "M 96 45.5 C 96 84 96 104 96 141"])(
+		"preserves connector geometry %s without retaining source styles or external references",
+		async (path) => {
+			const host = document.createElement("div");
+			host.innerHTML = await renderDiagram(
+				"svg",
+				`<svg><path id="edge" d="${path}" style="stroke-width:4"/><use href="#edge"/><use href="https://example.org/other.svg#edge"/></svg>`,
+			);
+			expect(host.querySelector("path")?.getAttribute("d")).toBe(path);
+			expect(host.querySelector("[style]")).toBeNull();
+			expect(
+				Array.from(host.querySelectorAll("use"), (use) =>
+					use.getAttribute("href"),
+				),
+			).toEqual(["#edge"]);
+		},
+	);
+
 	test("drops style elements and style attributes", async () => {
 		const svg = await renderDiagram(
 			"svg",
@@ -33,6 +51,21 @@ describe("renderDiagram svg sanitization", () => {
 		);
 		expect(svg.includes("<style")).toBe(false);
 		expect(svg.includes("style=")).toBe(false);
+	});
+
+	test("keeps SVG attributes only when every URL references a local fragment", async () => {
+		const host = document.createElement("div");
+		host.innerHTML = await renderDiagram(
+			"svg",
+			`<svg><rect mask="url(https://evil.test/x.svg#a)" filter="url(#a) URL( 'https://evil.test/x.svg#b' )"/>
+			<circle mask="url(#a)" filter="url( '#a' ) url( &quot;#b&quot; )"/></svg>`,
+		);
+		const rect = host.querySelector("rect");
+		expect(rect?.getAttribute("mask")).toBeNull();
+		expect(rect?.getAttribute("filter")).toBeNull();
+		const circle = host.querySelector("circle");
+		expect(circle?.getAttribute("mask")).toBe("url(#a)");
+		expect(circle?.getAttribute("filter")).toBe(`url( '#a' ) url( "#b" )`);
 	});
 
 	test("drops elements that load remote resources", async () => {

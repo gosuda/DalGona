@@ -1,9 +1,11 @@
 import { type stateWords, waitingReasons } from "./language.generated";
-import type {
-	AdvisorStatus,
-	AdvisorSummary,
-	PlanStepStatus,
-	ThreadSummary,
+import {
+	type AdvisorStatus,
+	type AdvisorSummary,
+	type PlanStepStatus,
+	QUESTION_METHOD,
+	type ServerRequest,
+	type ThreadSummary,
 } from "./types";
 
 const advisorStatusLabels: Record<AdvisorStatus, string> = {
@@ -65,12 +67,33 @@ const stateKeys: Readonly<Record<string, StateKey>> = {
 	disconnected: "disconnected",
 };
 
-export function waitingReason(flags: readonly string[] = []): string | null {
+export function waitingFlagReasons(
+	flags: readonly string[] = [],
+): readonly string[] {
+	const reasons: string[] = [];
 	for (const flag of flags) {
-		if (flag === "waitingOnApproval") return waitingReasons.approval;
-		if (flag === "waitingOnUserInput") return waitingReasons.answer;
+		const reason =
+			flag === "waitingOnApproval"
+				? waitingReasons.approval
+				: flag === "waitingOnUserInput"
+					? waitingReasons.answer
+					: null;
+		if (reason !== null && !reasons.includes(reason)) {
+			reasons.push(reason);
+		}
 	}
-	return null;
+	return reasons;
+}
+
+export function waitingReason(flags: readonly string[] = []): string | null {
+	return waitingFlagReasons(flags)[0] ?? null;
+}
+
+export function requestWaitingReason(
+	request: Pick<ServerRequest, "method">,
+): string {
+	if (request.method === QUESTION_METHOD) return waitingReasons.answer;
+	return waitingReasons.approval;
 }
 
 export function stateKey(

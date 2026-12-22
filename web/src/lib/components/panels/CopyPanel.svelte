@@ -14,6 +14,9 @@ let format = $state<"markdown" | "json">("markdown");
 let exported = $state<ThreadExportResult | null>(null);
 let loading = $state(false);
 let error = $state("");
+let exportSeq = 0;
+let manualCopy = $state("");
+let copySeq = 0;
 
 const lastReply = $derived.by(() => {
 	for (let i = session.transcript.items.length - 1; i >= 0; i -= 1) {
@@ -26,33 +29,49 @@ const lastReply = $derived.by(() => {
 });
 
 $effect(() => {
+	copySeq += 1;
+	manualCopy = "";
 	if (!open) return;
+	void session.activeThreadId;
+	exportSeq += 1;
 	exported = null;
+	loading = false;
 	error = "";
 });
 
 async function copyText(text: string, label: string): Promise<void> {
 	if (text === "") return;
+	const seq = ++copySeq;
+	manualCopy = "";
 	error = "";
 	try {
 		await navigator.clipboard.writeText(text);
+		if (seq !== copySeq) return;
 		session.notify("info", `Copied ${label}`);
 	} catch {
-		error = "Unable to copy. Allow clipboard access and try again.";
+		if (seq !== copySeq) return;
+		manualCopy = text;
+		error = "Unable to copy. Select the text below and copy it manually.";
 	}
 }
 
 async function runExport(nextFormat: "markdown" | "json"): Promise<void> {
-	format = nextFormat;
+	copySeq += 1;
+	manualCopy = "";
+	const seq = ++exportSeq;
 	loading = true;
 	error = "";
 	try {
-		exported = await session.exportThread(nextFormat);
+		const result = await session.exportThread(nextFormat);
+		if (seq !== exportSeq) return;
+		format = nextFormat;
+		exported = result;
 	} catch (failure) {
+		if (seq !== exportSeq) return;
 		exported = null;
 		error = errorMessage(failure);
 	} finally {
-		loading = false;
+		if (seq === exportSeq) loading = false;
 	}
 }
 
@@ -127,6 +146,9 @@ function downloadExport(): void {
 			{/if}
 		{/if}
 		<p class="error" role="alert">{open ? error : ""}</p>
+		{#if open && manualCopy !== ""}
+			<textarea aria-label="Manual copy" readonly rows="8" value={manualCopy}></textarea>
+		{/if}
 	{/snippet}
 	{#snippet footer()}
 		{#if open}
@@ -169,6 +191,11 @@ function downloadExport(): void {
 		border-radius: var(--radius-tag);
 		background: var(--canvas);
 		font-size: var(--size-caption);
+	}
+
+	textarea {
+		box-sizing: border-box;
+		width: 100%;
 	}
 
 	.dim {

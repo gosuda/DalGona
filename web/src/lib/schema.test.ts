@@ -1047,6 +1047,8 @@ describe("dalgona schema conformance", () => {
 					preview: "hello",
 					snippet: "hello",
 					matches: 1,
+					cwd: "/work",
+					updatedAt: 2,
 				},
 			],
 		},

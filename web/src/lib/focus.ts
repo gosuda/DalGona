@@ -4,7 +4,13 @@ let lastFocused: HTMLElement | null = null;
 
 export function messageOrTranscript(): HTMLElement | undefined {
 	const prompt = document.getElementById("prompt");
-	if (prompt !== null && !prompt.matches(":disabled")) return prompt;
+	if (
+		prompt !== null &&
+		!prompt.matches(":disabled") &&
+		prompt.inert !== true &&
+		prompt.closest("[inert]") === null
+	)
+		return prompt;
 	return document.getElementById("transcript") ?? undefined;
 }
 

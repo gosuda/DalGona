@@ -1,15 +1,20 @@
 <script lang="ts">
 import MatchedText from "#lib/components/MatchedText.svelte";
+import ThreadIdentity from "#lib/components/ThreadIdentity.svelte";
 import { messageOrTranscript } from "#lib/focus.ts";
 import { isImeKey } from "#lib/ime.ts";
 import { oneLine } from "#lib/oneLine.ts";
 import {
 	buildPaletteGroups,
+	commandPrecondition,
 	type PaletteAction,
 	type PaletteEntry,
+	paletteCommands,
+	recordRecentCommand,
 } from "#lib/palette.ts";
+import type { ThreadIdentityView } from "#lib/sidebar.ts";
 import { clusterDeletion } from "#lib/text/editing.ts";
-import type { ThreadSummary, ThreadTurnOutcomes } from "#lib/types.ts";
+import type { ThreadSummary } from "#lib/types.ts";
 
 interface Props {
 	readonly open: boolean;
@@ -17,10 +22,9 @@ interface Props {
 	readonly activeThreadId: string | null;
 	readonly running: boolean;
 	readonly threads: readonly ThreadSummary[];
-	readonly waitingThreadIds: ReadonlySet<string>;
-	readonly threadTurnOutcomes: ThreadTurnOutcomes;
+	readonly identities: readonly ThreadIdentityView[];
 	readonly onClose: () => void;
-	readonly onAction: (action: PaletteAction) => void;
+	readonly onAction: (action: PaletteAction) => boolean;
 	readonly onSelectThread: (threadId: string) => void;
 }
 
@@ -30,8 +34,7 @@ let {
 	activeThreadId,
 	running,
 	threads,
-	waitingThreadIds,
-	threadTurnOutcomes,
+	identities,
 	onClose,
 	onAction,
 	onSelectThread,
@@ -42,6 +45,7 @@ const listId = `${uid}-list`;
 let dialog = $state<HTMLDialogElement>();
 let searchInput = $state<HTMLInputElement>();
 let query = $state("");
+let recentCommandIds = $state<readonly string[]>([]);
 let pasteError = $state("");
 let activeIndex = $state(0);
 let composing = $state(false);
@@ -51,14 +55,17 @@ let skipRestoreFocus = false;
 
 const groups = $derived(
 	open
-		? buildPaletteGroups(query, {
-				connected,
-				activeThreadId,
-				running,
-				threads,
-				waitingThreadIds,
-				threadTurnOutcomes,
-			})
+		? buildPaletteGroups(
+				query,
+				{
+					connected,
+					activeThreadId,
+					running,
+					threads,
+					identities,
+				},
+				recentCommandIds,
+			)
 		: [],
 );
 
@@ -125,17 +132,24 @@ function move(step: number): void {
 function activate(entry: PaletteEntry | undefined): void {
 	if (entry === undefined) return;
 	if (entry.kind === "command") {
-		if (entry.precondition !== null) return;
+		const spec = paletteCommands.find((candidate) => candidate.id === entry.id);
+		if (spec === undefined) return;
+		if (
+			commandPrecondition(spec, { connected, activeThreadId, running }) !== null
+		) {
+			return;
+		}
+		if (!onAction(entry.action)) return;
+		recentCommandIds = recordRecentCommand(recentCommandIds, entry.id);
 		skipRestoreFocus =
 			entry.action.kind === "panel" ||
 			entry.action.kind === "searchTranscript" ||
 			entry.action.kind === "toggleFilesDrawer";
 		onClose();
-		onAction(entry.action);
 		return;
 	}
 	onClose();
-	onSelectThread(entry.threadId);
+	onSelectThread(entry.identity.id);
 }
 
 function onInputKeydown(event: KeyboardEvent): void {
@@ -245,16 +259,21 @@ function onBackdropPointerdown(event: PointerEvent): void {
 							}}
 						>
 							<div class="option-main">
-								<span class="option-title">
-									<MatchedText text={entry.title} spans={entry.spans} />
-								</span>
-								<span class="option-sub">
-									{#if entry.kind === "command"}
-										{entry.summary}
-									{:else}
-										{entry.project}
-									{/if}
-								</span>
+								{#if entry.kind === "command"}
+									<span class="option-title">
+										<MatchedText text={entry.title} spans={entry.spans} />
+									</span>
+									<span class="option-sub">{entry.summary}</span>
+								{:else}
+									<ThreadIdentity identity={entry.identity}>
+										{#snippet heading()}
+											<span class="option-title">
+												<MatchedText text={entry.title} spans={entry.spans} />
+											</span>
+											<span class="option-sub">{entry.identity.project}</span>
+										{/snippet}
+									</ThreadIdentity>
+								{/if}
 							</div>
 							<div class="option-meta">
 								{#if entry.kind === "command"}
@@ -264,13 +283,8 @@ function onBackdropPointerdown(event: PointerEvent): void {
 									{#if entry.shortcut !== null}
 										<kbd class="keycap">{entry.shortcut}</kbd>
 									{/if}
-								{:else}
-									{#if entry.open}
-										<span class="open-badge">Open</span>
-									{/if}
-									<span class="thread-state" class:waiting={entry.waiting}>
-										{entry.stateWord}
-									</span>
+								{:else if entry.open}
+									<span class="open-badge">Open</span>
 								{/if}
 							</div>
 						</div>
@@ -283,11 +297,13 @@ function onBackdropPointerdown(event: PointerEvent): void {
 
 <style>
 	.palette-dialog {
+		--palette-block-start: min(12dvh, 5rem);
 		box-sizing: border-box;
 		width: min(40rem, calc(100vw - var(--space-8)));
 		max-width: 100%;
-		max-height: min(36rem, calc(100dvh - var(--space-8)));
-		margin-block-start: min(12dvh, 5rem);
+		max-height: min(36rem, calc(100dvh - var(--palette-block-start) - var(--space-8)));
+		margin-block-start: var(--palette-block-start);
+		margin-inline: auto;
 		padding: 0;
 		border: var(--border-width) solid var(--strong);
 		border-radius: var(--radius-card);
@@ -418,17 +434,6 @@ function onBackdropPointerdown(event: PointerEvent): void {
 		font-weight: var(--weight-title);
 	}
 
-	.thread-state {
-		color: var(--dim);
-		font-size: var(--size-caption);
-		font-weight: var(--weight-title);
-		white-space: nowrap;
-	}
-
-	.thread-state.waiting {
-		color: var(--accent-text);
-	}
-
 	.keycap {
 		padding: 2px var(--space-2);
 		border: var(--border-width) solid var(--line);
@@ -436,6 +441,8 @@ function onBackdropPointerdown(event: PointerEvent): void {
 		background: var(--canvas);
 		color: var(--dim);
 		font-family: var(--face-mono);
+		inline-size: calc(12ch + var(--space-4) + var(--border-width) * 2);
+		text-align: center;
 		font-size: var(--size-caption);
 		white-space: nowrap;
 	}

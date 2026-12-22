@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	InvalidPayload,
 	parseAdvisorStatusResponse,
+	parseApprovalRequest,
 	parseAuthStatusResponse,
 	parseBugBundleResponse,
 	parseFlowQueryResponse,
@@ -17,6 +18,7 @@ import {
 	parseRoleSetResponse,
 	parseSymbolSearchResponse,
 	parseThreadExportResponse,
+	parseThreadSearchResponse,
 	parseTopologyReadResponse,
 	parseUndoFilesResponse,
 	parseUsageReadResponse,
@@ -568,9 +570,28 @@ describe("file change validation", () => {
 		});
 	});
 
-	it("skips a file change whose counts are not integers", () => {
+	it.each([undefined, "update", { type: 42 }, { type: "rename" }])(
+		"rejects item and patch evidence with invalid change kind %j",
+		(kind) => {
+			const changes = [
+				{ path: "valid.txt", kind: { type: "add" }, diff: "+valid" },
+				{ path: "invalid.txt", kind, diff: "-old" },
+			];
+			expect(completedFileChange(changes)).toMatchObject({
+				item: { changes: [] },
+			});
+			expect(
+				parseNotification({
+					method: "item/fileChange/patchUpdated",
+					params: { threadId: "t", turnId: "u", itemId: "i", changes },
+				}),
+			).toBeNull();
+		},
+	);
+	it("rejects all item changes when one count is malformed", () => {
 		expect(
 			completedFileChange([
+				{ path: "valid.txt", kind: { type: "add" }, diff: "+valid" },
 				{
 					path: "a.txt",
 					kind: { type: "update" },
@@ -665,6 +686,7 @@ describe("live file-change approval", () => {
 		).toEqual({
 			type: "fileChangesUpdated",
 			threadId: "thread-1",
+			turnId: "turn-2",
 			itemId: "fc-2",
 			changes: [
 				{
@@ -677,6 +699,213 @@ describe("live file-change approval", () => {
 				},
 			],
 		});
+	});
+
+	it("rejects a patch update with a malformed second file", () => {
+		const first = {
+			path: "a",
+			kind: { type: "add" },
+			diff: "+a",
+			additions: 1,
+			deletions: 0,
+		};
+		expect(
+			parseNotification({
+				method: "item/fileChange/patchUpdated",
+				params: {
+					threadId: "thread",
+					turnId: "turn",
+					itemId: "item",
+					changes: [first, { ...first, path: "b", additions: -1 }],
+				},
+			}),
+		).toBeNull();
+	});
+
+	it("rejects a patch update without a turn id", () => {
+		expect(
+			parseNotification({
+				method: "item/fileChange/patchUpdated",
+				params: {
+					threadId: "thread-1",
+					itemId: "fc-2",
+					changes: [
+						{
+							path: "b.txt",
+							kind: { type: "update" },
+							diff: "--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-beta\n+gamma\n",
+							additions: 1,
+							deletions: 1,
+						},
+					],
+				},
+			}),
+		).toBeNull();
+	});
+
+	it("rejects a non-string turn id and keeps reused item ids distinct across turns", () => {
+		const changes = [
+			{
+				path: "b.txt",
+				kind: { type: "update" },
+				diff: "--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-beta\n+gamma\n",
+				additions: 1,
+				deletions: 1,
+			},
+		];
+		expect(
+			parseNotification({
+				method: "item/fileChange/patchUpdated",
+				params: {
+					threadId: "thread-1",
+					turnId: 2,
+					itemId: "fc-2",
+					changes,
+				},
+			}),
+		).toBeNull();
+		for (const turnId of ["turn-1", "turn-2"]) {
+			expect(
+				parseNotification({
+					method: "item/fileChange/patchUpdated",
+					params: {
+						threadId: "thread-1",
+						turnId,
+						itemId: "fc-2",
+						changes,
+					},
+				}),
+			).toEqual({
+				type: "fileChangesUpdated",
+				threadId: "thread-1",
+				turnId,
+				itemId: "fc-2",
+				changes: [
+					{
+						path: "b.txt",
+						kind: "update",
+						diff: "--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-beta\n+gamma\n",
+						diffOmitted: false,
+						additions: 1,
+						deletions: 1,
+					},
+				],
+			});
+		}
+	});
+});
+
+describe("command approval folder", () => {
+	const baseParams = {
+		threadId: "thread-1",
+		turnId: "turn-1",
+		itemId: "cmd-1",
+		startedAtMs: 1,
+		command: "ls -la",
+		reason: null,
+	};
+
+	it("carries the supplied command cwd", () => {
+		expect(
+			parseApprovalRequest("item/commandExecution/requestApproval", "req-1", {
+				...baseParams,
+				cwd: "/work/project",
+			}),
+		).toEqual({
+			id: "req-1",
+			method: "item/commandExecution/requestApproval",
+			threadId: "thread-1",
+			turnId: "turn-1",
+			itemId: "cmd-1",
+			cwd: "/work/project",
+			title: "Run command?",
+			detail: "ls -la",
+			reason: null,
+			escalated: false,
+		});
+	});
+
+	it("omits cwd when the command carries none or null", () => {
+		for (const params of [baseParams, { ...baseParams, cwd: null }]) {
+			const approval = parseApprovalRequest(
+				"item/commandExecution/requestApproval",
+				"req-1",
+				params,
+			);
+			expect(approval).not.toHaveProperty("cwd");
+			expect(approval).toEqual({
+				id: "req-1",
+				method: "item/commandExecution/requestApproval",
+				threadId: "thread-1",
+				turnId: "turn-1",
+				itemId: "cmd-1",
+				title: "Run command?",
+				detail: "ls -la",
+				reason: null,
+				escalated: false,
+			});
+		}
+	});
+});
+
+describe("thread search metadata", () => {
+	it("retains cwd and updatedAt seconds for hits outside any loaded page", () => {
+		expect(
+			parseThreadSearchResponse({
+				data: [
+					{
+						threadId: "unpaged-1",
+						name: "Plan",
+						preview: "hello",
+						cwd: "/work/project",
+						updatedAt: 1700000000,
+						seq: 7,
+						kind: "user",
+						snippet: "hello",
+						matches: 2,
+					},
+				],
+			}),
+		).toEqual([
+			{
+				threadId: "unpaged-1",
+				name: "Plan",
+				preview: "hello",
+				snippet: "hello",
+				matches: 2,
+				cwd: "/work/project",
+				updatedAt: 1700000000,
+			},
+		]);
+	});
+
+	it("rejects a hit without cwd or updatedAt", () => {
+		const withoutCwd = {
+			threadId: "unpaged-1",
+			name: "Plan",
+			preview: "hello",
+			updatedAt: 1700000000,
+			seq: 7,
+			kind: "user",
+			snippet: "hello",
+			matches: 2,
+		};
+		const withoutUpdatedAt = {
+			threadId: "unpaged-1",
+			name: "Plan",
+			preview: "hello",
+			cwd: "/work/project",
+			seq: 7,
+			kind: "user",
+			snippet: "hello",
+			matches: 2,
+		};
+		expect(() => parseThreadSearchResponse({ data: [withoutCwd] })).toThrow(
+			InvalidPayload,
+		);
+		expect(() =>
+			parseThreadSearchResponse({ data: [withoutUpdatedAt] }),
+		).toThrow(InvalidPayload);
 	});
 });
 

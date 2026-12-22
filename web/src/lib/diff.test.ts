@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	type DiffLine,
+	hunkLineIndexes,
 	numberDigits,
 	parseDiff,
 	quoteRange,
@@ -187,6 +188,16 @@ describe("parseDiff", () => {
 
 	it("gives no lines for an empty diff", () => {
 		expect(parseDiff("")).toEqual([]);
+	});
+
+	it("lists the indexes of hunk lines", () => {
+		const lines = parseDiff(
+			"--- a/x.txt\n@@ -1,2 +1,2 @@\n a\n b\n@@ -1,1 +0,0 @@\n-old\n@@ -x +1 @@\n+new\n",
+		);
+		expect(hunkLineIndexes(lines)).toEqual([1, 4, 6]);
+		expect(hunkLineIndexes(parseDiff("--- a/x.txt\n+++ b/x.txt\n"))).toEqual(
+			[],
+		);
 	});
 
 	it("pairs consecutive deletions and additions into split diff rows", () => {

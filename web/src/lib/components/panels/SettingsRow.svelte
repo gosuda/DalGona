@@ -9,6 +9,7 @@ interface Props {
 	readonly titleId?: string;
 	readonly descriptionId?: string;
 	readonly align?: "center" | "start";
+	readonly hidden?: boolean;
 	readonly children: Snippet;
 	readonly extra?: Snippet;
 }
@@ -21,6 +22,7 @@ let {
 	titleId,
 	descriptionId,
 	align = "center",
+	hidden = false,
 	children,
 	extra,
 }: Props = $props();
@@ -28,6 +30,7 @@ let {
 
 <div
 	class="settings-row"
+	hidden={hidden || undefined}
 	data-setting-row={settingKey}
 	data-align={align === "start" ? "start" : undefined}
 >
@@ -63,6 +66,10 @@ let {
 
 	.settings-row[data-align="start"] {
 		align-items: flex-start;
+	}
+
+	.settings-row[hidden] {
+		display: none;
 	}
 
 	.settings-row:last-child {

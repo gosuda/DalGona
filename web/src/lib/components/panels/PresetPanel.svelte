@@ -469,6 +469,9 @@ async function saveRoleOverride(
 									<span class="preset-head">
 										<span class="preset-name">{preset.name}</span>
 										<span class="preset-badges">
+											{#if isSelected}
+												<span class="tag selected-tag">Selected</span>
+											{/if}
 											{#if isActive}
 												<span class="tag active-tag">Active</span>
 											{/if}
@@ -721,6 +724,12 @@ async function saveRoleOverride(
 	.active-tag {
 		border-color: var(--accent-text);
 		color: var(--accent-text);
+	}
+
+	.selected-tag {
+		border-color: var(--accent-text);
+		background: var(--tone);
+		color: var(--text);
 	}
 
 	.preset-models {

@@ -376,14 +376,10 @@ function outputText(value: unknown): string {
 	return parts.join("");
 }
 
-function changeKind(value: unknown): string {
-	if (typeof value === "string") {
-		return value;
-	}
-	if (isObject(value) && typeof value["type"] === "string") {
-		return value["type"];
-	}
-	return "update";
+function changeKind(value: unknown): string | null {
+	if (!isObject(value)) return null;
+	const type = value["type"];
+	return type === "add" || type === "delete" || type === "update" ? type : null;
 }
 
 function fileCount(value: unknown): number | undefined | null {
@@ -395,32 +391,34 @@ function fileCount(value: unknown): number | undefined | null {
 		: null;
 }
 
-function fileChanges(value: unknown): FileChange[] {
+function fileChanges(value: unknown): FileChange[] | null {
 	if (!Array.isArray(value)) {
-		return [];
+		return null;
 	}
 	const changes: FileChange[] = [];
 	for (const entry of value) {
 		if (!isObject(entry)) {
-			continue;
+			return null;
 		}
+		const kind = changeKind(entry["kind"]);
 		const additions = fileCount(entry["additions"]);
 		const deletions = fileCount(entry["deletions"]);
 		const omitted = entry["diffOmitted"];
 		if (
 			typeof entry["path"] !== "string" ||
 			typeof entry["diff"] !== "string" ||
+			kind === null ||
 			additions === null ||
 			deletions === null ||
 			(omitted !== undefined && typeof omitted !== "boolean")
 		) {
-			continue;
+			return null;
 		}
 		const astSummary = parseAstDiffSummary(entry["astSummary"]);
 		changes.push({
 			path: entry["path"],
 			diff: entry["diff"],
-			kind: changeKind(entry["kind"]),
+			kind,
 			diffOmitted: omitted === true,
 			...(additions === undefined ? {} : { additions }),
 			...(deletions === undefined ? {} : { deletions }),
@@ -529,7 +527,7 @@ function transcriptItem(
 		return {
 			id,
 			kind: "fileChange",
-			changes: fileChanges(item["changes"]),
+			changes: fileChanges(item["changes"]) ?? [],
 			...declineMember(item),
 			status:
 				typeof item["status"] === "string" ? item["status"] : "inProgress",
@@ -663,6 +661,8 @@ export interface ThreadSearchHit {
 	readonly preview: string;
 	readonly snippet: string;
 	readonly matches: number;
+	readonly cwd: string;
+	readonly updatedAt: number;
 }
 
 export function parseThreadSearchResponse(
@@ -682,15 +682,17 @@ export function parseThreadSearchResponse(
 			seq < 0
 		)
 			fail(label);
-		requiredString(row, "cwd", label);
+		const cwd = requiredString(row, "cwd", label);
 		requiredString(row, "kind", label);
-		requiredNumber(row, "updatedAt", label);
+		const updatedAt = requiredNumber(row, "updatedAt", label);
 		return {
 			threadId: requiredString(row, "threadId", label),
 			name: requiredString(row, "name", label),
 			preview: requiredString(row, "preview", label),
 			snippet: requiredString(row, "snippet", label),
 			matches,
+			cwd,
+			updatedAt,
 		};
 	});
 }
@@ -1850,15 +1852,23 @@ export function parseAuthLogoutResponse(value: unknown): boolean {
 
 function fileChangesNotice(params: Members): AppNotification | null {
 	const threadId = params["threadId"];
+	const turnId = params["turnId"];
 	const itemId = params["itemId"];
-	if (typeof threadId !== "string" || typeof itemId !== "string") {
+	if (
+		typeof threadId !== "string" ||
+		typeof turnId !== "string" ||
+		typeof itemId !== "string"
+	) {
 		return null;
 	}
+	const changes = fileChanges(params["changes"]);
+	if (changes === null) return null;
 	return {
 		type: "fileChangesUpdated",
 		threadId,
+		turnId,
 		itemId,
-		changes: fileChanges(params["changes"]),
+		changes,
 	};
 }
 
@@ -2005,6 +2015,7 @@ export function parseApprovalRequest(
 	const reason = typeof body["reason"] === "string" ? body["reason"] : null;
 	if (method === commandApprovalMethod) {
 		const command = typeof body["command"] === "string" ? body["command"] : "";
+		const cwd = optNonEmptyString(body, "cwd");
 		return {
 			id,
 			method,
@@ -2015,6 +2026,7 @@ export function parseApprovalRequest(
 			detail: command,
 			reason,
 			escalated: body["escalated"] === true,
+			...(cwd === undefined ? {} : { cwd }),
 		};
 	}
 	return {
@@ -2624,11 +2636,19 @@ export function parseThreadExportResponse(value: unknown): ThreadExportResult {
 export function parseBugBundleResponse(value: unknown): BugBundleResult {
 	const label = "dalgona/bug/bundle";
 	const body = object(value, label);
+	const digest = body["digest"];
+	if (
+		digest !== undefined &&
+		(typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest))
+	) {
+		fail(label);
+	}
 	const rawIssueUrl = optNonEmptyString(body, "issueUrl");
 	const issueUrl = parseAllowedUrl(rawIssueUrl, AUTH_URL_SCHEMES);
 	if (issueUrl === null) fail(label);
 	return {
 		bundlePath: requiredString(body, "bundlePath", label),
+		...(digest === undefined ? {} : { digest }),
 		redactedCount: requiredNumber(body, "redactedCount", label),
 		...(issueUrl === undefined ? {} : { issueUrl }),
 	};

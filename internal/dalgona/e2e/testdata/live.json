@@ -310,6 +310,40 @@
    ]
   },
   {
+   "id": "t-patch-three",
+   "when": {
+    "user": "edit three files"
+   },
+   "steps": [
+    {
+     "tool_call": {
+      "id": "call-patch-three",
+      "name": "apply_patch",
+      "arguments": {
+       "input": "*** Begin Patch\n*** Add File: alpha.md\n+alpha line 1 of the long review diff\n+alpha line 2 of the long review diff\n+alpha line 3 of the long review diff\n+alpha line 4 of the long review diff\n+alpha line 5 of the long review diff\n+alpha line 6 of the long review diff\n+alpha line 7 of the long review diff\n+alpha line 8 of the long review diff\n+alpha line 9 of the long review diff\n+alpha line 10 of the long review diff\n+alpha line 11 of the long review diff\n+alpha line 12 of the long review diff\n+alpha line 13 of the long review diff\n+alpha line 14 of the long review diff\n+alpha line 15 of the long review diff\n+alpha line 16 of the long review diff\n+alpha line 17 of the long review diff\n+alpha line 18 of the long review diff\n+alpha line 19 of the long review diff\n+alpha line 20 of the long review diff\n+alpha line 21 of the long review diff\n+alpha line 22 of the long review diff\n+alpha line 23 of the long review diff\n+alpha line 24 of the long review diff\n+alpha line 25 of the long review diff\n+alpha line 26 of the long review diff\n+alpha line 27 of the long review diff\n+alpha line 28 of the long review diff\n+alpha line 29 of the long review diff\n+alpha line 30 of the long review diff\n*** Add File: beta.md\n+beta line 1 of the long review diff\n+beta line 2 of the long review diff\n+beta line 3 of the long review diff\n+beta line 4 of the long review diff\n+beta line 5 of the long review diff\n+beta line 6 of the long review diff\n+beta line 7 of the long review diff\n+beta line 8 of the long review diff\n+beta line 9 of the long review diff\n+beta line 10 of the long review diff\n+beta line 11 of the long review diff\n+beta line 12 of the long review diff\n+beta line 13 of the long review diff\n+beta line 14 of the long review diff\n+beta line 15 of the long review diff\n+beta line 16 of the long review diff\n+beta line 17 of the long review diff\n+beta line 18 of the long review diff\n+beta line 19 of the long review diff\n+beta line 20 of the long review diff\n+beta line 21 of the long review diff\n+beta line 22 of the long review diff\n+beta line 23 of the long review diff\n+beta line 24 of the long review diff\n+beta line 25 of the long review diff\n+beta line 26 of the long review diff\n+beta line 27 of the long review diff\n+beta line 28 of the long review diff\n+beta line 29 of the long review diff\n+beta line 30 of the long review diff\n*** Add File: gamma.md\n+gamma line 1 of the long review diff\n+gamma line 2 of the long review diff\n+gamma line 3 of the long review diff\n+gamma line 4 of the long review diff\n+gamma line 5 of the long review diff\n+gamma line 6 of the long review diff\n+gamma line 7 of the long review diff\n+gamma line 8 of the long review diff\n+gamma line 9 of the long review diff\n+gamma line 10 of the long review diff\n+gamma line 11 of the long review diff\n+gamma line 12 of the long review diff\n+gamma line 13 of the long review diff\n+gamma line 14 of the long review diff\n+gamma line 15 of the long review diff\n+gamma line 16 of the long review diff\n+gamma line 17 of the long review diff\n+gamma line 18 of the long review diff\n+gamma line 19 of the long review diff\n+gamma line 20 of the long review diff\n+gamma line 21 of the long review diff\n+gamma line 22 of the long review diff\n+gamma line 23 of the long review diff\n+gamma line 24 of the long review diff\n+gamma line 25 of the long review diff\n+gamma line 26 of the long review diff\n+gamma line 27 of the long review diff\n+gamma line 28 of the long review diff\n+gamma line 29 of the long review diff\n+gamma line 30 of the long review diff\n*** End Patch\n"
+      }
+     }
+    },
+    {
+     "finish": "tool_calls"
+    }
+   ]
+  },
+  {
+   "id": "t-patch-three-2",
+   "when": {
+    "tool_result": "call-patch-three"
+   },
+   "steps": [
+    {
+     "text": "Handled the three files."
+    },
+    {
+     "finish": "stop"
+    }
+   ]
+  },
+  {
    "id": "t-plan",
    "when": {
     "user": "make a plan"

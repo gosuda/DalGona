@@ -24,7 +24,7 @@ export interface RpcPort {
 		parse: (value: unknown) => T,
 	): Promise<T>;
 	notify(method: string, params: JsonValue): void;
-	respond(id: RequestId, result: JsonValue): void;
+	respond(id: RequestId, result: JsonValue): boolean;
 	open(): Promise<void>;
 	close(): void;
 }
@@ -52,7 +52,7 @@ export interface ConnectionCallbacks {
 	readonly bumpSelection: () => void;
 	readonly onInitialized: (generation: number) => Promise<void>;
 	readonly onNotification: (notification: AppNotification) => void;
-	readonly onRequest: (request: ServerRequest) => void;
+	readonly onRequest: (request: ServerRequest, generation: number) => void;
 }
 
 export function errorMessage(error: unknown): string {
@@ -181,12 +181,12 @@ export class ConnectionDriver {
 			},
 			onRequest: (request) => {
 				if (generation === this.connectionGeneration) {
-					this.callbacks.onRequest(request);
+					this.callbacks.onRequest(request, generation);
 				}
 			},
 			onQuestion: (request) => {
 				if (generation === this.connectionGeneration) {
-					this.callbacks.onRequest(request);
+					this.callbacks.onRequest(request, generation);
 				}
 			},
 			onStateChange: (state) => {

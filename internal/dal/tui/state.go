@@ -128,6 +128,11 @@ type connInfo struct {
 	sandboxCaps    *rpc.SandboxCapabilities
 }
 
+type interruptReceipt struct {
+	turnID string
+	acked  bool
+}
+
 type threadInfo struct {
 	id               string
 	parentID         string
@@ -152,7 +157,7 @@ type threadInfo struct {
 	interruptPending bool
 	interruptSent    rpc.TurnInterruptParams
 	interruptAcked   bool
-	interruptOthers  map[string]string
+	interruptOthers  map[string]interruptReceipt
 	steerAccepted    bool
 	steers           []pendingSteer
 	lastTurnStatus   string

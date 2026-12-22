@@ -2,7 +2,9 @@
 import Panel from "#lib/components/panels/Panel.svelte";
 import TurnList from "#lib/components/panels/TurnList.svelte";
 import { TurnSelection } from "#lib/components/panels/turnSelection.svelte.ts";
+import ThreadIdentity from "#lib/components/ThreadIdentity.svelte";
 import type { Session } from "#lib/session.svelte.ts";
+import { projectThreads, type ThreadIdentityView } from "#lib/sidebar.ts";
 
 interface Props {
 	readonly session: Session;
@@ -12,6 +14,30 @@ interface Props {
 let { session, open }: Props = $props();
 const choice = new TurnSelection();
 let busy = $state(false);
+const source = $derived.by<ThreadIdentityView | null>(() => {
+	const activeId = session.activeThreadId;
+	if (activeId === null) return null;
+	const projected = projectThreads({
+		threads: session.threads,
+		requests: session.requests,
+		knownChildren: session.knownChildren,
+		outcomes: session.threadTurnOutcomes,
+	});
+	const found = projected.rows.find((row) => row.id === activeId);
+	if (found !== undefined) return found;
+	return {
+		id: activeId,
+		title: "",
+		project: "",
+		suffix: "",
+		state: null,
+		reason: null,
+		remaining: 0,
+		bubbled: false,
+		updatedAt: null,
+		model: null,
+	};
+});
 
 $effect(() => {
 	if (open) void choice.load(session, "fork");
@@ -39,6 +65,9 @@ async function fork(): Promise<void> {
 	{#snippet children()}
 		{#if open}
 			<p>The fork keeps the thread up to the chosen turn and opens it.</p>
+			{#if source !== null}
+				<p class="source"><ThreadIdentity identity={source} /></p>
+			{/if}
 			<TurnList
 				name="fork-turn"
 				turns={choice.turns}
@@ -58,6 +87,10 @@ async function fork(): Promise<void> {
 </Panel>
 
 <style>
+	.source {
+		margin: 0 0 var(--space-3);
+	}
+
 	.error {
 		color: var(--failed-text);
 		font-weight: var(--weight-strong);

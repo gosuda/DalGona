@@ -30,11 +30,11 @@ import {
 import { matchesField, validSelection } from "./questionAnswer";
 import { QuestionDraft } from "./questionDraft.svelte";
 import {
-	activeRequest,
 	appendThreadPage,
 	applyOpenThreadNotification,
 	dropSentFollowup,
 	emptyTranscript,
+	familyHeads,
 	forgetPatchChanges,
 	itemKey,
 	itemsAwaitingApproval,
@@ -45,10 +45,7 @@ import {
 	patchChangesFor,
 	recordPatchChanges,
 	recordThreadTurn,
-	requestsElsewhere,
-	resolveRequest,
-	selectActiveRequest,
-	trackRequest,
+	threadRootLookup,
 	transcriptForThread,
 } from "./reducer";
 import {
@@ -215,6 +212,12 @@ function roleEdits(model: string, effort: string): Record<string, JsonValue> {
 
 const noQuestions: ReadonlyMap<string, QuestionFact> = new Map();
 
+export interface CapturedOffer {
+	readonly request: ServerRequest;
+	readonly generation: number;
+	readonly changes: readonly FileChange[] | null;
+}
+
 export class Session {
 	private readonly conn: ConnectionDriver;
 	private readonly applyThemeSetting: (setting: ThemeSetting) => void;
@@ -231,6 +234,7 @@ export class Session {
 	private openCwd: string | null = $state(null);
 
 	private _transcript: TranscriptState = $state.raw(emptyTranscript(null));
+	private hasConnectionSnapshot = false;
 	private threadSandboxOverrides: Readonly<Record<string, SandboxMode>> =
 		$state.raw({});
 	private draftSandboxMode: SandboxMode | null = $state(null);
@@ -272,7 +276,20 @@ export class Session {
 	userAgent: string | null = $state(null);
 	keywords: readonly KeywordDefinition[] = $state.raw([]);
 	advisor: AdvisorSummary = $state({ kind: "unknown" });
-	requests: readonly ServerRequest[] = $state.raw([]);
+	private readonly requestsById = new SvelteMap<RequestId, ServerRequest>();
+	private readonly openIds = new Set<RequestId>();
+	private openCursor: SetIterator<RequestId> | null = null;
+	private requestList = $derived([...this.requestsById.values()]);
+
+	get requests(): readonly ServerRequest[] {
+		return this.requestList;
+	}
+
+	set requests(requests: readonly ServerRequest[]) {
+		this.requestsById.clear();
+		for (const request of requests) this.requestsById.set(request.id, request);
+		this.syncShownRequest();
+	}
 	shownRequestId: RequestId | null = $state(null);
 	private readonly observedQuestions = new SvelteMap<
 		string,
@@ -290,6 +307,9 @@ export class Session {
 	);
 	patchChanges: PatchChanges = $state.raw({});
 	knownChildren: KnownChildThreads = $state.raw({});
+	private readonly pinnedOffers = new SvelteMap<RequestId, CapturedOffer>();
+	private readonly dispatchedOffers = new WeakSet<CapturedOffer>();
+	private readonly dispatchedOfferIds = new Set<RequestId>();
 	queuedFollowups: readonly string[] = $state.raw([]);
 	sentTexts: readonly string[] = $state.raw([]);
 	loadingThreads: boolean = $state(false);
@@ -325,7 +345,8 @@ export class Session {
 	notificationsEnabled: boolean = $state(false);
 	settingsVersion: string = $state("");
 	settingValues: readonly SettingValue[] = $state.raw([]);
-	panel: PanelKind | null = $state(null);
+	private requestedPanel: PanelKind | null = $state(null);
+	private composingPanel: PanelKind | null = $state(null);
 	openedPanels: Partial<Record<PanelKind, true>> = $state({});
 	loginProviders: readonly LoginProvider[] = $state.raw([]);
 	loginFocus: string | null = $state(null);
@@ -355,22 +376,43 @@ export class Session {
 		}
 		return wait.remainingMs;
 	});
-	currentRequest: ServerRequest | null = $derived(
-		activeRequest(
+	private reviewedRequest: ServerRequest | null = $state.raw(null);
+	private rootOf = $derived(threadRootLookup(this.knownChildren));
+	decisionHeads: readonly ServerRequest[] = $derived.by(() => {
+		const pinned =
+			this.requests.find((request) => request.id === this.shownRequestId) ??
+			null;
+		return familyHeads(
 			this.requests,
-			this.activeThreadId,
-			this.transcript.childThreadIds,
-			this.shownRequestId,
-		),
-	);
-	waitingElsewhere: WaitingElsewhere = $derived.by(() => {
-		const waiting = requestsElsewhere(
-			this.requests,
-			this.activeThreadId,
-			this.transcript.childThreadIds,
+			this.rootOf,
+			pinned,
+			this.reviewedRequest,
 		);
-		return { count: waiting.length, threadId: waiting[0]?.threadId ?? null };
 	});
+	currentRequest: ServerRequest | null = $derived.by(() => {
+		if (this.activeThreadId === null) return null;
+		const root = this.rootOf(this.activeThreadId);
+		return (
+			this.decisionHeads.find((head) => this.rootOf(head.threadId) === root) ??
+			null
+		);
+	});
+	private dockQueue = $derived.by(() => {
+		const root =
+			this.activeThreadId === null ? null : this.rootOf(this.activeThreadId);
+		const open: ServerRequest[] = [];
+		let threadId: string | null = null;
+		for (const request of this.requests) {
+			if (this.rootOf(request.threadId) === root) open.push(request);
+			else threadId ??= request.threadId;
+		}
+		return {
+			open,
+			elsewhere: { count: this.requests.length - open.length, threadId },
+		};
+	});
+	openRequests: readonly ServerRequest[] = $derived(this.dockQueue.open);
+	waitingElsewhere: WaitingElsewhere = $derived(this.dockQueue.elsewhere);
 	awaitingApproval: ReadonlySet<string> = $derived(
 		itemsAwaitingApproval(
 			this.requests,
@@ -381,16 +423,8 @@ export class Session {
 	approvalChanges: readonly FileChange[] = $derived.by(() => {
 		const request = this.currentRequest;
 		if (request === null) return [];
-		const changes = patchChangesFor(
-			this.patchChanges,
-			request.threadId,
-			request.itemId,
-		);
-		if (changes !== null) return changes;
-		const item = this.transcript.items.find(
-			(entry) => entry.id === request.itemId && entry.turnId === request.turnId,
-		);
-		return item?.kind === "fileChange" ? item.changes : [];
+		const pinned = this.pinnedOffers.get(request.id);
+		return pinned?.request === request ? (pinned.changes ?? []) : [];
 	});
 	activeTitle: string = $derived.by(() => {
 		const thread = this.threads.find(
@@ -471,15 +505,21 @@ export class Session {
 			bumpSelection: () => this.beginSelection("idle"),
 			onInitialized: (generation) => this.loadInitialData(generation),
 			onNotification: (notification) => this.handleNotification(notification),
-			onRequest: (request) => {
-				if (this.questionDrafts.has(request.id)) return;
+			onRequest: (request, generation) => {
+				if (this.pinnedOffers.has(request.id)) return;
 				if (isQuestionRequest(request) && request.expiresAt !== undefined) {
-					if (this.requests.some((open) => open.id === request.id)) return;
 					this.questionDrafts.set(request.id, new QuestionDraft(request));
 				}
-				this.requests = trackRequest(this.requests, request);
+				this.pinOffer(request, generation);
+				this.requestsById.set(request.id, request);
 				if (isQuestionRequest(request)) this.recordQuestion(request, null);
-				this.syncShownRequest();
+				if (
+					this.activeThreadId !== null &&
+					this.rootOf(request.threadId) === this.rootOf(this.activeThreadId)
+				) {
+					this.openIds.add(request.id);
+					this.advanceShownRequest();
+				}
 				this.notifyAttention("waiting", request.threadId);
 			},
 		});
@@ -549,18 +589,27 @@ export class Session {
 				}
 			},
 			requestResolved: (notification) => {
-				const request = this.requests.find(
-					(entry) =>
-						entry.id === notification.requestId &&
-						entry.threadId === notification.threadId,
-				);
-				if (request === undefined) return;
+				const request = this.requestsById.get(notification.requestId);
+				if (
+					request === undefined ||
+					request.threadId !== notification.threadId
+				) {
+					const offer = this.pinnedOffers.get(notification.requestId);
+					if (
+						offer !== undefined &&
+						offer.request.threadId === notification.threadId
+					) {
+						this.pinnedOffers.delete(notification.requestId);
+						this.dispatchedOfferIds.delete(notification.requestId);
+					}
+					return;
+				}
 				if (isQuestionRequest(request))
 					this.recordQuestion(request, notification.resolution);
 				const submitted = this.questionDrafts.has(request.id)
 					? null
 					: this.questionSubmissions.has(request.id);
-				this.settleRequest(request);
+				this.settleRequest(request, true);
 				const text = resolutionNotice(notification.resolution, submitted);
 				if (text !== null) this.notify("info", text);
 			},
@@ -569,13 +618,10 @@ export class Session {
 			},
 			requestWarning: (notification) => {
 				const submission = this.questionSubmissions.get(notification.requestId);
-				const request = this.requests.find(
-					(open) => open.id === notification.requestId,
-				);
-				if (
-					submission?.correction !== null ||
-					request?.threadId !== notification.threadId
-				) {
+				const request = this.requestsById.get(notification.requestId);
+				if (request === undefined || request.threadId !== notification.threadId)
+					return;
+				if (submission?.correction !== null) {
 					return;
 				}
 				if (!isQuestionRequest(request)) return;
@@ -609,9 +655,11 @@ export class Session {
 				this.patchChanges = recordPatchChanges(
 					this.patchChanges,
 					notification.threadId,
+					notification.turnId,
 					notification.itemId,
 					notification.changes,
 				);
+				this.completePatchEvidence(notification);
 			},
 		};
 	}
@@ -619,6 +667,21 @@ export class Session {
 	get modelAcceptsImages(): boolean {
 		const model = this.models.find((entry) => entry.id === this.selectedModel);
 		return model === undefined || model.inputModalities.includes("image");
+	}
+
+	get panel(): PanelKind | null {
+		return this.composingPanel ?? this.requestedPanel;
+	}
+
+	set panel(kind: PanelKind | null) {
+		this.requestedPanel = kind;
+	}
+
+	holdPanelForComposition(): () => void {
+		this.composingPanel = this.panel;
+		return () => {
+			this.composingPanel = null;
+		};
 	}
 
 	get openedPanel(): number {
@@ -650,12 +713,17 @@ export class Session {
 	}
 
 	private clearConnectionRequests(): void {
+		this.hasConnectionSnapshot = false;
 		this.loadingThreads = false;
 		this.requests = [];
+		this.pinnedOffers.clear();
+		this.dispatchedOfferIds.clear();
 		this.shownRequestId = null;
+		this.reviewedRequest = null;
 		this.questionSubmissions = new Map();
 		this.questionDrafts.clear();
 		this.observedQuestions.clear();
+		this.patchChanges = {};
 	}
 
 	connect(): Promise<void> {
@@ -1104,13 +1172,13 @@ export class Session {
 		return result;
 	}
 
-	async runRecipe(target: string, prompt?: string): Promise<void> {
+	async runRecipe(target: string, prompt?: string): Promise<boolean> {
 		if (this.running) {
 			this.refuseCommandWhileRunning("run");
-			return;
+			return false;
 		}
 		const trimmedTarget = target.trim();
-		if (trimmedTarget === "") return;
+		if (trimmedTarget === "") return false;
 		const trimmedPrompt = prompt?.trim() ?? "";
 		const params: JsonValue = {
 			target: trimmedTarget,
@@ -1127,12 +1195,21 @@ export class Session {
 			const result = await this.conn
 				.requireClient()
 				.call("dalgona/recipe/run", params, parseRecipeRunResponse);
+			if (result.status === "failed") {
+				this.notify(
+					"error",
+					`Recipe ${result.target} failed. Check the recipe and try again.`,
+				);
+				return false;
+			}
 			this.notify("info", `Started ${result.target} (${result.status})`);
+			return true;
 		} catch (error) {
 			this.notify(
 				"error",
 				`Could not run ${trimmedTarget}: ${errorSentence(error)} Check the recipe and try again.`,
 			);
+			return false;
 		}
 	}
 
@@ -1149,16 +1226,28 @@ export class Session {
 			);
 	}
 
-	async createBugBundle(options?: {
-		readonly submit?: boolean;
-		readonly note?: string;
-	}): Promise<BugBundleResult> {
+	async createBugBundle(
+		options?:
+			| { readonly submit?: false; readonly note?: string }
+			| {
+					readonly submit: true;
+					readonly note?: string;
+					readonly bundlePath: string;
+					readonly digest: string;
+			  },
+	): Promise<BugBundleResult> {
 		const trimmed = options?.note?.trim() ?? "";
 		const params: JsonValue = {
 			...(this.activeThreadId === null
 				? {}
 				: { threadId: this.activeThreadId }),
-			...(options?.submit ? { submit: true } : {}),
+			...(options?.submit
+				? {
+						submit: true,
+						bundlePath: options.bundlePath,
+						digest: options.digest,
+					}
+				: {}),
 			...(trimmed !== "" ? { note: trimmed } : {}),
 		};
 		return this.conn
@@ -1303,7 +1392,9 @@ export class Session {
 			this.clearRefusal();
 			this.activeThreadId = threadId;
 			this.openCwd = result.cwd;
-			this.transcript = transcriptForThread(result.thread, this.knownChildren);
+			this.installSnapshot(
+				transcriptForThread(result.thread, this.knownChildren),
+			);
 			this.syncShownRequest();
 			this.advisor = { kind: "unknown" };
 			if (source === "user") this.clearErrors();
@@ -1361,7 +1452,7 @@ export class Session {
 			this.activeThreadId = threadId;
 			this.openCwd = result.cwd;
 			this.effortPicks = noEffortPicks;
-			this.transcript = transcriptForThread(result.thread);
+			this.installSnapshot(transcriptForThread(result.thread));
 			this.syncShownRequest();
 			this.threadStatus = result.status;
 			if (this.draftSandboxMode !== null) {
@@ -1953,9 +2044,153 @@ export class Session {
 		if (transactionId !== null) void this.sendLoginCancel(transactionId);
 	}
 
-	respondApproval(request: ApprovalRequest, decision: ApprovalDecision): void {
-		this.conn.requireClient().respond(request.id, { decision });
-		this.settleRequest(request);
+	pinReview(request: ServerRequest | null): void {
+		if (request !== null && !this.decisionHeads.includes(request)) return;
+		this.reviewedRequest = request;
+	}
+
+	captureOffer(request: ServerRequest): CapturedOffer | null {
+		if (this.requestsById.get(request.id) !== request) return null;
+		const offer = this.pinnedOffers.get(request.id);
+		if (offer === undefined || offer.request !== request) return null;
+		if (offer.generation !== this.conn.generation) return null;
+		if (offer.changes !== null) return offer;
+		return this.adoptEvidence(offer);
+	}
+
+	private adoptEvidence(
+		offer: CapturedOffer,
+		changes = this.offeredEvidence(offer.request),
+	): CapturedOffer {
+		if (changes === null) return offer;
+		const adopted: CapturedOffer = Object.freeze({
+			request: offer.request,
+			generation: offer.generation,
+			changes,
+		});
+		this.pinnedOffers.set(offer.request.id, adopted);
+		return adopted;
+	}
+
+	private pinOffer(request: ServerRequest, generation: number): CapturedOffer {
+		const offer: CapturedOffer = Object.freeze({
+			request,
+			generation,
+			changes: this.offeredEvidence(request),
+		});
+		this.pinnedOffers.set(request.id, offer);
+		return offer;
+	}
+
+	private completePatchEvidence(
+		notification: Pick<
+			Extract<AppNotification, { type: "fileChangesUpdated" }>,
+			"threadId" | "turnId" | "itemId" | "changes"
+		>,
+	): void {
+		if (notification.changes.length === 0) return;
+		const generation = this.conn.generation;
+		for (const request of this.requests) {
+			if (
+				request.method !== "item/fileChange/requestApproval" ||
+				request.threadId !== notification.threadId ||
+				request.turnId !== notification.turnId ||
+				request.itemId !== notification.itemId
+			)
+				continue;
+			const offer = this.pinnedOffers.get(request.id);
+			if (
+				offer === undefined ||
+				offer.request !== request ||
+				offer.generation !== generation ||
+				offer.changes !== null
+			)
+				continue;
+			this.adoptEvidence(offer, Object.freeze([...notification.changes]));
+		}
+	}
+
+	private offeredPatch(request: ServerRequest): readonly FileChange[] | null {
+		if (request.method !== "item/fileChange/requestApproval") return null;
+		const offered = patchChangesFor(
+			this.patchChanges,
+			request.threadId,
+			request.turnId,
+			request.itemId,
+		);
+		return offered === null || offered.length === 0
+			? null
+			: Object.freeze([...offered]);
+	}
+
+	private installSnapshot(snapshot: TranscriptState): void {
+		this.transcript = snapshot;
+		this.hasConnectionSnapshot = true;
+		for (const request of this.requests) {
+			if (
+				request.method === "item/fileChange/requestApproval" &&
+				request.threadId === snapshot.threadId
+			)
+				this.captureOffer(request);
+		}
+	}
+
+	private transcriptChanges(
+		request: ServerRequest,
+	): readonly FileChange[] | null {
+		if (request.method !== "item/fileChange/requestApproval") return null;
+		if (!this.hasConnectionSnapshot) return null;
+		if (request.threadId !== this.transcript.threadId) return null;
+		for (const entry of this.transcript.items) {
+			if (
+				entry.id === request.itemId &&
+				entry.turnId === request.turnId &&
+				entry.kind === "fileChange" &&
+				entry.changes.length > 0
+			)
+				return Object.freeze([...entry.changes]);
+		}
+		return null;
+	}
+
+	private offeredEvidence(
+		request: ServerRequest,
+	): readonly FileChange[] | null {
+		return this.offeredPatch(request) ?? this.transcriptChanges(request);
+	}
+
+	respondApproval(
+		request: ApprovalRequest,
+		decision: ApprovalDecision,
+	): boolean {
+		const offer = this.captureOffer(request);
+		return offer !== null && this.respondToOffer(offer, decision);
+	}
+
+	respondToOffer(offer: CapturedOffer, decision: ApprovalDecision): boolean {
+		if (isQuestionRequest(offer.request)) return false;
+		if (this.pinnedOffers.get(offer.request.id) !== offer) return false;
+		if (this.dispatchedOffers.has(offer)) return false;
+		if (this.dispatchedOfferIds.has(offer.request.id)) return false;
+		if (this.requestsById.get(offer.request.id) !== offer.request) return false;
+		if (offer.generation !== this.conn.generation) return false;
+		if (!this.decisionHeads.includes(offer.request)) return false;
+		const positive = decision === "accept" || decision === "acceptForSession";
+		if (positive && this.approvalEvidenceMissing(offer)) return false;
+		if (!this.conn.requireClient().respond(offer.request.id, { decision }))
+			return false;
+		this.dispatchedOffers.add(offer);
+		this.dispatchedOfferIds.add(offer.request.id);
+		this.settleRequest(offer.request);
+		return true;
+	}
+
+	private approvalEvidenceMissing(offer: CapturedOffer): boolean {
+		const request = offer.request;
+		if (isQuestionRequest(request)) return true;
+		if (request.method === "item/fileChange/requestApproval")
+			return offer.changes === null || offer.changes.length === 0;
+		return request.detail.trim() === "";
 	}
 
 	answerQuestion(
@@ -1973,7 +2208,7 @@ export class Session {
 		request: QuestionRequest,
 		selections: readonly QuestionSelection[] | null,
 	): void {
-		if (!this.requests.includes(request)) return;
+		if (this.requestsById.get(request.id) !== request) return;
 		if (this.questionSubmissions.get(request.id)?.correction === null) return;
 		if (selections !== null && request.expiresAt !== undefined) {
 			if (selections.length !== request.questions.length) return;
@@ -1991,7 +2226,7 @@ export class Session {
 				: questionResponse(request, selections);
 		if (request.expiresAt !== undefined && questionRemainingMs(request) === 0)
 			return;
-		this.conn.requireClient().respond(request.id, response);
+		if (!this.conn.requireClient().respond(request.id, response)) return;
 		this.questionSubmissions = new Map(this.questionSubmissions).set(
 			request.id,
 			{ selections: selections ?? [], correction: null },
@@ -2215,7 +2450,7 @@ export class Session {
 			thread.summary.id,
 			lastTurnStatus(thread),
 		);
-		this.transcript = transcriptForThread(thread, this.knownChildren);
+		this.installSnapshot(transcriptForThread(thread, this.knownChildren));
 		this.syncShownRequest();
 	}
 
@@ -2330,12 +2565,22 @@ export class Session {
 	}
 
 	private syncShownRequest(): void {
-		this.shownRequestId = selectActiveRequest(
-			this.requests,
-			this.activeThreadId,
-			this.transcript.childThreadIds,
-			this.shownRequestId,
-		).shownID;
+		this.openIds.clear();
+		for (const request of this.openRequests) this.openIds.add(request.id);
+		this.openCursor = null;
+		this.advanceShownRequest();
+	}
+
+	private advanceShownRequest(): void {
+		if (this.shownRequestId !== null && this.openIds.has(this.shownRequestId))
+			return;
+		if (this.openIds.size === 0) {
+			this.openCursor = null;
+			this.shownRequestId = null;
+			return;
+		}
+		this.openCursor ??= this.openIds.values();
+		this.shownRequestId = this.openCursor.next().value ?? null;
 	}
 
 	private recordQuestion(
@@ -2354,10 +2599,16 @@ export class Session {
 		});
 	}
 
-	private settleRequest(request: ServerRequest): void {
+	private settleRequest(request: ServerRequest, authoritative = false): void {
+		if (this.reviewedRequest === request) this.reviewedRequest = null;
 		this.questionDrafts.delete(request.id);
-		this.requests = resolveRequest(this.requests, request.id);
-		this.syncShownRequest();
+		if (authoritative) {
+			this.pinnedOffers.delete(request.id);
+			this.dispatchedOfferIds.delete(request.id);
+		}
+		this.requestsById.delete(request.id);
+		this.openIds.delete(request.id);
+		this.advanceShownRequest();
 		this.patchChanges = forgetPatchChanges(this.patchChanges, request);
 		if (this.questionSubmissions.has(request.id)) {
 			const submissions = new Map(this.questionSubmissions);
@@ -2383,8 +2634,21 @@ export class Session {
 			(notification.type !== "delta" ||
 				update.transcript.items.length !== previous.items.length);
 		this.assignTranscript(update.transcript, structural);
+		if (
+			(notification.type === "itemStarted" ||
+				notification.type === "itemCompleted") &&
+			notification.item.kind === "fileChange"
+		) {
+			this.completePatchEvidence({
+				threadId: notification.threadId,
+				turnId: notification.turnId,
+				itemId: notification.item.id,
+				changes: notification.item.changes,
+			});
+		}
+		const familyChanged = this.knownChildren !== update.knownChildren;
 		this.knownChildren = update.knownChildren;
-		if (update.transcript.childThreadIds !== previous.childThreadIds) {
+		if (familyChanged) {
 			this.syncShownRequest();
 		}
 		if (update.transcript.turnStatus !== previous.turnStatus) {

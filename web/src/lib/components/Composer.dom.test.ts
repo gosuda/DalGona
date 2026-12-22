@@ -9,6 +9,7 @@ import {
 	within,
 } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
+import type { Window as HappyWindow } from "happy-dom";
 import { tick } from "svelte";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { quoteText, type ShellRun } from "#lib/attachments.ts";
@@ -17,6 +18,8 @@ import { Session } from "#lib/session.svelte.ts";
 import { isBlank } from "#lib/text/validate.ts";
 import type { FileMatch } from "#lib/types.ts";
 import { parsePresetListResponse } from "#lib/validation.ts";
+
+declare const happyDOM: HappyWindow["happyDOM"];
 
 function baseProps() {
 	return {
@@ -265,6 +268,35 @@ describe("composer history", () => {
 		await fireEvent.keyDown(field, { key: "ArrowUp" });
 		expect(field.value).toBe("first message");
 	});
+
+	test.each(["ctrlKey", "metaKey"])(
+		"ArrowDown preserves the queued draft recalled with %s+ArrowUp while browsing history",
+		async (modifier) => {
+			const newest = "Compare the two revisions before publishing";
+			const followups = ["Check the citations", newest];
+			const props = {
+				...baseProps(),
+				running: true,
+				history: ["Summarize the review"],
+				followups,
+				onEditFollowup: (index: number) => followups.splice(index, 1)[0],
+			};
+			const view = render(Composer, { props });
+			const field = screen.getByRole<HTMLTextAreaElement>("textbox", {
+				name: "Message",
+			});
+			field.focus();
+			await fireEvent.keyDown(field, { key: "ArrowUp" });
+			expect(field.value).toBe("Summarize the review");
+			await fireEvent.keyDown(field, { key: "ArrowUp", [modifier]: true });
+			await view.rerender({ followups: [...followups] });
+			expect(field.value).toBe(newest);
+			await fireEvent.keyDown(field, { key: "ArrowDown" });
+			expect(field.value).toBe(newest);
+			expect(props.onSend).not.toHaveBeenCalled();
+			expect(props.onSteer).not.toHaveBeenCalled();
+		},
+	);
 
 	test("typing into a recalled message makes the edited text the draft", async () => {
 		render(Composer, {
@@ -2634,7 +2666,7 @@ describe("/run inline slash space-argument parsing and busy refusal", () => {
 		async ({ draft, target, prompt }) => {
 			const props = baseProps();
 			const onOpenPanel = vi.fn();
-			const onRunRecipe = vi.fn();
+			const onRunRecipe = vi.fn().mockResolvedValue(true);
 			render(Composer, {
 				props: { ...props, onOpenPanel, onRunRecipe },
 			});
@@ -2714,7 +2746,7 @@ describe("/run inline slash space-argument parsing and busy refusal", () => {
 
 	test("rejects bare .star target and accepts valid .star path with prompt", async () => {
 		const props = baseProps();
-		const onRunRecipe = vi.fn();
+		const onRunRecipe = vi.fn().mockResolvedValue(true);
 		render(Composer, { props: { ...props, onRunRecipe } });
 		const input = screen.getByRole("textbox", {
 			name: "Message",
@@ -2738,5 +2770,297 @@ describe("/run inline slash space-argument parsing and busy refusal", () => {
 		);
 		expect(input.value).toBe("");
 		expect(document.getElementById("composer-error")?.textContent).toBe("");
+	});
+});
+
+describe("compact actions and resting editor", () => {
+	afterEach(cleanup);
+
+	test("keeps the single editor and submit through IME and disabled state", async () => {
+		const onSend = vi.fn();
+		const view = render(Composer, {
+			props: {
+				...baseProps(),
+				onSend,
+				status: {
+					model: "gpt-test",
+					approval: "auto",
+					sandbox: "workspace-write",
+					effort: "medium",
+				},
+			},
+		});
+		const field = screen.getByRole("textbox", {
+			name: "Message",
+		}) as HTMLTextAreaElement;
+		expect(screen.getAllByRole("textbox")).toHaveLength(1);
+		expect(screen.getAllByRole("button", { name: "Send" })).toHaveLength(1);
+		expect(
+			(screen.getByRole("button", { name: "Send" }) as HTMLButtonElement)
+				.disabled,
+		).toBe(false);
+
+		await fireEvent.input(field, { target: { value: "keep me" } });
+		field.focus();
+		field.setSelectionRange(4, 4);
+		await fireEvent.compositionStart(field);
+		expect(screen.getByRole("textbox", { name: "Message" })).toBe(field);
+		expect(field.value).toBe("keep me");
+		expect([field.selectionStart, field.selectionEnd]).toEqual([4, 4]);
+
+		await fireEvent.click(screen.getByRole("button", { name: "Options" }));
+		expect(onSend).not.toHaveBeenCalled();
+		expect(screen.getByRole("textbox", { name: "Message" })).toBe(field);
+		expect(field.value).toBe("keep me");
+		expect([field.selectionStart, field.selectionEnd]).toEqual([4, 4]);
+
+		await fireEvent.keyDown(field, { key: "Enter" });
+		await fireEvent.keyUp(field, { key: "Enter" });
+		expect(onSend).not.toHaveBeenCalled();
+
+		await fireEvent.compositionEnd(field);
+
+		await view.rerender({ disabled: true });
+		await tick();
+		await waitFor(() => {
+			expect(
+				(screen.getByRole("button", { name: "Send" }) as HTMLButtonElement)
+					.disabled,
+			).toBe(true);
+		});
+		expect(screen.getByRole("textbox", { name: "Message" })).toBe(field);
+		expect(field.value).toBe("keep me");
+		expect([field.selectionStart, field.selectionEnd]).toEqual([4, 4]);
+
+		await view.rerender({ disabled: false });
+		await tick();
+		await waitFor(() => {
+			expect(
+				(screen.getByRole("button", { name: "Send" }) as HTMLButtonElement)
+					.disabled,
+			).toBe(false);
+		});
+		expect(screen.getByRole("textbox", { name: "Message" })).toBe(field);
+		expect(field.value).toBe("keep me");
+		expect([field.selectionStart, field.selectionEnd]).toEqual([4, 4]);
+
+		await fireEvent.keyDown(field, { key: "Enter" });
+		expect(onSend).toHaveBeenCalledExactlyOnceWith("keep me", {
+			texts: [],
+			images: [],
+		});
+		expect(screen.getByRole("textbox", { name: "Message" })).toBe(field);
+		expect(screen.getAllByRole("textbox")).toHaveLength(1);
+		expect(screen.getAllByRole("button", { name: "Send" })).toHaveLength(1);
+	});
+
+	test("keeps draft, caret, attachment and queue while toggling Options and a picker, and when queueing is denied", async () => {
+		const onFollowup = vi.fn(() => false);
+		const onPickApproval = vi.fn();
+		render(Composer, {
+			props: {
+				...baseProps(),
+				running: true,
+				followups: ["already queued"],
+				onFollowup,
+				onPickApproval,
+				status: {
+					model: "gpt-test",
+					approval: "auto",
+					sandbox: "workspace-write",
+					effort: "medium",
+				},
+				models: [
+					{
+						id: "gpt-test",
+						label: "GPT Test",
+						description: "Model",
+						hidden: false,
+						efforts: ["low", "medium", "high"],
+						defaultEffort: "medium",
+						presets: [],
+						inputModalities: ["text", "image"],
+					},
+				],
+				connected: true,
+			},
+		});
+		const field = screen.getByRole("textbox", {
+			name: "Message",
+		}) as HTMLTextAreaElement;
+		await fireEvent.input(field, { target: { value: "draft stays" } });
+		field.focus();
+		field.setSelectionRange(5, 5);
+		await fireEvent.paste(field, {
+			clipboardData: pastedFiles([pngFile("shot.png")]),
+		});
+		await waitFor(() => {
+			expect(screen.getByText("Image · shot.png · 8 B")).toBeTruthy();
+		});
+		expect(
+			screen.getByRole("list", { name: "Queued follow-ups" }).textContent,
+		).toContain("already queued");
+
+		const options = screen.getByRole("button", { name: "Options" });
+		await fireEvent.click(options);
+		expect(options.getAttribute("aria-expanded")).toBe("true");
+		expect([field.selectionStart, field.selectionEnd]).toEqual([5, 5]);
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Approval · auto" }),
+		);
+		await fireEvent.click(screen.getByRole("menuitemradio", { name: "ask" }));
+		expect(onPickApproval).toHaveBeenCalledExactlyOnceWith("ask");
+		expect(screen.getByRole("textbox", { name: "Message" })).toBe(field);
+		expect(field.value).toBe("draft stays");
+		expect(screen.getByText("Image · shot.png · 8 B")).toBeTruthy();
+		expect(
+			screen.getByRole("list", { name: "Queued follow-ups" }).textContent,
+		).toContain("already queued");
+
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Queue follow-up" }),
+		);
+		expect(onFollowup).toHaveBeenCalledExactlyOnceWith("draft stays");
+		expect(screen.getByRole("textbox", { name: "Message" })).toBe(field);
+		expect(field.value).toBe("draft stays");
+	});
+
+	test("at 320px Options reveals queued follow-ups and attachments together", async () => {
+		const viewport = { width: innerWidth, height: innerHeight };
+		const root = document.documentElement;
+		const fontSize = root.style.fontSize;
+		root.style.fontSize = "16px";
+		happyDOM.setViewport({ width: 320, height: 568 });
+		try {
+			render(Composer, {
+				props: { ...baseProps(), followups: ["already queued"] },
+			});
+			const field = screen.getByRole("textbox", {
+				name: "Message",
+			}) as HTMLTextAreaElement;
+			await fireEvent.paste(field, {
+				clipboardData: pastedFiles([pngFile("shot.png")]),
+			});
+			expect(
+				screen.queryByRole("list", { name: "Queued follow-ups" }),
+			).toBeNull();
+			expect(screen.queryByText("Image · shot.png · 8 B")).toBeNull();
+
+			await fireEvent.click(screen.getByRole("button", { name: "Options" }));
+			await waitFor(() => {
+				expect(
+					screen.getByRole("list", { name: "Queued follow-ups" }).textContent,
+				).toContain("already queued");
+				expect(screen.getByText("Image · shot.png · 8 B")).toBeTruthy();
+			});
+
+			await fireEvent.click(screen.getByRole("button", { name: "Options" }));
+			expect(
+				screen.queryByRole("list", { name: "Queued follow-ups" }),
+			).toBeNull();
+			expect(screen.queryByText("Image · shot.png · 8 B")).toBeNull();
+			expect(screen.getByRole("textbox", { name: "Message" })).toBe(field);
+		} finally {
+			happyDOM.setViewport(viewport);
+			root.style.fontSize = fontSize;
+		}
+	});
+
+	test("ignores Enter and Send until the pending recipe settles", async () => {
+		const pending = Promise.withResolvers<boolean>();
+		const onRunRecipe = vi.fn(() => pending.promise);
+		render(Composer, { props: { ...baseProps(), onRunRecipe } });
+		const field = screen.getByRole("textbox", { name: "Message" });
+		await fireEvent.input(field, { target: { value: "/run boost audit" } });
+		await fireEvent.keyDown(field, { key: "Enter" });
+		await fireEvent.keyDown(field, { key: "Enter" });
+		await fireEvent.click(screen.getByRole("button", { name: "Send" }));
+		pending.resolve(true);
+		expect(onRunRecipe).toHaveBeenCalledExactlyOnceWith("boost", "audit");
+	});
+
+	test.each(["away", "returned", "edited"])(
+		"clears only the unchanged submitted recipe after switching threads (%s)",
+		async (state) => {
+			const pending = Promise.withResolvers<boolean>();
+			const { rerender } = render(Composer, {
+				props: {
+					...baseProps(),
+					draftKey: "run-a",
+					onRunRecipe: () => pending.promise,
+				},
+			});
+			const message = screen.getByRole("textbox", { name: "Message" });
+			const enter = (value: string) =>
+				fireEvent.input(message, { target: { value } });
+			try {
+				await enter("/run boost audit");
+				await fireEvent.keyDown(message, { key: "Enter" });
+				await rerender({ draftKey: "run-b" });
+				await enter("another thread");
+				if (state !== "away") await rerender({ draftKey: "run-a" });
+				if (state === "edited") {
+					await enter("replacement");
+					await rerender({ draftKey: "run-b" });
+				}
+				pending.resolve(true);
+				await pending.promise;
+				await tick();
+				if (state !== "returned") {
+					expect(screen.getByDisplayValue("another thread")).toBe(message);
+					await rerender({ draftKey: "run-a" });
+				}
+				expect(
+					screen.getByDisplayValue(state === "edited" ? "replacement" : ""),
+				).toBe(message);
+			} finally {
+				localStorage.removeItem("dalgona.draft:run-a");
+				localStorage.removeItem("dalgona.draft:run-b");
+			}
+		},
+	);
+
+	test("retains a failed recipe for retry and clears it on success", async () => {
+		const onRunRecipe = vi
+			.fn()
+			.mockResolvedValueOnce(false)
+			.mockResolvedValueOnce(true);
+		render(Composer, { props: { ...baseProps(), onRunRecipe } });
+		const field = screen.getByRole("textbox", {
+			name: "Message",
+		}) as HTMLTextAreaElement;
+		await fireEvent.input(field, { target: { value: "/run boost audit" } });
+		await fireEvent.keyDown(field, { key: "Enter" });
+		expect(field.value).toBe("/run boost audit");
+		await fireEvent.keyDown(field, { key: "Enter" });
+		expect(onRunRecipe).toHaveBeenCalledTimes(2);
+		expect(field.value).toBe("");
+	});
+
+	test("preserves draft and caret when recipe dispatch rejects", async () => {
+		const onRunRecipe = vi
+			.fn()
+			.mockRejectedValue(new Error("Recipe unavailable"));
+		render(Composer, { props: { ...baseProps(), onRunRecipe } });
+		const field = screen.getByRole("textbox", {
+			name: "Message",
+		}) as HTMLTextAreaElement;
+		expect(screen.queryByRole("button", { name: "Threads" })).toBeNull();
+		expect(screen.getAllByRole("button", { name: "Send" })).toHaveLength(1);
+
+		await fireEvent.input(field, {
+			target: { value: "/run boost audit" },
+		});
+		field.setSelectionRange(4, 4);
+		await fireEvent.keyDown(field, { key: "Enter" });
+		expect(onRunRecipe).toHaveBeenCalledExactlyOnceWith("boost", "audit");
+		await waitFor(() => {
+			expect(document.getElementById("composer-error")?.textContent).toBe(
+				"Recipe unavailable",
+			);
+		});
+		expect(screen.getByRole("textbox", { name: "Message" })).toBe(field);
+		expect(field.value).toBe("/run boost audit");
+		expect([field.selectionStart, field.selectionEnd]).toEqual([4, 4]);
 	});
 });

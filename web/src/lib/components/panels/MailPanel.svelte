@@ -13,9 +13,15 @@ let { session, open }: Props = $props();
 let status: MailStatus | null = $state(null);
 let error = $state("");
 let busy = $state(false);
+let loadSeq = 0;
 
 $effect(() => {
-	if (open) void refresh();
+	if (!open) return;
+	void session.activeThreadId;
+	void refresh();
+	return () => {
+		loadSeq += 1;
+	};
 });
 
 function message(failure: unknown): string {
@@ -23,25 +29,30 @@ function message(failure: unknown): string {
 }
 
 async function refresh(): Promise<void> {
+	const seq = ++loadSeq;
 	status = null;
+	busy = false;
 	error = "";
 	try {
-		status = await session.readMail();
+		const result = await session.readMail();
+		if (seq === loadSeq) status = result;
 	} catch (failure) {
-		error = message(failure);
+		if (seq === loadSeq) error = message(failure);
 	}
 }
 
 async function toggle(): Promise<void> {
 	if (busy || status === null) return;
+	const seq = loadSeq;
 	busy = true;
 	error = "";
 	try {
-		status = await session.setRunOnMail(!status.runOnMail);
+		const result = await session.setRunOnMail(!status.runOnMail);
+		if (seq === loadSeq) status = result;
 	} catch (failure) {
-		error = message(failure);
+		if (seq === loadSeq) error = message(failure);
 	} finally {
-		busy = false;
+		if (seq === loadSeq) busy = false;
 	}
 }
 </script>

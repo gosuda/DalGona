@@ -66,7 +66,9 @@ let retry = $derived(retryUntil === null ? "" : formatRetryWait(retryLeft));
 	<span class="tag live" class:point data-tick={tick}>
 		<span class="dot" aria-hidden="true"></span>
 		<span class="word">{word}</span>
-		<span class="elapsed">{retry || elapsed}</span>
+		{#if retry || elapsed}
+			<span class="elapsed" title={retry || elapsed}>{retry || elapsed}</span>
+		{/if}
 	</span>
 {:else if key === "failed"}
 	<span class="failed">{word}</span>
@@ -80,6 +82,7 @@ let retry = $derived(retryUntil === null ? "" : formatRetryWait(retryLeft));
 		align-items: center;
 		gap: var(--space-2);
 		min-width: var(--tag-min-width);
+		max-width: 100%;
 		min-height: var(--tag-height);
 		padding: 0 var(--space-2);
 		border-radius: var(--radius-tag);
@@ -111,9 +114,25 @@ let retry = $derived(retryUntil === null ? "" : formatRetryWait(retryLeft));
 		min-width: 7ch;
 		text-align: end;
 		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+
+	@container thread (width < 64rem) {
+		.tag.live {
+			display: grid;
+			grid-template-columns: auto minmax(min-content, 1fr);
+			row-gap: 0;
+		}
+
+		.elapsed {
+			grid-column: 1 / -1;
+			min-width: 0;
+			font-size: var(--size-caption);
+		}
 	}
 
 	.dot {
+		flex: none;
 		width: var(--dot-size);
 		height: var(--dot-size);
 		border-radius: 50%;
