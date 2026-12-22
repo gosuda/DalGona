@@ -1,6 +1,8 @@
 package scripthost
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -196,6 +198,96 @@ func TestApplyPatchAtomicModifiesForceAddedIgnoredFile(t *testing.T) {
 	}
 	if string(data) != "patched-secret\n" {
 		t.Fatalf("tracked.secret = %q, want %q", string(data), "patched-secret\n")
+	}
+}
+
+func initWhitespaceRepo(t *testing.T, policy string) (string, parentState) {
+	t.Helper()
+	dir := initIgnoredTrackedRepo(t)
+	if policy != "unset" {
+		runTestGit(t, dir, "config", "--local", "apply.whitespace", policy)
+	}
+	writeWorktreeFile(t, dir, "local.txt", "staged\n")
+	runTestGit(t, dir, "add", "local.txt")
+	writeWorktreeFile(t, dir, "local.txt", "unstaged\n")
+	requireWorktreeBytes(t, dir, "README.md", "hello\n")
+	requireWorktreeBytes(t, dir, "tracked.secret", "initial-secret\n")
+	requireWorktreeBytes(t, dir, "local.txt", "unstaged\n")
+	return dir, captureParentState(t, dir, map[string]string{"local.txt": runTestGit(t, dir, "show", ":local.txt")})
+}
+
+func captureWorkerEdit(t *testing.T, dir, base, path, content string) []byte {
+	t.Helper()
+	wt := NodeWorktree{Dir: filepath.Join(t.TempDir(), "worker"), Base: base}
+	if err := CreateWorktree(t.Context(), dir, wt.Dir, base); err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+	t.Cleanup(func() { RemoveWorktree(dir, wt.Dir) })
+	writeWorktreeFile(t, wt.Dir, path, content)
+	node := Node{ID: "worker", Writes: []string{path}}
+	patch, err := wt.CapturePatch(t.Context(), RecipeWorkspace{Subdir: "."}, node)
+	if err != nil {
+		t.Fatalf("CapturePatch for %s: %v", path, err)
+	}
+	if !bytes.Contains(patch, []byte(content)) {
+		t.Fatalf("captured patch for %s lacks worker bytes %q: %q", path, content, patch)
+	}
+	return patch
+}
+
+func requireWorktreeBytes(t *testing.T, dir, path, want string) {
+	t.Helper()
+	got, err := os.ReadFile(filepath.Join(dir, path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != want {
+		t.Errorf("%s = %q, want %q", path, got, want)
+	}
+}
+
+func requireWhitespaceInstall(t *testing.T, dir string, parent parentState, patches ...[]byte) {
+	t.Helper()
+	if err := ApplyPatchesAtomic(t.Context(), dir, patches); err != nil {
+		t.Errorf("ApplyPatchesAtomic: %v", err)
+	}
+	parent.requirePreserved(t, dir, "ApplyPatchesAtomic")
+	requireWorktreeBytes(t, dir, "local.txt", "unstaged\n")
+	requireWorktreeBytes(t, dir, "README.md", "worker  \n")
+}
+
+func TestApplyPatchesAtomicPreservesWorkerWhitespace(t *testing.T) {
+	t.Parallel()
+	for _, policy := range []string{"unset", "fix", "error"} {
+		t.Run(policy+"/single", func(t *testing.T) {
+			t.Parallel()
+			dir, parent := initWhitespaceRepo(t, policy)
+			patch := captureWorkerEdit(t, dir, parent.head, "README.md", "worker  \n")
+			requireWhitespaceInstall(t, dir, parent, patch)
+		})
+		t.Run(policy+"/disjoint", func(t *testing.T) {
+			t.Parallel()
+			dir, parent := initWhitespaceRepo(t, policy)
+			first := captureWorkerEdit(t, dir, parent.head, "README.md", "worker  \n")
+			second := captureWorkerEdit(t, dir, parent.head, "tracked.secret", "other  \n")
+			requireWhitespaceInstall(t, dir, parent, first, second)
+			requireWorktreeBytes(t, dir, "tracked.secret", "other  \n")
+		})
+		t.Run(policy+"/conflict", func(t *testing.T) {
+			t.Parallel()
+			dir, parent := initWhitespaceRepo(t, policy)
+			first := captureWorkerEdit(t, dir, parent.head, "README.md", "incompatible\n")
+			second := captureWorkerEdit(t, dir, parent.head, "README.md", "worker  \n")
+
+			err := ApplyPatchesAtomic(t.Context(), dir, [][]byte{first, second})
+			if !errors.Is(err, ErrMergeConflict) {
+				t.Fatalf("ApplyPatchesAtomic = %v, want ErrMergeConflict", err)
+			}
+			parent.requirePreserved(t, dir, "conflicting patches")
+			requireWorktreeBytes(t, dir, "README.md", "hello\n")
+			requireWorktreeBytes(t, dir, "local.txt", "unstaged\n")
+			requireWhitespaceInstall(t, dir, parent, second)
+		})
 	}
 }
 

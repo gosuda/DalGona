@@ -297,10 +297,10 @@ func applyCombinedPatch(ctx context.Context, repoDir, tmpDir string, combined []
 	if err := os.WriteFile(finalFile, combined, 0o600); err != nil {
 		return fmt.Errorf("scripthost: write combined patch: %w", err)
 	}
-	if _, err := gitRun(ctx, repoDir, nil, "apply", "--check", finalFile); err != nil {
+	if _, err := gitRun(ctx, repoDir, nil, "apply", "--whitespace=nowarn", "--check", finalFile); err != nil {
 		return fmt.Errorf("%w: %w", ErrMergeConflict, err)
 	}
-	if _, err := gitRun(ctx, repoDir, nil, "apply", finalFile); err != nil {
+	if _, err := gitRun(ctx, repoDir, nil, "apply", "--whitespace=nowarn", finalFile); err != nil {
 		return fmt.Errorf("%w: %w", ErrMergeConflict, err)
 	}
 	return nil
@@ -327,7 +327,7 @@ func stageApplyPatches(ctx context.Context, repoDir, tmpDir, stageCommit string,
 		if err := os.WriteFile(patchFile, patch, 0o600); err != nil {
 			return nil, fmt.Errorf("scripthost: write patch: %w", err)
 		}
-		if _, err := gitRun(ctx, stageWT, nil, "apply", "--3way", patchFile); err != nil {
+		if _, err := gitRun(ctx, stageWT, nil, "apply", "--whitespace=nowarn", "--3way", patchFile); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrMergeConflict, err)
 		}
 	}
