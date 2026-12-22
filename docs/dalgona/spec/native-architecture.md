@@ -420,7 +420,7 @@ Each draft reference has `endpoint`, `window`, `thread`, and `file`.
 The file name is the first 16 bytes of the SHA-256 digest of the draft key, in hexadecimal, with the suffix `.draft`.
 A draft file contains its key, its text, and its attachments.
 The client writes each file to a temporary file, syncs it, and renames it.
-It writes the draft files before the manifest. It removes unreferenced draft files after the manifest.
+It writes the draft files before the manifest. It removes unreferenced draft files after the manifest. A draft remains unsaved until the manifest commit confirms its current revision. If that commit fails, ordinary final close requests a decision before losing unsaved content. A confirmation from an older save clears only the revision it committed. Edits made after that save remain unsaved. A cleanup warning after a successful commit remains visible. That warning does not make committed text unsaved.
 Restore refuses a manifest with an unknown version or more references than the limits, and shows one notice.
 Restore skips a draft file that is damaged, too large, or names a different key.
 It shows one notice for each skipped draft. Each notice names the thread, the endpoint, and the file.

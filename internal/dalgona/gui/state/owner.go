@@ -167,7 +167,9 @@ func (o *Owner) publish() {
 	}
 	if o.machine.dirty {
 		o.machine.dirty = false
-		o.save(o.machine.restoreImage())
+		if o.stateDir != "" {
+			o.save(o.machine.restoreImage(o.View()))
+		}
 	}
 	o.view.Store(o.machine.view())
 	o.invalidate()
@@ -183,8 +185,7 @@ func (o *Owner) save(img restoreImage) {
 
 func (o *Owner) persist(written map[string]draftDigest) {
 	for img := range o.saves {
-		unsaved, err := writeRestore(o.stateDir, img, written)
-		o.post(savedMsg{unsaved: unsaved, err: err})
+		o.post(writeRestore(o.stateDir, img, written))
 	}
 }
 

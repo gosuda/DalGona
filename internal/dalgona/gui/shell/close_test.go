@@ -3,8 +3,12 @@
 package shell
 
 import (
+	"context"
 	"image"
+	"os"
+	"path/filepath"
 	"testing"
+	"testing/synctest"
 
 	"gioui.org/io/event"
 	"gioui.org/io/key"
@@ -302,5 +306,69 @@ func TestClosingTheLastWindowWithSavedDraftsDoesNotAsk(t *testing.T) {
 	h := newHarness(t)
 	if h.shell.Closing(draftView(false), CloseScope{Final: true}) {
 		t.Fatal("an exit asked although every draft is saved for restore")
+	}
+}
+
+type finalClosePort struct{ state.Port }
+
+func (finalClosePort) Endpoints() []client.EndpointStatus {
+	return []client.EndpointStatus{{ID: local, Label: "local", Phase: client.PhaseIdle}}
+}
+
+func TestFinalCloseManifestFailureRequiresDecisionButAllowsExit(t *testing.T) {
+	home := t.TempDir()
+	k := state.DraftKey{Endpoint: local, Window: testWindow, Thread: "fix"}
+	var v *state.View
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		owner := state.New(func() {}, home)
+		go func() {
+			if err := owner.Run(ctx, finalClosePort{}); err != nil {
+				t.Errorf("run owner: %v", err)
+			}
+		}()
+		synctest.Wait()
+		if notices := owner.View().Notices(); len(notices) != 0 {
+			t.Fatalf("unexpected notices before saving: %v", notices)
+		}
+		if err := os.Mkdir(filepath.Join(home, "restore.json"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		owner.Submit(state.PutDraft{Key: k, Draft: state.Draft{Text: "pending", Revision: 1}})
+		synctest.Wait()
+		v = owner.View()
+		if v.Draft(k).Text != "pending" || len(v.Notices()) == 0 {
+			t.Fatalf("expected draft and save failure, got draft=%+v notices=%v", v.Draft(k), v.Notices())
+		}
+	})
+	checkFinalDraftClose(t, v)
+	if !v.Unsaved(k) {
+		t.Error("failed manifest commit marked the draft saved")
+	}
+}
+
+func checkFinalDraftClose(t *testing.T, v *state.View) {
+	t.Helper()
+	h := newHarness(t)
+	scope := CloseScope{Final: true}
+	h.shell.closeWindow = func() {
+		if !h.shell.Closing(v, scope) {
+			h.windows.closed++
+		}
+	}
+	h.settle(v)
+	if !h.shell.Closing(v, scope) {
+		t.Fatal("final close discarded a draft whose restore manifest failed to commit")
+	}
+	h.settle(v)
+	if !h.has(unsentTitle) || !h.has("unsent draft in fix") {
+		t.Fatalf("final close did not identify the uncommitted draft: %v", h.labels())
+	}
+	for _, name := range []key.Name{"/", "E", "X", "I", "T", key.NameReturn} {
+		h.press(v, name, 0)
+	}
+	if h.windows.closed != 1 || h.shell.close.asking() {
+		t.Fatalf("/exit closed=%d pending confirmation=%t", h.windows.closed, h.shell.close.asking())
 	}
 }

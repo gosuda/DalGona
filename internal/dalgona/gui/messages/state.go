@@ -22,6 +22,10 @@ func EndpointHistoryFull(endpoint string) string {
 	return strings.Replace("{endpoint} has no free history slot; close another thread view and try again", "{endpoint}", endpoint, 1)
 }
 
+func EndpointDraftCleanupFailed(cause string) string {
+	return strings.Replace("Window state was saved, but old draft files could not be removed: {cause}", "{cause}", cause, 1)
+}
+
 func EndpointQueueFull(limit, kib int) string {
 	message := counted(limit, "The follow-up queue is full (1 message or {kib} KiB)", "The follow-up queue is full ({count} messages or {kib} KiB)")
 	return strings.Replace(message, "{kib}", strconv.Itoa(kib), 1)

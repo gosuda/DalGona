@@ -482,6 +482,159 @@ func expectManifestRefs(t *testing.T, dir, local, other, dropped string) {
 	}
 }
 
+func expectManifestDraft(t *testing.T, v *View, want Draft, unsaved bool) {
+	t.Helper()
+	got := v.Draft(localDraft)
+	if got.Text != want.Text || !slices.Equal(got.Attachments, want.Attachments) || v.Unsaved(localDraft) != unsaved {
+		t.Fatalf("local draft %+v, unsaved %v; want %+v, unsaved %v", got, v.Unsaved(localDraft), want, unsaved)
+	}
+}
+
+func expectManifestRestart(t *testing.T, dir string, want Draft) {
+	t.Helper()
+	v, sent := restoredView(t, dir)
+	if sent != 0 {
+		t.Fatalf("restoring the draft dispatched %d calls or connections", sent)
+	}
+	expectManifestDraft(t, v, want, false)
+}
+
+func TestDraftManifestFailureKeepsWrittenDraftUnsavedUntilRetry(t *testing.T) {
+	dir := t.TempDir()
+	want := savedDrafts[localDraft]
+	want.Revision = 1
+	var failed, retried *View
+	synctest.Test(t, func(t *testing.T) {
+		runOwner(t, dir, func(t *testing.T, p *fakePort) {
+			p.owner.Submit(PutDraft{Key: boxDraft, Draft: Draft{Text: "seed", Revision: 1}})
+			synctest.Wait()
+			blockManifest(t, dir)
+			p.owner.Submit(PutDraft{Key: localDraft, Draft: want})
+			failed = settled(p)
+			data, err := os.ReadFile(filepath.Join(dir, draftFile(localDraft)))
+			if err != nil || !strings.Contains(string(data), want.Text) || !strings.Contains(string(data), want.Attachments[0].Text) {
+				t.Errorf("before the manifest retry, draft bytes %q (%v), want text and attachment", data, err)
+			}
+			mustRemove(t, filepath.Join(dir, manifestName))
+			p.owner.Submit(PutDraft{Key: boxDraft, Draft: Draft{Text: "retry", Revision: 2}})
+			retried = settled(p)
+		})
+	})
+	expectSaveFailureNotices(t, failed)
+	expectManifestDraft(t, failed, want, true)
+	expectManifestDraft(t, retried, want, false)
+	expectManifestRestart(t, dir, want)
+}
+
+func TestDraftManifestCleanupFailureWarnsWithoutMarkingCommittedDraftUnsaved(t *testing.T) {
+	dir := t.TempDir()
+	orphan := filepath.Join(dir, draftFile(boxDraft))
+	if err := os.Mkdir(orphan, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(orphan, "keep"), "not empty")
+	want := savedDrafts[localDraft]
+	want.Revision = 1
+	var saved *View
+	synctest.Test(t, func(t *testing.T) {
+		runOwner(t, dir, func(t *testing.T, p *fakePort) {
+			p.owner.Submit(PutDraft{Key: localDraft, Draft: want})
+			saved = settled(p)
+		})
+	})
+	expectManifestDraft(t, saved, want, false)
+	notices := noticeTexts(saved)
+	if !slices.ContainsFunc(notices, func(text string) bool { return strings.TrimSpace(text) != "" }) {
+		t.Fatal("orphan removal failed without a warning")
+	}
+	for _, notice := range notices {
+		if strings.Contains(notice, "Could not save open windows and drafts") {
+			t.Fatalf("cleanup reported a failed save: %q", notice)
+		}
+	}
+	expectManifestRestart(t, dir, want)
+}
+
+func manifestReply(t *testing.T, o *Owner) message {
+	t.Helper()
+	synctest.Wait()
+	select {
+	case msg := <-o.inbox:
+		return msg
+	default:
+		t.Fatal("persistence did not acknowledge the queued draft")
+		return nil
+	}
+}
+
+func TestDraftManifestLateAcknowledgementCannotClearANewerEdit(t *testing.T) {
+	saved := savedDrafts[localDraft]
+	saved.Revision = 1
+	for _, tc := range []struct {
+		name string
+		edit func(d *Draft)
+	}{
+		{"newer revision with the same content", func(d *Draft) { d.Revision = 2 }},
+		{"changed text at the same revision", func(d *Draft) { d.Text += " and more" }},
+		{"changed attachments at the same revision", func(d *Draft) { d.Attachments = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			newer := saved
+			tc.edit(&newer)
+			synctest.Test(t, func(t *testing.T) {
+				o := New(func() {}, dir)
+				defer o.shutdown()
+				o.handle(PutDraft{Key: localDraft, Draft: saved})
+				o.publish()
+				expectManifestDraft(t, o.View(), saved, true)
+				_, written := loadRestore(dir)
+				o.saving.Go(func() { o.persist(written) })
+				old := manifestReply(t, o)
+
+				o.handle(PutDraft{Key: localDraft, Draft: newer})
+				o.handle(old)
+				expectManifestDraft(t, o.machine.view(), newer, true)
+				o.publish()
+				expectManifestDraft(t, o.View(), newer, true)
+				o.handle(manifestReply(t, o))
+				o.publish()
+				expectManifestDraft(t, o.View(), newer, false)
+			})
+			expectManifestRestart(t, dir, newer)
+		})
+	}
+}
+
+func TestDraftRecreatedAfterItsWindowClosedStaysUnsavedUntilItsOwnManifest(t *testing.T) {
+	dir := t.TempDir()
+	draft := savedDrafts[localDraft]
+	draft.Revision = 1
+	synctest.Test(t, func(t *testing.T) {
+		o := New(func() {}, dir)
+		defer o.shutdown()
+		o.handle(PutDraft{Key: localDraft, Draft: draft})
+		o.publish()
+		_, written := loadRestore(dir)
+		o.saving.Go(func() { o.persist(written) })
+		withDraft := manifestReply(t, o)
+
+		o.handle(CloseWindow{Window: localDraft.Window})
+		o.publish()
+		withoutDraft := manifestReply(t, o)
+
+		o.handle(PutDraft{Key: localDraft, Draft: draft})
+		o.handle(withDraft)
+		o.handle(withoutDraft)
+		expectManifestDraft(t, o.machine.view(), draft, true)
+		o.publish()
+		o.handle(manifestReply(t, o))
+		o.publish()
+		expectManifestDraft(t, o.View(), draft, false)
+	})
+	expectManifestRestart(t, dir, draft)
+}
+
 func TestRestoreFilesArePrivateAndDraftsAreWrittenBeforeTheManifestAndOrphansRemovedAfterIt(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	local, box, other := draftFile(localDraft), draftFile(boxDraft), draftFile(otherWindow)

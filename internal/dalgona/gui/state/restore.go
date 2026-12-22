@@ -45,8 +45,10 @@ type (
 		problems []string
 	}
 	savedMsg struct {
-		unsaved []DraftKey
-		err     error
+		drafts     map[DraftKey]Draft
+		omitted    []DraftKey
+		err        error
+		cleanupErr error
 	}
 	manifest struct {
 		Version   int              `json:"version"`
@@ -103,22 +105,46 @@ func (msg restoredMsg) apply(m *machine) {
 }
 
 func (msg savedMsg) apply(m *machine) {
-	m.unsaved = map[DraftKey]bool{}
-	for _, key := range msg.unsaved {
-		m.unsaved[key] = true
-	}
 	if msg.err != nil {
 		m.notify(Notice{Text: messages.EndpointWindowsSaveFailed(msg.err)})
+		return
+	}
+	clear(m.unsaved)
+	for key, d := range m.drafts {
+		if !d.empty() && !sameDraft(d, msg.drafts[key]) {
+			m.unsaved[key] = true
+		}
+	}
+	for _, key := range msg.omitted {
+		if sameDraft(m.drafts[key], msg.drafts[key]) {
+			m.unsaved[key] = true
+		}
+	}
+	if msg.cleanupErr != nil {
+		m.notify(Notice{Text: messages.EndpointDraftCleanupFailed(msg.cleanupErr.Error())})
 	}
 }
 
-func (m *machine) restoreImage() restoreImage {
+func sameDraft(a, b Draft) bool {
+	return a.Revision == b.Revision && a.Text == b.Text && slices.Equal(a.Attachments, b.Attachments)
+}
+
+func (m *machine) restoreImage(previous *View) restoreImage {
 	windows := make(map[WindowID][]ThreadKey, len(m.windows))
 	for id, keys := range m.windows {
 		windows[id] = slices.Clone(keys)
 	}
-	drafts := maps.Clone(m.drafts)
-	maps.DeleteFunc(drafts, func(_ DraftKey, d Draft) bool { return d.empty() })
+	drafts := make(map[DraftKey]Draft, len(m.drafts))
+	for key, d := range m.drafts {
+		if d.empty() {
+			continue
+		}
+		drafts[key] = d
+		if !sameDraft(d, previous.Draft(key)) {
+			m.unsaved[key] = true
+		}
+	}
+	maps.DeleteFunc(m.unsaved, func(key DraftKey, _ bool) bool { return drafts[key].empty() })
 	return restoreImage{windows: windows, frames: maps.Clone(m.frames), drafts: drafts}
 }
 
@@ -220,27 +246,24 @@ func readLimited(path string, limit int64) ([]byte, error) {
 	return data, err
 }
 
-func writeRestore(dir string, img restoreImage, written map[string]draftDigest) ([]DraftKey, error) {
-	if dir == "" {
-		return nil, nil
-	}
+func writeRestore(dir string, img restoreImage, written map[string]draftDigest) savedMsg {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
+		return savedMsg{err: err}
 	}
 	saved := manifest{Version: restoreVersion, Windows: manifestWindows(img.windows, img.frames)}
-	unsaved, err := writeDrafts(dir, img.drafts, written, &saved)
+	omitted, err := writeDrafts(dir, img.drafts, written, &saved)
 	if err != nil {
-		return unsaved, err
+		return savedMsg{err: err}
 	}
 	saved.Endpoints = manifestEndpoints(saved)
 	data, err := json.Marshal(saved)
 	if err != nil {
-		return unsaved, err
+		return savedMsg{err: err}
 	}
 	if err := writeAtomic(dir, manifestName, data); err != nil {
-		return unsaved, err
+		return savedMsg{err: err}
 	}
-	return unsaved, removeOrphans(dir, saved, written)
+	return savedMsg{drafts: img.drafts, omitted: omitted, cleanupErr: removeOrphans(dir, saved, written)}
 }
 
 func manifestWindows(windows map[WindowID][]ThreadKey, frames map[WindowID]WindowFrame) []manifestWindow {
