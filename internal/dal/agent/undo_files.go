@@ -62,7 +62,15 @@ func (t *Thread) idleView(ctx context.Context) (view, error) {
 }
 
 func (t *Thread) beginUndo(ctx context.Context, reserve bool) (view, error) {
-	res, err := ask(ctx, t, func(a *actor) undoStart { return a.beginUndo(reserve) })
+	reply := make(chan undoStart)
+	res, err := exchange(ctx, t, reply, func(a *actor) {
+		start := a.beginUndo(reserve)
+		select {
+		case reply <- start:
+		case <-ctx.Done():
+			a.undoing = a.undoing && (start.err != nil || !reserve)
+		}
+	})
 	if err != nil {
 		return view{}, err
 	}

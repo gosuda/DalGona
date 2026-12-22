@@ -632,8 +632,12 @@ func (t *Thread) do(fn func(*actor)) error {
 
 func ask[T any](ctx context.Context, t *Thread, fn func(*actor) T) (T, error) {
 	reply := make(chan T, 1)
+	return exchange(ctx, t, reply, func(a *actor) { reply <- fn(a) })
+}
+
+func exchange[T any](ctx context.Context, t *Thread, reply <-chan T, request func(*actor)) (T, error) {
 	var zero T
-	if err := t.do(func(a *actor) { reply <- fn(a) }); err != nil {
+	if err := t.do(request); err != nil {
 		return zero, err
 	}
 	select {

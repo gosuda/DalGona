@@ -118,3 +118,5 @@ Recovery MUST start at most one worker per thread. A second resume of a thread t
 - `Thread.UndoFiles` MUST check every target against the thread's current write boundary before reading target files.
 - If any target is forbidden, undo MUST refuse the whole operation without writes and report the path and reason.
 - A dry run MUST run all checks and write no files.
+- If the caller leaves before the thread admits its undo, the thread MUST write no files and MUST accept later input and undo requests.
+- A refused or cancelled undo request MUST NOT release the thread while another undo owns it.

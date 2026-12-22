@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/auth"
@@ -361,4 +363,195 @@ func TestUndoFilesRefusesDamagedThreadWithValidEditPrefix(t *testing.T) {
 		}
 	}
 	assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "after-a\n")
+}
+
+func newCountingUndoHarness(t *testing.T, writes *atomic.Int64) *harness {
+	t.Helper()
+	return newHarness(t, withApproval(config.ApprovalYolo), func(h *harness) {
+		h.cfg.Runner = func(ctx context.Context, id, name string) (runner.Runner, error) {
+			base, err := h.runner(ctx, id, name)
+			if err != nil {
+				return nil, err
+			}
+			return interceptUndoRunner{
+				Runner:   base,
+				onWrite:  func(string, []byte, fs.FileMode) error { writes.Add(1); return nil },
+				onRemove: func(string) error { writes.Add(1); return nil },
+			}, nil
+		}
+	})
+}
+
+func undoInBackground(ctx context.Context, thread *Thread) <-chan error {
+	result := make(chan error, 1)
+	go func() {
+		_, err := thread.UndoFiles(ctx, false)
+		result <- err
+	}()
+	return result
+}
+
+func abandonHeldUndo(t *testing.T, thread *Thread) {
+	t.Helper()
+	thread.workers.Wait()
+	admitted := make(chan struct{})
+	resume := make(chan struct{})
+	if err := thread.do(func(a *actor) {
+		admission := <-thread.inbox
+		close(admitted)
+		select {
+		case <-resume:
+		case <-t.Context().Done():
+		}
+		admission(a)
+	}); err != nil {
+		t.Fatalf("hold the actor: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := undoInBackground(ctx, thread)
+	<-admitted
+	cancel()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("abandoned UndoFiles err = %v, want context.Canceled", err)
+	}
+	synctest.Wait()
+	close(resume)
+	synctest.Wait()
+}
+
+func TestUndoFilesReleasesReservationWhenCallerLeavesBeforeReply(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var writes atomic.Int64
+		h := newCountingUndoHarness(t, &writes)
+		h.write("a.txt", "before-a\n")
+		h.write("b.txt", "before-b\n")
+		h.model.push(
+			calls(call{id: "p1", name: "patch", args: patchArgs("a.txt", [2]string{"before-a", "after-a"})}),
+			text("edited a"),
+			calls(call{id: "p2", name: "patch", args: patchArgs("b.txt", [2]string{"before-b", "after-b"})}),
+			text("edited b"),
+		)
+		thread := h.start()
+		h.submit(thread, "edit a")
+		h.waitIdle(thread)
+
+		before := writes.Load()
+		abandonHeldUndo(t, thread)
+		if got := writes.Load() - before; got != 0 {
+			t.Fatalf("abandoned UndoFiles made %d writes, want 0", got)
+		}
+		assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "after-a\n")
+
+		h.submit(thread, "edit b")
+		h.waitIdle(thread)
+		assertDiskContent(t, filepath.Join(h.cwd, "b.txt"), "after-b\n")
+		if _, err := thread.UndoFiles(t.Context(), false); err != nil {
+			t.Fatalf("UndoFiles after an abandoned admission: %v", err)
+		}
+		assertDiskContent(t, filepath.Join(h.cwd, "b.txt"), "before-b\n")
+	})
+}
+
+func assertUndoStillOwnsThread(t *testing.T, thread *Thread) {
+	t.Helper()
+	if err := thread.Submit(t.Context(), Input{Kind: InputPrompt, Text: "too early"}); !errors.Is(err, ErrThreadRunning) {
+		t.Fatalf("Submit during the first undo = %v, want ErrThreadRunning", err)
+	}
+}
+
+func TestUndoFilesSecondCallerNeverReleasesFirstReservation(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		applying := make(chan struct{})
+		release := make(chan struct{})
+		hookActive := false
+		h := newBlockingUndoHarness(t, &hookActive, applying, release)
+		h.write("a.txt", "before\n")
+		h.model.push(
+			calls(call{id: "p1", name: "patch", args: patchArgs("a.txt", [2]string{"before", "after"})}),
+			text("patched"),
+			text("after undo"),
+		)
+		thread := h.start()
+		h.submit(thread, "update a")
+		h.waitIdle(thread)
+
+		hookActive = true
+		first := undoInBackground(t.Context(), thread)
+		select {
+		case <-applying:
+		case err := <-first:
+			t.Fatalf("first UndoFiles ended before writing: %v", err)
+		}
+		abandonHeldUndo(t, thread)
+		assertUndoStillOwnsThread(t, thread)
+		if _, err := thread.UndoFiles(t.Context(), false); !errors.Is(err, ErrThreadRunning) {
+			t.Fatalf("second UndoFiles = %v, want ErrThreadRunning", err)
+		}
+		assertUndoStillOwnsThread(t, thread)
+
+		close(release)
+		if err := <-first; err != nil {
+			t.Fatalf("first UndoFiles: %v", err)
+		}
+		hookActive = false
+		assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "before\n")
+		h.submit(thread, "follow up")
+		h.waitIdle(thread)
+	})
+}
+
+type closeDuringAdmission struct {
+	name         string
+	callerLeaves bool
+	closeFirst   bool
+	want         error
+}
+
+func (c closeDuringAdmission) run(t *testing.T) {
+	thread := newHarness(t).start()
+	admitted := make(chan struct{})
+	if err := thread.do(func(a *actor) {
+		first := <-thread.inbox
+		close(admitted)
+		second := <-thread.inbox
+		if c.closeFirst {
+			first, second = second, first
+		}
+		first(a)
+		second(a)
+	}); err != nil {
+		t.Fatalf("hold the actor: %v", err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := undoInBackground(ctx, thread)
+	<-admitted
+	if c.callerLeaves {
+		cancel()
+	}
+	synctest.Wait()
+	if err := thread.Close(); err != nil {
+		t.Fatalf("Close during undo admission: %v", err)
+	}
+	if err := <-result; !errors.Is(err, c.want) {
+		t.Fatalf("UndoFiles during Close = %v, want %v", err, c.want)
+	}
+}
+
+func TestUndoFilesCloseDuringAdmissionLeavesNoWaiter(t *testing.T) {
+	t.Parallel()
+	for _, test := range []closeDuringAdmission{
+		{name: "caller stays", want: ErrUndoNothing},
+		{name: "caller leaves", callerLeaves: true, want: context.Canceled},
+		{name: "close runs first", closeFirst: true, want: ErrClosed},
+		{name: "caller leaves and close runs first", callerLeaves: true, closeFirst: true, want: context.Canceled},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, test.run)
+		})
+	}
 }
