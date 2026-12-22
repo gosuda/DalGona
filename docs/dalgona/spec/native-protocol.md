@@ -1059,7 +1059,8 @@ The synchronous result is `{exitCode, signal?, durationMs, outputBase64, outputT
 `termination` is `exited`, `timedOut`, or `cancelled`.
 The command has a 120-second execution deadline and retains at most 64 KiB of merged raw output.
 Additional output is drained and sets `outputTruncated:true`.
-The native request deadline is 125 seconds to allow bounded termination and final receipt persistence.
+The native request deadline is 138 seconds: the 120-second execution deadline, 8 seconds to stop a command, and 10 seconds of setup.
+A client MUST wait at least 145 seconds for the reply.
 
 There are at most four concurrent one-shot commands per connection.
 Their output is unmasked, user-requested data and never enters the transcript journal automatically.

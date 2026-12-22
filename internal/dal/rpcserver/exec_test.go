@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -106,30 +107,55 @@ func TestCommandExecRejectsBadParams(t *testing.T) {
 func TestCommandExecLimitCountsEveryCommand(t *testing.T) {
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
-	release := filepath.Join(r.cwd, "release")
-	argv := []string{os.Args[0]}
-	const commands = execMaxProcesses + 1
-	answers := make(chan message, commands)
-	deadline, ok := t.Deadline()
-	if ok {
-		deadline = time.Now().Add(time.Until(deadline) / 2)
-	} else {
-		deadline = time.Now().Add(waitLimit)
-	}
+	deadline := commandDeadline(t)
 	watchdog := time.NewTimer(time.Until(deadline))
 	defer watchdog.Stop()
-	env := map[string]any{"RPC_TEST_RELEASE_FILE": release, "RPC_TEST_RELEASE_DEADLINE": deadline.Format(time.RFC3339Nano)}
-	for range commands {
-		c.sendCall("command/exec", map[string]any{"command": argv, "env": env}, answers)
+	quick := map[string]any{"command": []string{os.Args[0]}, "env": map[string]any{"RPC_TEST_PRINT": "extra"}}
+	for round := range 2 {
+		name := "limit-" + strconv.Itoa(round)
+		release := filepath.Join(r.cwd, name)
+		env := map[string]any{"RPC_TEST_RELEASE_FILE": release, "RPC_TEST_RELEASE_DEADLINE": deadline.Format(time.RFC3339Nano)}
+		answers, refused := fillCommandLimit(t, c, name, env, watchdog.C)
+		requireRefusedAtLimit(t, c, quick, name+"-extra")
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		requireAdmittedCommands(t, answers, watchdog.C, refused)
 	}
-	first := commandAnswer(t, answers, watchdog.C)
+	c.ok("command/exec", quick, nil)
+}
+
+func commandDeadline(t *testing.T) time.Time {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok {
+		return time.Now().Add(time.Until(deadline) / 2)
+	}
+	return time.Now().Add(waitLimit)
+}
+
+func fillCommandLimit(t *testing.T, c *wireClient, name string, env map[string]any, timeout <-chan time.Time) (<-chan message, message) {
+	t.Helper()
+	answers := make(chan message, execMaxProcesses+1)
+	for i := range execMaxProcesses + 1 {
+		params := map[string]any{"command": []string{os.Args[0]}, "env": env}
+		if i%2 == 0 {
+			params["processId"] = name + "-" + strconv.Itoa(i)
+		}
+		c.sendCall("command/exec", params, answers)
+	}
+	first := commandAnswer(t, answers, timeout)
 	if first.Error == nil || first.Error.Message != "too many running commands" {
 		t.Fatalf("first command/exec reply = %+v, want refusal at the sixteen-command limit", first)
 	}
-	if err := os.WriteFile(release, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	requireAdmittedCommands(t, answers, watchdog.C, first)
+	return answers, first
+}
+
+func requireRefusedAtLimit(t *testing.T, c *wireClient, quick map[string]any, id string) {
+	t.Helper()
+	c.fails("command/exec", quick, -32602, "too many running commands")
+	named := maps.Clone(quick)
+	named["processId"] = id
+	c.fails("command/exec", named, -32602, "too many running commands")
 }
 
 func requireAdmittedCommands(t *testing.T, answers <-chan message, timeout <-chan time.Time, refused message) {

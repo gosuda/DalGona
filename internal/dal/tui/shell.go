@@ -24,7 +24,7 @@ type shellParams struct {
 const (
 	shellTimeoutMS = 120000
 	shellOutputCap = 65536
-	shellMargin    = 10 * time.Second
+	shellMargin    = rpc.ExecStopBudget + rpc.ExecTransitMargin
 )
 
 func (m *model) runShell() tea.Cmd {

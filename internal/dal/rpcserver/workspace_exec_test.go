@@ -17,14 +17,19 @@ import (
 
 type execFaultRunner struct {
 	*runner.Local
-	startErr  error
-	failRead  func(string) error
-	started   chan struct{}
-	phantom   bool
-	signalled atomic.Bool
+	startErr    error
+	failRead    func(string) error
+	started     chan struct{}
+	phantom     bool
+	ignoresTerm bool
+	startedBy   time.Time
+	signalled   atomic.Bool
+	termAt      atomic.Int64
+	killAt      atomic.Int64
 }
 
 func (f *execFaultRunner) Start(ctx context.Context, spec runner.ProcessSpec) error {
+	f.startedBy, _ = ctx.Deadline()
 	if f.startErr != nil {
 		return f.startErr
 	}
@@ -53,7 +58,14 @@ func (f *execFaultRunner) Read(ctx context.Context, id string, offset int64) (ru
 
 func (f *execFaultRunner) Signal(ctx context.Context, id string, s runner.Signal) error {
 	if f.phantom {
-		f.signalled.Store(true)
+		if s == runner.SignalTerm {
+			f.termAt.Store(time.Now().UnixNano())
+		} else {
+			f.killAt.Store(time.Now().UnixNano())
+		}
+		if s == runner.SignalKill || !f.ignoresTerm {
+			f.signalled.Store(true)
+		}
 		return nil
 	}
 	return f.Local.Signal(ctx, id, s)
@@ -214,8 +226,34 @@ func TestWorkspaceExecReportsCancelledTermination(t *testing.T) {
 }
 
 func TestWorkspaceExecReportsTimedOutAtTheDeadline(t *testing.T) {
+	requireWorkspaceExecTimedOut(t, rpc.WorkspaceExecDeadline-rpc.ExecTimeout, 0)
+}
+
+func TestWorkspaceExecKeepsTheTermGraceAfterSlowSetup(t *testing.T) {
+	requireWorkspaceExecTimedOut(t, time.Second, 5*time.Second)
+}
+
+func TestWorkspaceExecRequestOutlastsTheLongestStop(t *testing.T) {
+	r, fault := execFaultRig(t)
+	s, w := inspectedWorkspaceWindow(t, r)
+	opened := w.open(startWorkspaceThread(t, r, r.cwd), "terminal")
+	fault.startErr = errors.New("observed")
+	params, err := json.Marshal(map[string]any{"workspaceId": opened.WorkspaceID, "text": "true", "operationId": rpc.NewOperationID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	_, err = methods[methodWorkspaceExec](s, t.Context(), params)
+	refusedWith(t, err, rpc.ErrorUnavailable)
+	longest := rpc.ExecSetupAllowance + rpc.ExecTimeout + rpc.ExecStopBudget
+	if limit := fault.startedBy.Sub(began); limit < longest {
+		t.Fatalf("dalgona/workspace/exec allows %v, want at least %v for setup, a timed out command and its stop", limit, longest)
+	}
+}
+
+func requireWorkspaceExecTimedOut(t *testing.T, spare, termWait time.Duration) {
 	r := newRig(t, "")
-	fault := &execFaultRunner{phantom: true}
+	fault := &execFaultRunner{phantom: true, ignoresTerm: termWait > 0}
 	r.cfg.Runner = func(_ context.Context, id, _ string) (runner.Runner, error) {
 		local, err := runner.NewLocal(filepath.Join(r.home, "sessions", id, "runs"))
 		fault.Local = local
@@ -230,18 +268,23 @@ func TestWorkspaceExecReportsTimedOutAtTheDeadline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		ctx, cancel := context.WithTimeout(t.Context(), rpc.ExecTimeout+spare)
+		defer cancel()
 		began := time.Now()
-		raw, err := s.workspaceExec(t.Context(), params)
+		raw, err := s.workspaceExec(ctx, params)
 		elapsed := time.Since(began)
 		if err != nil {
 			t.Fatalf("a command past its deadline failed: %v", err)
 		}
 		requireTimedOut(t, raw)
-		if elapsed < 120*time.Second || elapsed >= 125*time.Second {
-			t.Fatalf("the command was stopped after %s, want the 120 s execution deadline", elapsed)
+		if elapsed < rpc.ExecTimeout || elapsed > rpc.ExecTimeout+rpc.ExecStopBudget {
+			t.Fatalf("the command was stopped after %s, want the %s execution deadline and its stop", elapsed, rpc.ExecTimeout)
 		}
-		if !fault.signalled.Load() {
-			t.Fatal("the command was not signalled at its deadline")
+		if termWait == 0 {
+			return
+		}
+		if got := time.Duration(fault.killAt.Load() - fault.termAt.Load()); got < termWait || got > termWait+100*time.Millisecond {
+			t.Fatalf("KILL followed TERM by %s, want %s", got, termWait)
 		}
 	})
 }

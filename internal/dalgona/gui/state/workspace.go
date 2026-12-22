@@ -20,7 +20,6 @@ const (
 	rightRead             = "read"
 	rightTerminal         = "terminal"
 	decisionDeadline      = 6 * time.Minute
-	execDeadline          = 125 * time.Second
 	searchLimit           = 20
 	shellOutputLimit      = 64 << 10
 	shellRunLimit         = 32
@@ -309,7 +308,7 @@ func (m *machine) dispatchShell(ep *endpointState, key DraftKey, run *shellState
 	link, params := ep.link, execParams{WorkspaceID: ws.id, Text: run.view.Command, OperationID: run.view.OperationID}
 	ws.busy++
 	run.call = m.spawn(ep, shellCall{key: key, ticket: run.view.Ticket, ws: ws}, func(ticket uint64) effect {
-		return callEffect{ticket: ticket, link: link, method: methodWorkspaceExec, params: params, deadline: execDeadline}
+		return callEffect{ticket: ticket, link: link, method: methodWorkspaceExec, params: params, deadline: rpc.WorkspaceExecDeadline + rpc.ExecTransitMargin}
 	})
 }
 
