@@ -74,6 +74,163 @@ func TestSteerTargetsTheRunningTurnAndIsRefusedWithoutOne(t *testing.T) {
 	})
 }
 
+func queuedSteerEditor() Draft {
+	return Draft{Text: "still editing", Revision: 2, Attachments: []Attachment{{ID: "new", Kind: AttachmentText, Text: "editor notes"}}}
+}
+
+func requireSteerEditor(t *testing.T, v *View) {
+	t.Helper()
+	got, want := v.Draft(localDraft), queuedSteerEditor()
+	if got.Text != want.Text || got.Revision != want.Revision || !slices.Equal(got.Attachments, want.Attachments) {
+		t.Fatalf("queued steer left editor %+v, want %+v", got, want)
+	}
+}
+
+func requireSteerQueued(t *testing.T, v *View, id uint64) {
+	t.Helper()
+	requireSteerEditor(t, v)
+	items := v.FollowUps(localDraft)
+	want := []Attachment{{ID: "original", Kind: AttachmentText, Text: "queued notes"}}
+	if len(items) != 1 || items[0].ID != id || items[0].Text != "go left" || !slices.Equal(items[0].Attachments, want) {
+		t.Fatalf("queue = %+v, want item %d with go left and %+v", items, id, want)
+	}
+}
+
+func queueSteerWithNewerEditor(t *testing.T, p *fakePort) SteerFollowUp {
+	t.Helper()
+	openStreaming(p, localThread, "busy")
+	turn := threadView(t, p, localThread).ActiveTurn
+	p.handle(methodTurnSteer, func(context.Context, portCall) (any, error) {
+		return map[string]string{"turnId": "turn-1"}, nil
+	})
+	original := Draft{Text: "go left", Revision: 1, Attachments: []Attachment{{ID: "original", Kind: AttachmentText, Text: "queued notes"}}}
+	p.owner.Submit(Enqueue{Key: localDraft, Draft: original})
+	id := followUpID(t, settled(p), localDraft, "go left")
+	p.owner.Submit(PutDraft{Key: localDraft, Draft: queuedSteerEditor()})
+	requireSteerQueued(t, settled(p), id)
+	return SteerFollowUp{Key: localDraft, ID: id, Turn: turn}
+}
+
+func requireQueuedSteerSent(t *testing.T, p *fakePort, starts int) {
+	t.Helper()
+	v := settled(p)
+	requireSteerEditor(t, v)
+	if items := v.FollowUps(localDraft); len(items) != 0 || len(v.Mutations()) != 0 {
+		t.Fatalf("accepted steer left queue %+v and mutations %+v", items, v.Mutations())
+	}
+	calls := p.calls(methodTurnSteer)
+	if !oneReceipted(calls) || calls[0].link != p.link("local") || len(p.calls(methodTurnStart)) != starts || len(p.calls(methodTurnInterrupt)) != 0 {
+		t.Fatalf("want one local steer and no other new turn actions, got steers %+v, %d starts and %d interrupts", calls, len(p.calls(methodTurnStart)), len(p.calls(methodTurnInterrupt)))
+	}
+	requireOriginalSteerInputs(t, calls[0].params.(rpc.TurnSteerParams))
+}
+
+func requireOriginalSteerInputs(t *testing.T, params rpc.TurnSteerParams) {
+	t.Helper()
+	want := []string{"go left", "queued notes"}
+	if params.ThreadID != "t1" || params.ExpectedTurnID != "turn-1" || len(params.Input) != len(want) {
+		t.Fatalf("steer = %+v, want two inputs on t1/turn-1", params)
+	}
+	for i, text := range want {
+		if params.Input[i].Type != "text" || params.Input[i].Text != text {
+			t.Fatalf("steer inputs = %+v, want text inputs %q", params.Input, want)
+		}
+	}
+}
+
+func TestQueuedSteerAdmissionUsesOriginalPayloadOnlyOnce(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		click := queueSteerWithNewerEditor(t, p)
+		release := make(chan struct{})
+		p.handle(methodTurnSteer, func(ctx context.Context, _ portCall) (any, error) {
+			select {
+			case <-release:
+				return map[string]string{"turnId": "turn-1"}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+		p.owner.Submit(click)
+		admitted := settled(p)
+		close(release)
+		expectMutation(t, admitted, MutationDispatched)
+		requireSteerEditor(t, admitted)
+		if items := admitted.FollowUps(localDraft); len(items) != 0 {
+			t.Fatalf("admitted steer remained queued while awaiting its reply: %+v", items)
+		}
+		requireQueuedSteerSent(t, p, 0)
+		p.owner.Submit(click)
+		requireQueuedSteerSent(t, p, 0)
+	})
+}
+
+func TestQueuedSteerAdmissionRefusesAnotherWindowOrEndpoint(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		click := queueSteerWithNewerEditor(t, p)
+		other := DraftKey{Endpoint: "local", Window: "w2", Thread: "t1"}
+		box := DraftKey{Endpoint: "box", Window: "w1", Thread: "t1"}
+		p.owner.Submit(OpenView{Window: other.Window, Thread: localThread})
+		openStreaming(p, box.thread(), "also busy")
+		for _, key := range []DraftKey{other, box} {
+			p.owner.Submit(Enqueue{Key: key, Draft: Draft{Text: "not selected", Revision: 1}})
+			id := followUpID(t, settled(p), key, "not selected")
+			p.owner.Submit(SteerFollowUp{Key: key, ID: click.ID, Turn: click.Turn})
+			v := settled(p)
+			requireSteerQueued(t, v, click.ID)
+			if followUpID(t, v, key, "not selected") != id || len(v.Mutations()) != 0 || len(p.calls(methodTurnSteer)) != 0 || len(p.calls(methodTurnStart)) != 0 {
+				t.Fatalf("wrong-key click on %v changed its queue or sent a turn: %+v, steers %+v, starts %+v", key, v.FollowUps(key), p.calls(methodTurnSteer), p.calls(methodTurnStart))
+			}
+		}
+		p.owner.Submit(click)
+		requireQueuedSteerSent(t, p, 0)
+		v := settled(p)
+		for _, key := range []DraftKey{other, box} {
+			if got := queued(v, key); !slices.Equal(got, []string{"not selected"}) {
+				t.Fatalf("local steer changed %v queue to %q", key, got)
+			}
+		}
+	})
+}
+
+func TestQueuedSteerAdmissionKeepsItemOnWrongTurn(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		click := queueSteerWithNewerEditor(t, p)
+		p.owner.Submit(SteerFollowUp{Key: localDraft, ID: click.ID, Turn: "previous-turn"})
+		requireEndedTurnRefusal(t, p, queuedSteerEditor())
+		requireSteerQueued(t, settled(p), click.ID)
+		p.owner.Submit(click)
+		requireQueuedSteerSent(t, p, 0)
+	})
+}
+
+func TestQueuedSteerAdmissionKeepsItemAtPendingLimit(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		click := queueSteerWithNewerEditor(t, p)
+		release := make(chan struct{})
+		var running atomic.Int32
+		p.handle(methodTurnStart, holdLocalTurns(release, &running))
+		filler := DraftKey{Endpoint: "local", Window: "w1", Thread: "t2"}
+		p.owner.Submit(OpenView{Window: filler.Window, Thread: filler.thread()})
+		synctest.Wait()
+		sendSixtyFour(t, p, &running, filler)
+
+		p.owner.Submit(click)
+		v := settled(p)
+		requireSteerQueued(t, v, click.ID)
+		if len(v.Mutations()) != 64 || len(p.calls(methodTurnSteer)) != 0 || !slices.Contains(noticeTexts(v), messages.EndpointActionsFull("local", 64)) {
+			t.Fatalf("full endpoint left %d actions, steers %+v, notices %q", len(v.Mutations()), p.calls(methodTurnSteer), noticeTexts(v))
+		}
+		close(release)
+		v = settled(p)
+		requireSteerQueued(t, v, click.ID)
+		if len(v.Mutations()) != 0 || len(p.calls(methodTurnSteer)) != 0 || len(callsOn(p, methodTurnStart, "local")) != 64 {
+			t.Fatalf("after draining the 64 sends: pending %+v, steers %+v", v.Mutations(), p.calls(methodTurnSteer))
+		}
+		p.owner.Submit(click)
+		requireQueuedSteerSent(t, p, 64)
+	})
+}
+
 func openDisplayedTurn(p *fakePort, turn string) {
 	p.owner.Submit(OpenView{Window: localDraft.Window, Thread: localThread})
 	synctest.Wait()
@@ -184,10 +341,10 @@ func holdLocalTurns(release <-chan struct{}, running *atomic.Int32) func(context
 	}
 }
 
-func sendSixtyFour(t *testing.T, p *fakePort, running *atomic.Int32) {
+func sendSixtyFour(t *testing.T, p *fakePort, running *atomic.Int32, key DraftKey) {
 	t.Helper()
 	for i := 1; i <= 64; i++ {
-		p.owner.Submit(Send{Key: localDraft, Draft: Draft{Text: fmt.Sprintf("m%d", i), Revision: uint64(i)}})
+		p.owner.Submit(Send{Key: key, Draft: Draft{Text: fmt.Sprintf("m%d", i), Revision: uint64(i)}})
 		synctest.Wait()
 	}
 	v := settled(p)
@@ -222,7 +379,7 @@ func TestSixtyFourActionsPendPerEndpointAndSixteenCallsRunAtOnce(t *testing.T) {
 		p.owner.Submit(OpenView{Window: "w1", Thread: localThread})
 		p.owner.Submit(OpenView{Window: "w1", Thread: box.thread()})
 		synctest.Wait()
-		sendSixtyFour(t, p, &running)
+		sendSixtyFour(t, p, &running, localDraft)
 		last := Send{Key: localDraft, Draft: Draft{Text: "m65", Revision: 65}}
 		p.owner.Submit(last)
 		expectLocalBusy(t, p)

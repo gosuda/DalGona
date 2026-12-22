@@ -1148,6 +1148,83 @@ func TestSmartStopButtonInterruptsRunningTurnWhenEmpty(t *testing.T) {
 	}
 }
 
+func queuedSteerClickHarness(t *testing.T) (*harness, *state.ThreadView) {
+	t.Helper()
+	h := newHarness(t, Host{})
+	tv := h.view.openThread("turn-A")
+	h.env.ComposerHeight = 600
+	h.view.followUps[testKey] = []state.FollowUp{{
+		ID: 11, Text: "first queued", Attachments: []state.Attachment{
+			{ID: "paste-1", Kind: state.AttachmentText, Name: "queued log", Text: "original log"},
+		},
+	}}
+	h.view.drafts[testKey] = state.Draft{Revision: 2, Text: "newer draft", Attachments: []state.Attachment{
+		{ID: "paste-2", Kind: state.AttachmentText, Name: "draft log", Text: "newer log"},
+	}}
+	h.focus()
+	return h, tv
+}
+
+func requireSteerClickAttachment(t *testing.T, chips []state.Attachment, id, text string) {
+	t.Helper()
+	if len(chips) != 1 || chips[0].ID != id || chips[0].Text != text {
+		t.Fatalf("Steer now changed attachment %q before admission: %+v", id, chips)
+	}
+}
+
+func requireQueuedSteerDraftsKept(h *harness) {
+	h.t.Helper()
+	if h.text() != "newer draft" || !h.shows("Attachments") {
+		h.t.Fatalf("Steer now changed the editor: field %q, chips %+v", h.text(), h.dock.draft.chips)
+	}
+	requireSteerClickAttachment(h.t, h.dock.draft.chips, "paste-2", "newer log")
+	items := h.view.FollowUps(testKey)
+	if len(items) != 1 || items[0].ID != 11 || items[0].Text != "first queued" {
+		h.t.Fatalf("Steer now changed the queue before admission: %+v", items)
+	}
+	requireSteerClickAttachment(h.t, items[0].Attachments, "paste-1", "original log")
+}
+
+func requireFreshQueuedSteerClick(h *harness, turn string) {
+	h.t.Helper()
+	before := len(h.intents)
+	h.click("Steer now")
+	requireQueuedSteerDraftsKept(h)
+	actions := h.intents[before:]
+	for _, action := range actions {
+		switch action.(type) {
+		case state.RemoveFollowUp, state.Steer:
+			h.t.Fatalf("Steer now split removal from admission: %+v", actions)
+		}
+	}
+	if len(actions) != 1 {
+		h.t.Fatalf("fresh Steer now submitted %+v, want one queued action", actions)
+	}
+	want := state.SteerFollowUp{Key: testKey, ID: 11, Turn: turn}
+	if actions[0] != want {
+		h.t.Fatalf("fresh Steer now submitted %+v, want %+v", actions[0], want)
+	}
+}
+
+func TestQueuedSteerClickKeepsBothDraftsUntilAdmission(t *testing.T) {
+	h, _ := queuedSteerClickHarness(t)
+	requireFreshQueuedSteerClick(h, "turn-A")
+}
+
+func TestQueuedSteerClickCannotRetargetReplacementTurn(t *testing.T) {
+	h, tv := queuedSteerClickHarness(t)
+	before := len(h.intents)
+	queueDisplayedClick(h, "Steer now")
+	tv.ActiveTurn = "turn-B"
+	h.frame()
+	h.frame()
+	requireQueuedSteerDraftsKept(h)
+	if got := h.intents[before:]; len(got) != 0 {
+		t.Fatalf("Steer now displayed for turn-A submitted after replacement: %+v", got)
+	}
+	requireFreshQueuedSteerClick(h, "turn-B")
+}
+
 func TestQueuedFollowUpSteerNowAndModArrowUpRecall(t *testing.T) {
 	h := newHarness(t, Host{})
 	h.view.openThread("turn-1")
@@ -1161,14 +1238,11 @@ func TestQueuedFollowUpSteerNowAndModArrowUpRecall(t *testing.T) {
 	if !slices.Equal(edits, []state.EditFollowUp{{Key: testKey, ID: 12}}) {
 		t.Fatalf("Mod+ArrowUp edits = %+v, want latest queued ID 12", edits)
 	}
+	before := len(h.intents)
 	h.click("Steer now")
-	removed := intentsOf[state.RemoveFollowUp](h)
-	steers := intentsOf[state.Steer](h)
-	if !slices.Equal(removed, []state.RemoveFollowUp{{Key: testKey, ID: 11}}) {
-		t.Fatalf("Steer now remove = %+v", removed)
-	}
-	if len(steers) != 1 || steers[0].Draft.Text != "first queued" {
-		t.Fatalf("Steer now steer = %+v", steers)
+	want := state.SteerFollowUp{Key: testKey, ID: 11, Turn: "turn-1"}
+	if got := h.intents[before:]; len(got) != 1 || got[0] != want {
+		t.Fatalf("Steer now submitted %+v, want only %+v", got, want)
 	}
 }
 

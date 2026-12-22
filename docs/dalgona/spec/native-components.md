@@ -700,6 +700,14 @@ Pressing `Mod+ArrowUp` while queued items exist MUST recall the latest follow-up
 Edit MUST remove that queued item and place its complete text in the field.
 It MUST reopen the command list when applicable.
 Remove MUST affect only its selected item.
+Steer now MUST use the exact queued text and attachments from that item.
+It MUST target the displayed turn captured for that queued item.
+Steer now MUST NOT read or alter the current editor draft.
+One steer operation MUST be keyed by window, thread, follow-up ID, and displayed turn.
+The client MUST remove the queued item only after admission succeeds.
+A refused or unadmitted steer MUST keep the queued item.
+A repeated activation for a consumed follow-up ID MUST be ignored.
+Window and thread isolation MUST apply to every steer operation.
 Queue order MUST remain stable.
 Each window's queue MUST contain at most 32 items and 256 KiB of UTF-8 text.
 Exceeding either bound MUST preserve the field and show a queue-full error.

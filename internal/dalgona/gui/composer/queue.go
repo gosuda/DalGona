@@ -4,7 +4,6 @@ package composer
 
 import (
 	"image"
-	"slices"
 	"strings"
 
 	"gioui.org/layout"
@@ -61,9 +60,7 @@ func (d *Dock) steerFollowUp(env frame, f state.FollowUp) {
 	if !d.acceptsTurn(env) || d.ui.shown.turn == "" {
 		return
 	}
-	env.Submit(state.RemoveFollowUp{Key: d.key, ID: f.ID})
-	draft := state.Draft{Text: f.Text, Attachments: slices.Clone(f.Attachments)}
-	env.Submit(state.Steer{Key: d.key, Turn: d.ui.shown.turn, Draft: draft})
+	env.Submit(state.SteerFollowUp{Key: d.key, ID: f.ID, Turn: d.ui.shown.turn})
 }
 
 func (q *followUpQueue) prune(live map[uint64]bool) {

@@ -58,6 +58,10 @@ type Notice struct {
 	Tone     NoticeTone
 }
 
+func (f FollowUp) draft() Draft {
+	return Draft{Text: f.Text, Attachments: f.Attachments}
+}
+
 func (d Draft) empty() bool { return d.Text == "" && len(d.Attachments) == 0 }
 
 func (d Draft) input() []rpc.InputItem {
@@ -184,11 +188,10 @@ func (m *machine) progress(ep *endpointState, ts *threadState) {
 		return
 	}
 	key := keys[at]
-	head := m.queues[key][0]
-	payload := Draft{Text: head.Text, Attachments: head.Attachments}
+	payload := m.queues[key][0].draft()
 	mu := &mutation{key: key, method: methodTurnStart, params: rpc.TurnStartParams{ThreadID: key.Thread, Input: payload.input(), SandboxPolicy: m.sandboxPolicyFor(key.thread())}, payload: payload}
 	if m.admit(ep, mu) {
-		m.dropFollowUp(key, head.ID)
+		m.dropFollowUpAt(key, 0)
 	}
 }
 
@@ -199,18 +202,16 @@ func (m *machine) ready(ep *endpointState, ts *threadState) bool {
 	return ep.live && ts.proj != nil && ts.proj.activeTurn == "" && ts.starting == "" && !m.busy(ts.key)
 }
 
-func (m *machine) dropFollowUp(key DraftKey, id uint64) {
-	queue := m.queues[key]
-	at := slices.IndexFunc(queue, func(f FollowUp) bool { return f.ID == id })
-	if at < 0 {
-		return
-	}
+func (m *machine) followUpIndex(key DraftKey, id uint64) int {
+	return slices.IndexFunc(m.queues[key], func(f FollowUp) bool { return f.ID == id })
+}
 
-	queue = slices.Delete(slices.Clone(queue), at, at+1)
-	if len(queue) == 0 {
+func (m *machine) dropFollowUpAt(key DraftKey, at int) {
+	queue := m.queues[key]
+	if len(queue) == 1 {
 		delete(m.queues, key)
 	} else {
-		m.queues[key] = queue
+		m.queues[key] = slices.Concat(queue[:at], queue[at+1:])
 	}
 }
 

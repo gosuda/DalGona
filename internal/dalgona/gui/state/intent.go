@@ -46,6 +46,11 @@ type (
 		Key   DraftKey
 		Draft Draft
 	}
+	SteerFollowUp struct {
+		Key  DraftKey
+		ID   uint64
+		Turn string
+	}
 	EditFollowUp struct {
 		Key DraftKey
 		ID  uint64
@@ -266,24 +271,39 @@ func (i Steer) apply(m *machine) {
 		m.keep(i.Key, i.Draft)
 		return
 	}
-	params := rpc.TurnSteerParams{ThreadID: i.Key.Thread, ExpectedTurnID: i.Turn, Input: i.Draft.input()}
-	m.submit(i.Key, i.Draft, &mutation{key: i.Key, method: methodTurnSteer, params: params, payload: i.Draft})
+	m.submit(i.Key, i.Draft, steerMutation(i.Key, i.Turn, i.Draft))
+}
+
+func steerMutation(key DraftKey, turn string, payload Draft) *mutation {
+	params := rpc.TurnSteerParams{ThreadID: key.Thread, ExpectedTurnID: turn, Input: payload.input()}
+	return &mutation{key: key, method: methodTurnSteer, params: params, payload: payload}
 }
 
 func (i Enqueue) apply(m *machine) { m.enqueue(i.Key, i.Draft) }
 
-func (i EditFollowUp) apply(m *machine) {
-	at := slices.IndexFunc(m.queues[i.Key], func(f FollowUp) bool { return f.ID == i.ID })
-	if at < 0 {
+func (i SteerFollowUp) apply(m *machine) {
+	at := m.followUpIndex(i.Key, i.ID)
+	if at < 0 || !m.requireTurn(i.Key.thread(), i.Turn, messages.EndpointNoTurnToSteer) {
 		return
 	}
-	f := m.queues[i.Key][at]
-	if m.place(i.Key, Draft{Text: f.Text, Attachments: f.Attachments}) {
-		m.dropFollowUp(i.Key, i.ID)
+	payload := m.queues[i.Key][at].draft()
+	if m.admit(m.endpoint(i.Key.Endpoint), steerMutation(i.Key, i.Turn, payload)) {
+		m.dropFollowUpAt(i.Key, at)
 	}
 }
 
-func (i RemoveFollowUp) apply(m *machine) { m.dropFollowUp(i.Key, i.ID) }
+func (i EditFollowUp) apply(m *machine) {
+	at := m.followUpIndex(i.Key, i.ID)
+	if at >= 0 && m.place(i.Key, m.queues[i.Key][at].draft()) {
+		m.dropFollowUpAt(i.Key, at)
+	}
+}
+
+func (i RemoveFollowUp) apply(m *machine) {
+	if at := m.followUpIndex(i.Key, i.ID); at >= 0 {
+		m.dropFollowUpAt(i.Key, at)
+	}
+}
 
 func (i DiscardFollowUps) apply(m *machine) { delete(m.queues, i.Key) }
 
