@@ -16,6 +16,7 @@ var errTerminalEvent = errors.New("chatcompat: terminal response event")
 
 type responseState struct {
 	stream     *model.EventStream
+	usage      usage
 	calls      map[int]*model.ToolCall
 	order      []int
 	idIndexes  map[string]int
@@ -69,11 +70,16 @@ type customFunction struct {
 }
 
 type usage struct {
-	Prompt          int
-	Completion      int
-	CacheRead       int
-	CacheWrite      int
+	Prompt          count
+	Completion      count
+	CacheRead       count
+	CacheWrite      count
 	cacheReadSource cacheSource
+}
+
+type count struct {
+	value    int
+	reported bool
 }
 
 func (s *responseState) consume(ctx context.Context, gate *model.StartGate, body io.ReadCloser, options model.RetryOptions) model.AttemptResult {
@@ -103,9 +109,9 @@ func (s *responseState) dispatch(value responseEvent) error {
 		return errors.New("chatcompat: " + value.Error.Code + ": " + value.Error.Message)
 	}
 	if value.HasUsage {
-		s.stream.Emit(value.Usage.normalized())
+		s.emitUsage(value.Usage)
 	} else if len(value.Choices) != 0 && value.Choices[0].HasUsage {
-		s.stream.Emit(value.Choices[0].Usage.normalized())
+		s.emitUsage(value.Choices[0].Usage)
 	}
 	if len(value.Choices) == 0 {
 		return nil
@@ -114,6 +120,11 @@ func (s *responseState) dispatch(value responseEvent) error {
 		return value.Choices[0].validateTrailer(s.stopReason)
 	}
 	return s.handleChoice(value.Choices[0])
+}
+
+func (s *responseState) emitUsage(next usage) {
+	s.usage.merge(next)
+	s.stream.Emit(s.usage.normalized())
 }
 
 func (c choice) validateTrailer(stopReason string) error {
@@ -303,12 +314,25 @@ func (s *responseState) finish() error {
 	return nil
 }
 
+func (u *usage) merge(next usage) {
+	u.Prompt.merge(next.Prompt)
+	u.Completion.merge(next.Completion)
+	u.CacheRead.merge(next.CacheRead)
+	u.CacheWrite.merge(next.CacheWrite)
+}
+
+func (c *count) merge(next count) {
+	if next.reported {
+		*c = next
+	}
+}
+
 func (u usage) normalized() model.Usage {
 	return model.Usage{
-		Input:      max(u.Prompt-u.CacheRead-u.CacheWrite, 0),
-		Output:     u.Completion,
-		CacheRead:  u.CacheRead,
-		CacheWrite: u.CacheWrite,
+		Input:      max(u.Prompt.value-u.CacheRead.value-u.CacheWrite.value, 0),
+		Output:     u.Completion.value,
+		CacheRead:  u.CacheRead.value,
+		CacheWrite: u.CacheWrite.value,
 	}
 }
 
@@ -483,9 +507,9 @@ func readUsage(decoder *jsontext.Decoder, usage *usage) error {
 		var err error
 		switch key {
 		case "prompt_tokens":
-			usage.Prompt, err = model.ReadInt(decoder)
+			err = readCount(decoder, &usage.Prompt)
 		case "completion_tokens":
-			usage.Completion, err = model.ReadInt(decoder)
+			err = readCount(decoder, &usage.Completion)
 		case "prompt_cache_hit_tokens":
 			err = readCacheRead(decoder, usage, cacheFromPromptHit)
 		case "cached_tokens":
@@ -506,7 +530,7 @@ func readPromptUsage(decoder *jsontext.Decoder, usage *usage) error {
 		case "cached_tokens":
 			err = readCacheRead(decoder, usage, cacheFromDetails)
 		case "cache_write_tokens":
-			usage.CacheWrite, err = model.ReadInt(decoder)
+			err = readCount(decoder, &usage.CacheWrite)
 		default:
 			err = decoder.SkipValue()
 		}
@@ -523,10 +547,20 @@ const (
 )
 
 func readCacheRead(decoder *jsontext.Decoder, usage *usage, source cacheSource) error {
-	value, err := model.ReadInt(decoder)
-	if err == nil && source >= usage.cacheReadSource {
-		usage.CacheRead = value
+	var next count
+	err := readCount(decoder, &next)
+	if next.reported && source >= usage.cacheReadSource {
+		usage.CacheRead = next
 		usage.cacheReadSource = source
 	}
+	return err
+}
+
+func readCount(decoder *jsontext.Decoder, target *count) error {
+	if decoder.PeekKind() == 'n' {
+		return decoder.SkipValue()
+	}
+	value, err := model.ReadInt(decoder)
+	*target = count{value: value, reported: true}
 	return err
 }

@@ -181,9 +181,37 @@ func TestNullUsageIsAbsentAndExplicitZeroWins(t *testing.T) {
 	}
 }
 
+func TestNullUsageCountKeepsTheEarlierValue(t *testing.T) {
+	t.Parallel()
+	const earlier = `data: {"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":4,"cache_write_tokens":1}}}` + "\n\n"
+	for _, tc := range []struct {
+		name  string
+		event string
+		want  model.Usage
+	}{
+		{"null prompt", `{"choices":[],"usage":{"prompt_tokens":null,"completion_tokens":9}}`, model.Usage{Input: 15, Output: 9, CacheRead: 4, CacheWrite: 1}},
+		{"null completion", `{"choices":[],"usage":{"prompt_tokens":30,"completion_tokens":null}}`, model.Usage{Input: 25, Output: 7, CacheRead: 4, CacheWrite: 1}},
+		{"null choice count", `{"choices":[{"index":0,"delta":{},"usage":{"prompt_tokens":null,"completion_tokens":9}}]}`, model.Usage{Input: 15, Output: 9, CacheRead: 4, CacheWrite: 1}},
+		{"missing counts", `{"choices":[],"usage":{"completion_tokens":9}}`, model.Usage{Input: 15, Output: 9, CacheRead: 4, CacheWrite: 1}},
+		{"null nested cache counts", `{"choices":[],"usage":{"prompt_tokens":30,"prompt_tokens_details":{"cached_tokens":null,"cache_write_tokens":null}}}`, model.Usage{Input: 25, Output: 7, CacheRead: 4, CacheWrite: 1}},
+		{"null flat cache counts", `{"choices":[],"usage":{"prompt_cache_hit_tokens":null,"cached_tokens":null}}`, model.Usage{Input: 15, Output: 7, CacheRead: 4, CacheWrite: 1}},
+		{"null details count yields to the next source", `{"choices":[],"usage":{"prompt_cache_hit_tokens":6,"prompt_tokens_details":{"cached_tokens":null}}}`, model.Usage{Input: 13, Output: 7, CacheRead: 6, CacheWrite: 1}},
+		{"null reasoning count", `{"choices":[],"usage":{"completion_tokens":9,"completion_tokens_details":{"reasoning_tokens":null}}}`, model.Usage{Input: 15, Output: 9, CacheRead: 4, CacheWrite: 1}},
+		{"explicit zeros", `{"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}`, model.Usage{Input: 20}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := finiteChatTerminator(t, earlier+"data: "+tc.event+"\n\n"+chatFinishFrame+chatDoneFrame)
+			if got.failure != nil || got.done != 1 || got.usageAtDone != tc.want {
+				t.Fatalf("got %+v; want one completion with usage %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestMalformedUsageFailsTheStream(t *testing.T) {
 	t.Parallel()
-	for _, value := range []string{`7`, `"5"`, `true`, `[]`, `{"prompt_tokens":"5"}`} {
+	for _, value := range []string{`7`, `"5"`, `true`, `[]`, `{"prompt_tokens":"5"}`, `{"completion_tokens":true}`, `{"cached_tokens":{}}`, `{"prompt_cache_hit_tokens":false}`, `{"prompt_tokens_details":{"cached_tokens":"4"}}`, `{"prompt_tokens_details":{"cache_write_tokens":[]}}`} {
 		for _, tc := range []struct{ name, event string }{
 			{"top level", `{"choices":[],"usage":` + value + `}`},
 			{"choice", `{"choices":[{"index":0,"delta":{},"usage":` + value + `}]}`},
@@ -827,6 +855,36 @@ func TestRetryContract(t *testing.T) {
 			t.Parallel()
 			runRetryScenario(t, scenario)
 		})
+	}
+}
+
+func TestRetryDropsFailedAttemptUsage(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	retry := fastRetry()
+	var retries atomic.Int32
+	retry.OnRetry = func(int, model.Verdict, int, time.Duration) { retries.Add(1) }
+	server := newStreamServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requests.Add(1) == 1 {
+			_, _ = w.Write([]byte(`data: {"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":4,"cache_write_tokens":1}}}
+
+` +
+				`{"error":{"code":503,"message":"overloaded"}}
+`))
+			return
+		}
+		_, _ = w.Write([]byte(`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":2}}
+
+data: [DONE]
+
+`))
+	})
+	provider := New(Config{BaseURL: server.URL, APIKey: testKey, Retry: retry})
+	summary := collectStream(t, provider, model.Request{Model: "test-model"})
+	want := model.Usage{Output: 2}
+	if requests.Load() != 2 || retries.Load() != 1 || summary.failure != nil || summary.stop != "stop" || summary.usage != want {
+		t.Fatalf("requests = %d, retries = %d, summary = %+v; want one retry and usage %+v", requests.Load(), retries.Load(), summary, want)
 	}
 }
 
