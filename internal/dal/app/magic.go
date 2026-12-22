@@ -24,7 +24,8 @@ func newMagicCompleter(cfg config.Config, creds *credentials, roles *roleResolve
 }
 
 func (m *magicCompleter) Complete(ctx context.Context, threadModel, _ string, req model.Request) (patch.MagicResponse, error) {
-	resolved, err := m.resolveModel(ctx, threadModel)
+	cfg := m.config()
+	resolved, err := m.resolveModel(ctx, cfg, threadModel)
 	if err != nil {
 		return patch.MagicResponse{}, err
 	}
@@ -35,7 +36,7 @@ func (m *magicCompleter) Complete(ctx context.Context, threadModel, _ string, re
 	if m.creds == nil {
 		return patch.MagicResponse{}, fmt.Errorf("magic model %s: credentials are not configured", resolved)
 	}
-	registry, err := m.creds.registry(m.cfg, nil)
+	registry, err := m.creds.registry(cfg, nil)
 	if err != nil {
 		return patch.MagicResponse{}, err
 	}
@@ -53,7 +54,8 @@ func (m *magicCompleter) Complete(ctx context.Context, threadModel, _ string, re
 }
 
 func (m *magicCompleter) ContextWindow(ctx context.Context, threadModel string) int {
-	resolved, err := m.resolveModel(ctx, threadModel)
+	cfg := m.config()
+	resolved, err := m.resolveModel(ctx, cfg, threadModel)
 	if err != nil {
 		return 0
 	}
@@ -61,16 +63,23 @@ func (m *magicCompleter) ContextWindow(ctx context.Context, threadModel string) 
 	if err != nil {
 		return 0
 	}
-	if spec, ok := m.cfg.Models[resolved]; ok && spec.ContextWindow > 0 {
+	if spec, ok := cfg.Models[resolved]; ok && spec.ContextWindow > 0 {
 		return spec.ContextWindow
 	}
 	preset, _ := model.Capabilities(providerID, modelName)
 	return model.ContextWindow(resolved, preset.Context, nil)
 }
 
-func (m *magicCompleter) resolveModel(ctx context.Context, threadModel string) (string, error) {
-	fallback := cmp.Or(threadModel, m.cfg.Model)
-	configured := m.cfg.Roles.Configured("smol")
+func (m *magicCompleter) config() config.Config {
+	if m.roles == nil {
+		return m.cfg
+	}
+	return m.roles.config(m.cfg)
+}
+
+func (m *magicCompleter) resolveModel(ctx context.Context, cfg config.Config, threadModel string) (string, error) {
+	fallback := cmp.Or(threadModel, cfg.Model)
+	configured := cfg.Roles.Configured("smol")
 	if strings.Contains(configured, "/") {
 		return configured, nil
 	}

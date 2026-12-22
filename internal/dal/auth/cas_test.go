@@ -34,7 +34,7 @@ func TestStore_SetCredentialIfUnchanged(t *testing.T) {
 
 func loadCredentialStore(t *testing.T, home string) *auth.Store {
 	t.Helper()
-	store, loadErr := auth.Load(home)
+	store, loadErr := auth.Load(t.Context(), home)
 	if loadErr != nil {
 		t.Fatalf("load: %v", loadErr)
 	}
@@ -50,20 +50,24 @@ func seedCredential(t *testing.T, store *auth.Store, provider string, cred auth.
 
 func assertCredentialMatch(t *testing.T, fx casFixture) {
 	t.Helper()
+	want := fx.second
+	want.ID = storedSlotID(t, fx.store, "cursor", 0)
 	written, casErr := fx.store.SetCredentialIfUnchanged("cursor", fx.first, fx.second)
 	if casErr != nil || !written {
 		t.Fatalf("CAS on match: written = %v, err = %v", written, casErr)
 	}
 	reloaded := loadCredentialStore(t, fx.home)
 	got, tokenErr := reloaded.Token(context.Background(), "cursor")
-	if tokenErr != nil || got != fx.second {
-		t.Fatalf("stored = %+v (err %v), want %+v", got, tokenErr, fx.second)
+	if tokenErr != nil || got != want {
+		t.Fatalf("stored = %+v (err %v), want %+v", got, tokenErr, want)
 	}
 }
 
 func assertStaleCredentialKept(t *testing.T, fx casFixture) {
 	t.Helper()
 	third := auth.Credential{Type: "oauth", Access: "a3", Refresh: "r3"}
+	want := fx.second
+	want.ID = storedSlotID(t, fx.store, "cursor", 0)
 	written, casErr := fx.store.SetCredentialIfUnchanged("cursor", fx.first, third)
 	if casErr != nil {
 		t.Fatalf("stale CAS: %v", casErr)
@@ -73,8 +77,8 @@ func assertStaleCredentialKept(t *testing.T, fx casFixture) {
 	}
 	reloaded := loadCredentialStore(t, fx.home)
 	got, tokenErr := reloaded.Token(context.Background(), "cursor")
-	if tokenErr != nil || got != fx.second {
-		t.Fatalf("after stale CAS stored = %+v (err %v), want %+v", got, tokenErr, fx.second)
+	if tokenErr != nil || got != want {
+		t.Fatalf("after stale CAS stored = %+v (err %v), want %+v", got, tokenErr, want)
 	}
 }
 

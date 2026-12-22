@@ -54,6 +54,7 @@ func countDuplicateDeliveries(t *testing.T, c *wireClient, id jsontext.Value, qu
 }
 
 func TestServeChildApprovalSentOncePerConnection(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	r.llm.push(

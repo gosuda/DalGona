@@ -100,7 +100,7 @@ func spillTestWorker(t *testing.T) (*worker, string) {
 			t.Error(closeErr)
 		}
 	})
-	credentials, err := auth.NewWithPatterns(home, []string{`begin-[A-Z]+-secret-end`})
+	credentials, err := auth.NewWithPatterns(t.Context(), home, []string{`begin-[A-Z]+-secret-end`})
 	if err != nil {
 		t.Fatal(err)
 	}

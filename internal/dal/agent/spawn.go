@@ -142,7 +142,11 @@ func (t *Thread) resolveChild(ctx context.Context, callID, id string, req TaskRe
 	if recorded, found := childOf(v.state, callID); found && t.host.hasChildThread(recorded) {
 		return t.host.Resume(ctx, recorded)
 	}
-	spec, err := t.childSpec(ctx, req, t.host.effectiveSettings(t.created, v.records, t.host.Config()))
+	settings, err := t.SettingsAt(ctx, v.records)
+	if err != nil {
+		return nil, err
+	}
+	spec, err := t.childSpec(ctx, req, settings)
 	if err != nil {
 		return nil, err
 	}

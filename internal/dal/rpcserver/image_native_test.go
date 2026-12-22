@@ -92,6 +92,7 @@ func TestItemImageReadRefusesAnotherThreadsItem(t *testing.T) {
 }
 
 func TestItemImageReadBoundsEachPage(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	const size = 1<<20 + 300<<10
@@ -136,6 +137,7 @@ func checkRefusedImageReads(t *testing.T, c *wireClient, item imageItem, size in
 }
 
 func TestNativeStreamCarriesLargeUserImageEntriesAsAReference(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connectNative(ServeOptions{})
 	threadID := c.startThread(r)

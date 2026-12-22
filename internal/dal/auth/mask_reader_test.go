@@ -2,14 +2,64 @@ package auth_test
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/auth"
 )
+
+func TestMaskReaderMigrationRespectsDeadline(t *testing.T) {
+	home := t.TempDir()
+	store := loadStore(t, home)
+	unlock, err := auth.LockHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if unlockErr := unlock(); unlockErr != nil {
+			t.Error(unlockErr)
+		}
+	}()
+	writeAuthFile(t, home, "auth.json", `{"openai":{"type":"api_key","key":"new-key-without-id"}}`, 0o600)
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		input := io.NewSectionReader(strings.NewReader("data"), 0, 4)
+		done <- store.MaskReader(ctx, input, io.Discard)
+	}()
+	select {
+	case maskErr := <-done:
+		if !errors.Is(maskErr, context.DeadlineExceeded) {
+			t.Fatalf("masking did not return deadline: %v", maskErr)
+		}
+	case <-time.After(time.Second):
+		t.Cleanup(func() { t.Logf("masking after lock release: %v", <-done) })
+		t.Fatal("mask reader blocked past the caller deadline")
+	}
+}
+
+func TestRemovedTrimmedEnvironmentPlaceholderFailsStrictRestore(t *testing.T) {
+	const name = "DAL_REMOVED_TRIM_TOKEN"
+	t.Setenv(name, "  trimmed-test-value  ")
+	store := loadStore(t, t.TempDir())
+	const placeholder = "{{secret:trim:DAL_REMOVED_TRIM_TOKEN}}"
+	if got := store.Mask("trimmed-test-value"); got != placeholder {
+		t.Fatal("unexpected trimmed environment placeholder")
+	}
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
+	}
+	if restored, err := store.UnmaskStrict(placeholder); err == nil || restored != "" {
+		t.Fatal("accepted unresolved trimmed environment placeholder")
+	}
+}
 
 func TestMaskReaderPreservesWholeInputMasking(t *testing.T) {
 	const credential = "edge-secret-123456789"
@@ -22,11 +72,19 @@ func TestMaskReaderPreservesWholeInputMasking(t *testing.T) {
 	pad := strings.Repeat("f", (32<<10)-len(anchored)-4)
 	pem := "-----BEGIN " + "RSA PRIVATE KEY-----\n" + strings.Repeat("z", 1<<20) + "\n" +
 		awsKey("Z") + "\n-----END " + "RSA PRIVATE KEY-----"
-	inside := "{{secret:auth:" + awsKey("X") + "}}"
+	inside := strings.Join([]string{
+		"{{secret:auth:" + awsKey("X") + "}}",
+		"{{secret:auth:" + awsKey("Y") + ":0123456789abcdef}}",
+		"{{secret:auth:" + awsKey("W") + ":0123456789abcdef:account}}",
+		"{{secret:auth:" + awsKey("V") + ":0123456789abcdef:token}}",
+		"{{secret:trim:" + awsKey("U") + "_TOKEN}}",
+	}, " ")
 	unmasked := anchored + pad + credential + " " + credential + "-longer\n" +
 		"configured=abcdef123\nconfigured=zebra456\n" + anchored + " " + inside + " " +
 		pem + " " + awsKey("R") + " sk-machine-learning-library sk-admin-abcd-efghijklmnopqrst"
-	maskAndCompare(t, legacy, streamed, unmasked)
+	if masked := maskAndCompare(t, legacy, streamed, unmasked); !strings.Contains(masked, inside) {
+		t.Fatal("masking rewrote an embedded credential placeholder")
+	}
 	if old, new := readMaskSecretsFile(t, legacyHome), readMaskSecretsFile(t, streamHome); old != new {
 		t.Fatal("the streaming masker persisted different values or placeholder indices")
 	}
@@ -41,11 +99,9 @@ func TestMaskReaderPreservesWholeInputMasking(t *testing.T) {
 
 func openReaderMaskStore(t *testing.T, home string, patterns []string) *auth.Store {
 	t.Helper()
-	store, err := auth.NewWithPatterns(home, patterns)
+	writeAuthFile(t, home, "auth.json", `{"openai":{"id":"0123456789abcdef","type":"api_key","key":"edge-secret-123456789-longer"}}`, 0o600)
+	store, err := auth.NewWithPatterns(t.Context(), home, patterns)
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SetAPIKey("openai", "edge-secret-123456789-longer"); err != nil {
 		t.Fatal(err)
 	}
 	return store

@@ -177,7 +177,22 @@ func parseArgs(raw jsontext.Value) (args, error) {
 	if err := checkMembers(a.Action, members); err != nil {
 		return args{}, err
 	}
+	if a.Action == "plan" {
+		if err := checkPlanMembers(a.planArgs, members); err != nil {
+			return args{}, err
+		}
+	}
 	return a, nil
+}
+
+func checkPlanMembers(p planArgs, members map[string]jsontext.Value) error {
+	if p.Target == "" && (members["direction"] != nil || members["hold"] != nil || members["directions"] != nil) {
+		return errors.New("direction, hold and directions require a target")
+	}
+	if members["direction"] != nil && p.Direction != directionH && p.Direction != directionL {
+		return fmt.Errorf("direction must be higher or lower: %q", p.Direction)
+	}
+	return nil
 }
 
 func checkMembers(action string, members map[string]jsontext.Value) error {

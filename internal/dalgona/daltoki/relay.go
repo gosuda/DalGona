@@ -164,6 +164,7 @@ func (r *RelayIntake) settle(ctx context.Context, after, through, next string) e
 
 func (r *RelayIntake) handleOne(ctx context.Context, envelope Envelope, now time.Time) (string, error) {
 	if err := envelope.Verify(r.Secret, now); err != nil {
+		r.Logger.Warn("daltoki: relay envelope failed verification", "delivery", envelope.DeliveryID, "error", err)
 		return envelope.DeliveryID, nil
 	}
 	if _, err := r.Store.Admit(ctx, envelope); err != nil {

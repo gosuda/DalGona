@@ -3,11 +3,14 @@ package report
 import (
 	"cmp"
 	"context"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gosuda/dalgona/internal/dal/secrets"
 	"github.com/gosuda/dalgona/internal/dalgona/github"
@@ -46,6 +49,10 @@ func SubmitBugBundle(ctx context.Context, opts BugBundleSubmitOptions) (string, 
 	if err != nil {
 		return "", err
 	}
+	if err = bugBundleLatched(opts.Home); err != nil {
+		return "", err
+	}
+	ctx = context.WithValue(ctx, dispatchCheckKey{}, func() error { return bugBundleLatched(opts.Home) })
 	issue, _, err := client.CreateIssue(ctx, github.CreateIssue{
 		Owner: reportOwner,
 		Repo:  reportRepo,
@@ -53,6 +60,9 @@ func SubmitBugBundle(ctx context.Context, opts BugBundleSubmitOptions) (string, 
 		Body:  body,
 	})
 	if err != nil {
+		if status, ok := apiStatus(err); ok && stopStatus(status) {
+			return "", latchBugBundleHome(opts.Home, status)
+		}
 		return "", err
 	}
 	return cmp.Or(issue.URL, fmt.Sprintf("https://github.com/%s/%s/issues/%d", reportOwner, reportRepo, issue.Number)), nil
@@ -67,16 +77,80 @@ func sanitizeBugBundlePayload(rawTitle, rawBody string) (string, string, error) 
 	if len(secrets.Scan(title)) > 0 || len(secrets.Scan(body)) > 0 {
 		return "", "", errors.New("bug bundle: refused unredacted secret in issue payload")
 	}
-	if len(title) > maxTitleBytes {
-		title = title[:maxTitleBytes]
+	return truncateUTF8(title, maxTitleBytes), truncateUTF8(body, maxBugBundleBodyBytes), nil
+}
+
+func truncateUTF8(s string, limit int) string {
+	if len(s) <= limit {
+		return s
 	}
-	if len(body) > maxBugBundleBodyBytes {
-		body = body[:maxBugBundleBodyBytes]
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
 	}
-	return title, body, nil
+	return s[:limit]
+}
+
+func bugBundleLatched(home string) error {
+	if home == "" {
+		return nil
+	}
+	dir := filepath.Join(home, reportDirName)
+	liveMu.Lock()
+	defer liveMu.Unlock()
+	if live := liveReporters[dir]; live != nil {
+		return live.latched()
+	}
+	state, err := readStateFile(dir)
+	if err != nil {
+		return err
+	}
+	if state.StoppedStatus != 0 {
+		return latchError(state.StoppedStatus)
+	}
+	return nil
+}
+
+func latchBugBundleHome(home string, status int) error {
+	if home == "" {
+		return latchError(status)
+	}
+	dir := filepath.Join(home, reportDirName)
+	liveMu.Lock()
+	defer liveMu.Unlock()
+	if live := liveReporters[dir]; live != nil {
+		return live.setLatch(status)
+	}
+	if err := storeBugBundleLatch(dir, status); err != nil {
+		return errors.Join(latchError(status), err)
+	}
+	return latchError(status)
+}
+
+func storeBugBundleLatch(dir string, status int) (err error) {
+	if err = ensureReporterDir(dir); err != nil {
+		return err
+	}
+	release, err := lockReporterDir(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, release()) }()
+	state, err := readStateFile(dir)
+	if err != nil {
+		return err
+	}
+	state.StoppedStatus = status
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return fmt.Errorf("failure reporting write local state: %w", err)
+	}
+	return atomicWriteFile(dir, stateFileName, encoded)
 }
 
 func resolveBugBundleClient(opts BugBundleSubmitOptions) (GitHub, error) {
+	if err := bugBundleLatched(opts.Home); err != nil {
+		return nil, err
+	}
 	if opts.Client != nil {
 		return opts.Client, nil
 	}

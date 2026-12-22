@@ -275,13 +275,18 @@ func (f *QuotaFetcher) targetsFromStore(ctx context.Context) []quotaTarget {
 	seen := map[string]bool{}
 	var targets []quotaTarget
 	if f.store != nil {
-		for _, entry := range f.store.Entries() {
+		entries, err := f.store.Entries(ctx)
+		if err != nil {
+			targets = append(targets, quotaTarget{provider: "auth.json", account: "stored credentials"})
+		}
+		for _, entry := range entries {
 			id := strings.ToLower(strings.TrimSpace(entry.ID))
 			if _, ok := quotaAdapters[id]; !ok {
 				continue
 			}
 			seen[id] = true
-			targets = append(targets, f.targetsForOne(ctx, id)...)
+			merged := mergeUniqueCredentials(f.envCredentials(id), entry.Slots)
+			targets = append(targets, targetsFromCredentials(id, merged)...)
 		}
 	}
 	for _, id := range QuotaProviders() {

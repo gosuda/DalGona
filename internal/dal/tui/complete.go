@@ -149,10 +149,14 @@ func (c editor) slashEnd(start int) int {
 	return len(c.text)
 }
 
+func (m *model) popupBlockingPanel() bool {
+	return m.machines != nil || m.hasDecision() || m.list != nil || m.settings != nil || m.login != nil || m.info != nil
+}
+
 func (m *model) commandQuery() (string, bool) {
 	e := &m.input.composer
 	start := e.slashStart()
-	if m.panelOpen() || m.review != nil || m.textMode() != inputPrompt || !e.readsSlash() {
+	if m.popupBlockingPanel() || m.review != nil || m.textMode() != inputPrompt || !e.readsSlash() {
 		return "", false
 	}
 	end := e.slashEnd(start)
@@ -179,7 +183,7 @@ func (c editor) tokenAt() (start, end int) {
 }
 
 func (m *model) fileQuery() (string, bool) {
-	if m.panelOpen() || m.review != nil || m.textMode() != inputPrompt {
+	if m.popupBlockingPanel() || m.review != nil || m.textMode() != inputPrompt {
 		return "", false
 	}
 	start, end := m.input.composer.tokenAt()
@@ -653,6 +657,10 @@ func (m *model) popupAccept(key string, popup *completion) (tea.Cmd, bool) {
 }
 
 func (m *model) popupEnter(popup *completion) (tea.Cmd, bool) {
+	if !m.popupFresh() {
+		m.input.popup = nil
+		return nil, false
+	}
 	if len(popup.items) == 0 {
 		return nil, popup.kind == popupFile
 	}
@@ -708,20 +716,46 @@ func (m *model) completeFile() {
 	e.repairCaret()
 }
 
+func (m *model) popupSuppliedArg() bool {
+	e := &m.input.composer
+	end := e.slashEnd(e.slashStart())
+	for _, chip := range e.chips {
+		if chip.at >= end {
+			return true
+		}
+	}
+	return slices.ContainsFunc(e.text[end:], func(r rune) bool {
+		return !textinput.IsWhiteSpace(r)
+	})
+}
+
 func (m *model) runPopup() tea.Cmd {
 	if m.input.popup.kind == popupFile {
 		m.completeFile()
 		return nil
 	}
 	name := m.input.popup.selected()
-	if exactCommands[name] && m.input.popup.query == name {
-		m.input.popup = nil
-		return m.submitPrompt()
-	}
-	e := &m.input.composer
-	if exactCommands[name] || strings.HasPrefix(commandNamed(name).args, "<") || e.slashEnd(e.slashStart()) < len(e.text) || len(e.chips) > 0 {
+	if exactCommands[name] {
+		if m.input.popup.query == name {
+			m.input.popup = nil
+			return m.submitPrompt()
+		}
 		m.completePopup()
 		return nil
+	}
+	supplied := m.popupSuppliedArg()
+	args := commandNamed(name).args
+	if supplied && args == "" {
+		m.completePopup()
+		return nil
+	}
+	if !supplied && strings.HasPrefix(args, "<") {
+		m.completePopup()
+		return nil
+	}
+	if supplied {
+		m.completePopup()
+		return m.submitPrompt()
 	}
 	m.input.popup = nil
 	m.input.composer.SetValue("/" + name)

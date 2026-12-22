@@ -36,7 +36,6 @@ func newDalgonaRigWithTools(t *testing.T, tools ...tool.Tool) *rig {
 func prepareDalgonaRig(t *testing.T, tools ...tool.Tool) *rig {
 	t.Helper()
 	r := &rig{t: t, home: t.TempDir(), cwd: t.TempDir(), llm: newFakeLLM(t)}
-	t.Setenv("DAL_HOME", r.home)
 	if resolved, err := filepath.EvalSymlinks(r.cwd); err == nil {
 		r.cwd = resolved
 	}
@@ -45,7 +44,7 @@ func prepareDalgonaRig(t *testing.T, tools ...tool.Tool) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	credentials, err := auth.Load(r.home)
+	credentials, err := auth.Load(t.Context(), r.home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,6 +88,7 @@ func childApprovalRequest(t *testing.T, r *rig, c *wireClient, execArgs string) 
 }
 
 func TestServeChildApprovalResolvedReachesParentConnection(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	request, childID := childApprovalRequest(t, r, c, `{"command":"echo child","justification":"prints a marker"}`)
@@ -110,6 +110,7 @@ func TestServeChildApprovalResolvedReachesParentConnection(t *testing.T) {
 }
 
 func TestServeChildApprovalDeclinedWhenParentConnectionLeaves(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	request, childID := childApprovalRequest(t, r, c, `{"command":"echo child"}`)
@@ -124,6 +125,7 @@ func TestServeChildApprovalDeclinedWhenParentConnectionLeaves(t *testing.T) {
 }
 
 func TestServeChildApprovalDeclinedWithoutParentConnection(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	gate := make(chan struct{})

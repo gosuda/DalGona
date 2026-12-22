@@ -554,7 +554,7 @@ func TestParentPropagatesSandboxChoiceAndGrantedRootsToChild(t *testing.T) {
 
 func TestSandboxRootGrantMasksPersistedRootAndUnmasksExecution(t *testing.T) {
 	sampleKey := strings.Join([]string{"sk", "ant", "api03", "testrootgrantvalue123456"}, "-")
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

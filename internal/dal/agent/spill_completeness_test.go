@@ -125,7 +125,7 @@ func TestExecCompletionMasksGrowingInlineBacking(t *testing.T) {
 func TestRecoverExecMasksGrowingInlineBacking(t *testing.T) {
 	prefix, full := inlineGrowingPEM()
 	h := newHarness(t, func(h *harness) {
-		credentials, err := auth.Load(h.home)
+		credentials, err := auth.Load(t.Context(), h.home)
 		if err != nil {
 			t.Fatal(err)
 		}

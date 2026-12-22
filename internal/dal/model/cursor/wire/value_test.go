@@ -132,3 +132,18 @@ func TestHandAssembledStreamClose(t *testing.T) {
 		t.Fatalf("frame = %x, want %x", got, want)
 	}
 }
+
+func TestValueKeepsQuotedNumberAsString(t *testing.T) {
+	t.Parallel()
+	encoded, err := wire.AppendValueFromJSON(nil, jsontext.Value(`{"n":"5","m":5}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := wire.ValueJSON(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(back) != `{"n":"5","m":5}` {
+		t.Fatalf("round trip = %s", back)
+	}
+}

@@ -135,7 +135,7 @@ func (r *projectionCaptureRunner) ReadPage(ctx context.Context, id string, offse
 func newProjectionWorker(t *testing.T, raw string, patterns ...string) (*worker, *projectionCaptureRunner, string) {
 	t.Helper()
 	w, home := spillTestWorker(t)
-	store, err := auth.NewWithPatterns(home, patterns)
+	store, err := auth.NewWithPatterns(t.Context(), home, patterns)
 	if err != nil {
 		t.Fatal(err)
 	}

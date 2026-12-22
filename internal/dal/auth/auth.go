@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json/jsontext"
@@ -18,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 )
 
 var (
@@ -27,6 +29,7 @@ var (
 
 type (
 	Credential struct {
+		ID        string `json:"id,omitempty"`
 		Type      string `json:"type"`
 		Key       string `json:"key,omitempty"`
 		Access    string `json:"access,omitempty"`
@@ -43,8 +46,10 @@ type (
 		mu           sync.Mutex
 		dir          string
 		slots        map[string][]Credential
+		maskOnly     map[string][]Credential
 		raw          map[string]jsontext.Value
 		authInfo     os.FileInfo
+		slotKeyStamp slotKeyStamp
 		env          func(string) string
 		secrets      map[string]string
 		patterns     []pattern
@@ -69,6 +74,39 @@ func (c Credential) IdentityKey() string {
 	return "oauth:tok:" + hex.EncodeToString(sum[:8])
 }
 
+const slotIDLength = 16
+
+func newSlotID() string {
+	var raw [slotIDLength / 2]byte
+	_, _ = rand.Read(raw[:])
+	return hex.EncodeToString(raw[:])
+}
+
+func isSlotID(text string) bool {
+	if len(text) != slotIDLength {
+		return false
+	}
+	for i := range len(text) {
+		if !isDigit(text[i]) && (text[i] < 'a' || text[i] > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func slotIDFor(list []Credential, c Credential) string {
+	if c.ID != "" && findSlotIndex(list, c.ID) >= 0 {
+		return c.ID
+	}
+	identity := c.IdentityKey()
+	for _, item := range list {
+		if item.IdentityKey() == identity {
+			return item.ID
+		}
+	}
+	return newSlotID()
+}
+
 func (c Credential) DisplayLabel(index int) string {
 	if label := cmp.Or(c.Email, c.AccountID, c.Account, c.OrgName, c.OrgID); label != "" {
 		return label
@@ -79,7 +117,9 @@ func (c Credential) DisplayLabel(index int) string {
 	return fmt.Sprintf("slot-%d", index+1)
 }
 
-func Load(home string) (*Store, error) { return NewWithPatterns(home, nil) }
+func Load(ctx context.Context, home string) (*Store, error) {
+	return NewWithPatterns(ctx, home, nil)
+}
 
 type Option func(*Store)
 
@@ -87,7 +127,7 @@ func WithBuiltinPatterns(enabled bool) Option {
 	return func(store *Store) { store.builtin = enabled }
 }
 
-func NewWithPatterns(home string, patterns []string, options ...Option) (*Store, error) {
+func NewWithPatterns(ctx context.Context, home string, patterns []string, options ...Option) (*Store, error) {
 	store := &Store{
 		dir: home, slots: map[string][]Credential{}, raw: map[string]jsontext.Value{},
 		env: os.Getenv, secrets: map[string]string{}, builtin: true,
@@ -95,7 +135,7 @@ func NewWithPatterns(home string, patterns []string, options ...Option) (*Store,
 	for _, option := range options {
 		option(store)
 	}
-	if err := store.loadAuth(); err != nil {
+	if err := store.AdoptExternalChanges(ctx); err != nil {
 		return nil, err
 	}
 	if err := store.loadSecrets(); err != nil {
@@ -111,56 +151,289 @@ func NewWithPatterns(home string, patterns []string, options ...Option) (*Store,
 
 func (s *Store) authPath() string { return filepath.Join(s.dir, "auth.json") }
 
-func (s *Store) loadAuth() error {
+var errMissingSlotIDs = errors.New("auth: missing slot ids")
+
+var errInvalidSlotID = fmt.Errorf("field \"id\": want %d lowercase hexadecimal digits", slotIDLength)
+
+func (s *Store) loadAuth(ctx context.Context) error {
+	return s.readAuth(ctx, func(staged *Store) error {
+		return WriteSecure(s.authPath(), staged.encodeAuth)
+	})
+}
+
+func (s *Store) readAuth(ctx context.Context, persist func(*Store) error) error {
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
 	info, raw, err := readSecureInfo(s.authPath())
 	if err != nil {
 		return err
 	}
-	slots, rawEntries := map[string][]Credential{}, map[string]jsontext.Value{}
+	entries := authEntries{slots: map[string][]Credential{}, maskOnly: map[string][]Credential{}, raw: map[string]jsontext.Value{}}
+	entries.dir = s.dir
+	entries.writable = persist != nil
 	if raw != nil {
-		err = readObject(raw, func(provider string, value jsontext.Value) error {
-			decoded, decodeErr := decodeCredentialSlots(value)
-			if decodeErr != nil {
-				return fmt.Errorf("provider %q: %w", provider, decodeErr)
-			}
-			if len(decoded) > 0 {
-				slots[provider] = decoded
-			}
-			rawEntries[provider] = value
-			return nil
-		})
+		err = readObject(raw, entries.add)
 	}
 	if err != nil {
 		return fmt.Errorf("auth.json: %w", err)
 	}
-	s.slots, s.raw, s.authInfo = slots, rawEntries, info
+	if entries.missing {
+		if err = persist(&Store{slots: entries.slots, raw: entries.raw}); err != nil {
+			return err
+		}
+		info, err = os.Lstat(s.authPath())
+		if err != nil {
+			return fmt.Errorf("inspect migrated auth.json: %w", err)
+		}
+	}
+	s.slots, s.raw, s.authInfo = entries.slots, entries.raw, info
+	s.maskOnly = entries.maskOnly
+	s.slotKeyStamp = entries.keyStamp
 	return nil
 }
 
-func (s *Store) AdoptExternalChanges() error {
+type authEntries struct {
+	slots    map[string][]Credential
+	maskOnly map[string][]Credential
+	raw      map[string]jsontext.Value
+	dir      string
+	key      []byte
+	keyStamp slotKeyStamp
+	writable bool
+	missing  bool
+}
+
+func decodeProviderSlots(provider string, value jsontext.Value) ([]Credential, bool, error) {
+	decoded, err := decodeCredentialSlots(value, decodeCredential)
+	opaque := err != nil && !managedProvider(provider)
+	if opaque {
+		decoded, err = decodeCredentialSlots(value, decodeOpaqueCredential)
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("provider %q: %w", provider, err)
+	}
+	return decoded, opaque, nil
+}
+
+func (e *authEntries) add(provider string, value jsontext.Value) error {
+	e.raw[provider] = value
+	decoded, opaque, err := decodeProviderSlots(provider, value)
+	if err != nil {
+		return err
+	}
+	target := e.slots
+	if opaque {
+		target = e.maskOnly
+	}
+	if len(decoded) == 0 {
+		return nil
+	}
+	if err = e.assign(provider, value, decoded); err != nil {
+		return fmt.Errorf("provider %q: %w", provider, err)
+	}
+	if duplicateSlotID(decoded) {
+		return fmt.Errorf("provider %q: duplicate credential id", provider)
+	}
+	target[provider] = decoded
+	return nil
+}
+
+func (e *authEntries) assign(provider string, value jsontext.Value, decoded []Credential) error {
+	if !managedProvider(provider) {
+		if !slices.ContainsFunc(decoded, func(c Credential) bool { return c.ID == "" }) {
+			return nil
+		}
+		if e.key == nil {
+			var err error
+			e.key, e.keyStamp, err = loadSlotKey(e.dir)
+			if err != nil {
+				return err
+			}
+		}
+		return assignUnknownIDs(provider, value, decoded, e.key)
+	}
+	if !assignMissingSlotIDs(decoded) {
+		return nil
+	}
+	if !e.writable {
+		return errMissingSlotIDs
+	}
+	migrated, err := migrateSlotIDs(value, decoded)
+	if err != nil {
+		return err
+	}
+	e.raw[provider] = migrated
+	e.missing = true
+	return nil
+}
+
+func decodeOpaqueCredential(item jsontext.Value) (Credential, error) {
+	var slot Credential
+	if item.Kind() != jsontext.KindBeginObject {
+		return slot, nil
+	}
+	err := readObject(item, func(name string, value jsontext.Value) error {
+		switch name {
+		case "id":
+			return assignCredentialField(&slot, name, value)
+		case "key", "access", "refresh":
+			if value.Kind() == jsontext.KindString {
+				return assignCredentialField(&slot, name, value)
+			}
+		}
+		return nil
+	})
+	return slot, err
+}
+
+func migrateSlotIDs(raw jsontext.Value, slots []Credential) (jsontext.Value, error) {
+	var buf bytes.Buffer
+	encoder := jsontext.NewEncoder(&buf)
+	if len(slots) > 1 {
+		if err := encoder.WriteToken(jsontext.BeginArray); err != nil {
+			return nil, fmt.Errorf("start migrated slots: %w", err)
+		}
+	}
+	err := visitSlots(raw, func(index int, item jsontext.Value) error {
+		return writeMigratedSlot(encoder, item, slots[index].ID)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(slots) > 1 {
+		if err := encoder.WriteToken(jsontext.EndArray); err != nil {
+			return nil, fmt.Errorf("finish migrated slots: %w", err)
+		}
+	}
+	return buf.Bytes(), nil
+}
+
+func writeMigratedSlot(encoder *jsontext.Encoder, item jsontext.Value, id string) error {
+	if err := encoder.WriteToken(jsontext.BeginObject); err != nil {
+		return fmt.Errorf("start migrated slot: %w", err)
+	}
+	hasID := false
+	err := readObject(item, func(name string, value jsontext.Value) error {
+		hasID = hasID || name == "id"
+		if err := encoder.WriteToken(jsontext.String(name)); err != nil {
+			return fmt.Errorf("write slot field: %w", err)
+		}
+		if err := encoder.WriteValue(value); err != nil {
+			return fmt.Errorf("write slot value: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if !hasID {
+		if err := writeCredentialString(encoder, "id", id); err != nil {
+			return err
+		}
+	}
+	if err := encoder.WriteToken(jsontext.EndObject); err != nil {
+		return fmt.Errorf("finish migrated slot: %w", err)
+	}
+	return nil
+}
+
+func managedProvider(provider string) bool {
+	_, managed := providerEnvRegistry[provider]
+	return managed || slices.Contains(RunnerServices(), provider)
+}
+
+func duplicateSlotID(list []Credential) bool {
+	if len(list) < 2 {
+		return false
+	}
+	seen := make(map[string]bool, len(list))
+	for _, slot := range list {
+		if slot.ID == "" {
+			continue
+		}
+		if seen[slot.ID] {
+			return true
+		}
+		seen[slot.ID] = true
+	}
+	return false
+}
+
+func assignMissingSlotIDs(list []Credential) bool {
+	assigned := false
+	for index := range list {
+		if list[index].ID == "" {
+			list[index].ID = newSlotID()
+			assigned = true
+		}
+	}
+	return assigned
+}
+
+func (s *Store) AdoptExternalChanges(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reloadAuthIfChanged()
+	return s.reloadAuthContext(ctx)
 }
 
 func (s *Store) reloadAuthIfChanged() error {
+	return s.reloadAuthContext(context.Background())
+}
+
+func (s *Store) reloadAuthContext(ctx context.Context) error {
+	if err := context.Cause(ctx); err != nil {
+		return err
+	}
+	info, err := s.authFileInfo()
+	if err != nil || sameAuthFile(s.authInfo, info) && s.slotKeyStamp.current(s.dir) {
+		return err
+	}
+	if err = s.readAuth(ctx, nil); !errors.Is(err, errMissingSlotIDs) {
+		return err
+	}
+	unlock, err := s.lockHome(ctx)
+	if err != nil {
+		return err
+	}
+	return errors.Join(s.loadAuth(ctx), unlock())
+}
+
+func (s *Store) authFileInfo() (os.FileInfo, error) {
 	info, err := os.Lstat(s.authPath())
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		info = nil
-	} else if err != nil {
-		return fmt.Errorf("inspect auth.json: %w", err)
+		return nil, nil
 	}
-	if sameAuthFile(s.authInfo, info) {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("inspect auth.json: %w", err)
 	}
-	return s.loadAuth()
+	return info, nil
+}
+
+func (s *Store) lockHome(ctx context.Context) (func() error, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("wait for auth.lock: %w", err)
+		}
+		unlock, err := tryLockHome(s.dir)
+		if err != nil || unlock != nil {
+			return unlock, err
+		}
+		s.mu.Unlock()
+		select {
+		case <-ctx.Done():
+		case <-time.After(10 * time.Millisecond):
+		}
+		s.mu.Lock()
+	}
 }
 
 func sameAuthFile(previous, current os.FileInfo) bool {
 	if previous == nil || current == nil {
 		return previous == nil && current == nil
 	}
-	return os.SameFile(previous, current) && previous.ModTime().Equal(current.ModTime()) && previous.Size() == current.Size()
+	return os.SameFile(previous, current) && previous.Mode() == current.Mode() &&
+		previous.ModTime().Equal(current.ModTime()) && previous.Size() == current.Size()
 }
 
 func openAuthLock(dir string) (*os.File, error) {
@@ -182,13 +455,13 @@ func (s *Store) updateAuth(apply func()) error {
 }
 
 func (s *Store) updateAuthErr(apply func() error) error {
-	unlock, err := LockHome(s.dir)
+	unlock, err := s.lockHome(context.Background())
 	if err != nil {
 		return err
 	}
 	err = s.rewriteAuthErr(apply)
 	if err != nil {
-		if loadErr := s.loadAuth(); loadErr != nil {
+		if loadErr := s.loadAuth(context.Background()); loadErr != nil {
 			s.authInfo = nil
 		}
 	}
@@ -196,11 +469,16 @@ func (s *Store) updateAuthErr(apply func() error) error {
 }
 
 func (s *Store) rewriteAuthErr(apply func() error) error {
-	if err := s.loadAuth(); err != nil {
+	if err := s.loadAuth(context.Background()); err != nil {
 		return err
 	}
 	if err := apply(); err != nil {
 		return err
+	}
+	for provider := range s.maskOnly {
+		if s.raw[provider] == nil {
+			delete(s.maskOnly, provider)
+		}
 	}
 	if err := WriteSecure(s.authPath(), s.encodeAuth); err != nil {
 		return err
@@ -265,37 +543,43 @@ func readObject(raw []byte, visit func(string, jsontext.Value) error) error {
 	return nil
 }
 
-func decodeCredentialSlots(raw jsontext.Value) ([]Credential, error) {
-	if raw.Kind() != '[' {
-		credential, err := decodeCredential(raw)
+func decodeCredentialSlots(raw jsontext.Value, decode func(jsontext.Value) (Credential, error)) ([]Credential, error) {
+	var slots []Credential
+	err := visitSlots(raw, func(_ int, item jsontext.Value) error {
+		credential, err := decode(item)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		return []Credential{credential}, nil
+		slots = append(slots, credential)
+		return nil
+	})
+	return slots, err
+}
+
+func visitSlots(raw jsontext.Value, visit func(int, jsontext.Value) error) error {
+	if raw.Kind() != '[' {
+		return visit(0, raw)
 	}
 	decoder := jsontext.NewDecoder(bytes.NewReader(raw))
 	if _, err := decoder.ReadToken(); err != nil {
-		return nil, fmt.Errorf("read slots array start: %w", err)
+		return fmt.Errorf("read slots array start: %w", err)
 	}
-	var slots []Credential
-	for decoder.PeekKind() != ']' {
+	for index := 0; decoder.PeekKind() != ']'; index++ {
 		item, err := decoder.ReadValue()
 		if err != nil {
-			return nil, fmt.Errorf("read slot %d: %w", len(slots), err)
+			return fmt.Errorf("read slot %d: %w", index, err)
 		}
-		credential, err := decodeCredential(bytes.Clone(item))
-		if err != nil {
-			return nil, fmt.Errorf("slot %d: %w", len(slots), err)
+		if err := visit(index, item); err != nil {
+			return fmt.Errorf("slot %d: %w", index, err)
 		}
-		slots = append(slots, credential)
 	}
 	if _, err := decoder.ReadToken(); err != nil {
-		return nil, fmt.Errorf("read slots array end: %w", err)
+		return fmt.Errorf("read slots array end: %w", err)
 	}
 	if _, err := decoder.ReadToken(); !errors.Is(err, io.EOF) {
-		return nil, errors.New("unexpected data after credential array")
+		return errors.New("unexpected data after credential array")
 	}
-	return slots, nil
+	return nil
 }
 
 func decodeCredential(raw jsontext.Value) (Credential, error) {
@@ -312,6 +596,9 @@ func assignCredentialField(c *Credential, name string, value jsontext.Value) err
 		return nil
 	}
 	text, err := jsonString(value)
+	if name == "id" && (err != nil || !isSlotID(text)) {
+		return errInvalidSlotID
+	}
 	if err != nil {
 		return fmt.Errorf("field %q: %w", name, err)
 	}
@@ -328,6 +615,8 @@ func credentialFieldPointer(c *Credential, name string) *string {
 
 func coreFieldPointer(c *Credential, name string) *string {
 	switch name {
+	case "id":
+		return &c.ID
 	case "type":
 		return &c.Type
 	case "key":
@@ -409,7 +698,7 @@ func (s *Store) Token(ctx context.Context, provider string) (Credential, error) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.reloadAuthIfChanged(); err != nil {
+	if err := s.reloadAuthContext(ctx); err != nil {
 		return Credential{}, fmt.Errorf("read %s credential: %w", provider, err)
 	}
 	list := s.slots[provider]
@@ -500,7 +789,7 @@ func (s *Store) StoredSlots(ctx context.Context, provider string) ([]Credential,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.reloadAuthIfChanged(); err != nil {
+	if err := s.reloadAuthContext(ctx); err != nil {
 		return nil, fmt.Errorf("read %s slots: %w", provider, err)
 	}
 	return slices.Clone(s.slots[provider]), nil
@@ -514,6 +803,12 @@ func (s *Store) SetCredential(provider string, c Credential) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	err := s.updateAuth(func() {
+		existing := s.slots[provider]
+		if len(existing) == 1 {
+			c.ID = existing[0].ID
+		} else {
+			c.ID = slotIDFor(existing, c)
+		}
 		s.slots[provider] = []Credential{c}
 		delete(s.raw, provider)
 	})
@@ -528,16 +823,10 @@ func (s *Store) AddSlot(provider string, c Credential) error {
 	defer s.mu.Unlock()
 	err := s.updateAuth(func() {
 		existing := slices.Clone(s.slots[provider])
-		identity := c.IdentityKey()
-		replaced := false
-		for index, item := range existing {
-			if item.IdentityKey() == identity {
-				existing[index] = c
-				replaced = true
-				break
-			}
-		}
-		if !replaced {
+		c.ID = slotIDFor(existing, c)
+		if index := findSlotIndex(existing, c.ID); index >= 0 {
+			existing[index] = c
+		} else {
 			existing = append(existing, c)
 		}
 		s.slots[provider] = existing
@@ -628,8 +917,13 @@ func (s *Store) SetCredentialIfUnchanged(provider string, previous, next Credent
 		if len(s.slots[provider]) > 0 {
 			current = s.slots[provider][0]
 		}
+		previous.ID = cmp.Or(previous.ID, current.ID)
 		if current != previous {
 			return
+		}
+		next.ID = current.ID
+		if next.ID == "" {
+			next.ID = newSlotID()
 		}
 		updated := slices.Clone(s.slots[provider])
 		if len(updated) == 0 {
@@ -647,39 +941,40 @@ func (s *Store) SetCredentialIfUnchanged(provider string, previous, next Credent
 	return written, nil
 }
 
-func (s *Store) RefreshSlotUnderLock(ctx context.Context, provider, identityKey string, refresh func(context.Context, Credential) (Credential, bool, error)) (Credential, error) {
+func (s *Store) RefreshSlotUnderLock(ctx context.Context, provider, slotID string, refresh func(context.Context, Credential) (Credential, bool, error)) (Credential, error) {
 	if err := ctx.Err(); err != nil {
 		return Credential{}, fmt.Errorf("refresh %s slot: %w", provider, err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	unlock, err := LockHome(s.dir)
+	unlock, err := s.lockHome(ctx)
 	if err != nil {
 		return Credential{}, err
 	}
-	result, refreshErr := s.refreshSlotLocked(ctx, provider, identityKey, refresh)
+	result, refreshErr := s.refreshSlotLocked(ctx, provider, slotID, refresh)
 	return result, errors.Join(refreshErr, unlock())
 }
 
-func (s *Store) refreshSlotLocked(ctx context.Context, provider, identityKey string, refresh func(context.Context, Credential) (Credential, bool, error)) (Credential, error) {
-	if err := s.loadAuth(); err != nil {
+func (s *Store) refreshSlotLocked(ctx context.Context, provider, slotID string, refresh func(context.Context, Credential) (Credential, bool, error)) (Credential, error) {
+	if err := s.loadAuth(ctx); err != nil {
 		return Credential{}, err
 	}
 	list := s.slots[provider]
-	slotIndex := findSlotIndex(list, identityKey)
+	slotIndex := findSlotIndex(list, slotID)
 	if slotIndex < 0 {
-		return Credential{}, fmt.Errorf("%w for %s slot %q", ErrNoCredential, provider, identityKey)
+		return Credential{}, fmt.Errorf("%w for %s slot %q", ErrNoCredential, provider, slotID)
 	}
 	next, changed, err := refresh(ctx, list[slotIndex])
 	if err != nil || !changed {
 		return next, err
 	}
+	next.ID = list[slotIndex].ID
 	updated := slices.Clone(list)
 	updated[slotIndex] = next
 	s.slots[provider] = updated
 	delete(s.raw, provider)
 	if err := WriteSecure(s.authPath(), s.encodeAuth); err != nil {
-		if loadErr := s.loadAuth(); loadErr != nil {
+		if loadErr := s.loadAuth(ctx); loadErr != nil {
 			s.authInfo = nil
 		}
 		return Credential{}, err
@@ -690,9 +985,9 @@ func (s *Store) refreshSlotLocked(ctx context.Context, provider, identityKey str
 	return next, nil
 }
 
-func findSlotIndex(list []Credential, identityKey string) int {
+func findSlotIndex(list []Credential, slotID string) int {
 	for index, item := range list {
-		if item.IdentityKey() == identityKey {
+		if item.ID == slotID {
 			return index
 		}
 	}
@@ -725,10 +1020,12 @@ type ProviderEntry struct {
 	Slots      []Credential
 }
 
-func (s *Store) Entries() []ProviderEntry {
+func (s *Store) Entries(ctx context.Context) ([]ProviderEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.reloadForMask()
+	if err := s.reloadAuthContext(ctx); err != nil {
+		return nil, fmt.Errorf("read credentials: %w", err)
+	}
 	entries := make([]ProviderEntry, 0, len(s.slots))
 	for _, id := range sortedSlotIDs(s.slots) {
 		list := slices.Clone(s.slots[id])
@@ -737,7 +1034,7 @@ func (s *Store) Entries() []ProviderEntry {
 		}
 		entries = append(entries, ProviderEntry{ID: id, Credential: list[0], Slots: list})
 	}
-	return entries
+	return entries, nil
 }
 
 func sortedSlotIDs(credentials map[string][]Credential) []string {
@@ -797,11 +1094,22 @@ func writeCredentialSlots(encoder *jsontext.Encoder, list []Credential) error {
 	return nil
 }
 
+func writeCredentialString(encoder *jsontext.Encoder, name, value string) error {
+	if err := encoder.WriteToken(jsontext.String(name)); err != nil {
+		return fmt.Errorf("write credential field: %w", err)
+	}
+	if err := encoder.WriteToken(jsontext.String(value)); err != nil {
+		return fmt.Errorf("write credential value: %w", err)
+	}
+	return nil
+}
+
 func writeCredential(encoder *jsontext.Encoder, c Credential) error {
 	if err := encoder.WriteToken(jsontext.BeginObject); err != nil {
 		return fmt.Errorf("write credential: %w", err)
 	}
 	fields := []struct{ name, val string }{
+		{"id", c.ID},
 		{"type", c.Type},
 		{"key", c.Key},
 		{"access", c.Access},
@@ -818,11 +1126,8 @@ func writeCredential(encoder *jsontext.Encoder, c Credential) error {
 		if f.val == "" {
 			continue
 		}
-		if err := encoder.WriteToken(jsontext.String(f.name)); err != nil {
-			return fmt.Errorf("write credential field: %w", err)
-		}
-		if err := encoder.WriteToken(jsontext.String(f.val)); err != nil {
-			return fmt.Errorf("write credential value: %w", err)
+		if err := writeCredentialString(encoder, f.name, f.val); err != nil {
+			return err
 		}
 	}
 	if err := encoder.WriteToken(jsontext.EndObject); err != nil {
@@ -832,31 +1137,42 @@ func writeCredential(encoder *jsontext.Encoder, c Credential) error {
 }
 
 func WriteSecure(path string, encode func(*jsontext.Encoder) error) error {
-	if dirErr := ProtectHomeDir(filepath.Dir(path)); dirErr != nil {
+	return writeSecure(path, func(file *os.File) error {
+		return encode(jsontext.NewEncoder(file))
+	}, os.Rename)
+}
+
+func writeSecure(path string, write func(*os.File) error, publish func(string, string) error) (err error) {
+	dir := filepath.Dir(path)
+	if dirErr := ProtectHomeDir(dir); dirErr != nil {
 		return fmt.Errorf("create credential directory: %w", dirErr)
 	}
-	file, err := os.CreateTemp(filepath.Dir(path), ".credentials-*.tmp")
+	file, err := os.CreateTemp(dir, ".credentials-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create temporary credential file: %w", err)
 	}
 	temporary := file.Name()
-	defer func() { _ = os.Remove(temporary) }()
-	if err := file.Chmod(0o600); err != nil {
+	defer func() {
+		if err != nil {
+			_ = os.Remove(temporary)
+		}
+	}()
+	if err = file.Chmod(0o600); err != nil {
 		return errors.Join(fmt.Errorf("secure temporary credential file: %w", err), file.Close())
 	}
-	if err := encode(jsontext.NewEncoder(file)); err != nil {
+	if err = write(file); err != nil {
 		return errors.Join(err, file.Close())
 	}
-	if err := file.Sync(); err != nil {
+	if err = file.Sync(); err != nil {
 		return errors.Join(fmt.Errorf("sync credential file: %w", err), file.Close())
 	}
-	if err := file.Close(); err != nil {
+	if err = file.Close(); err != nil {
 		return fmt.Errorf("close credential file: %w", err)
 	}
-	if err := os.Rename(temporary, path); err != nil {
-		return fmt.Errorf("replace %s: %w", filepath.Base(path), err)
+	if err = publish(temporary, path); err != nil {
+		return fmt.Errorf("publish %s: %w", filepath.Base(path), err)
 	}
-	return syncDir(filepath.Dir(path))
+	return syncDir(dir)
 }
 
 func syncDir(dir string) error {

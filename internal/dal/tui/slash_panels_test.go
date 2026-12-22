@@ -77,7 +77,7 @@ func TestClearResetsOnlyModelContextAfterConfirmation(t *testing.T) {
 	if len(m.queue) != 1 || m.queue[0].text != "next task" {
 		t.Fatalf("queue after clear: %q", queuedTexts(m.queue))
 	}
-	assertShown(t, m, "context cleared")
+	assertShown(t, m, "Context cleared · earlier messages stay visible but leave model context")
 	assertShown(t, m, "0%")
 	assertShown(t, m, "$0.25")
 	assertShown(t, m, "earlier answer")

@@ -19,9 +19,16 @@ func TestRetryWaitShowsCountdownAndEscStops(t *testing.T) {
 	m.screen.width = 120
 	m, _ = drive(t, m, newNotification("turn/started", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}`)))
 	m, _ = drive(t, m, newNotification("dalgona/retry/wait", []byte(`{"threadId":"t1","turnId":"turn-1","remainingMs":125000}`)))
-	want := "rate limited · retrying in 2m 05s · esc stops"
+	want := "Esc stops · retry in 2m 05s"
 	if !strings.Contains(stripANSI(m.liveRow()), want) {
 		t.Fatalf("retry wait row = %q, want %q", m.liveRow(), want)
+	}
+	dock := stripANSI(dockText(m))
+	if strings.Contains(dock, "Esc Esc") || strings.Contains(dock, "rate limited") || strings.Contains(dock, "Verified") {
+		t.Fatalf("dock during a retry wait = %q, want no duplicated Esc hint, rate-limited text, or Verified text", dock)
+	}
+	if strings.Count(dock, "Esc") != 1 {
+		t.Fatalf("dock during a retry wait = %q, want exactly one Esc", dock)
 	}
 	m, command := drive(t, m, press(tea.KeyEscape, 0, ""))
 	runCommand(t, m, command, "Esc did not send turn/interrupt")
@@ -43,25 +50,51 @@ func TestRetryWaitCountdownShowsOverRetryNotice(t *testing.T) {
 		t.Fatalf("live row with a retry notice and no wait = %q, want the retry notice", got)
 	}
 	m, _ = drive(t, m, newNotification("dalgona/retry/wait", []byte(`{"threadId":"t1","turnId":"turn-1","remainingMs":120000}`)))
-	want := "rate limited · retrying in 2m 00s · esc stops"
+	want := "Esc stops · retry in 2m 00s"
 	if got := stripANSI(m.liveRow()); !strings.Contains(got, want) {
 		t.Fatalf("live row during a retry wait = %q, want %q", got, want)
 	}
 	now = now.Add(126 * time.Second)
-	if got := stripANSI(m.liveRow()); !strings.Contains(got, "rate limited · retrying in 0m 00s · esc stops") {
+	if got := stripANSI(m.liveRow()); !strings.Contains(got, "Esc stops · retry in 0m 00s") {
 		t.Fatalf("live row after the estimate passed = %q, want the zero countdown", got)
 	}
+	m = pressEscExpectInterrupt(t, m, caller)
+	m, _ = drive(t, m, newNotification("dalgona/retry/wait", []byte(`{"threadId":"t1","turnId":"turn-1","remainingMs":0}`)))
+	requireStoppingAfterZeroRetry(t, m)
+	m, _ = drive(t, m, turnCompleted("interrupted"))
+	requireStoppedLiveRow(t, m)
+}
+
+func pressEscExpectInterrupt(t *testing.T, m model, caller *fakeCaller) model {
+	t.Helper()
 	m, command := drive(t, m, press(tea.KeyEscape, 0, ""))
 	runCommand(t, m, command, "Esc did not send turn/interrupt")
 	if last := caller.calls[len(caller.calls)-1]; last.method != "turn/interrupt" {
 		t.Fatalf("Esc sent %q, want turn/interrupt", last.method)
 	}
-	m, _ = drive(t, m, newNotification("dalgona/retry/wait", []byte(`{"threadId":"t1","turnId":"turn-1","remainingMs":0}`)))
+	return m
+}
+
+func requireStoppingAfterZeroRetry(t *testing.T, m model) {
+	t.Helper()
 	got := stripANSI(m.liveRow())
-	if strings.Contains(got, "rate limited") {
+	if strings.Contains(got, "rate limited") || strings.Contains(got, "Esc stops") || strings.Contains(got, "retry in") {
 		t.Fatalf("live row after the zero report = %q, want no countdown", got)
 	}
-	assertLiveState(t, m, "Stopping")
+	if !strings.Contains(got, "Stopping") {
+		t.Fatalf("live row after the zero report = %q, want the stopping row (pending interrupt survives the zero report)", got)
+	}
+	if dock := stripANSI(dockText(m)); strings.Contains(dock, "Esc Esc stops") {
+		t.Fatalf("dock while stopping = %q, want no Esc Esc stops suffix", dock)
+	}
+}
+
+func requireStoppedLiveRow(t *testing.T, m model) {
+	t.Helper()
+	got := stripANSI(m.liveRow())
+	if !strings.Contains(got, "Stopped") || strings.Contains(got, "Stopping") {
+		t.Fatalf("live row after the interrupted completion = %q, want Stopped and not Stopping", got)
+	}
 }
 
 func TestExpiredAskDoesNotKeepAnIdleTerminalTicking(t *testing.T) {
@@ -162,11 +195,11 @@ func TestNoMotionTicksOncePerSecond(t *testing.T) {
 				m.live.retryUntil = time.Now().Add(125 * time.Second)
 				m.applyEnvMsg(tc.env)
 				m.applySettings(&settingsReply{Settings: []settingValue{{Key: "reduce_motion", Value: tc.saved}}})
-				assertContains(t, stripANSI(m.liveRow()), "▪ Working", "12s", "2m 05s")
+				assertContains(t, stripANSI(m.liveRow()), "▪ Working", "12s", "2m 05s", "Esc stops · retry in 2m 05s")
 				cmd := m.scheduleTick()
-				for _, want := range []string{"2m 04s", "2m 03s"} {
+				for _, want := range []string{"retry in 2m 04s", "retry in 2m 03s"} {
 					cmd = m.updateTick(motionTickAfter(t, cmd, time.Second))
-					assertContains(t, stripANSI(m.liveRow()), "▪ Working", want)
+					assertContains(t, stripANSI(m.liveRow()), "▪ Working", want, "Esc stops")
 				}
 				assertContains(t, stripANSI(m.liveRow()), "14s")
 			})
@@ -209,9 +242,68 @@ func TestRetryCountdownRoundsUpToTheWholeSecond(t *testing.T) {
 	}
 	for _, step := range steps {
 		now = now.Add(step.after)
-		want := "rate limited · retrying in " + step.want + " · esc stops"
+		want := "Esc stops · retry in " + step.want
 		if got := stripANSI(m.liveRow()); !strings.Contains(got, want) {
 			t.Fatalf("live row %v before the retry = %q, want %q", m.live.retryUntil.Sub(now), got, want)
 		}
 	}
+}
+
+func retryActiveModel(t *testing.T, width int) model {
+	t.Helper()
+	now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+	m := newTestModel(new(fakeCaller), Options{})
+	m.conn.clock = func() time.Time { return now }
+	m.screen.width = width
+	m, _ = drive(t, m, newNotification("turn/started", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}`)))
+	m, _ = drive(t, m, newNotification("turn/plan/updated", []byte(`{"threadId":"t1","turnId":"turn-1","explanation":"Running checks","plan":[{"step":"Run the test suite","status":"inProgress"},{"step":"Report the result","status":"pending"}]}`)))
+	m, _ = drive(t, m, newNotification("item/started", []byte(`{"threadId":"t1","turnId":"turn-1","item":{"id":"item-1","type":"commandExecution","command":"go test ./...","status":"inProgress"}}`)))
+	m, _ = drive(t, m, newNotification("dalgona/retry/wait", []byte(`{"threadId":"t1","turnId":"turn-1","remainingMs":108000}`)))
+	return m
+}
+
+func TestRetryWaitWholeAtNarrowWidths(t *testing.T) {
+	t.Parallel()
+	for _, width := range []int{40, 60, 100} {
+		m := retryActiveModel(t, width)
+		dock := stripANSI(dockText(m))
+		if !strings.Contains(dock, "Esc stops · retry in 1m 48s") {
+			t.Fatalf("width %d: dock = %q, want %q", width, dock, "Esc stops · retry in 1m 48s")
+		}
+		if strings.Count(dock, "Esc") != 1 {
+			t.Fatalf("width %d: dock = %q, want exactly one Esc", width, dock)
+		}
+		if strings.Contains(dock, "Esc Esc") {
+			t.Fatalf("width %d: dock = %q, want no duplicated Esc hint", width, dock)
+		}
+		if strings.Contains(dock, "Verified") {
+			t.Fatalf("width %d: dock = %q, want no Verified text", width, dock)
+		}
+		if got := cellCount(m, stripANSI(m.liveRow())); got > width-1 {
+			t.Fatalf("width %d: live row = %q (%d cells), want at most %d cells", width, m.liveRow(), got, width-1)
+		}
+	}
+}
+
+func TestStopHintHiddenWhilePanelOwnsEsc(t *testing.T) {
+	t.Parallel()
+	caller := new(fakeCaller)
+	m := newTestModel(caller, Options{})
+	m.screen.width = 120
+	m.screen.height = 30
+	m, _ = drive(t, m, newNotification("turn/started", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}`)))
+	assertContains(t, stripANSI(dockText(m)), "Esc Esc stops")
+	m.openSettings()
+	if dock := stripANSI(dockText(m)); strings.Contains(dock, "Esc Esc stops") {
+		t.Fatalf("dock with Settings open = %q, want no Esc Esc stops hint", dock)
+	}
+	caller.calls = nil
+	m, _ = drive(t, m, press(tea.KeyEscape, 0, ""))
+	if len(caller.calls) != 0 {
+		t.Fatalf("Esc closing Settings sent %v, want no RPC call", caller.calls)
+	}
+	if got := stripANSI(m.liveRow()); !strings.Contains(got, "Working") || strings.Contains(got, "Stopping") {
+		t.Fatalf("live row after Esc closed Settings = %q, want Working with no pending interrupt", got)
+	}
+	assertContains(t, stripANSI(dockText(m)), "Esc Esc stops")
 }

@@ -91,7 +91,7 @@ func withoutStack(record Record) Record {
 	return record
 }
 
-func maskFailingStep(step *FailureStep, masker Masker) *FailureStep {
+func maskFailingStep(step *FailureStep, masker Masker, workspace, product string) *FailureStep {
 	if step == nil {
 		return nil
 	}
@@ -103,6 +103,10 @@ func maskFailingStep(step *FailureStep, masker Masker) *FailureStep {
 	masked, err := masker.MaskWithError(string(encoded))
 	if err != nil {
 		unavailable := UnavailableStep(ReasonMaskingFailed)
+		return &unavailable
+	}
+	if reason := stepPrivacyReason(masked, workspace, product); reason != "" {
+		unavailable := UnavailableStep(reason)
 		return &unavailable
 	}
 	var decoded FailureStep

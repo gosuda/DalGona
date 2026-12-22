@@ -238,6 +238,7 @@ func awaitWorkspaceChange(t *testing.T, w *workspaceWindow, watchID, rel string)
 }
 
 func TestWorkspaceUnwatchStopsNotifications(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		threadID := startWorkspaceThread(t, r, r.cwd)
 		w := openWorkspaceWindow(t, r)
@@ -305,6 +306,7 @@ func walkListing(t *testing.T, w *workspaceWindow, id string, limit int) ([]stri
 }
 
 func TestWorkspaceListWalksEveryNameOnce(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		want := append(seedNumberedFiles(t, r.cwd, 600), "zdir")
 		writeTree(t, r.cwd, map[string]string{"zdir/inner.txt": "inner"})

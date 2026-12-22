@@ -381,6 +381,7 @@ func toolStartedMembers(e ToolStarted) []member {
 	}
 	fields = optionalRaw(fields, "args", e.Args)
 	fields = optionalBlobField(fields, "args_blob", e.ArgsBlob)
+	fields = optionalString(fields, "args_sha", e.ArgsSHA)
 	if len(e.Files) > 0 {
 		fields = append(fields, field("files", arrayValue(e.Files, fileChangeValue)))
 	}

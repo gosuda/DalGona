@@ -94,7 +94,6 @@ func (m model) update(msg tea.Msg) (model, tea.Cmd) {
 
 func (m *model) reduce(msg tea.Msg) tea.Cmd {
 	before := m.input.draft().Value()
-	notice := m.notice
 	command := m.handleMsg(msg)
 	if m.startupLoginPending() {
 		command = tea.Batch(command, m.offerStartupLogin())
@@ -105,13 +104,19 @@ func (m *model) reduce(msg tea.Msg) tea.Cmd {
 		m.saveWorkspaceDraft()
 		command = tea.Batch(command, m.matchKeywords())
 	}
-	if m.notice != notice {
-		m.noticePrinted = false
-	}
 	if !m.noticePrinted {
 		m.commitOverflowNotice()
 	}
+	m.retrySettingsOverflow()
 	return command
+}
+
+func (m *model) retrySettingsOverflow() {
+	p := m.settings
+	if p == nil || p.saveErr == "" || p.saveErrPrinted {
+		return
+	}
+	p.saveErrPrinted = m.commitOverflow(p.saveErr, p.saveErr, true)
 }
 
 func (m *model) updateTerminal(msg tea.Msg) (tea.Cmd, bool) {
@@ -189,10 +194,12 @@ func (m *model) updateFrame(msg tea.Msg) bool {
 	case tea.TerminalVersionMsg:
 		m.anchorState().tmux = strings.HasPrefix(msg.Name, "tmux ")
 	case printedMsg:
-		m.anchorState().restoreRow = 0
-		m.out.printing = false
-		m.out.started = true
-		m.watchdog.clearPrint()
+		if msg.prints == m.anchorState().prints {
+			m.anchorState().restoreRow = 0
+			m.out.printing = false
+			m.out.started = true
+			m.watchdog.clearPrint()
+		}
 	case settledMsg:
 		if msg.n == m.out.settleN {
 			m.out.settling = false
@@ -229,24 +236,37 @@ func (m *model) updateAsync(msg tea.Msg) tea.Cmd {
 }
 
 func (m *model) applyResultMessage(msg resultMsg) tea.Cmd {
+	if m.applyEarlyResult(msg) {
+		return nil
+	}
+	return m.applyResult(msg)
+}
+
+func (m *model) applyEarlyResult(msg resultMsg) bool {
 	switch msg.op {
 	case "resumeSearch":
 		m.applyResumeSearch(msg)
-		return nil
+		return true
 	case "keywordMatch":
 		m.applyKeywordMatch(msg)
+		return true
+	}
+	return false
+}
+
+func (m *model) stagePanelDraftRestore(msg resultMsg) func() {
+	if msg.op != "send" && msg.op != "steer" {
 		return nil
-	case "send", "steer":
-		if draft := m.input.panelDraft; draft != nil && msg.err != nil {
-			defer m.resumePanelCommand(m.input.composer, draft)
-			m.input.composer, m.input.panelDraft = draft.editor, nil
-		}
 	}
-	command := m.applyResult(msg)
-	if msg.err != nil && m.approvalSteerable() && m.composerHasDraft() {
-		m.approvals[0].steer = true
+	draft := m.input.panelDraft
+	if draft == nil || msg.err == nil {
+		return nil
 	}
-	return command
+	command := m.input.composer
+	m.input.composer, m.input.panelDraft = draft.editor, nil
+	return func() {
+		m.resumePanelCommand(command, draft)
+	}
 }
 
 func (m *model) decisionKey(msg tea.KeyPressMsg) tea.Cmd {
@@ -299,20 +319,23 @@ func (m *model) overlayKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	switch {
 	case m.review != nil:
 		if key == "/" {
+			m.closeHelpForSlash(key)
 			m.closeReview()
 			return m.panelCommand(msg), true
 		}
 		m.reviewKey(msg)
 		return nil, true
-	case key == "ctrl+o":
+	case m.screen.keys.match(keyReview, msg):
 		m.input.exitPrefix = ""
 		return m.openReviewShortcut(), true
 	case m.panelCommandFocused():
+		m.closeHelpForSlash(key)
 		return m.panelCommandKey(msg), true
 	case m.decisionExit(key):
 		m.quit()
 		return nil, true
 	case m.hasDecision():
+		m.closeHelpForSlash(key)
 		return m.decisionKey(msg), true
 	case m.panelStartsCommand(key):
 		return m.panelCommand(msg), true
@@ -332,7 +355,7 @@ func (m *model) panelCommandKey(msg tea.KeyPressMsg) tea.Cmd {
 	if !m.hasDecision() && m.panelStartsCommand(key) {
 		return m.panelCommand(msg)
 	}
-	if key != "enter" && key != "alt+enter" {
+	if key != "enter" && !m.screen.keys.match(keyQueueFollowup, msg) {
 		return m.updateComposer(msg)
 	}
 	if len(m.input.composer.chips) == 0 && m.input.composer.Value() == "/exit" {
@@ -346,7 +369,7 @@ func (m *model) commandLineKey(msg tea.KeyPressMsg, key string) tea.Cmd {
 	if m.input.mode != inputShell {
 		return m.promptKey(msg, key)
 	}
-	if key == "enter" || key == "alt+enter" {
+	if key == "enter" || m.screen.keys.match(keyQueueFollowup, msg) {
 		_, command, _ := m.slashSubmit(m.input.composer, "")
 		return command
 	}
@@ -369,6 +392,13 @@ func (m *model) panelStartsCommand(key string) bool {
 	if key != "/" {
 		return false
 	}
+	if m.help != nil {
+		return true
+	}
+	return m.panelStartsUnderlyingCommand()
+}
+
+func (m *model) panelStartsUnderlyingCommand() bool {
 	switch {
 	case m.list != nil:
 		return m.list.kind == queueKind || (m.list.pending == "" && m.list.kind != historyKind && m.input.field.value() == "")
@@ -379,7 +409,7 @@ func (m *model) panelStartsCommand(key string) bool {
 	case m.info != nil:
 		return !m.infoTyping()
 	}
-	return m.help != nil
+	return false
 }
 
 func (m *model) resumePanelCommand(command editor, draft *suspendedDraft) {
@@ -394,27 +424,42 @@ func (m *model) panelCommandFocused() bool {
 }
 
 func (m *model) panelCommand(msg tea.KeyPressMsg) tea.Cmd {
-	if !m.hasDecision() && m.panelStartsCommand(msg.String()) {
-		switch {
-		case m.list != nil:
-			m.closeList()
-		case m.settings != nil:
-			m.closeSettings()
-		case m.login != nil:
-			m.closeLogin()
-		case m.info != nil:
-			m.closeInfo()
-		default:
-			m.help = nil
-		}
+	m.leavePanelForCommand(msg.String())
+	m.suspendDraftForCommand()
+	m.input.composer.SetValue("")
+	return m.updateComposer(msg)
+}
+
+func (m *model) leavePanelForCommand(key string) {
+	if m.help != nil {
+		m.closeHelp()
+		return
 	}
+	if m.hasDecision() || !m.panelStartsCommand(key) {
+		return
+	}
+	m.closePanelForCommand()
+}
+
+func (m *model) closePanelForCommand() {
+	switch {
+	case m.list != nil:
+		m.closeList()
+	case m.settings != nil:
+		m.closeSettings()
+	case m.login != nil:
+		m.closeLogin()
+	case m.info != nil:
+		m.closeInfo()
+	}
+}
+
+func (m *model) suspendDraftForCommand() {
 	if m.input.panelDraft == nil {
 		m.input.panelDraft = &suspendedDraft{editor: m.input.composer}
 		m.matchSeq++
 	}
 	m.input.panelDraft.list = m.list
-	m.input.composer.SetValue("")
-	return m.updateComposer(msg)
 }
 
 func (m *model) openReviewShortcut() tea.Cmd {
@@ -486,35 +531,39 @@ func (m *model) keyCommand(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *model) promptKey(msg tea.KeyPressMsg, key string) tea.Cmd {
-	if cmd, handled := m.promptShortcutKey(key); handled {
+	if cmd, handled := m.promptShortcutKey(msg); handled {
 		return cmd
 	}
-	switch key {
-	case "enter":
+	switch {
+	case key == "enter":
 		return m.enterPrompt()
-	case "alt+enter":
+	case m.screen.keys.match(keyQueueFollowup, msg):
 		return m.queueFollowup()
-	case "?":
+	case key == "?":
+		if m.questionTextActive(msg) {
+			return m.composerKey(msg, key)
+		}
 		return m.questionKey(msg, key)
-	case "esc":
+	case key == "esc":
 		return m.escape()
 	default:
 		return m.composerKey(msg, key)
 	}
 }
 
-func (m *model) promptShortcutKey(key string) (tea.Cmd, bool) {
-	switch key {
-	case "ctrl+v":
+func (m *model) promptShortcutKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	key := msg.String()
+	switch {
+	case key == "ctrl+v":
 		return m.clipboardImage(), true
-	case "ctrl+r":
+	case m.screen.keys.match(keyHistory, msg):
 		m.openHistorySearch()
 		return nil, true
-	case "ctrl+g":
+	case !m.machineCapable() && m.screen.keys.match(keyEditor, msg):
 		return m.openExternalEditor(), true
-	case "shift+tab":
+	case m.screen.keys.match(keyCycleMode, msg):
 		return m.cyclePromptMode(), true
-	case "alt+b":
+	case key == "alt+b":
 		if m.thread.parentID == "" {
 			return nil, false
 		}
@@ -526,8 +575,13 @@ func (m *model) promptShortcutKey(key string) (tea.Cmd, bool) {
 
 func (m *model) updateKey(msg tea.KeyPressMsg) tea.Cmd {
 	m.mousePending = mouseChoice{}
-	if msg.String() == "f6" {
+	if msg.Code == tea.KeyF6 {
+		m.clearGuard()
 		m.mouseEnabled = !m.mouseEnabled
+		return nil
+	}
+	if m.handleKeysShortcut(msg) {
+		m.clearGuard()
 		return nil
 	}
 	abandon := msg.String() == "esc" && m.panelCommandFocused()
@@ -545,11 +599,11 @@ func (m *model) updateKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *model) followupKey(msg tea.KeyPressMsg) bool {
-	switch msg.String() {
-	case "alt+q":
+	switch {
+	case msg.String() == "alt+q":
 		m.openQueue()
 		return true
-	case "alt+up":
+	case m.screen.keys.match(keyRecallQueued, msg):
 		if m.input.composer.empty() && len(m.queue) > 0 {
 			m.dequeueFollowup()
 			return true
@@ -616,17 +670,32 @@ func (m *model) escape() tea.Cmd {
 		m.showRecovery(recovery{detail: m.conn.lost, action: m.connectionAction()})
 		return nil
 	}
+	if m.thread.interruptPending {
+		return nil
+	}
 	if !m.turnLive() {
 		if m.thread.state == stateIdle {
 			return m.idleEscape()
 		}
-		return m.interrupt()
+		return m.stopTurn()
 	}
 	if _, waiting := m.retryRemaining(); waiting || m.hint.pending == "interrupt" {
 		m.clearHint()
-		return m.interrupt()
+		return m.stopTurn()
 	}
 	return m.setHint("Esc again to interrupt", "interrupt")
+}
+
+func (m *model) stopTurn() tea.Cmd {
+	if m.thread.interruptPending {
+		return nil
+	}
+	if busyWord(m.thread.state) == "" {
+		m.quietNotice(quietWord(m.thread.state))
+		return nil
+	}
+	m.thread.interruptPending = true
+	return m.interruptTurn(m.thread.id, m.thread.turnID)
 }
 
 func (m *model) loseConnection(cause error) {
@@ -762,18 +831,8 @@ func (m *model) updateComposer(msg tea.Msg) tea.Cmd {
 }
 
 func (m *model) handlePasteMsg(paste tea.PasteMsg) (tea.Cmd, bool) {
-	if len(paste.Content) > pasteLimit {
-		m.rearmOpenDecision()
-		m.noticef("paste is %s; limit: 1 MiB; save it to a file and mention it with @path", overLimitSize(len(paste.Content), pasteLimit))
-		return nil, true
-	}
-	if m.review != nil {
-		m.rearmOpenDecision()
-		return nil, true
-	}
-	if m.panelCommandFocused() && m.panelOpen() {
-		m.rearmOpenDecision()
-		return nil, m.refuseComposerText(paste.Content)
+	if handled, stop := m.overlayPasteRefusal(paste.Content); stop {
+		return nil, handled
 	}
 	if card := m.activeAsk(); card != nil {
 		return nil, m.pasteAsk(card, paste.Content)
@@ -790,6 +849,26 @@ func (m *model) handlePasteMsg(paste tea.PasteMsg) (tea.Cmd, bool) {
 		return m.imagePasteCmd(paste.Content, m.input.composer.cursor), false
 	}
 	return nil, false
+}
+
+func (m *model) overlayPasteRefusal(text string) (handled, stop bool) {
+	if m.help != nil {
+		return true, true
+	}
+	if len(text) > pasteLimit {
+		m.rearmOpenDecision()
+		m.noticef("paste is %s; limit: 1 MiB; save it to a file and mention it with @path", overLimitSize(len(text), pasteLimit))
+		return true, true
+	}
+	if m.review != nil {
+		m.rearmOpenDecision()
+		return true, true
+	}
+	if m.panelCommandFocused() && m.panelOpen() {
+		m.rearmOpenDecision()
+		return m.refuseComposerText(text), true
+	}
+	return false, false
 }
 
 func (m *model) pasteField(text string) bool {
@@ -897,7 +976,11 @@ func (m model) frame() tea.View {
 }
 
 func (m *model) noticef(format string, args ...any) {
-	m.notice = sanitizeText(fmt.Sprintf(format, args...))
+	text := sanitizeText(fmt.Sprintf(format, args...))
+	if text != m.notice {
+		m.noticePrinted = false
+	}
+	m.notice = text
 	m.noticeAction = ""
 	m.noticeError = false
 	m.noticeRetry = false
@@ -916,16 +999,24 @@ func (m *model) commitOverflowNotice() {
 }
 
 func (m *model) commitOverflow(text, line string, failed bool) bool {
+	live := m.decideLive(terminalWidth(m.screen.width))
+	if live.plain != line || (live.kind != liveKindNotice && live.kind != liveKindSettings) {
+		return false
+	}
 	if m.screen.cells(line) <= m.liveFreeWidth() {
 		return false
 	}
+	m.commitNotice(fmt.Sprintf("note:%d", m.noticeN), text, failed)
+	m.noticeN++
+	return true
+}
+
+func (m *model) commitNotice(key, text string, failed bool) {
 	var paint func(string) string
 	if failed {
 		paint = func(part string) string { return m.screen.theme.paintBold(roleFailedText, part) }
 	}
-	m.guardCommit(fmt.Sprintf("note:%d", m.noticeN), append(m.gutterRows(text, paint), ""))
-	m.noticeN++
-	return true
+	m.guardCommit(key, append(m.gutterRows(text, paint), ""))
 }
 
 func (m *model) applyModeReport(msg tea.ModeReportMsg) {

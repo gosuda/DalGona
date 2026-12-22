@@ -48,7 +48,7 @@ func randomProjectionInput(t *testing.T, random *rand.Rand, source *rand.ChaCha8
 
 func checkProjection(t *testing.T, c projectionCase) {
 	t.Helper()
-	if len(c.data) <= projectionLimit {
+	if len(c.data) <= ProjectionLimit {
 		if c.truncated || c.got != string(c.data) {
 			t.Fatalf("small input truncated=%v", c.truncated)
 		}
@@ -60,7 +60,7 @@ func checkProjection(t *testing.T, c projectionCase) {
 	if utf8.Valid(c.data) && !utf8.ValidString(c.got) {
 		t.Fatalf("valid input lost UTF-8 for keep %d", c.keep)
 	}
-	if len(c.got) > projectionLimit+256 {
+	if len(c.got) > ProjectionLimit+256 {
 		t.Fatalf("projection too large: %d", len(c.got))
 	}
 	checkProjectionWindow(t, c)

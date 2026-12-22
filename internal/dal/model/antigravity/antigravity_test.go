@@ -101,20 +101,22 @@ func newCloudCode(t *testing.T, reply func(bool) string) (*cloudCode, *httptest.
 
 func refreshingSource(t *testing.T, refreshes *atomic.Int32) *oauth.Source {
 	t.Helper()
-	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
 		refreshes.Add(1)
 		if err := r.ParseForm(); err != nil || r.PostForm.Get("refresh_token") != "stale-refresh" || r.PostForm.Get("client_secret") == "" {
 			http.Error(w, "bad refresh", http.StatusBadRequest)
 			return
 		}
 		_, _ = io.WriteString(w, `{"access_token":"fresh-access","expires_in":3600}`)
-	}))
+	})
+	tokens := httptest.NewServer(mux)
 	t.Cleanup(tokens.Close)
 	provider, ok := oauth.ProviderByID("antigravity")
 	if !ok {
 		t.Fatal("ProviderByID has no antigravity entry")
 	}
-	provider.TokenURL = tokens.URL
+	provider.TokenURL = tokens.URL + "/token"
 	return oauth.NewSource(provider, func(context.Context) (oauth.Token, error) {
 		return oauth.Token{Access: "stale-access", Refresh: "stale-refresh", Expires: time.Now().Add(-time.Second)}, nil
 	}, nil)

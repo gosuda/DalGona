@@ -127,7 +127,7 @@ func firstTermRune(flat string, terms []string) int {
 	if best < 0 {
 		return -1
 	}
-	return utf8.RuneCountInString(flat[:best])
+	return utf8.RuneCountInString(lower[:best])
 }
 
 type threadSearchTool struct {

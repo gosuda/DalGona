@@ -117,6 +117,7 @@ func startEmulatedThrough(em *cvt.Emulator, input io.Reader, inject *injection, 
 	output := newDockOutput(through(wire), input, func(msg dockWrittenMsg) { program.Send(msg) })
 	program = tea.NewProgram(
 		noInit{model: newModel(new(fakeCaller), Options{}, nil), inject: inject},
+		testTerminalEnvironment(),
 		tea.WithInput(input),
 		tea.WithOutput(output),
 		tea.WithWindowSize(width, height),

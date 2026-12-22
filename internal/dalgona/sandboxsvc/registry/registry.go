@@ -112,7 +112,7 @@ func (r *Registry) construct(ctx context.Context, spec config.RunnerSpec) (sandb
 	case "docker":
 		return docker.NewFromEnv(runner.Bootstrap)
 	case "sprites":
-		token, err := r.token("sprites", "SPRITES_TOKEN")
+		token, err := r.token(ctx, "sprites", "SPRITES_TOKEN")
 		if err != nil {
 			return nil, err
 		}
@@ -123,16 +123,16 @@ func (r *Registry) construct(ctx context.Context, spec config.RunnerSpec) (sandb
 		}
 		return modal.NewFromEnvCtx(ctx, runner.Bootstrap)
 	case "sandbox0":
-		return r.sandbox0()
+		return r.sandbox0(ctx)
 	case "cloudflare":
-		return r.cloudflare(spec)
+		return r.cloudflare(ctx, spec)
 	default:
 		return nil, fmt.Errorf("remote: unknown service %q", spec.Service)
 	}
 }
 
-func (r *Registry) sandbox0() (sandboxsvc.Service, error) {
-	token, err := r.token("sandbox0", "SANDBOX0_TOKEN")
+func (r *Registry) sandbox0(ctx context.Context) (sandboxsvc.Service, error) {
+	token, err := r.token(ctx, "sandbox0", "SANDBOX0_TOKEN")
 	if err != nil {
 		return nil, err
 	}
@@ -147,35 +147,29 @@ func (r *Registry) sandbox0() (sandboxsvc.Service, error) {
 	return sandbox0.New(client, runner.Bootstrap, r.log), nil
 }
 
-func (r *Registry) cloudflare(spec config.RunnerSpec) (sandboxsvc.Service, error) {
+func (r *Registry) cloudflare(ctx context.Context, spec config.RunnerSpec) (sandboxsvc.Service, error) {
 	if spec.URL == "" {
 		return nil, errors.New("remote: cloudflare runner needs url")
 	}
-	token, err := r.token("cloudflare", "DALGONA_CLOUDFLARE_TOKEN")
+	token, err := r.token(ctx, "cloudflare", "DALGONA_CLOUDFLARE_TOKEN")
 	if err != nil {
 		return nil, err
 	}
 	return cloudflare.New(spec.URL, token), nil
 }
 
-func (r *Registry) token(provider, env string) (string, error) {
+func (r *Registry) token(ctx context.Context, provider, env string) (string, error) {
 	if key := os.Getenv(env); key != "" {
 		return key, nil
 	}
-	if key := r.storedKey(provider); key != "" {
-		return key, nil
-	}
-	return "", fmt.Errorf("remote: %s needs %s or `dalgona login %s --api-key`", provider, env, provider)
-}
-
-func (r *Registry) storedKey(provider string) string {
-	if r.auth == nil {
-		return ""
-	}
-	for _, entry := range r.auth.Entries() {
-		if entry.ID == provider {
-			return entry.Credential.Key
+	if r.auth != nil {
+		slots, err := r.auth.StoredSlots(ctx, provider)
+		if err != nil {
+			return "", fmt.Errorf("remote: load %s credentials: %w", provider, err)
+		}
+		if len(slots) != 0 && slots[0].Key != "" {
+			return slots[0].Key, nil
 		}
 	}
-	return ""
+	return "", fmt.Errorf("remote: %s needs %s or `dalgona login %s --api-key`", provider, env, provider)
 }

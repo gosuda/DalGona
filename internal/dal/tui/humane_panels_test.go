@@ -747,7 +747,7 @@ func TestExternalEditorAndPerWorkspaceDraftRestore(t *testing.T) {
 	m := humaneModel(t, new(humaneCaller), ws)
 	m.screen.env = tea.EnvMsg{"EDITOR=ed"}
 	m = typeText(t, m, "draft before crash")
-	path, ok := workspaceDraftPath(ws)
+	path, ok := workspaceDraftPath(m.conn.remote, ws)
 	if !ok {
 		t.Fatal("workspaceDraftPath returned false for real directory")
 	}

@@ -269,7 +269,7 @@ func TestNewThreadResultAfterResumeIsDropped(t *testing.T) {
 			if m.thread.id != "t2" {
 				t.Fatalf("thread after /new then /resume t2 = %q, want t2", m.thread.id)
 			}
-			assertNoEntry(t, m, "started fresh thread")
+			assertNoEntry(t, m, "New thread · fresh thread")
 		})
 	}
 }
@@ -287,7 +287,7 @@ func TestResumeResultAfterNewThreadRequestIsDropped(t *testing.T) {
 	if m.thread.id != "fresh" {
 		t.Fatalf("thread after /resume t2 then /new = %q, want fresh", m.thread.id)
 	}
-	assertNoEntry(t, m, "resumed t2")
+	assertNoEntry(t, m, "Resumed · resumed t2")
 }
 
 func confirmFork(t *testing.T, m model) (model, tea.Cmd) {
@@ -340,6 +340,7 @@ func TestForkResultAfterResumeIsDropped(t *testing.T) {
 			if m.thread.id != "t2" {
 				t.Fatalf("thread after /fork then /resume t2 = %q, want t2", m.thread.id)
 			}
+			assertNoEntry(t, m, "Forked")
 		})
 	}
 }
@@ -356,6 +357,7 @@ func TestResumeResultAfterForkRequestIsDropped(t *testing.T) {
 	if m.thread.id != "t1" {
 		t.Fatalf("thread after the older /resume t2 answered = %q, want t1 while /fork is pending", m.thread.id)
 	}
+	assertNoEntry(t, m, "Resumed · resumed t2")
 	m = runResults(t, m, forked)
 	if m.thread.id != "forked" {
 		t.Fatalf("thread after /resume t2 then /fork = %q, want forked", m.thread.id)

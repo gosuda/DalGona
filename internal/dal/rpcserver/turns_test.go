@@ -167,6 +167,7 @@ func checkPages(t *testing.T, got []turnPage, want [][]int, fix turnFixture) {
 }
 
 func TestTurnsListPagesEqualFullRead(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -227,6 +228,7 @@ func requireNotLoaded(t *testing.T, c *wireClient, threadID string, fix turnFixt
 }
 
 func TestTurnsListItemsViews(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -331,6 +333,7 @@ func foreignTurnSeq(t *testing.T, r *rig, c *wireClient, own []uint64) uint64 {
 }
 
 func TestTurnsListRejectsCursorOffActivePath(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -436,6 +439,7 @@ func requireExcluded(t *testing.T, resumed rpc.ThreadResumeResponse, requests in
 }
 
 func TestResumeExcludeTurnsKeepsUsage(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	r.cfg.Config.Models = map[string]config.ModelSpec{"openai/gpt-test": {Price: &model.Price{
 		InputMicros: 3_000_000, OutputMicros: 15_000_000, CacheReadMicros: 300_000, CacheWriteMicros: 3_750_000,

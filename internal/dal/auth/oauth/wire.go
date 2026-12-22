@@ -268,6 +268,9 @@ func (decoded object) integer(key string) (int64, error) {
 		}
 		return number, nil
 	}
+	if value.Kind() != '0' {
+		return 0, fmt.Errorf("oauth field %s is not an integer", key)
+	}
 	decoder := json.NewDecoder(bytes.NewReader(value))
 	token, err := decoder.ReadToken()
 	if err != nil {

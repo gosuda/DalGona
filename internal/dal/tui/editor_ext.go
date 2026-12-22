@@ -120,19 +120,23 @@ func parseEditorCommand(raw string) []string {
 	return p.args
 }
 
-func workspaceDraftPath(cwd string) (string, bool) {
+func workspaceDraftPath(remote, cwd string) (string, bool) {
 	if cwd == "" {
 		return "", false
 	}
-	info, err := os.Stat(cwd)
-	if err != nil || !info.IsDir() {
-		return "", false
+	key := remote + "\x00" + cwd
+	if remote == "" {
+		info, err := os.Stat(cwd)
+		if err != nil || !info.IsDir() {
+			return "", false
+		}
+		key = filepath.Clean(cwd)
 	}
 	cacheDir, err := os.UserCacheDir()
 	if err != nil || cacheDir == "" {
 		return "", false
 	}
-	sum := sha256.Sum256([]byte(filepath.Clean(cwd)))
+	sum := sha256.Sum256([]byte(key))
 	name := hex.EncodeToString(sum[:16]) + ".draft"
 	return filepath.Join(cacheDir, "dalgona", "drafts", name), true
 }
@@ -149,7 +153,7 @@ func (m *model) writableDraftPath() (string, bool) {
 	if m.input.panelDraft != nil || (m.thread.id == "" && m.input.composer.commandDraft()) {
 		return "", false
 	}
-	return workspaceDraftPath(m.workDir())
+	return workspaceDraftPath(m.conn.remote, m.workDir())
 }
 
 func (m *model) saveWorkspaceDraft() {
@@ -213,7 +217,7 @@ func (m *model) restoreWorkspaceDraft() {
 		return
 	}
 	m.input.draftRestored = cwd
-	path, ok := workspaceDraftPath(cwd)
+	path, ok := workspaceDraftPath(m.conn.remote, cwd)
 	if !ok {
 		return
 	}

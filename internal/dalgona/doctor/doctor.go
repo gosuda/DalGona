@@ -57,12 +57,12 @@ type inspector struct {
 }
 
 func Run(ctx context.Context, env Env) int {
-	return newInspector(env).run(ctx)
+	return newInspector(ctx, env).run(ctx)
 }
 
 func Diagnose(ctx context.Context, env Env) []Row {
 	var rows []Row
-	newInspector(env).inspect(ctx, func(r Row) { rows = append(rows, r) })
+	newInspector(ctx, env).inspect(ctx, func(r Row) { rows = append(rows, r) })
 	return rows
 }
 
@@ -73,7 +73,7 @@ func ExitCode(rows []Row) int {
 	return 0
 }
 
-func newInspector(env Env) *inspector {
+func newInspector(ctx context.Context, env Env) *inspector {
 	if env.Now == nil {
 		env.Now = time.Now
 	}
@@ -81,7 +81,7 @@ func newInspector(env Env) *inspector {
 		env.Out = io.Discard
 	}
 	in := &inspector{env: env, sandboxCaps: runner.HostCapabilities, timeout: modelsTimeout}
-	in.store, in.storeErr = auth.Load(env.Home)
+	in.store, in.storeErr = auth.Load(ctx, env.Home)
 	return in
 }
 

@@ -41,6 +41,54 @@ func nestShell(levels int, inner string) string {
 	return command
 }
 
+func TestProcessKillGuardCommandDirectory(t *testing.T) {
+	daemonDir, workspace := t.TempDir(), t.TempDir()
+	t.Chdir(daemonDir)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(exe, "otherprog"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"killall", "otherprog"} {
+		if err := os.WriteFile(filepath.Join(workspace, name), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	local := newTestLocal(t, filepath.Join(t.TempDir(), "runs"))
+	spec := ProcessSpec{
+		ID: "workspace", Dir: workspace, Argv: []string{"./killall", "./otherprog"},
+		Sandbox: Sandbox{Mode: SandboxOff},
+	}
+	startTestProcess(t, local, spec)
+	if state := waitForExit(t, local, spec.ID); state.Exit.Code != 0 {
+		t.Fatalf("workspace command failed: %+v", state)
+	}
+	if err := os.Symlink(exe, filepath.Join(workspace, "daemon-alias")); err != nil {
+		t.Fatal(err)
+	}
+	spec.ID = "protected"
+	spec.Argv[1] = "./daemon-alias"
+	if err := local.Start(t.Context(), spec); !errors.Is(err, ErrProcessKillGuard) {
+		t.Fatalf("workspace alias: got %v, want ErrProcessKillGuard", err)
+	}
+}
+
+func TestProcessKillGuardExecutableAlias(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := t.TempDir() + "/otherprog"
+	if err := os.Symlink(exe, alias); err != nil {
+		t.Fatal(err)
+	}
+	if !testGuard().refusesTokens([]string{"killall", alias}, 0) {
+		t.Fatal("guard allowed killall targeting the daemon executable through a symlink")
+	}
+}
+
 func TestProcessKillGuard(t *testing.T) {
 	refused := []string{
 		"kill -1",
@@ -86,6 +134,8 @@ func TestProcessKillGuard(t *testing.T) {
 		"pkill -9 -x dalgona",
 		"pkill -u root dalgona",
 		"killall dalgona",
+		"killall /path/to/dalgona",
+		"killall -I /path/to/DAL",
 		"killall dal",
 		"killall ''",
 		"pkill ''",
@@ -112,6 +162,8 @@ func TestProcessKillGuard(t *testing.T) {
 		`bash -c "bash -c 'kill 4242'"`,
 		"zsh -c 'kill $PPID'",
 		"eval kill 4242",
+		`watch 'kill -9 $PPID'`,
+		`env /usr/bin/watch 'kill 4242'`,
 		`eval "kill \$PPID"`,
 		`echo "$(kill 4242)"`,
 		"echo `kill 4242`",
@@ -152,6 +204,9 @@ func TestProcessKillGuard(t *testing.T) {
 		"killall -rI 'FAKE.*'",
 	}
 	allowed := []string{
+		"watch ls",
+		"killall otherprog",
+		"killall /path/to/otherprog",
 		"kill -0 4300",
 		"kill 4300",
 		"kill -9 4300 4301",
@@ -243,7 +298,7 @@ func TestCheckProcessKillGuard(t *testing.T) {
 		{"kill", "-1"},
 	}
 	for _, argv := range refused {
-		err := CheckProcessKillGuard(argv, guardDaemonPID, guardParentPID)
+		err := CheckProcessKillGuard(ProcessSpec{Argv: argv}, guardDaemonPID, guardParentPID)
 		if !errors.Is(err, ErrProcessKillGuard) {
 			t.Errorf("CheckProcessKillGuard(%q) = %v, want ErrProcessKillGuard", argv, err)
 			continue
@@ -263,7 +318,7 @@ func TestCheckProcessKillGuard(t *testing.T) {
 		{"sh", "-c", "sleep 1"},
 	}
 	for _, argv := range allowed {
-		if err := CheckProcessKillGuard(argv, guardDaemonPID, guardParentPID); err != nil {
+		if err := CheckProcessKillGuard(ProcessSpec{Argv: argv}, guardDaemonPID, guardParentPID); err != nil {
 			t.Errorf("CheckProcessKillGuard(%q) = %v, want nil", argv, err)
 		}
 	}
@@ -276,10 +331,10 @@ func TestProcessKillGuardMatchesRunningBinaryName(t *testing.T) {
 	}
 	name := regexp.QuoteMeta(filepath.Base(exe))
 	pids := [2]int{guardDaemonPID, guardParentPID}
-	if err := CheckProcessKillGuard([]string{"pkill", name}, pids[0], pids[1]); !errors.Is(err, ErrProcessKillGuard) {
+	if err := CheckProcessKillGuard(ProcessSpec{Argv: []string{"pkill", name}}, pids[0], pids[1]); !errors.Is(err, ErrProcessKillGuard) {
 		t.Fatalf("pkill of the running binary name = %v, want ErrProcessKillGuard", err)
 	}
-	if err := CheckProcessKillGuard([]string{"pkill", name + "-suffix-for-test"}, pids[0], pids[1]); err != nil {
+	if err := CheckProcessKillGuard(ProcessSpec{Argv: []string{"pkill", name + "-suffix-for-test"}}, pids[0], pids[1]); err != nil {
 		t.Fatalf("pkill of an unrelated name = %v, want nil", err)
 	}
 }
@@ -290,10 +345,10 @@ func TestProcessKillGuardMatchesParentProcessName(t *testing.T) {
 		t.Skip("process names are not readable on this platform")
 	}
 	name := regexp.QuoteMeta(labels[0])
-	if err := CheckProcessKillGuard([]string{"pkill", name}, os.Getpid(), os.Getppid()); !errors.Is(err, ErrProcessKillGuard) {
+	if err := CheckProcessKillGuard(ProcessSpec{Argv: []string{"pkill", name}}, os.Getpid(), os.Getppid()); !errors.Is(err, ErrProcessKillGuard) {
 		t.Fatalf("pkill of the parent name %q = %v, want ErrProcessKillGuard", labels[0], err)
 	}
-	if err := CheckProcessKillGuard([]string{"pkill", name + "-suffix-for-test"}, os.Getpid(), os.Getppid()); err != nil {
+	if err := CheckProcessKillGuard(ProcessSpec{Argv: []string{"pkill", name + "-suffix-for-test"}}, os.Getpid(), os.Getppid()); err != nil {
 		t.Fatalf("pkill of an unrelated name = %v, want nil", err)
 	}
 }

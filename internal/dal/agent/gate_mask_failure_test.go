@@ -9,7 +9,7 @@ import (
 
 func TestGateMaskFailureSkipsInjectedDecider(t *testing.T) {
 	home := t.TempDir()
-	store, err := auth.NewWithPatterns(home, []string{`token-[a-z]{8}`})
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{`token-[a-z]{8}`})
 	if err != nil {
 		t.Fatal(err)
 	}

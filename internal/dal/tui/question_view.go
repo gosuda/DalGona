@@ -79,7 +79,7 @@ func (m *model) scrollAsk(card *questionCard, key string) bool {
 		delta = -1
 	case key == "pgdown":
 		delta = 1
-	case card.ask.panel == "preview", card.ask.panel == "actions":
+	case card.ask.panel == "preview":
 		delta = panelScrollStep(key)
 	}
 	if delta == 0 {
@@ -156,8 +156,6 @@ func (v *askView) title() string {
 		return "Answer sent"
 	case v.panel == "dismiss":
 		return "Dismiss questions?"
-	case v.panel == "actions":
-		return "Actions"
 	case v.panel == "preview":
 		return "Preview · " + c.text[c.index].header
 	case c.isReview():
@@ -189,8 +187,6 @@ func (v *askView) askBody() {
 		v.appendText("Waiting for confirmation.", false)
 	case v.panel == "dismiss":
 		v.appendText("Discard these answers and notes?", false)
-	case v.panel == "actions":
-		v.actions()
 	case v.panel == "preview":
 		v.preview()
 	case c.isReview():
@@ -379,23 +375,6 @@ func (v *askView) reviewAnswer(i int) {
 	}
 }
 
-func (v *askView) actions() {
-	c := v.card
-	if c.isReview() {
-		v.appendText("↑/↓ or Tab focus · e Edit · Enter Edit or Submit", false)
-	} else {
-		v.appendText("Enter advance · s Skip · Esc back", false)
-		if c.freeText() {
-			v.appendText("e edit · Ctrl+U clear field · Esc keep text", false)
-		} else {
-			v.appendText("↑/↓ or Tab focus · Space choose · "+c.digitHint()+" · p preview", false)
-			v.appendText("o note on chosen option", false)
-		}
-		v.appendText("a question note", false)
-	}
-	v.appendText("d Dismiss · PgUp/PgDn scroll", false)
-}
-
 func (v *askView) askFooter() {
 	if v.height < 2 {
 		return
@@ -505,7 +484,7 @@ func (v *askView) hints() (string, []string) {
 		if a.review != len(c.text) {
 			primary = "Enter Edit"
 		}
-		return primary, []string{"↑/↓ focus", "e Edit", "Esc Back", "d Dismiss", "? Actions"}
+		return primary, []string{"↑/↓ focus", "e Edit", "Esc Back", "d Dismiss"}
 	case a.edit != "":
 		if c.askMultiline() {
 			return "Esc Done", []string{"Enter newline", "Ctrl+U clear"}
@@ -528,15 +507,15 @@ func (c *questionCard) askAdvanceHint() string {
 func (c *questionCard) askChoiceHints() []string {
 	switch {
 	case c.freeText():
-		return []string{"e edit", "s Skip", "? Actions", "n note", "d Dismiss"}
+		return []string{"e edit", "s Skip", "n note", "d Dismiss"}
 	case c.params.Questions[c.index].Input == "boolean":
-		return []string{"y yes", "n no", "s Skip", "? Actions", "a note", "o option note", "d Dismiss"}
+		return []string{"y yes", "n no", "s Skip", "a note", "o option note", "d Dismiss"}
 	default:
 		pick := "Space choose"
 		if c.multi() {
 			pick = "Space toggle"
 		}
-		return []string{c.digitHint(), "? Actions", pick, "s Skip", "p preview", "↑/↓ focus", "n note", "o option note", "d Dismiss"}
+		return []string{c.digitHint(), pick, "s Skip", "p preview", "↑/↓ focus", "n note", "o option note", "d Dismiss"}
 	}
 }
 

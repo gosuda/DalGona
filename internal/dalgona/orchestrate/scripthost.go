@@ -218,7 +218,7 @@ func (e extension) prompted(item event.Seqd, turnID string) (bool, bool) {
 		return false, false
 	}
 	text, err := e.thread.LoadText(value.Text, value.TextBlob)
-	return err == nil && (strings.HasPrefix(text, externalPrompt) || strings.HasPrefix(text, externalRecipePrompt)), true
+	return err == nil && (strings.HasPrefix(text, externalPrompt) || isScriptTurnPrompt(text)), true
 }
 
 func (e extension) ResumeExternalTurn(ctx context.Context) error {
@@ -226,8 +226,8 @@ func (e extension) ResumeExternalTurn(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if isRecipeExternalTurn(e.thread, records) {
-		return e.resumeRecipeExternalTurn(ctx, records, state)
+	if scripts, target := scriptTurnRecords(e.thread, records); scripts != nil {
+		return e.resumeScriptExternalTurn(ctx, scripts, target)
 	}
 	if _, ok := state.Scripts[e.thread.ID()]; !ok {
 		for _, item := range slices.Backward(records) {
@@ -244,32 +244,88 @@ func (e extension) ResumeExternalTurn(ctx context.Context) error {
 	return err
 }
 
-func isRecipeExternalTurn(thread *agent.Thread, records []event.Seqd) bool {
-	for _, item := range slices.Backward(records) {
+type scriptTurnTarget struct {
+	sessionPrefix string
+	turnEndPrefix string
+	recipeEntry   string
+}
+
+func (target scriptTurnTarget) matches(start event.ScriptStarted) bool {
+	switch {
+	case target.sessionPrefix != "":
+		return strings.HasPrefix(start.RunID, target.sessionPrefix)
+	case strings.HasPrefix(start.RunID, target.turnEndPrefix):
+		return false
+	case target.recipeEntry != "":
+		return start.Entry == target.recipeEntry
+	default:
+		return true
+	}
+}
+
+func scriptTurnRecords(thread *agent.Thread, records []event.Seqd) ([]event.Seqd, scriptTurnTarget) {
+	for i, item := range slices.Backward(records) {
 		if _, ok := item.Event.(event.TurnStarted); ok {
-			return false
+			return nil, scriptTurnTarget{}
 		}
 		value, ok := item.Event.(event.UserMessage)
 		if !ok || value.Kind != string(agent.InputPrompt) || !value.Verbatim {
 			continue
 		}
 		text, err := thread.LoadText(value.Text, value.TextBlob)
-		return err == nil && strings.HasPrefix(text, externalRecipePrompt)
+		if err != nil || !isScriptTurnPrompt(text) {
+			return nil, scriptTurnTarget{}
+		}
+		return records[i+1:], scriptTarget(thread.ID(), value.TurnID, text)
 	}
-	return false
+	return nil, scriptTurnTarget{}
 }
 
-func (e extension) resumeRecipeExternalTurn(ctx context.Context, records []event.Seqd, state event.State) error {
-	runID, done, hasDone := latestTurnRecipeScript(records, state)
-	if hasDone {
-		return scriptCompletedError(done)
+func scriptTarget(threadID, turnID, text string) scriptTurnTarget {
+	target := scriptTurnTarget{turnEndPrefix: turnID + "/" + EventTurnEnd + "/hook:"}
+	if strings.HasPrefix(text, externalSessionStartPrompt) {
+		target.sessionPrefix = threadID + "/" + EventSessionStart + "/hook:"
+	} else if entry, recipe := strings.CutPrefix(text, externalRecipePrompt); recipe {
+		target.recipeEntry = entry
 	}
+	return target
+}
+
+func isScriptTurnPrompt(text string) bool {
+	return strings.HasPrefix(text, externalRecipePrompt) || strings.HasPrefix(text, externalCommandPrompt) || strings.HasPrefix(text, externalSessionStartPrompt)
+}
+
+func (e extension) resumeScriptExternalTurn(ctx context.Context, records []event.Seqd, target scriptTurnTarget) error {
+	runID, completed, err := turnScriptOutcome(records, target)
 	if runID != "" {
 		if nestedErr := e.thread.RecoverNested(ctx, runID+"/"); nestedErr != nil {
 			return nestedErr
 		}
 	}
-	return agent.ErrExternalTurnInterrupted
+	if len(completed) == 0 || runID != "" {
+		return agent.ErrExternalTurnInterrupted
+	}
+	if target.sessionPrefix != "" && e.plugins != nil {
+		return errors.Join(err, e.resumeSessionHooks(ctx, completed))
+	}
+	return err
+}
+
+func (e extension) resumeSessionHooks(ctx context.Context, completed map[string]bool) error {
+	runID := e.thread.ID() + "/" + EventSessionStart
+	payload, err := encodeSessionStartPayload(e.thread.ID())
+	if err != nil {
+		return err
+	}
+	var failures []error
+	for _, hook := range e.plugins.hooks(EventSessionStart) {
+		id := runID + "/" + hook.by()
+		if completed[id] {
+			continue
+		}
+		failures = append(failures, hook.failure(e.plugins.hook(ctx, e.fx, runID, hook, payload)))
+	}
+	return errors.Join(failures...)
 }
 
 func scriptCompletedError(done event.ScriptCompleted) error {
@@ -279,23 +335,36 @@ func scriptCompletedError(done event.ScriptCompleted) error {
 	return errors.New(cmp.Or(done.Error, "orchestrate: recorded script failed"))
 }
 
-func latestTurnRecipeScript(records []event.Seqd, state event.State) (string, event.ScriptCompleted, bool) {
-	for _, item := range slices.Backward(records) {
+func turnScriptOutcome(records []event.Seqd, target scriptTurnTarget) (string, map[string]bool, error) {
+	var owner string
+	var failure error
+	completed := make(map[string]bool)
+	for _, item := range records {
 		switch value := item.Event.(type) {
-		case event.TurnStarted:
-			return "", event.ScriptCompleted{}, false
-		case event.ScriptCompleted:
-			if _, open := state.Scripts[value.RunID]; !open {
-				return "", value, true
-			}
 		case event.ScriptStarted:
-			if _, open := state.Scripts[value.RunID]; open {
-				return value.RunID, event.ScriptCompleted{}, false
+			if owner == "" && target.matches(value) {
+				owner = value.RunID
 			}
-			return "", event.ScriptCompleted{}, false
+		case event.ScriptCompleted:
+			if value.RunID != owner {
+				continue
+			}
+			completed[owner] = true
+			failure = joinScriptFailure(failure, value)
+			if target.sessionPrefix == "" {
+				return "", completed, failure
+			}
+			owner = ""
 		}
 	}
-	return "", event.ScriptCompleted{}, false
+	return owner, completed, failure
+}
+
+func joinScriptFailure(previous error, done event.ScriptCompleted) error {
+	if done.OK {
+		return previous
+	}
+	return errors.Join(previous, scriptCompletedError(done))
 }
 
 func encodeSessionStartPayload(threadID string) (jsontext.Value, error) {

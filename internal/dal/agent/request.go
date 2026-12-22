@@ -9,6 +9,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -74,6 +75,9 @@ func isOverflow(err error) bool {
 type attemptGuard struct {
 	deltas      atomic.Bool
 	sideEffects atomic.Bool
+	retryDelay  atomic.Int64
+	waitMu      sync.Mutex
+	onRetryWait func()
 }
 
 func (g *attemptGuard) committed() bool {
@@ -82,6 +86,32 @@ func (g *attemptGuard) committed() bool {
 
 func (g *attemptGuard) hasSideEffects() bool {
 	return g != nil && g.sideEffects.Load()
+}
+
+func (g *attemptGuard) retryWait(delay time.Duration) {
+	g.retryDelay.Store(int64(delay))
+	g.waitMu.Lock()
+	cb := g.onRetryWait
+	g.waitMu.Unlock()
+	if cb != nil {
+		cb()
+	}
+}
+
+func (g *attemptGuard) retryWaitDelay() time.Duration {
+	if g == nil {
+		return 0
+	}
+	return time.Duration(g.retryDelay.Load())
+}
+
+func (g *attemptGuard) setOnRetryWait(fn func()) {
+	if g == nil {
+		return
+	}
+	g.waitMu.Lock()
+	g.onRetryWait = fn
+	g.waitMu.Unlock()
 }
 
 func (w *worker) markDelta(text string) {
@@ -350,7 +380,9 @@ func (w *worker) stream(ctx context.Context, req model.Request, contextSeq uint6
 	w.flushInBand(context.WithoutCancel(ctx), contextSeq)
 	guard := &attemptGuard{}
 	w.attempt = guard
-	streamCtx := model.WithRetryWatch(ctx, w.retryWatchFor(guard))
+	watch := w.retryWatchFor(guard)
+	watch.Wait = guard.retryWait
+	streamCtx := model.WithRetryWatch(ctx, watch)
 	var served atomic.Value
 	streamCtx = w.withFallbackTracking(streamCtx, &served)
 	stream, err := w.openStream(streamCtx, provider, req, contextSeq)
@@ -392,7 +424,7 @@ func (w *worker) withFallbackTracking(ctx context.Context, served *atomic.Value)
 func (w *worker) consume(ctx context.Context, stream model.Stream, result *reply) error {
 	watchCtx, cancelWatch := context.WithCancelCause(ctx)
 	defer cancelWatch(nil)
-	watchdog := startSemanticWatchdog(semanticProgressTimeout(ctx), w.inBand, cancelWatch)
+	watchdog := startSemanticWatchdog(semanticProgressTimeout(ctx), w.inBand, w.attempt, cancelWatch)
 	defer watchdog.stop()
 	guard := newTTSRGuard()
 	guard.triggers = newPhraseMatcher(w.triggers)
@@ -483,9 +515,6 @@ func (w *worker) journalAssistant(ctx context.Context, result *reply) error {
 	if err != nil {
 		return err
 	}
-	if err = w.storeCallArgs(result.calls); err != nil {
-		return err
-	}
 	calls := result.calls
 	if w.inBand != nil {
 		pending := make([]event.ToolCall, 0, len(result.calls))
@@ -495,6 +524,9 @@ func (w *worker) journalAssistant(ctx context.Context, result *reply) error {
 			}
 		}
 		calls = pending
+	}
+	if err = w.storeCallArgs(calls); err != nil {
+		return err
 	}
 	stop := "stop"
 	if len(calls) > 0 {

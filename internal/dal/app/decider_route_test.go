@@ -19,7 +19,7 @@ func TestDecisionDeclineOffersOnlySignedInRoutesForTheSameModel(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("OPENROUTER_API_KEY", tc.routerKey)
-			store, err := auth.Load(t.TempDir())
+			store, err := auth.Load(t.Context(), t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}

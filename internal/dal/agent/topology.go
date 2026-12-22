@@ -105,9 +105,9 @@ type liveThreadState struct {
 	model  string
 }
 
-func (t *Thread) liveState(ctx context.Context) (liveThreadState, bool) {
+func (t *Thread) liveState(ctx context.Context, providers []string) (liveThreadState, bool) {
 	st, err := ask(ctx, t, func(a *actor) liveThreadState {
-		settings := a.t.host.effectiveSettings(a.t.created, a.records, a.t.host.Config())
+		settings := effectiveSettings(a.t.created, a.records, a.t.host.Config(), providers)
 		return liveThreadState{
 			status: Status{
 				State:         a.state.Status,
@@ -129,9 +129,13 @@ func (t *Thread) liveState(ctx context.Context) (liveThreadState, bool) {
 
 func (h *Host) buildTopologySnapshot(ctx context.Context, threadID string, created event.SessionCreated, v topologyView) (TopologySnapshot, error) {
 	path := event.ActivePath(v.records)
-	settings := h.effectiveSettings(created, v.records, h.Config())
+	providers, err := h.authenticatedProviders(ctx)
+	if err != nil {
+		return TopologySnapshot{}, err
+	}
+	settings := effectiveSettings(created, v.records, h.Config(), providers)
 	openChildren, meta := h.topologyChildInputs(threadID, spawnedChildIDs(path))
-	live, err := collectLiveThreadStates(ctx, openChildren)
+	live, err := collectLiveThreadStates(ctx, openChildren, providers)
 	if err != nil {
 		return TopologySnapshot{}, err
 	}
@@ -210,7 +214,7 @@ func (h *Host) childMetaLocked(spawnedIDs []string, children []*Thread) map[stri
 	return meta
 }
 
-func collectLiveThreadStates(ctx context.Context, children []*Thread) (map[string]liveThreadState, error) {
+func collectLiveThreadStates(ctx context.Context, children []*Thread, providers []string) (map[string]liveThreadState, error) {
 	if len(children) == 0 {
 		return nil, nil
 	}
@@ -219,7 +223,7 @@ func collectLiveThreadStates(ctx context.Context, children []*Thread) (map[strin
 		if err := ctx.Err(); err != nil {
 			return nil, context.Cause(ctx)
 		}
-		if st, ok := child.liveState(ctx); ok {
+		if st, ok := child.liveState(ctx, providers); ok {
 			out[child.id] = st
 		}
 	}

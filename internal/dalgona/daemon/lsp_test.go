@@ -121,6 +121,69 @@ func testLSPDiagnosticsPush(t *testing.T) {
 	}
 }
 
+func TestLSPDiagnosticsIgnoreLatePushAfterChange(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		requireCurrentLSPDiagnostics(t, timedOutLSPDocument(t))
+	})
+}
+
+func TestLSPDiagnosticsIgnoreLatePushAfterReopen(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		sess := timedOutLSPDocument(t)
+		if err := sess.closeDocument(t.Context(), lateDiagnosticURI); err != nil {
+			t.Fatal(err)
+		}
+		requireCurrentLSPDiagnostics(t, sess)
+	})
+}
+
+const lateDiagnosticURI = "file:///workspace/main.go"
+
+func timedOutLSPDocument(t *testing.T) *lspSession {
+	t.Helper()
+	updates := 0
+	sess := startPipeLSPSession(t, func(msg lspMessage, w io.Writer) {
+		if msg.Method == "textDocument/didChange" || msg.Method == "textDocument/didOpen" {
+			updates++
+		}
+		if msg.Method != "textDocument/diagnostic" || updates < 2 {
+			return
+		}
+		for _, version := range []int{2, 1} {
+			_ = writeLSPTestMessage(w, map[string]any{
+				"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
+				"params": map[string]any{
+					"uri": lateDiagnosticURI, "version": version,
+					"diagnostics": []map[string]any{{"message": fmt.Sprintf("version %d", version)}},
+				},
+			})
+		}
+		_ = writeLSPTestMessage(w, map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"items": []any{}}})
+	})
+	if err := sess.syncDocument(t.Context(), "/workspace/main.go", lateDiagnosticURI, "go", "package old"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := sess.queryDiagnostics(ctx, lateDiagnosticURI); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected first query to time out, got %v", err)
+	}
+	return sess
+}
+
+func requireCurrentLSPDiagnostics(t *testing.T, sess *lspSession) {
+	t.Helper()
+	if err := sess.syncDocument(t.Context(), "/workspace/main.go", lateDiagnosticURI, "go", "package current"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := sess.queryDiagnostics(t.Context(), lateDiagnosticURI)
+	if err != nil || !slices.Equal(res.Diagnostics, []string{"1:1 version 2"}) {
+		t.Fatalf("version 2 diagnostics = %v, err = %v", res.Diagnostics, err)
+	}
+}
+
 func TestLSPQueryDiagnosticsEmptyPushRemainsAvailable(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, testLSPEmptyDiagnosticsPush)
@@ -577,12 +640,7 @@ func (h *fakeLSPHelper) handle(msg lspMessage) {
 	case "textDocument/didClose":
 		h.logLine("didClose:" + extractDocURI(msg.Params))
 	case "textDocument/hover":
-		if os.Getenv("DALGONA_TEST_LSP_FAST_HOVER") == "1" {
-			h.logLine("hover:" + extractDocURI(msg.Params))
-			_ = writeLSPTestMessage(os.Stdout, map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"contents": "ok"}})
-			return
-		}
-		h.handleHover(msg.ID)
+		h.handleHover(msg)
 	case "shutdown":
 		h.logLine("shutdown")
 		_ = writeLSPTestMessage(os.Stdout, map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": nil})
@@ -592,15 +650,33 @@ func (h *fakeLSPHelper) handle(msg lspMessage) {
 	}
 }
 
-func (h *fakeLSPHelper) handleHover(id jsontext.Value) {
-	h.hoverCount++
-	if h.hoverCount != 1 {
-		_ = writeLSPTestMessage(os.Stdout, map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"contents": "func Recovered()"}})
+func (h *fakeLSPHelper) handleHover(msg lspMessage) {
+	if os.Getenv("DALGONA_TEST_LSP_FAST_HOVER") == "1" {
+		h.logLine("hover:" + extractDocURI(msg.Params))
+		_ = writeLSPTestMessage(os.Stdout, map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"contents": "ok"}})
 		return
 	}
+	if os.Getenv("DALGONA_TEST_LSP_SLOW_SECOND_HOVER") == "1" {
+		h.handleSlowSecondHover(msg.ID)
+		return
+	}
+	h.crashAfterRelease()
+}
+
+func (h *fakeLSPHelper) crashAfterRelease() {
 	_ = os.WriteFile(h.startedPath, []byte("1"), 0o600)
 	waitForReleaseFlag(h.releasePath)
-	_ = writeLSPTestMessage(os.Stdout, map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": -32603, "message": "synthetic hover failure"}})
+	h.logLine("crash")
+	os.Exit(1)
+}
+
+func (h *fakeLSPHelper) handleSlowSecondHover(id jsontext.Value) {
+	h.hoverCount++
+	h.logLine(fmt.Sprintf("hover:%d", h.hoverCount))
+	if h.hoverCount == 2 {
+		time.Sleep(time.Second)
+	}
+	_ = writeLSPTestMessage(os.Stdout, map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{"contents": fmt.Sprintf("hover %d", h.hoverCount)}})
 }
 
 func waitForReleaseFlag(path string) {
@@ -665,9 +741,51 @@ func TestLSPPoolEvictsBrokenEntryWithQueuedCallerWithoutLeakingProcess(t *testin
 	}
 	assertFakeLSPLogCounts(t, logPath, map[string]int{
 		"start:":   1,
-		"shutdown": 1,
-		"exit":     1,
+		"crash":    1,
+		"shutdown": 0,
 	})
+}
+
+func TestLSPPoolKeepsSessionAfterReplyTimeout(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(t.TempDir(), "lsp.log")
+	cwd := t.TempDir()
+	writeFileStrict(t, filepath.Join(cwd, "main.go"), "package main\n")
+	cfg := config.LSPConfig{
+		Enabled: true,
+		Servers: map[string]config.LSPServerSpec{
+			"fakego": {
+				Command:   exe,
+				Args:      []string{"-test.run=^TestFakeLSPHelperProcess$"},
+				Languages: []string{"go"},
+				Env: map[string]string{
+					"DALGONA_TEST_LSP_HELPER":            "1",
+					"DALGONA_TEST_LSP_LOG":               logPath,
+					"DALGONA_TEST_LSP_SLOW_SECOND_HOVER": "1",
+				},
+			},
+		},
+	}
+	pool := newLSPPool(5*time.Minute, 2)
+	defer func() { _ = pool.close() }()
+	q := rpc.LSPQueryParams{Cwd: cwd, Op: "hover", Path: "main.go", Line: 1, Col: 1}
+
+	if res, queryErr := pool.query(t.Context(), cfg, q); queryErr != nil || res.Hover != "hover 1" {
+		t.Fatalf("warm query = %+v, %v, want hover 1", res, queryErr)
+	}
+	slowCtx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	res, err := pool.query(slowCtx, cfg, q)
+	cancel()
+	if err != nil || res.Available {
+		t.Fatalf("timed out query = %+v, %v, want unavailable", res, err)
+	}
+	if res, err = pool.query(t.Context(), cfg, q); err != nil || res.Hover != "hover 3" {
+		t.Fatalf("query after timeout = %+v, %v, want hover 3 from the same session", res, err)
+	}
+	assertFakeLSPLogCounts(t, logPath, map[string]int{"start:": 1, "hover:": 3})
 }
 
 func TestLSPSessionBlockedStdinWriteCancelsAndClosesPromptly(t *testing.T) {

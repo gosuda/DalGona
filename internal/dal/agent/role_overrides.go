@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
@@ -34,7 +33,11 @@ func (t *Thread) SetPreset(ctx context.Context, name string, reset bool, op stri
 	if trimmed == "" {
 		return errors.New("preset must not be empty")
 	}
-	spec, ok := t.host.Config().LookupPreset(trimmed, t.host.authenticatedProviders()...)
+	providers, err := t.host.authenticatedProviders(ctx)
+	if err != nil {
+		return err
+	}
+	spec, ok := t.host.Config().LookupPreset(trimmed, providers...)
 	if !ok {
 		return fmt.Errorf("agent: unknown preset %q", trimmed)
 	}
@@ -116,7 +119,10 @@ func (h *Host) ResolveRoleSpecForThread(ctx context.Context, threadID, role, fal
 		threadState = loaded
 	}
 	cfg := h.Config()
-	authProviders := h.authenticatedProviders()
+	authProviders, err := h.authenticatedProviders(ctx)
+	if err != nil {
+		return ResolvedRole{}, err
+	}
 	if resolved, ok := resolveThreadAndGlobalRole(cfg, authProviders, threadState, canonical); ok {
 		return resolved, nil
 	}
@@ -383,29 +389,19 @@ func baseModelFromPath(created event.SessionCreated, path []event.Seqd) string {
 	return modelID
 }
 
-func (h *Host) authenticatedProviders() []string {
-	store := h.cfg.Auth
-	if store == nil {
-		return nil
+func (h *Host) authenticatedProviders(ctx context.Context) ([]string, error) {
+	if h.cfg.Auth == nil {
+		return nil, nil
 	}
-	seen := make(map[string]bool)
-	for _, entry := range store.Entries() {
-		seen[entry.ID] = true
-	}
-	for _, id := range auth.Providers() {
-		if _, ok := store.EnvCredential(id, ""); ok {
-			seen[id] = true
-		}
-	}
-	return slices.Sorted(maps.Keys(seen))
+	return auth.AuthenticatedProviders(ctx, h.cfg.Auth)
 }
 
-func (h *Host) effectiveSettings(created event.SessionCreated, records []event.Seqd, cfg config.Config) Settings {
+func effectiveSettings(created event.SessionCreated, records []event.Seqd, cfg config.Config, providers []string) Settings {
 	path := event.ActivePath(records)
 	overrides, resetDefault := resolveOverridesFromPath(path)
 	return effectiveSettingsForPath(created, path, settingsOverlay{
 		cfg:           cfg,
-		authProviders: h.authenticatedProviders(),
+		authProviders: providers,
 		overrides:     overrides,
 		resetDefault:  resetDefault,
 	})

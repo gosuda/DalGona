@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/agent"
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
@@ -671,12 +672,21 @@ func TestPostCloseWhileWakeBlocksPreservesSettledReceiptAndRejectsQueued(t *test
 	t.Cleanup(func() { _ = svc.Close(context.Background()) })
 	sender := bindSender(t, svc, fx.idA)
 
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	firstDone := make(chan postResult, 1)
 	go func() {
-		receipt, postErr := sender.Post(context.Background(), PostboxRequest{OperationID: "in-flight", To: fx.idB, Text: "first"})
+		receipt, postErr := sender.Post(ctx, PostboxRequest{OperationID: "in-flight", To: fx.idB, Text: "first"})
 		firstDone <- postResult{receipt: receipt, err: postErr}
 	}()
 	<-inWake
+	cancel()
+	var first postResult
+	select {
+	case first = <-firstDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("settled receipt blocked on recipient wake")
+	}
 
 	secondDone := make(chan error, 1)
 	go func() {
@@ -687,7 +697,6 @@ func TestPostCloseWhileWakeBlocksPreservesSettledReceiptAndRejectsQueued(t *test
 	if err := svc.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	first := <-firstDone
 	if first.err != nil || first.receipt.MessageID == "" {
 		t.Fatalf("in-flight post = (%+v, %v), want committed receipt", first.receipt, first.err)
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
+	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool"
@@ -237,15 +238,86 @@ func execPrefix(command string) []event.Event {
 		[]event.Event{startedCall("c1", "exec", "exec", args)})
 }
 
+func TestRecoveredInterruptionMasksOutputBeforeJournal(t *testing.T) {
+	for name, broken := range map[string]bool{"masked": false, "mask failure": true} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			store := newSecretAuthStore(t, home)
+			h := newHarness(t, func(h *harness) { h.cfg.Auth = store })
+			thread := startExecPrefixThread(t, h)
+			if broken {
+				breakAuthHome(t, home)
+			}
+			const secret = "token-abcdefgh1234"
+			w := &worker{t: thread}
+			if err := w.completeRecovered(t.Context(), "c1", execInterrupted+"\nremote: "+secret, recoveredStopped); err != nil {
+				t.Fatal(err)
+			}
+			got := completedOutputs(h.events(thread.ID()))["c1"]
+			if strings.Contains(h.journalBytes(thread.ID()), secret) || got.Recovered != "interrupted" {
+				t.Fatal("journal leaked a secret or lost interruption status")
+			}
+			assertRecoveredMaskOutput(t, got.Output, broken)
+		})
+	}
+}
+
+func newSecretAuthStore(t *testing.T, home string) *auth.Store {
+	t.Helper()
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{`token-[a-z0-9]{8,}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func startExecPrefixThread(t *testing.T, h *harness) *Thread {
+	t.Helper()
+	thread := h.start()
+	if err := thread.Append(t.Context(), execPrefix("echo hello")...); err != nil {
+		t.Fatal(err)
+	}
+	return thread
+}
+
+func assertRecoveredMaskOutput(t *testing.T, output string, broken bool) {
+	t.Helper()
+	if broken {
+		if output != "[output masking failed]" {
+			t.Fatalf("unexpected fallback: %q", output)
+		}
+		return
+	}
+	if !strings.HasPrefix(output, execInterrupted+"\nremote: {{secret:") {
+		t.Fatalf("unexpected masked output: %q", output)
+	}
+}
+
+func countedExecCommand(command string) string {
+	if runtime.GOOS == "windows" {
+		return "echo ran>>runs.log & " + command
+	}
+	return "echo ran >> runs.log; " + command
+}
+
+func (h *harness) assertExecRanOnce() {
+	h.t.Helper()
+	if runs := h.read("runs.log"); strings.ReplaceAll(runs, "\r\n", "\n") != "ran\n" {
+		h.t.Fatalf("runs.log = %q, want one run", runs)
+	}
+}
+
 func TestRecoverExecThatExited(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.startExitedProcess("c1", "echo finished")
-	h.seed(execPrefix("echo finished")...)
+	command := countedExecCommand("echo finished")
+	h.startExitedProcess("c1", command)
+	h.seed(execPrefix(command)...)
 	got := completedOutputs(h.recoverSession())["c1"]
-	if !got.OK || !strings.Contains(got.Output, "finished") || got.ExitCode == nil || *got.ExitCode != 0 {
+	if !got.OK || got.Recovered != "replayed" || !strings.Contains(got.Output, "finished") || got.ExitCode == nil || *got.ExitCode != 0 {
 		t.Fatalf("completion = %+v", got)
 	}
+	h.assertExecRanOnce()
 }
 
 func TestRecoverExecStillRunning(t *testing.T) {
@@ -255,14 +327,15 @@ func TestRecoverExecStillRunning(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		separator = "&"
 	}
-	command := holdCommand(1) + separator + " echo late"
+	command := countedExecCommand(holdCommand(1) + separator + " echo late")
 	h.startRunningProcess("c1", command)
 	h.seed(execPrefix(command)...)
 	events := h.recoverSession()
 	got := completedOutputs(events)["c1"]
-	if !got.OK || !strings.Contains(got.Output, "late") {
+	if !got.OK || got.Recovered != "replayed" || !strings.Contains(got.Output, "late") {
 		t.Fatalf("completion = %+v, turn = %+v", got, lastTurn(events))
 	}
+	h.assertExecRanOnce()
 }
 
 func TestRecoverExecNeverSpawnedIsNotRerun(t *testing.T) {
@@ -346,9 +419,7 @@ func TestRecoverExecGoneWithoutExit(t *testing.T) {
 	if !found || strings.TrimSpace(before) != "partial" {
 		t.Fatalf("output = %q, want the output read so far and then the interrupted line", got.Output)
 	}
-	if runs := h.read("runs.log"); runs != "ran\n" {
-		t.Fatalf("runs.log = %q, want one run", runs)
-	}
+	h.assertExecRanOnce()
 }
 
 func TestRecoverRedecidesOpenApproval(t *testing.T) {

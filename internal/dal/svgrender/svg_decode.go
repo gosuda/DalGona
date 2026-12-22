@@ -22,6 +22,7 @@ type decoder struct {
 	opts        DecodeOptions
 	ctx         styleContext
 	list        *List
+	budget      displayBudget
 	ids         map[string]*svgNode
 	sheet       []cssRule
 	expanded    int
@@ -68,8 +69,8 @@ func DecodeSVG(src []byte, opts DecodeOptions) (*List, error) {
 	if err := d.document(root); err != nil {
 		return nil, err
 	}
-	if n := d.list.Operations(); n > OperationLimit {
-		return nil, fail(FailureLimit, "figure needs %d display operations; the limit is %d", n, OperationLimit)
+	if err := d.budget.check(d.list); err != nil {
+		return nil, err
 	}
 	return d.list, nil
 }
@@ -400,7 +401,7 @@ func (d *decoder) pushClip(s *shape) error {
 		return err
 	}
 	d.list.Ops = append(d.list.Ops, Op{Kind: OpClip, Index: index})
-	return nil
+	return d.budget.check(d.list)
 }
 
 func (d *decoder) pop(n int) {
@@ -515,6 +516,9 @@ func (d *decoder) group(n *svgNode, st renderState, body func(renderState) error
 	d.pop(pushes)
 	if err == nil && st.style.multiply {
 		err = d.multiply(n, start)
+	}
+	if err == nil {
+		return d.budget.check(d.list)
 	}
 	return err
 }

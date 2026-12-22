@@ -414,11 +414,11 @@ func (m *model) fallbackBody(item rpc.Item, level string) []string {
 		if extra := len(lines) - tail; extra >= 2 {
 			icons := m.iconSet()
 			lines = lines[extra-1:]
-			lines[0] = m.subtleText(icons.ellipsis + " " + pluralText(extra, "earlier line") + icons.separator + "ctrl+o")
+			lines[0] = m.subtleText(icons.ellipsis + " " + pluralText(extra, "earlier line") + icons.separator + m.foldedReviewKey())
 		}
 	} else if extra := len(lines) - head; level != verbosityHigh && extra >= 2 {
 		icons := m.iconSet()
-		lines[head] = m.dimText(icons.ellipsis + " " + pluralText(extra, "more line") + icons.separator + "ctrl+o")
+		lines[head] = m.dimText(icons.ellipsis + " " + pluralText(extra, "more line") + icons.separator + m.foldedReviewKey())
 		lines = lines[:head+1]
 	}
 	return lines

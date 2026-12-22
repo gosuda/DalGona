@@ -471,7 +471,7 @@ func TestEditReviewHeldOutPrecision(t *testing.T) {
 		t.Skip("set DALGONA_EDIT_REVIEW_EVAL=decisions:openrouter/<model> and OPENROUTER_API_KEY to measure held-out precision")
 	}
 	ratchet := readRatchet(t)
-	store, err := auth.NewWithPatterns(t.TempDir(), nil)
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("masker: %v", err)
 	}

@@ -27,8 +27,10 @@ type runTarget struct {
 	minStart uint64
 }
 
+var shimSubreaper bool
+
 func enableSubreaper() {
-	_ = unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+	shimSubreaper = unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == nil
 }
 
 func reapChildren() {
@@ -68,6 +70,13 @@ func processGroupDrained(pgid int) bool {
 }
 
 func runDescendantsStopped(target runTarget) bool {
+	if shimSubreaper && target.shimPID == os.Getpid() {
+		var info unix.Siginfo
+		err := unix.Waitid(unix.P_ALL, 0, &info, unix.WEXITED|unix.WNOHANG|unix.WNOWAIT|unix.WALL, nil)
+		if errors.Is(err, unix.ECHILD) {
+			return true
+		}
+	}
 	return scanProcPIDs(func(pid int) bool {
 		return !isRunDescendant(pid, target)
 	})

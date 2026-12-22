@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -71,6 +72,7 @@ func TestRunningAltEnterQueuesSlashDraftAsTyped(t *testing.T) {
 	if len(caller.calls) != 0 || len(m.queue) != 1 || m.queue[0].text != "/new now" {
 		t.Fatalf("calls %#v and queue %q, want /new now queued and no call", caller.calls, queuedTexts(m.queue))
 	}
+	assertShown(t, m, fmt.Sprintf("Queued%s1 of 32", m.iconSet().separator))
 }
 
 func TestAltEnterReadsSlashRuleInEveryStateWithNoTurnRunning(t *testing.T) {
@@ -122,7 +124,7 @@ func TestIdleAltEnterQueuesPlainDraftAsFollowup(t *testing.T) {
 	caller := new(fakeCaller)
 	m := idleFollowupModel(caller, "hello there")
 	m, command := drive(t, m, press(tea.KeyEnter, tea.ModAlt, ""))
-	if want := "queued follow-up 1 of 32"; m.notice != want {
+	if want := fmt.Sprintf("Queued%s1 of 32", m.iconSet().separator); m.notice != want {
 		t.Fatalf("notice = %q, want %q", m.notice, want)
 	}
 	runCommand(t, m, command, "idle alt+enter on plain text started nothing")

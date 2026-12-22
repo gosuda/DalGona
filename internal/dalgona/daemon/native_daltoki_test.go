@@ -5,6 +5,8 @@ import (
 	json "encoding/json/v2"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -56,7 +58,7 @@ func (g *daltokiGitHub) post(r *http.Request) map[string]any {
 	}
 	_ = json.UnmarshalRead(r.Body, &payload)
 	g.posts++
-	comment := map[string]any{"id": 900 + g.posts, "body": payload.Body, "html_url": "https://github.test/c"}
+	comment := map[string]any{"id": 900 + g.posts, "body": payload.Body, "html_url": "https://github.test/c", "user": map[string]any{"login": "daltoki-test[bot]", "type": "Bot"}}
 	g.comments = append(g.comments, comment)
 	return comment
 }
@@ -81,6 +83,10 @@ type daltokiCredential struct{}
 
 func (daltokiCredential) Token(context.Context, github.CredentialRequest) (github.Token, error) {
 	return github.Token{Value: "tok"}, nil
+}
+
+func (daltokiCredential) BotLogin(context.Context) (string, error) {
+	return "daltoki-test[bot]", nil
 }
 
 type replyGraphs struct{}
@@ -125,15 +131,26 @@ func newDaltokiFixture(t *testing.T) *daltokiFixture {
 	if err != nil {
 		t.Fatalf("github client: %v", err)
 	}
-	store, err := auth.NewWithPatterns(t.TempDir(), nil)
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("auth store: %v", err)
 	}
 	home := t.TempDir()
 	return &daltokiFixture{home: home, github: fake, deps: daltoki.Dependencies{
 		Home: home, Client: client, Auth: store, Clock: func() time.Time { return daltokiNow },
-		Graphs: replyGraphs{}, Worktrees: plainWorktrees{dir: t.TempDir()},
+		Graphs: replyGraphs{}, Worktrees: plainWorktrees{dir: seedDaltokiCharter(t)},
 	}}
+}
+
+func seedDaltokiCharter(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, name := range []string{"SOUL.md", "INVARIANTS.md", "TASTE.md"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("# "+name+"\nName the concrete user task.\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	return dir
 }
 
 func (f *daltokiFixture) start(t *testing.T) *daltoki.Service {

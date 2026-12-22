@@ -87,7 +87,7 @@ func seedFallbackStore(t *testing.T) *auth.Store {
 			t.Setenv(env, "")
 		}
 	}
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func checkTwoTierOutcomeAndProjection(t *testing.T, got twoTierObserved) {
 func TestRouterForbidsFallbackAfterDeltaEmitted(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ANTHROPIC_API_KEY", "")
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestRouterWireNativeHandoffUpdatesServingModelAndRevertNeverPins(t *testing
 	home := t.TempDir()
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	t.Setenv("OPENAI_API_KEY", "")
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}

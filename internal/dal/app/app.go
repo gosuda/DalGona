@@ -53,7 +53,7 @@ type Base struct {
 }
 
 type Batteries struct {
-	Tools           func(ctx context.Context, cwd string) []tool.Tool
+	Tools           func(ctx context.Context, cwd string) ([]tool.Tool, error)
 	ToolsGeneration func() uint64
 	Skills          agent.SkillSet
 	Extension       agent.ExtensionFactory
@@ -73,7 +73,7 @@ func NewHost(ctx context.Context, opts Options) (*agent.Host, func() error, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	store, err := auth.NewWithPatterns(cfg.Home, cfg.Secrets.Patterns, auth.WithBuiltinPatterns(cfg.Secrets.Builtin))
+	store, err := auth.NewWithPatterns(ctx, cfg.Home, cfg.Secrets.Patterns, auth.WithBuiltinPatterns(cfg.Secrets.Builtin))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -186,7 +186,7 @@ func loadBatteries(ctx context.Context, opts Options, base Base) (Batteries, err
 		extra = loaded
 	}
 	if extra.Tools == nil {
-		extra.Tools = func(context.Context, string) []tool.Tool { return nil }
+		extra.Tools = func(context.Context, string) ([]tool.Tool, error) { return nil, nil }
 	}
 	if extra.Runner == nil {
 		extra.Runner = base.Local
@@ -230,7 +230,7 @@ func (j *threadExecJobs) forContext(ctx context.Context) *exec.JobTable {
 	return table
 }
 
-func toolSet(cfg config.Config, extra func(ctx context.Context, cwd string) []tool.Tool, opts ...patch.Option) agent.ToolSet {
+func toolSet(cfg config.Config, extra func(ctx context.Context, cwd string) ([]tool.Tool, error), opts ...patch.Option) agent.ToolSet {
 	execJobs := newThreadExecJobs()
 	return func(ctx context.Context, modelID, cwd string) ([]tool.Tool, error) {
 		patchOpts := make([]patch.Option, 0, len(opts)+1)
@@ -240,7 +240,8 @@ func toolSet(cfg config.Config, extra func(ctx context.Context, cwd string) []to
 			read.New(), search.New(), patch.New(cfg.EditStyle.EditStyle(modelID), patchOpts...), rewrite.New(),
 			exec.NewWithJobs(execJobs.forContext(ctx)), todo.New(), webfetch.New(),
 		}
-		return append(tools, extra(ctx, cwd)...), nil
+		additional, err := extra(ctx, cwd)
+		return append(tools, additional...), err
 	}
 }
 

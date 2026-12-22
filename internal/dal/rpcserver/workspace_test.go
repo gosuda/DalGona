@@ -202,6 +202,7 @@ func eachWorkspaceRunner(t *testing.T, run func(t *testing.T, r *rig)) {
 }
 
 func TestWorkspaceOpenCloseCyclesLeakNothing(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	threadID := startWorkspaceThread(t, r, r.cwd)
 	w := openWorkspaceWindow(t, r)
@@ -326,6 +327,7 @@ func gatedRig(t *testing.T) (*rig, *gatedRunner) {
 }
 
 func TestWorkspaceCloseCancelsSearchAndWaitsForCommand(t *testing.T) {
+	parallelRig(t)
 	r, gate := gatedRig(t)
 	threadID := startWorkspaceThread(t, r, r.cwd)
 	w := openWorkspaceWindow(t, r)
@@ -364,6 +366,7 @@ func TestWorkspaceCloseCancelsSearchAndWaitsForCommand(t *testing.T) {
 }
 
 func TestWorkspaceWriteRefusesStaleRevision(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		threadID := startWorkspaceThread(t, r, r.cwd)
 		w := openWorkspaceWindow(t, r)
@@ -428,6 +431,7 @@ func checkCurrentWriteAccepted(t *testing.T, r *rig, w *workspaceWindow, workspa
 }
 
 func TestWorkspaceRefusesPathsOfAnotherWorkspace(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		other := t.TempDir()
 		if err := os.WriteFile(filepath.Join(other, "secret.txt"), []byte("secret"), 0o600); err != nil {
@@ -462,6 +466,7 @@ func TestWorkspaceRefusesPathsOfAnotherWorkspace(t *testing.T) {
 }
 
 func TestWorkspaceWatchReportsSameSizeEdit(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		target := filepath.Join(r.cwd, "a.txt")
 		if err := os.WriteFile(target, []byte("aaaa"), 0o644); err != nil {
@@ -526,6 +531,7 @@ func msysSpelling(cwd string) string {
 }
 
 func TestWorkspaceExecRunsOnTheThreadRunner(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		threadID := startWorkspaceThread(t, r, r.cwd)
 		w := openWorkspaceWindow(t, r)

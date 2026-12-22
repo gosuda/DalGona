@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/url"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -49,6 +50,8 @@ func (s *lspSession) notify(ctx context.Context, method string, params any) erro
 	return s.writeFrame(ctx, raw)
 }
 
+var errLSPReplyTimeout = fmt.Errorf("waiting for LSP reply: %w", context.DeadlineExceeded)
+
 func (s *lspSession) call(ctx context.Context, method string, params any) (jsontext.Value, error) {
 	ch := make(chan lspMessage, 1)
 	s.mu.Lock()
@@ -74,6 +77,9 @@ func (s *lspSession) call(ctx context.Context, method string, params any) (jsont
 	case <-s.readerDone:
 		return s.finishCallAfterEOF(ch)
 	case <-ctx.Done():
+		if ctx.Err() == context.DeadlineExceeded {
+			return nil, errLSPReplyTimeout
+		}
 		return nil, ctx.Err()
 	}
 }
@@ -298,6 +304,7 @@ type lspDiagnosticItem struct {
 func (s *lspSession) recordPublishedDiagnostics(params jsontext.Value) {
 	var payload struct {
 		URI         string              `json:"uri"`
+		Version     *int                `json:"version"`
 		Diagnostics []lspDiagnosticItem `json:"diagnostics"`
 	}
 	if err := json.Unmarshal(params, &payload); err != nil || payload.URI == "" {
@@ -305,7 +312,14 @@ func (s *lspSession) recordPublishedDiagnostics(params jsontext.Value) {
 	}
 	diags := formatLSPDiagnostics(payload.Diagnostics)
 	s.mu.Lock()
-	s.diagnostics[payload.URI] = diags
+	cached := s.diagnostics[payload.URI]
+	if payload.Version != nil && *payload.Version != cached.version {
+		s.mu.Unlock()
+		return
+	}
+	cached.items = diags
+	cached.received = true
+	s.diagnostics[payload.URI] = cached
 	if ch, ok := s.diagSignals[payload.URI]; ok {
 		delete(s.diagSignals, payload.URI)
 		close(ch)
@@ -436,9 +450,23 @@ func fileURIToPath(root, rawURI string) string {
 	if err != nil || parsed.Scheme != "file" {
 		return rawURI
 	}
-	path := filepath.FromSlash(parsed.Path)
+	path := parsed.Path
+	if runtime.GOOS == "windows" {
+		path = windowsFileURIPath(path)
+	}
 	if rel, relErr := filepath.Rel(root, path); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return filepath.ToSlash(rel)
 	}
 	return path
+}
+
+func windowsFileURIPath(uriPath string) string {
+	if len(uriPath) >= 3 && uriPath[0] == '/' && uriPath[2] == ':' && isASCIILetter(uriPath[1]) {
+		uriPath = uriPath[1:]
+	}
+	return strings.ReplaceAll(uriPath, "/", `\`)
+}
+
+func isASCIILetter(b byte) bool {
+	return ('a' <= b && b <= 'z') || ('A' <= b && b <= 'Z')
 }

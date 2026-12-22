@@ -36,6 +36,41 @@ type scanState struct {
 	rebuild    bool
 }
 
+func (s *Store) missingFromReconciliation(sid string, row sessionRow) bool {
+	return row.headSeq > 0 && s.sessions[sid] == nil && validSessionID(sid)
+}
+
+func (s *Store) markMissingJournals() error {
+	for sid, row := range s.idx.sessions {
+		if !s.missingFromReconciliation(sid, row) {
+			continue
+		}
+		if s.shared {
+			exists, err := fileExists(s.journalPath(sid))
+			if err != nil {
+				return fmt.Errorf("journal: stat %s: %w", sid, err)
+			}
+			if exists {
+				continue
+			}
+		}
+		s.sessions[sid] = &sessionState{seq: row.headSeq, damaged: true, damagedSeq: 1}
+	}
+	return nil
+}
+
+func (s *Store) journalStillMissing(sid string) bool {
+	s.mu.Lock()
+	st := s.sessions[sid]
+	damaged := st != nil && st.damaged && st.seq > 0
+	s.mu.Unlock()
+	if !damaged {
+		return false
+	}
+	_, err := os.Stat(s.journalPath(sid))
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 func (s *Store) reconcileAll() (bool, error) {
 	entries, err := os.ReadDir(s.sessionDir(""))
 	if err != nil {

@@ -21,7 +21,11 @@ func (a *actor) establishBase(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	window := a.t.host.promptWindow(a.t.host.effectiveSettings(a.t.created, a.records, a.t.host.Config()).Model)
+	settings, err := a.t.SettingsAt(ctx, a.records)
+	if err != nil {
+		return err
+	}
+	window := a.t.host.promptWindow(settings.Model)
 	if len(base)/4 >= window-compactReserve(window) {
 		return errors.New("agent: system prompt exceeds context window")
 	}

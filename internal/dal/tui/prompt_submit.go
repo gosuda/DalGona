@@ -95,20 +95,18 @@ func (m *model) sendPrompt(text string, items []rpc.InputItem) tea.Cmd {
 	}
 	m.acceptComposer()
 	m.input.history.add(text, "")
-	m.resetCandyTurn()
 	m.setState(stateRunning)
 	m.thread.turnStartedAt = m.now()
 	m.thread.turnSent = true
+	m.clearPendingInterrupt()
+	m.resetSteering()
 	return m.callTurnStart("send", params, followup{text: text})
 }
 
 func (m *model) sendSteer(text string, items []rpc.InputItem) tea.Cmd {
+	card := m.currentTurnAsk()
 	params := rpc.TurnSteerParams{ThreadID: m.thread.id, ExpectedTurnID: m.thread.turnID, Input: items}
-	response := new(rpc.TurnSteerResponse)
-	reply := resultMsg{op: "steer", text: text, value: response}
-	if card := m.currentTurnAsk(); card != nil {
-		reply.value = requestKey{card.threadID, card.requestID}
-		reply.seq = card.ask.inputSeq
+	if card != nil {
 		params.ExpectedTurnID = cmp.Or(params.ExpectedTurnID, card.params.TurnID)
 	}
 	if m.thread.state == stateAwaitingInput && params.ExpectedTurnID == "" {
@@ -118,6 +116,14 @@ func (m *model) sendSteer(text string, items []rpc.InputItem) tea.Cmd {
 	if !m.promptFits("turn/steer", params, items) {
 		return nil
 	}
+	m.thread.steerSeq++
+	response := new(rpc.TurnSteerResponse)
+	reply := resultMsg{op: "steer", text: text, value: response, steerResponse: response, originThread: m.thread.id, originTurn: params.ExpectedTurnID, sendSeq: m.thread.steerSeq}
+	if card != nil {
+		reply.value = requestKey{card.threadID, card.requestID}
+		reply.seq = card.ask.inputSeq
+	}
+	m.thread.steers = append(m.thread.steers, pendingSteer{seq: reply.sendSeq})
 	m.acceptComposer()
 	m.input.history.add(text, params.ExpectedTurnID)
 	return m.callRPCResult("turn/steer", params, response, reply)
@@ -216,7 +222,7 @@ func (m *model) queueFollowup() tea.Cmd {
 	m.queue = append(m.queue, followup{text: text, verbatim: m.input.composer.sendsPastedSlash(text)})
 	m.syncQueue()
 	m.input.composer.SetValue("")
-	m.noticef("queued follow-up %d of %d", len(m.queue), maxFollowups)
+	m.noticef("Queued%s%d of %d", m.iconSet().separator, len(m.queue), maxFollowups)
 	if m.thread.state == stateIdle {
 		return m.startQueuedFollowup()
 	}
@@ -273,15 +279,16 @@ func (m *model) startQueuedFollowup() tea.Cmd {
 	items := textInput(next.text)
 	params := m.promptStart(items)
 	if err := rpc.ValidateCallFrame("turn/start", params); err != nil {
-		m.errorf("Follow-up failed: %s. Use Alt+Up or the queue to edit the draft.", failureCause(err))
+		m.errorf("Follow-up failed: %s. Use %s or the queue to edit the draft.", failureCause(err), m.screen.keys.label(keyRecallQueued))
 		return nil
 	}
 	m.queue = m.queue[1:]
 	m.input.history.add(next.text, "")
 	m.syncQueue()
-	m.resetCandyTurn()
 	m.setState(stateRunning)
 	m.thread.turnStartedAt = m.now()
 	m.thread.turnSent = true
+	m.clearPendingInterrupt()
+	m.resetSteering()
 	return m.callTurnStart("followup", params, next)
 }

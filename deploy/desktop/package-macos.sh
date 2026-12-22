@@ -129,7 +129,9 @@ if [ "$identity" != "-" ]; then
     xcrun stapler validate "$app"
 fi
 for program in dalgona-gui dalgona; do
-    xcrun lipo "$app/Contents/MacOS/$program" -verify_arch x86_64 arm64
+    for arch in x86_64 arm64; do
+        xcrun lipo "$app/Contents/MacOS/$program" -verify_arch "$arch"
+    done
 done
 cmp LICENSE.md "$app/Contents/Resources/LICENSE.md"
 cmp THIRD_PARTY_NOTICES.md "$app/Contents/Resources/THIRD_PARTY_NOTICES.md"
@@ -143,4 +145,3 @@ if [ "$identity" = "-" ]; then
 fi
 mv -f "$dmg" "dist/$name"
 printf 'desktop-package: dist/%s verified; clean-system install, launch, upgrade, rollback and uninstall did not run\n' "$name"
-

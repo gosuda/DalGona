@@ -340,6 +340,7 @@ func TestSettingsReadListsInteractiveSettings(t *testing.T) {
 
 func TestDalSettingWritesRejectEditReviewBeforePersistence(t *testing.T) {
 	r := newRig(t, config.ApprovalAuto)
+	t.Setenv("DAL_HOME", r.home)
 	r.cfg.Config.Product = config.ProductDal
 	setDefaultSettings(t, r)
 	c := r.connect()

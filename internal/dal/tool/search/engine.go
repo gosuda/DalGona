@@ -255,22 +255,69 @@ func grep(entries []fileEntry, args args, dir string, clock freshness) (outcome,
 	return out, nil
 }
 
-const grepWorkers = 8
+const (
+	grepWorkers     = 8
+	grepClaimWindow = grepWorkers * 4
+)
 
 type fileMatches struct {
 	file  grepFile
 	lines []int
+	count int
+	done  bool
+}
+
+type matchCollector struct {
+	mu       sync.Mutex
+	ready    sync.Cond
+	results  []fileMatches
+	next     int
+	limit    int
+	frontier int
+	hits     int
+	cutoff   int
+}
+
+func (c *matchCollector) record(i int, file grepFile, lines []int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.results[i] = fileMatches{count: len(lines), done: true}
+	if i < c.cutoff {
+		c.results[i].file, c.results[i].lines = file, lines
+	}
+	for c.frontier < len(c.results) && c.results[c.frontier].done && c.hits < c.limit {
+		c.hits += c.results[c.frontier].count
+		c.frontier++
+	}
+	c.ready.Broadcast()
+	if c.hits < c.limit || c.cutoff < len(c.results) {
+		return
+	}
+	c.cutoff = c.frontier
+	for j := c.cutoff; j < len(c.results); j++ {
+		c.results[j].file, c.results[j].lines = grepFile{}, nil
+	}
+}
+
+func (c *matchCollector) claim() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for c.next >= c.frontier+grepClaimWindow && c.cutoff == len(c.results) {
+		c.ready.Wait()
+	}
+	c.next++
+	return c.next - 1
 }
 
 func collectMatches(files []fileEntry, matcher *regexp.Regexp, limit int) ([]grepFile, []hit, int) {
-	results := make([]fileMatches, len(files))
-	workers := min(grepWorkers, len(files))
+	c := &matchCollector{results: make([]fileMatches, len(files)), limit: limit, cutoff: len(files)}
+	c.ready.L = &c.mu
 	var wg sync.WaitGroup
-	for w := range workers {
+	for range min(grepWorkers, len(files)) {
 		wg.Go(func() {
-			for i := w; i < len(results); i += workers {
+			for i := c.claim(); i < len(files); i = c.claim() {
 				file, lines := scanFile(files[i], matcher)
-				results[i] = fileMatches{file: file, lines: lines}
+				c.record(i, file, lines)
 			}
 		})
 	}
@@ -278,17 +325,15 @@ func collectMatches(files []fileEntry, matcher *regexp.Regexp, limit int) ([]gre
 	var scanned []grepFile
 	var kept []hit
 	total := 0
-	for _, result := range results {
+	for _, result := range c.results {
+		total += result.count
 		if len(result.lines) == 0 {
 			continue
 		}
 		fileIndex := len(scanned)
 		scanned = append(scanned, result.file)
-		for _, line := range result.lines {
-			total++
-			if len(kept) < limit {
-				kept = append(kept, hit{file: fileIndex, line: line})
-			}
+		for _, line := range result.lines[:min(len(result.lines), limit-len(kept))] {
+			kept = append(kept, hit{file: fileIndex, line: line})
 		}
 	}
 	return scanned, kept, total

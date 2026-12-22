@@ -31,7 +31,9 @@ const (
 	verbosityFull   = "full"
 )
 
-type printedMsg struct{}
+type printedMsg struct {
+	prints uint64
+}
 
 type settledMsg struct {
 	n int
@@ -45,25 +47,29 @@ type frameGeometry struct {
 }
 
 type entry struct {
-	key     string
-	title   string
-	text    string
-	diagram *diagramEntry
+	key      string
+	title    string
+	text     string
+	diagram  *diagramEntry
+	toolCall bool
 }
 
 type liveItem struct {
 	rpc.Item
-	turnID     string
-	pending    []byte
-	pendingCtl byte
-	text       []byte
-	output     []byte
-	outputCut  bool
-	split      blockSplitter
-	blocks     int
-	streamTail string
-	children   []string
-	gapped     bool
+	turnID      string
+	pending     []byte
+	pendingCtl  byte
+	text        []byte
+	output      []byte
+	outputCut   bool
+	split       blockSplitter
+	blocks      int
+	streamTail  string
+	children    []string
+	gapped      bool
+	retryReplay bool
+	retryOff    int
+	retrySealed int
 }
 
 func (l *liveItem) start(item rpc.Item) {
@@ -437,7 +443,8 @@ func (m *model) drain() tea.Cmd {
 	if anchor.reserve > 0 {
 		anchor.reserve = max(0, anchor.reserve-lineCount(text))
 	}
-	printed := func() tea.Msg { return printedMsg{} }
+	prints := anchor.prints
+	printed := func() tea.Msg { return printedMsg{prints: prints} }
 	return tea.Sequence(tea.Println(text), printed, m.landCaret())
 }
 
@@ -921,13 +928,21 @@ func durationText(ms *int64) string {
 	return formatElapsed(time.Duration(*ms) * time.Millisecond)
 }
 
+func (m *model) foldedReviewKey() string {
+	label := m.screen.keys.label(keyReview)
+	if label == "Ctrl+O" {
+		return "ctrl+o"
+	}
+	return label
+}
+
 func (m *model) thinkingLine(text string) []string {
 	lines := textLines(text)
 	if len(lines) == 0 {
 		return nil
 	}
 	separator := m.iconSet().separator
-	return append(m.gutterRows("Thinking"+separator+pluralText(len(lines), "line")+separator+"ctrl+o", m.dimText), "")
+	return append(m.gutterRows("Thinking"+separator+pluralText(len(lines), "line")+separator+m.foldedReviewKey(), m.dimText), "")
 }
 
 func terminalWidth(width int) int {

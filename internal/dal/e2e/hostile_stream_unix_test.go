@@ -50,6 +50,11 @@ func TestPTYHostileStreamKeepsControlsOffScreenAndSourceInExport(t *testing.T) {
 	resizeDuringHostileStream(t, s)
 	close(resume)
 	assertHostileStreamDisplay(t, s)
+	assertHostileStreamExport(t, s, prompt, opening+closing+body+end)
+}
+
+func assertHostileStreamExport(t *testing.T, s *ptySession, prompt, want string) {
+	t.Helper()
 	var thread struct {
 		Turns []durabilityTurn `json:"turns"`
 	}
@@ -57,7 +62,6 @@ func TestPTYHostileStreamKeepsControlsOffScreenAndSourceInExport(t *testing.T) {
 		t.Fatalf("export: turns=%d err=%v", len(thread.Turns), err)
 	}
 	gotPrompt, gotAnswer, _ := thread.Turns[0].exchange()
-	want := opening + closing + body + end
 	if gotPrompt != prompt || gotAnswer != want {
 		t.Fatalf("export changed source: prompt=%q answer=%d bytes (want %d), prefix=%q", gotPrompt, len(gotAnswer), len(want), gotAnswer[:min(len(gotAnswer), 100)])
 	}

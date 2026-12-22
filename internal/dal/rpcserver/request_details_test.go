@@ -85,6 +85,7 @@ func startLargeApproval(t *testing.T) pendingDetails {
 }
 
 func TestRequestDetailsReadPagesWithinTheContentLimits(t *testing.T) {
+	parallelRig(t)
 	p := startLargeApproval(t)
 	id := p.details.RequestID
 	first, data := detailsChunk(t, p.owner, map[string]any{"requestId": id})
@@ -109,6 +110,7 @@ func TestRequestDetailsReadPagesWithinTheContentLimits(t *testing.T) {
 }
 
 func TestRequestDetailsReadIsScopedToThePendingRequestOfThisConnection(t *testing.T) {
+	parallelRig(t)
 	p := startLargeApproval(t)
 	id := p.details.RequestID
 	stranger := p.r.connectNative(ServeOptions{})

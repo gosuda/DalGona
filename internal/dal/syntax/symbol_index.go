@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sync"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 const symbolIndexBudget = 16 << 20
@@ -81,6 +83,17 @@ func symbolBit(r rune) rune {
 }
 
 func symbolLetters(text string) uint64 {
+	letters := runeLetters(text)
+	if !norm.NFC.IsNormalString(text) {
+		letters |= runeLetters(norm.NFC.String(text))
+	}
+	if !norm.NFD.IsNormalString(text) {
+		letters |= runeLetters(norm.NFD.String(text))
+	}
+	return letters
+}
+
+func runeLetters(text string) uint64 {
 	var letters uint64
 	for _, r := range text {
 		letters |= 1 << symbolBit(r)
@@ -89,6 +102,10 @@ func symbolLetters(text string) uint64 {
 }
 
 func mayMatchSymbol(letters uint64, query string) bool {
+	return mayMatchForm(letters, norm.NFC.String(query)) || mayMatchForm(letters, norm.NFD.String(query))
+}
+
+func mayMatchForm(letters uint64, query string) bool {
 	consecutive := 0
 	for i, r := range query {
 		if letters&(1<<symbolBit(r)) == 0 {

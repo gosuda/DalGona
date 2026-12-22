@@ -11,8 +11,19 @@ import (
 
 func planUpdate(t *testing.T, m model, plan string) model {
 	t.Helper()
-	params := []byte(`{"threadId":"t1","turnId":"turn-1","plan":` + plan + `}`)
+	return planUpdateTurn(t, m, "turn-1", plan)
+}
+
+func planUpdateTurn(t *testing.T, m model, turnID, plan string) model {
+	t.Helper()
+	params := []byte(`{"threadId":"t1","turnId":"` + turnID + `","plan":` + plan + `}`)
 	return rawUpdate(t, m, newNotification("turn/plan/updated", params))
+}
+
+func activateTurn(t *testing.T, m model, turnID string) model {
+	t.Helper()
+	params := []byte(`{"threadId":"t1","turn":{"id":"` + turnID + `","items":[],"status":"inProgress"}}`)
+	return rawUpdate(t, m, newNotification("turn/started", params))
 }
 
 func planKeys(m model) []string {
@@ -23,6 +34,35 @@ func planKeys(m model) []string {
 		}
 	}
 	return keys
+}
+
+func planLabels(m model) []string {
+	var labels []string
+	for _, entry := range m.out.entries {
+		for _, line := range textLines(stripANSI(entry.text)) {
+			if label := strings.TrimSpace(line); strings.HasPrefix(label, "Plan at update ") {
+				labels = append(labels, label)
+			}
+		}
+	}
+	return labels
+}
+
+func planEntryText(m model, label string) string {
+	for _, entry := range m.out.entries {
+		text := stripANSI(entry.text)
+		if strings.Contains(text, label) {
+			return text
+		}
+	}
+	return ""
+}
+
+func requirePlanLabels(t *testing.T, m model, want []string) {
+	t.Helper()
+	if got := planLabels(m); !slices.Equal(got, want) {
+		t.Fatalf("plan labels = %v, want %v", got, want)
+	}
 }
 
 func subagentItem(id, status, result string) string {
@@ -46,13 +86,16 @@ func wrappedText(text string) string {
 func TestPlanRowPerChange(t *testing.T) {
 	t.Parallel()
 	m := notifyTurn(t, rowModel(t, 40), "turn/started", "inProgress")
-	m = planUpdate(t, m, `[{"step":"read the test","status":"inProgress"}]`)
+	inProgress := `[{"step":"read the test","status":"inProgress"}]`
+	m = planUpdate(t, m, inProgress)
+	m = planUpdate(t, m, inProgress)
+	requirePlanLabels(t, m, []string{"Plan at update 1"})
 	m = planUpdate(t, m, `[{"step":"read the test","status":"completed"}]`)
-	if got, want := planKeys(m), []string{"plan:turn-1:0", "plan:turn-1:1"}; !slices.Equal(got, want) {
-		t.Fatalf("plan keys = %v, want %v", got, want)
-	}
-	if text, want := entryText(t, m, "plan:turn-1:1"), "  Plan\n+ Done     read the test\n"; text != want {
-		t.Fatalf("plan row = %q, want %q", text, want)
+	requirePlanLabels(t, m, []string{"Plan at update 1", "Plan at update 2"})
+	entry := planEntryText(m, "Plan at update 2")
+	assertContains(t, entry, "+ Done     read the test")
+	if !strings.HasSuffix(entry, "\n") || strings.HasSuffix(entry, "\n\n") {
+		t.Fatalf("plan entry = %q, want exactly one trailing newline", entry)
 	}
 	assertFrame(t, m.dockLines(), 40, 24)
 }
@@ -62,12 +105,21 @@ func TestPlanRowShowsFiveStepsThenMore(t *testing.T) {
 	m := holdPrints(notifyTurn(t, rowModel(t, 80), "turn/started", "inProgress"))
 	m = planUpdate(t, m, `[{"step":"one","status":"completed"},{"step":"two","status":"completed"},{"step":"three","status":"inProgress"},{"step":"four","status":"pending"},{"step":"five","status":"pending"},{"step":"six","status":"pending"},{"step":"seven","status":"pending"}]`)
 	rows := pendingRows(m)
-	start := slices.Index(rows, "  Plan")
-	want := []string{"  Plan", "+ Done     one", "+ Done     two", "▪ Working  three", "  Pending  four", "  Pending  five", "           +2 more", ""}
-	if start < 0 || !slices.Equal(rows[start:], want) {
-		t.Fatalf("printed plan = %q, want %q", rows, want)
+	start := slices.Index(rows, "  Plan at update 1")
+	if start < 0 {
+		t.Fatalf("printed plan has no %q header: %q", "  Plan at update 1", rows)
 	}
-	entry := entryText(t, m, "plan:turn-1:0")
+	visible := rows[start+1:]
+	wantVisible := []string{"+ Done     one", "+ Done     two", "▪ Working  three", "  Pending  four", "  Pending  five"}
+	for i, want := range wantVisible {
+		if i >= len(visible) || visible[i] != want {
+			t.Fatalf("printed plan steps = %q, want %q", visible, wantVisible)
+		}
+	}
+	if len(visible) != len(wantVisible)+2 || !slices.Equal(visible[len(wantVisible):], []string{"           +2 more", ""}) {
+		t.Fatalf("printed plan = %q, want %q plus suffix %q", visible, wantVisible, []string{"           +2 more", ""})
+	}
+	entry := planEntryText(m, "Plan at update 1")
 	assertContains(t, entry, "  Pending  six", "  Pending  seven")
 	if strings.Contains(entry, "more") {
 		t.Fatalf("the plan review entry is capped: %q", entry)
@@ -76,7 +128,7 @@ func TestPlanRowShowsFiveStepsThenMore(t *testing.T) {
 
 func TestPlanFieldClearsOnTurnCompleted(t *testing.T) {
 	t.Parallel()
-	m := notifyTurn(t, rowModel(t, 80), "turn/started", "inProgress")
+	m := notifyTurn(t, rowModel(t, 100), "turn/started", "inProgress")
 	m = planUpdate(t, m, `[{"step":"read the test","status":"completed"},{"step":"fix it","status":"pending"}]`)
 	assertContains(t, stripANSI(m.liveRow()), "1/2 plan")
 	m = notifyTurn(t, m, "turn/completed", "completed")
@@ -87,7 +139,7 @@ func TestPlanFieldClearsOnTurnCompleted(t *testing.T) {
 
 func TestSubagentRowAtEnd(t *testing.T) {
 	t.Parallel()
-	m := notifyTurn(t, rowModel(t, 40), "turn/started", "inProgress")
+	m := notifyTurn(t, rowModel(t, 100), "turn/started", "inProgress")
 	before := len(m.out.entries)
 	m = notifyItem(t, m, "item/started", subagentItem("task-1", "inProgress", ""))
 	assertContains(t, dockText(m), "1 run")
@@ -98,7 +150,7 @@ func TestSubagentRowAtEnd(t *testing.T) {
 	m = notifyItem(t, m, "item/completed", subagentItem("task-1", "completed", `{"data":"5 files"}`))
 	text := wrappedText(entryText(t, m, fixtureItemKey("task-1")))
 	assertContains(t, text, "Subagent", "child child-1 · /resume child-1", "5 files")
-	assertFrame(t, m.dockLines(), 40, 24)
+	assertFrame(t, m.dockLines(), 100, 24)
 }
 
 func TestResumedSubagentRowListsNoChild(t *testing.T) {
@@ -170,14 +222,42 @@ func TestChildSkipsFinishedTaskItem(t *testing.T) {
 	}
 }
 
-func TestPlanKeyUsesNotificationTurn(t *testing.T) {
+func TestPlanIgnoresInactiveAndEndedTurns(t *testing.T) {
 	t.Parallel()
 	m := notifyTurn(t, rowModel(t, 80), "turn/started", "inProgress")
-	params := []byte(`{"threadId":"t1","turnId":"turn-2","plan":[{"step":"read","status":"inProgress"}]}`)
-	for range 2 {
-		m = rawUpdate(t, m, newNotification("turn/plan/updated", params))
+	assertNoCommittedStep := func(step string) {
+		t.Helper()
+		for _, entry := range m.out.entries {
+			if strings.Contains(stripANSI(entry.text), step) {
+				t.Fatalf("committed entries contain %q: %q", step, stripANSI(entry.text))
+			}
+		}
 	}
-	if got, want := planKeys(m), []string{"plan:turn-2:0", "plan:turn-2:1"}; !slices.Equal(got, want) {
-		t.Fatalf("plan keys = %v, want %v", got, want)
-	}
+
+	m = planUpdate(t, m, `[{"step":"first turn plan","status":"inProgress"}]`)
+	requirePlanLabels(t, m, []string{"Plan at update 1"})
+
+	m = planUpdateTurn(t, m, "turn-2", `[{"step":"second turn early","status":"inProgress"}]`)
+	requirePlanLabels(t, m, []string{"Plan at update 1"})
+	assertNoCommittedStep("second turn early")
+
+	secondTurnPlan := `[{"step":"second turn plan","status":"inProgress"}]`
+	m = activateTurn(t, m, "turn-2")
+	m = planUpdateTurn(t, m, "turn-2", secondTurnPlan)
+	requirePlanLabels(t, m, []string{"Plan at update 1", "Plan at update 1"})
+
+	m = planUpdateTurn(t, m, "turn-2", secondTurnPlan)
+	requirePlanLabels(t, m, []string{"Plan at update 1", "Plan at update 1"})
+
+	m = planUpdateTurn(t, m, "turn-2", `[{"step":"second turn plan","status":"completed"}]`)
+	requirePlanLabels(t, m, []string{"Plan at update 1", "Plan at update 1", "Plan at update 2"})
+
+	m = planUpdateTurn(t, m, "turn-1", `[{"step":"stale first turn","status":"inProgress"}]`)
+	requirePlanLabels(t, m, []string{"Plan at update 1", "Plan at update 1", "Plan at update 2"})
+	assertNoCommittedStep("stale first turn")
+
+	m = completeTurn(t, m, "turn-2")
+	m = planUpdateTurn(t, m, "turn-2", `[{"step":"stale second turn","status":"inProgress"}]`)
+	requirePlanLabels(t, m, []string{"Plan at update 1", "Plan at update 1", "Plan at update 2"})
+	assertNoCommittedStep("stale second turn")
 }

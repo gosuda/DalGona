@@ -28,6 +28,7 @@ func raceWindows(left, right func()) {
 }
 
 func TestTwoClientsSameRevisionCommitsOnlyWinner(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	setDefaultSettings(t, r)
 	clients := [2]*wireClient{r.connect(), r.connect()}
@@ -101,6 +102,7 @@ func checkSingleTurn(t *testing.T, c *wireClient, id, turn, status string) {
 }
 
 func TestTwoClientsOpposingApprovalAnswersSettleOnce(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	a, b := r.connect(), r.connect()
 	for range 12 {
@@ -118,6 +120,7 @@ func TestTwoClientsOpposingApprovalAnswersSettleOnce(t *testing.T) {
 }
 
 func TestTwoClientsInterruptAndApprovalSettleOnce(t *testing.T) {
+	parallelRig(t)
 	for range 12 {
 		t.Run("interrupt", func(t *testing.T) {
 			r := newRig(t, config.ApprovalAsk)
@@ -185,6 +188,7 @@ func checkRaceStream(t *testing.T, stream []message, race raceApproval, want str
 }
 
 func TestTwoClientsStartAndClearSerializeAtIdleBoundary(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	a, b := r.connect(), r.connect()
 	for range 16 {
@@ -233,6 +237,7 @@ func checkClearOrder(t *testing.T, records []event.Seqd, accepted bool) {
 }
 
 func TestTwoClientsClosingOnePreservesOtherHistory(t *testing.T) {
+	parallelRig(t)
 	for range 12 {
 		t.Run("disconnect", func(t *testing.T) {
 			r := newRig(t, config.ApprovalAuto)

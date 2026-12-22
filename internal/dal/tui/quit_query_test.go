@@ -49,7 +49,7 @@ func finishRows(t *testing.T, m model, command tea.Cmd, returned func(tea.Cmd) b
 		case m.out.settling:
 			m, command = updateWithCommand(t, m, settledMsg{n: m.out.settleN})
 		case m.out.printing:
-			m, command = updateWithCommand(t, m, printedMsg{})
+			m, command = updateWithCommand(t, m, printedMsg{prints: m.anchorState().prints})
 		default:
 			return m, false
 		}

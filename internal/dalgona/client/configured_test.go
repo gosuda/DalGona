@@ -33,7 +33,7 @@ func configuredHome(t *testing.T, configBody string) string {
 
 func TestOpenConfiguredListsTheHomeAndEveryConfiguredRemote(t *testing.T) {
 	home := configuredHome(t, "[remotes.work]\nkind = \"daemon\"\nurl = \"wss://work.example\"\ntoken_file = \"work.token\"\n\n[remotes.box1]\nservice = \"docker\"\n")
-	set, remotes, err := OpenConfigured(Backend{}, newRecorder(), slog.New(slog.DiscardHandler))
+	set, remotes, err := OpenConfigured(t.Context(), Backend{}, newRecorder(), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestOpenConfiguredListsTheHomeAndEveryConfiguredRemote(t *testing.T) {
 
 func TestOpenConfiguredReportsTheConfigurationError(t *testing.T) {
 	configuredHome(t, "[remotes.work]\nkind = \"daemon\"\nurl = \"http://work.example\"\ntoken_file = \"work.token\"\n")
-	_, _, err := OpenConfigured(Backend{}, newRecorder(), slog.New(slog.DiscardHandler))
+	_, _, err := OpenConfigured(t.Context(), Backend{}, newRecorder(), slog.New(slog.DiscardHandler))
 	want := "config.toml:3: remotes.work.url must be an https:// or wss:// URL with a host and no user info, query, or fragment"
 	if err == nil || err.Error() != want {
 		t.Fatalf("open with an http daemon url = %v, want %q", err, want)
@@ -66,7 +66,7 @@ func TestOpenConfiguredTrustsTheCAFileForServiceCalls(t *testing.T) {
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	srv, _ := startRelayServer(t, files, tls.VersionTLS13, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	set, _, err := OpenConfigured(Backend{}, newRecorder(), slog.New(slog.DiscardHandler))
+	set, _, err := OpenConfigured(t.Context(), Backend{}, newRecorder(), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

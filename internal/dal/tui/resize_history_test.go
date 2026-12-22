@@ -131,10 +131,81 @@ func checkResizeHistory(t *testing.T, run *emulatedRun) {
 
 func reflowWideDock(t *testing.T, run *emulatedRun, dock []string, width int) {
 	t.Helper()
-	below := 2 + (ansi.StringWidth(dock[3])-1)/width
+	below := 0
+	for _, line := range dock[2:] {
+		below += (ansi.StringWidth(line)-1)/width + 1
+	}
 	redraw := ansi.SetModeAutoWrap + ansi.CursorUp(1) + "\r" + strings.Join(dock, "\n")
 	caret := "\r" + ansi.CursorUp(below) + ansi.CursorForward(2)
 	if _, err := run.wire.Write([]byte(redraw + caret)); err != nil {
 		t.Fatalf("emulate tmux reflow: %v", err)
+	}
+}
+
+func TestLiveStopSkipsFillerOverTmuxReserve(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		tmuxEnv  string
+		detected bool
+		reserve  int
+		compact  bool
+	}{
+		{"normal terminal", "", false, 0, false},
+		{"tmux environment", "test", false, 2, true},
+		{"detected tmux", "", true, 2, true},
+		{"tmux environment at first reserve", "test", false, 1, true},
+		{"detected tmux at first reserve", "", true, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TMUX", tc.tmuxEnv)
+			now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+			m := liveModel(t, &now)
+			now = now.Add(2 * time.Second)
+			m = notifyItem(t, m, "item/started", "{\"type\":\"commandExecution\",\"id\":\"c1\",\"command\":\"show build\",\"status\":\"inProgress\"}")
+			if tc.detected {
+				m.updateTerminal(tea.TerminalVersionMsg{Name: "tmux 3.6"})
+			}
+			m.screen.width = 150
+			m.screen.height = 30
+			m.anchorState().reserve = tc.reserve
+			row := stripANSI(m.liveRow())
+			prefix := requireWholeStopSuffix(t, m, row)
+			if !strings.Contains(prefix, "Working") {
+				t.Fatalf("live row prefix = %q, want it to contain %q", prefix, "Working")
+			}
+			if !strings.Contains(prefix, "Running show build") {
+				t.Fatalf("live row prefix = %q, want it to contain %q", prefix, "Running show build")
+			}
+			if !strings.Contains(prefix, "2s") {
+				t.Fatalf("live row prefix = %q, want it to contain %q", prefix, "2s")
+			}
+			requireStopPlacement(t, m, row, prefix, tc.compact)
+			requireExactFitStopCue(t, m)
+		})
+	}
+}
+
+func requireExactFitStopCue(t *testing.T, m model) {
+	t.Helper()
+	m.screen.width = 40
+	m.live.items = []liveItem{{ID: "c2", Type: "commandExecution", Command: "abcdefg", Status: "inProgress"}}
+	if exact := stripANSI(m.liveRow()); !strings.HasSuffix(exact, "Working Running abcdefg Esc Esc stops") {
+		t.Fatalf("exact-fit stop cue = %q", exact)
+	}
+}
+
+func requireStopPlacement(t *testing.T, m model, row, prefix string, compact bool) {
+	t.Helper()
+	if compact {
+		if got, want := strings.TrimSpace(row), prefix+" "+"Esc Esc stops"; got != want {
+			t.Fatalf("compact live row = %q, want %q", got, want)
+		}
+		return
+	}
+	if cells := m.screen.cells(row); cells != m.screen.width-1 {
+		t.Fatalf("padded live row is %d cells at %d columns, want %d: %q", cells, m.screen.width, m.screen.width-1, row)
+	}
+	if !strings.HasSuffix(row, "Esc Esc stops") {
+		t.Fatalf("padded live row should end with %q: %q", "Esc Esc stops", row)
 	}
 }

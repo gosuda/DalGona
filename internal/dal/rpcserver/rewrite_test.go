@@ -52,6 +52,7 @@ func awaitRewriteApproval(t *testing.T) (*rig, *wireClient, message) {
 }
 
 func TestRewriteAskApprovalSendsDiff(t *testing.T) {
+	parallelRig(t)
 	r, c, request := awaitRewriteApproval(t)
 	expect(t, request.Method == "item/fileChange/requestApproval", "approval request", request.Method)
 	c.mu.Lock()

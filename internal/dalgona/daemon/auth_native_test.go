@@ -224,11 +224,15 @@ func countingServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, *
 
 func storedCredential(t *testing.T, home, id string) (auth.Credential, bool) {
 	t.Helper()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range store.Entries() {
+	entries, err := store.Entries(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
 		if entry.ID == id {
 			return entry.Credential, true
 		}

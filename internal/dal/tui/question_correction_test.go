@@ -275,7 +275,7 @@ func TestRequestResolvedClosesOnlyTheMatchingThread(t *testing.T) {
 }
 
 func TestRunCorrectsRefusedAnswerUnderTheSameRequest(t *testing.T) {
-	t.Parallel()
+	setTestTerminal(t)
 	warmSignalPackage()
 	synctest.Test(t, func(t *testing.T) {
 		client, server := net.Pipe()

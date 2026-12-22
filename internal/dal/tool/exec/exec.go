@@ -63,7 +63,7 @@ func (t *Tool) Run(ctx context.Context, call tool.Call, env tool.Env) (tool.Resu
 		return tool.Result{}, err
 	}
 	if args.background {
-		return t.startBackground(ctx, env.Runner, spec, args.command, args.lease)
+		return t.startBackground(ctx, env.Runner, spec, args)
 	}
 	if err := env.Runner.Start(ctx, spec); err != nil {
 		return startFailure(ctx, err)
@@ -104,7 +104,7 @@ func buildProcessSpec(args arguments, callID string, env tool.Env) (runner.Proce
 		return runner.ProcessSpec{}, err
 	}
 	return runner.ProcessSpec{
-		ID:      effectiveJobID(args, callID),
+		ID:      callID,
 		Argv:    shellArgvFor(env.Runner, command),
 		Dir:     cwd,
 		Sandbox: sandbox,

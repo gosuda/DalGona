@@ -123,6 +123,44 @@ func callback(t *testing.T, redirect, code, state string) int {
 	return response.StatusCode
 }
 
+func TestNativeMCPLogoutRemovesCredentialDespiteDamagedRegistration(t *testing.T) {
+	r := newMCPAuthRig(t, `{}`)
+	key := mcp.CredentialKey("docs")
+	cred := auth.Credential{Type: "oauth", Access: "stored-access", Account: r.resource}
+	if err := r.host.Auth().SetCredential(key, cred); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(r.home, mcp.RegistrationFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out rpc.AuthLogoutResponse
+	authOK(t, r.connect(), rpc.MethodAuthLogout, map[string]any{"target": mcpTarget()}, &out)
+	requireNoAuthCredential(t, r.home, key)
+}
+
+func TestMCPRegistrationMismatchKeepsLoginCatalogRecoverable(t *testing.T) {
+	r := newMCPAuthRig(t, `{}`)
+	issuer := strings.TrimSuffix(r.resource, "/mcp")
+	registration := mcp.Registration{
+		Resource: r.resource, ClientID: "previous-client", Issuer: issuer,
+		AuthorizationEndpoint: issuer + "/authorize", TokenEndpoint: issuer + "/token",
+	}
+	if err := mcp.WriteRegistration(r.home, "docs", registration); err != nil {
+		t.Fatal(err)
+	}
+	cred := auth.Credential{Type: "oauth", Access: "old-access", Account: r.resource}
+	if err := r.host.Auth().SetCredential(mcp.CredentialKey("docs"), cred); err != nil {
+		t.Fatal(err)
+	}
+	peer := r.connect()
+	if r.signedIn(peer) {
+		t.Fatal("old registration was treated as a current login")
+	}
+	var out rpc.AuthLogoutResponse
+	authOK(t, peer, rpc.MethodAuthLogout, map[string]any{"target": mcpTarget()}, &out)
+	requireNoAuthCredential(t, r.home, mcp.CredentialKey("docs"))
+}
+
 func TestNativeMCPBrowserCallbackLoginStoresTheBoundCredential(t *testing.T) {
 	r := newMCPAuthRig(t, tokenGranted)
 	peer, other := r.connect(), r.connect()
@@ -168,8 +206,8 @@ func (r *mcpAuthRig) requireForgedCallbackIgnored(peer *rpc.Conn, transactionID,
 func (r *mcpAuthRig) requireBoundCredential() {
 	r.t.Helper()
 	credential, saved := storedCredential(r.t, r.home, "mcp-docs")
-	want := auth.Credential{Type: "oauth", Access: scriptedAccess, Refresh: "scripted-refresh", Account: r.resource, Expires: credential.Expires}
-	if !saved || credential != want || credential.Expires == "" {
+	want := auth.Credential{ID: credential.ID, Type: "oauth", Access: scriptedAccess, Refresh: "scripted-refresh", Account: r.resource, Expires: credential.Expires}
+	if !saved || credential != want || credential.Expires == "" || credential.ID == "" {
 		r.t.Fatalf("stored MCP credential saved=%v type %q account %q, want the scripted OAuth token bound to %s", saved, credential.Type, credential.Account, r.resource)
 	}
 	issuer := strings.TrimSuffix(r.resource, "/mcp")

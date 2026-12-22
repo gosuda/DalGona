@@ -35,6 +35,7 @@ type CLIEnv struct {
 	OnStatus       func(Status)
 	OnChildSpawned func(childID, cwd string)
 	TUI            TUIBackend
+	ValidateKeys   func(map[string]string) error
 	ProviderLookup func(id string) (oauth.Provider, bool)
 }
 
@@ -68,6 +69,7 @@ type TUIOptions struct {
 	Sandbox        string
 	Cwd            string
 	ExplicitCwd    bool
+	Keys           map[string]string
 }
 
 type TUIBackend func(ctx context.Context, opts TUIOptions) error
@@ -367,13 +369,17 @@ func (r loginRequest) check() error {
 }
 
 func (env CLIEnv) localLogin(ctx context.Context, request loginRequest) error {
-	store, err := auth.Load(env.Home)
+	store, err := auth.Load(ctx, env.Home)
 	if err != nil {
 		return err
 	}
 	if request.provider == "" {
+		entries, readErr := store.Entries(ctx)
+		if readErr != nil {
+			return readErr
+		}
 		signedIn := map[string]bool{}
-		for _, entry := range store.Entries() {
+		for _, entry := range entries {
 			signedIn[entry.ID] = true
 		}
 		env.listProviders(signedIn)
@@ -659,7 +665,7 @@ func (env CLIEnv) logout(ctx context.Context, args []string) error {
 		}
 		return env.remoteLogout(ctx, req.provider)
 	}
-	store, err := auth.Load(env.Home)
+	store, err := auth.Load(ctx, env.Home)
 	if err != nil {
 		return err
 	}
@@ -789,35 +795,90 @@ func (l *terminalLog) close() error {
 	return errors.Join(l.err, l.file.Close())
 }
 
+type keyDiagnostic interface {
+	error
+	MaskedDiagnostic(func(string) string) string
+}
+
+func (env CLIEnv) validateTerminalKeys(keys map[string]string) error {
+	if env.ValidateKeys == nil {
+		return nil
+	}
+	err := env.ValidateKeys(keys)
+	if diagnostic, ok := errors.AsType[keyDiagnostic](err); ok {
+		return errors.New(diagnostic.MaskedDiagnostic(func(text string) string {
+			return config.MaskTerminalKey(env.Home, text)
+		}))
+	}
+	return err
+}
+
+func (env CLIEnv) knownBindingAction(name string) string {
+	rejection := env.ValidateKeys(map[string]string{name: ""})
+	binding, ok := errors.AsType[interface {
+		error
+		BindingAction() string
+	}](rejection)
+	if !ok {
+		return "<redacted>"
+	}
+	return cmp.Or(binding.BindingAction(), "<redacted>")
+}
+
+func (env CLIEnv) terminalKeyLoadError(err error) error {
+	if binding, ok := errors.AsType[*config.TerminalBindingError](err); ok && env.ValidateKeys != nil {
+		return fmt.Errorf("load terminal keys: %w for %q", binding, env.knownBindingAction(binding.Action))
+	}
+	return fmt.Errorf("load terminal keys: %w", err)
+}
+
 func (env CLIEnv) interactive(ctx context.Context, f cliFlags) (result error) {
 	if env.TUI == nil {
 		return errors.New("app: interactive terminal is not wired")
+	}
+	keys, err := config.LoadTerminalKeys(env.Home)
+	if err != nil {
+		return env.terminalKeyLoadError(err)
+	}
+	if err = env.validateTerminalKeys(keys); err != nil {
+		return err
 	}
 	cwd, err := env.prepareWorkspace(ctx, &f)
 	if err != nil {
 		return err
 	}
 	if env.Home != "" {
-		if err := auth.ProtectHomeDir(env.Home); err != nil {
-			return fmt.Errorf("protect terminal log directory: %w", err)
+		restore, logErr := env.openTerminalLog()
+		if logErr != nil {
+			return logErr
 		}
-		path := filepath.Join(env.Home, string(env.Product)+".log")
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-		if err != nil {
-			return fmt.Errorf("open terminal log: %w", err)
-		}
-		output := &terminalLog{file: file}
-		defer func() { result = errors.Join(result, output.close()) }()
-		defer log.SetFlags(log.Flags())
-		defer log.SetOutput(log.Writer())
-		defer slog.SetDefault(slog.Default())
-		slog.SetDefault(slog.New(slog.NewTextHandler(output, nil)))
+		defer func() { result = errors.Join(result, restore()) }()
 	}
 	return env.TUI(ctx, TUIOptions{
 		OnStatus: env.OnStatus, OnChildSpawned: env.OnChildSpawned, Stdin: env.Stdin, Stdout: env.Stdout,
 		ThreadID: f.resume, Latest: f.latest, Model: f.model, Preset: f.preset, Gate: f.gate, Worktree: f.worktree,
-		Approval: f.approval, Sandbox: f.sandbox, Cwd: cwd, ExplicitCwd: f.dir != "" || f.worktree,
+		Approval: f.approval, Sandbox: f.sandbox, Cwd: cwd, ExplicitCwd: f.dir != "" || f.worktree, Keys: keys,
 	})
+}
+
+func (env CLIEnv) openTerminalLog() (func() error, error) {
+	if err := auth.ProtectHomeDir(env.Home); err != nil {
+		return nil, fmt.Errorf("protect terminal log directory: %w", err)
+	}
+	path := filepath.Join(env.Home, string(env.Product)+".log")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open terminal log: %w", err)
+	}
+	output := &terminalLog{file: file}
+	flags, writer, logger := log.Flags(), log.Writer(), slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(output, nil)))
+	return func() error {
+		slog.SetDefault(logger)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+		return output.close()
+	}, nil
 }
 
 func closeQuiet(conn io.Closer) error {

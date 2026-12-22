@@ -260,8 +260,6 @@ func (c *questionCard) askKey(msg tea.KeyPressMsg) cardAction {
 		action, handled = c.askPanelKey(key)
 	case key == "d":
 		c.ask.panel = "dismiss"
-	case key == "?":
-		c.ask.panel, c.ask.scroll = "actions", 0
 	case c.isReview():
 		action, handled = c.askReviewKey(key)
 	case key == "esc", key == "left":
@@ -307,8 +305,6 @@ func (c *questionCard) askPanelShortcut() string {
 	switch c.ask.panel {
 	case "preview":
 		return "p"
-	case "actions":
-		return "?"
 	default:
 		return "d"
 	}

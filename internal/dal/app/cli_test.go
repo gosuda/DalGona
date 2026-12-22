@@ -80,6 +80,38 @@ func TestResultLineEncodesExactShape(t *testing.T) {
 	}
 }
 
+func TestLocalLoginMigrationRespectsDeadline(t *testing.T) {
+	home := t.TempDir()
+	unlock, err := auth.LockHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if unlockErr := unlock(); unlockErr != nil {
+			t.Error(unlockErr)
+		}
+	}()
+	const raw = `{"openai":{"type":"api_key","key":"legacy-login-key"}}`
+	if err = os.WriteFile(filepath.Join(home, "auth.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	env := CLIEnv{Home: home, Stdout: &output, Stderr: io.Discard}
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- env.localLogin(ctx, loginRequest{}) }()
+	select {
+	case loginErr := <-done:
+		if !errors.Is(loginErr, context.DeadlineExceeded) || output.Len() != 0 {
+			t.Fatal("login reported a provider list instead of the migration deadline", loginErr)
+		}
+	case <-time.After(time.Second):
+		t.Cleanup(func() { t.Logf("login after unlock: %v", <-done) })
+		t.Fatal("login blocked past the migration deadline")
+	}
+}
+
 func TestCLIFlagFailuresNameProductHelpOnce(t *testing.T) {
 	t.Parallel()
 	for _, product := range []config.Product{config.ProductDal, config.ProductDalgona} {
@@ -205,7 +237,7 @@ func TestRemoteLoginAndLogoutUseTheServedHostStore(t *testing.T) {
 
 func seedAPIKey(t *testing.T, home, provider, key string) {
 	t.Helper()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -280,13 +312,22 @@ func TestRemoteLoginWaitEndsOnInterruptAndOnLostConnection(t *testing.T) {
 	}
 }
 
-func apiKeyIn(t *testing.T, home, provider string) string {
+func storedEntries(t *testing.T, store *auth.Store) []auth.ProviderEntry {
 	t.Helper()
-	store, err := auth.Load(home)
+	entries, err := store.Entries(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range store.Entries() {
+	return entries
+}
+
+func apiKeyIn(t *testing.T, home, provider string) string {
+	t.Helper()
+	store, err := auth.Load(t.Context(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range storedEntries(t, store) {
 		if entry.ID == provider {
 			return entry.Credential.Key
 		}

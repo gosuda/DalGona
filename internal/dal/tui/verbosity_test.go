@@ -136,7 +136,7 @@ func TestReasoningTailThenOneRow(t *testing.T) {
 			t.Fatalf("a delta printed before the item completed: pending %v, entries %d", m.out.pending, len(m.out.entries))
 		}
 	}
-	if got := m.activity(); got != "c" {
+	if got := liveFreeText(m); got != "c" {
 		t.Fatalf("live row = %q, want c", got)
 	}
 	m = notifyItem(t, m, "item/completed", `{"type":"reasoning","id":"r1","status":"completed"}`)

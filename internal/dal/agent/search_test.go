@@ -26,7 +26,7 @@ func TestSearchMasksQueryAndSnippet(t *testing.T) {
 	h := newHarness(t)
 	rawThread := searchThreadWithText(t, h, h.host, "second needle with password "+secret)
 	t.Setenv("TEST_PASSWORD", secret)
-	store, err := auth.Load(h.home)
+	store, err := auth.Load(t.Context(), h.home)
 	if err != nil {
 		t.Fatal(err)
 	}

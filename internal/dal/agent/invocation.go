@@ -17,7 +17,6 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/tool"
-	"github.com/gosuda/dalgona/internal/dal/tool/snapshot"
 )
 
 const (
@@ -41,7 +40,7 @@ type invocationOwner struct {
 }
 
 func (w *worker) claimFor(p *prepared, profile tool.Profile, request uint64) *invocationClaim {
-	consumer := snapshot.ConsumerModel
+	consumer := p.evidence.Consumer
 	identity := strings.Join([]string{
 		w.t.id, strconv.FormatUint(w.t.openGeneration, 10), w.turnID,
 		strconv.FormatUint(request, 10), consumer, p.call.ID,
@@ -71,13 +70,15 @@ func (w *worker) claimInvocation(ctx context.Context, p *prepared) (bool, error)
 	if !ok {
 		return false, nil
 	}
-	evidence, err := w.evidenceFor(ctx, p.call.ID)
-	if err != nil {
-		return false, err
+	if !p.evidence.Bounded() {
+		evidence, err := w.evidenceFor(ctx, p.call.ID)
+		if err != nil {
+			return false, err
+		}
+		p.evidence = evidence
 	}
-	p.evidence = evidence
-	p.claim = w.claimFor(p, profile, evidence.Cutoff)
-	return evidence.Cutoff < w.t.openGeneration, nil
+	p.claim = w.claimFor(p, profile, p.evidence.Cutoff)
+	return p.evidence.Cutoff < w.t.openGeneration, nil
 }
 
 func expiredRefusal(profile tool.Profile) verdict {

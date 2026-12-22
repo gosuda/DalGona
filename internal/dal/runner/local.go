@@ -59,7 +59,7 @@ func (l *Local) Start(ctx context.Context, spec ProcessSpec) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("runner: start: %w", err)
 	}
-	if err := CheckProcessKillGuard(spec.Argv, l.protectedPIDs[0], l.protectedPIDs[1]); err != nil {
+	if err := CheckProcessKillGuard(spec, l.protectedPIDs[0], l.protectedPIDs[1]); err != nil {
 		return err
 	}
 	if err := validateProcessSpec(spec); err != nil {

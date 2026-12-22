@@ -13,7 +13,7 @@ func TestLiveMaskWaitsForLongerMultilineLiteral(t *testing.T) {
 	t.Setenv("DAL_LIVE_SHORT_PASSWORD", short)
 	t.Setenv("DAL_LIVE_Z_PASSWORD", long)
 	t.Setenv("DAL_LIVE_A_PASSWORD", long)
-	store, err := auth.NewWithPatterns(t.TempDir(), nil, auth.WithBuiltinPatterns(false))
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), nil, auth.WithBuiltinPatterns(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestLiveMaskKeepsRecordedBuiltinWhenDiscoveryDisabled(t *testing.T) {
 	if text, err := store.MaskWithError(value); err != nil || text != "{{secret:builtin0:0}}" {
 		t.Fatalf("record builtin mapping: %v", err)
 	}
-	reloaded, err := auth.NewWithPatterns(home, nil, auth.WithBuiltinPatterns(false))
+	reloaded, err := auth.NewWithPatterns(t.Context(), home, nil, auth.WithBuiltinPatterns(false))
 	if err != nil {
 		t.Fatal(err)
 	}

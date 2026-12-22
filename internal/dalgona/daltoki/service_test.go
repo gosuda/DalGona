@@ -43,7 +43,13 @@ func barrierRecords(t *testing.T, home string) []serviceRecord {
 	return recordsOfKind(t, home, kindControlChanged)
 }
 
+const testBotLogin = "daltoki-test[bot]"
+
 type stubCredential struct{}
+
+func (stubCredential) BotLogin(context.Context) (string, error) {
+	return testBotLogin, nil
+}
 
 func (stubCredential) Token(ctx context.Context, req github.CredentialRequest) (github.Token, error) {
 	return github.Token{Value: "test-token"}, nil
@@ -51,7 +57,7 @@ func (stubCredential) Token(ctx context.Context, req github.CredentialRequest) (
 
 func testStore(t *testing.T) *auth.Store {
 	t.Helper()
-	store, err := auth.NewWithPatterns(t.TempDir(), nil)
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("NewWithPatterns: %v", err)
 	}
@@ -147,13 +153,19 @@ func TestConfigBounds(t *testing.T) {
 		{"composite secret", func(c *config.DaltokiConfig) { c.WebhookSecretRef = "x{{secret:a}}y" }, "daltoki: invalid webhook_secret_ref"},
 		{"unresolved secret", func(c *config.DaltokiConfig) { c.WebhookSecretRef = "{{secret:missing}}" }, "daltoki: invalid webhook_secret_ref"},
 		{"partial relay", func(c *config.DaltokiConfig) { c.RelayURL = "https://relay.example.test" }, "daltoki: relay configuration is incomplete"},
+		{"relay without webhook secret", func(c *config.DaltokiConfig) {
+			c.RelayURL = "https://relay.example.test"
+			c.RelayTokenRef = "{{secret:relay}}"
+		}, "daltoki: relay configuration is incomplete"},
 		{"http relay", func(c *config.DaltokiConfig) {
 			c.RelayURL = "http://relay.example.test"
 			c.RelayTokenRef = "{{secret:relay}}"
+			c.WebhookSecretRef = "{{secret:hook}}"
 		}, "daltoki: invalid relay_url"},
 		{"relay query", func(c *config.DaltokiConfig) {
 			c.RelayURL = "https://relay.example.test/?x=1"
 			c.RelayTokenRef = "{{secret:relay}}"
+			c.WebhookSecretRef = "{{secret:hook}}"
 		}, "daltoki: invalid relay_url"},
 	}
 	for _, tc := range cases {

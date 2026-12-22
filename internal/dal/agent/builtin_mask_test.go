@@ -73,7 +73,7 @@ func skipRunnerRuns(entry fs.DirEntry) error {
 func TestBuiltinSecretPrintedByExecStaysOutOfJournalAndRequests(t *testing.T) {
 	secret := "AKIA" + strings.Repeat("Q", 16)
 	h := newHarness(t, withApproval(config.ApprovalYolo), func(h *harness) {
-		store, err := auth.Load(h.home)
+		store, err := auth.Load(t.Context(), h.home)
 		if err != nil {
 			t.Fatal(err)
 		}

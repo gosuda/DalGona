@@ -45,7 +45,7 @@ func ParseConfig(raw config.DaltokiConfig, unmask func(string) (string, error)) 
 	if err != nil {
 		return Config{}, err
 	}
-	relayURL, relayToken, err := resolveRelay(raw.RelayURL, raw.RelayTokenRef, unmask)
+	relayURL, relayToken, err := resolveRelay(raw.RelayURL, raw.RelayTokenRef, raw.WebhookSecretRef, unmask)
 	if err != nil {
 		return Config{}, err
 	}
@@ -216,11 +216,11 @@ func isSinglePlaceholder(value string) bool {
 	return strings.Count(value, "{{secret:") == 1 && strings.Count(value, "}}") == 1
 }
 
-func resolveRelay(rawURL, rawToken string, unmask func(string) (string, error)) (string, string, error) {
+func resolveRelay(rawURL, rawToken, rawSecret string, unmask func(string) (string, error)) (string, string, error) {
 	if rawURL == "" && rawToken == "" {
 		return "", "", nil
 	}
-	if rawURL == "" || rawToken == "" {
+	if rawURL == "" || rawToken == "" || rawSecret == "" {
 		return "", "", fmt.Errorf("daltoki: relay configuration is incomplete")
 	}
 	if err := validateRelayURL(rawURL); err != nil {

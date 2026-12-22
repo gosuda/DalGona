@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"cmp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -280,17 +281,77 @@ func (l *liveItem) appendStream(dst, raw []byte) []byte {
 }
 
 func (m *model) streamAnswer(threadID string, item *liveItem, raw []byte) {
+	if item.retryReplay && m.hasRetryBoundary(threadID, item) {
+		m.streamRetryReplay(threadID, item, raw)
+		return
+	}
+	m.flushRetryBoundary(threadID, item)
 	before := len(item.text)
 	item.text = item.appendStream(item.text, raw)
 	if len(item.text) == before {
 		return
 	}
+	m.feedAnswer(threadID, item, string(item.text[before:]))
+}
+
+func (m *model) feedAnswer(threadID string, item *liveItem, segment string) {
 	item.gapped = item.gapped || (m.live.caughtUp != "" && item.turnID == m.live.caughtUp)
-	final, tail := item.split.Feed(string(item.text[before:]))
+	m.feedStream(threadID, item, segment)
+}
+
+func (m *model) feedStream(threadID string, item *liveItem, segment string) {
+	final, tail := item.split.Feed(segment)
 	item.streamTail = tail
 	if !item.gapped {
 		m.commitBlocks(threadID, item, final)
 	}
+}
+
+func (m *model) streamRetryReplay(threadID string, item *liveItem, raw []byte) {
+	exhausted := item.retryOff >= item.retrySealed
+	before := len(item.text)
+	item.text = item.appendStream(item.text, raw)
+	seg := item.text[before:]
+	if len(seg) == 0 {
+		return
+	}
+	if exhausted {
+		m.feedStream(threadID, item, string(seg))
+		return
+	}
+	rem := item.text[item.retryOff:item.retrySealed]
+	n := commonPrefix(seg, rem)
+	switch {
+	case n == len(seg):
+		item.text = item.text[:before]
+		item.retryOff += n
+	case n == len(rem):
+		rest := string(seg[n:])
+		item.text = append(item.text[:item.retrySealed], rest...)
+		item.retryOff = item.retrySealed
+		m.feedStream(threadID, item, rest)
+	default:
+		fresh := make([]byte, 0, item.retryOff+len(seg))
+		fresh = append(fresh, item.text[:item.retryOff]...)
+		fresh = append(fresh, seg...)
+		m.consumeRetryBoundary(threadID, item)
+		item.retryReplay = false
+		item.retryOff = 0
+		item.retrySealed = 0
+		item.split = blockSplitter{}
+		item.text = fresh
+		item.Text = ""
+		m.feedStream(threadID, item, string(fresh))
+	}
+}
+
+func commonPrefix(a, b []byte) int {
+	n := min(len(a), len(b))
+	i := 0
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	return i
 }
 
 func (l *liveItem) setPending(rest []byte) {
@@ -518,13 +579,30 @@ func paramEnd(buf []byte, j int) (int, bool) {
 	return j + 1, true
 }
 
+func (l *liveItem) hasConfirmedRetryDivergence(final string) bool {
+	if l.retryOff == 0 || l.retryOff >= l.retrySealed {
+		return false
+	}
+	n := commonPrefix([]byte(final), l.text[:l.retrySealed])
+	return n >= l.retryOff && n < len(final) && n < l.retrySealed
+}
+
 func (m *model) finishAnswer(threadID string, item *liveItem, final string) {
 	var blocks []block
+	diverged := item.retryReplay && m.hasRetryBoundary(threadID, item) && item.hasConfirmedRetryDivergence(final)
+	m.consumeRetryBoundary(threadID, item)
+	item.retryReplay = false
+	item.retryOff = 0
+	item.retrySealed = 0
 	if item.gapped {
 		item.split, item.gapped = blockSplitter{}, false
 		blocks, _ = item.split.Feed(final)
 	} else if streamed := string(item.text); strings.HasPrefix(final, streamed) {
 		blocks, _ = item.split.Feed(final[len(streamed):])
+	} else if diverged {
+		item.split = blockSplitter{}
+		item.text = []byte(final)
+		blocks, _ = item.split.Feed(final)
 	}
 	blocks = append(blocks, item.split.Close()...)
 	m.commitBlocks(threadID, item, blocks)
@@ -532,6 +610,87 @@ func (m *model) finishAnswer(threadID string, item *liveItem, final string) {
 	item.pending = nil
 	item.pendingCtl = controlNone
 	item.streamTail = ""
+}
+
+func (r *retryState) isDuplicate(turnID, message string) bool {
+	return r.seen && r.turn == turnID && r.msg == message
+}
+
+func (r *retryState) remember(turnID, message string) {
+	*r = retryState{turn: turnID, msg: message, seen: true}
+}
+
+func (m *model) separateRetryAttempt(threadID, turnID, message string) {
+	turnID = cmp.Or(turnID, m.thread.turnID)
+	if m.live.retry.isDuplicate(turnID, message) {
+		return
+	}
+	for i := range m.live.items {
+		item := &m.live.items[i]
+		if !m.separatesRetry(threadID, item, turnID) {
+			continue
+		}
+		m.markRetryBoundary(threadID, item)
+		m.closeAttempt(threadID, item)
+	}
+	m.live.retry.remember(turnID, message)
+}
+
+func (m *model) separatesRetry(threadID string, item *liveItem, turnID string) bool {
+	if item.Type != "agentMessage" || item.turnID != turnID {
+		return false
+	}
+	_, settled := m.out.printed[itemKey(threadID, item.turnID, item.ID)]
+	return !settled
+}
+
+func (m *model) closeAttempt(threadID string, item *liveItem) {
+	if !item.gapped {
+		m.commitBlocks(threadID, item, item.split.Close())
+	}
+	item.split = blockSplitter{}
+	item.pending = nil
+	item.pendingCtl = controlNone
+	item.streamTail = ""
+	item.Text = ""
+	item.retrySealed = len(item.text)
+	item.retryOff = 0
+	item.retryReplay = false
+}
+
+func (m *model) flushRetryBoundary(threadID string, item *liveItem) {
+	if !m.consumeRetryBoundary(threadID, item) {
+		return
+	}
+	item.split = blockSplitter{}
+	item.text = item.text[:0]
+	item.pending = nil
+	item.pendingCtl = controlNone
+	item.streamTail = ""
+	item.Text = ""
+	item.retryReplay = false
+	item.retryOff = 0
+	item.retrySealed = 0
+}
+
+func (m *model) markRetryBoundary(threadID string, item *liveItem) {
+	if m.live.retryBoundary == nil {
+		m.live.retryBoundary = map[string]struct{}{}
+	}
+	m.live.retryBoundary[itemKey(threadID, item.turnID, item.ID)] = struct{}{}
+}
+
+func (m *model) hasRetryBoundary(threadID string, item *liveItem) bool {
+	_, ok := m.live.retryBoundary[itemKey(threadID, item.turnID, item.ID)]
+	return ok
+}
+
+func (m *model) consumeRetryBoundary(threadID string, item *liveItem) bool {
+	if !m.hasRetryBoundary(threadID, item) {
+		return false
+	}
+	delete(m.live.retryBoundary, itemKey(threadID, item.turnID, item.ID))
+	return true
 }
 
 func (m *model) settleAnswer(item rpc.Item) {

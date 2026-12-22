@@ -187,7 +187,11 @@ func (w *worker) gateAskUser(ctx context.Context, gc gateCall, requestID string)
 }
 
 func (w *worker) gateCommit(ctx context.Context, requestID string, v verdict) (verdict, error) {
-	resolved := event.ApprovalResolved{RequestID: requestID, Decision: v.decision, By: v.by, Reason: v.reason, Scores: v.scores}
-	_, err := w.t.appendEvents(ctx, resolved)
+	masked, err := w.t.host.mask(v.reason)
+	if err != nil {
+		return verdict{}, err
+	}
+	resolved := event.ApprovalResolved{RequestID: requestID, Decision: v.decision, By: v.by, Reason: masked, Scores: v.scores}
+	_, err = w.t.appendEvents(ctx, resolved)
 	return v, err
 }

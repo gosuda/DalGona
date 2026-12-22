@@ -123,7 +123,7 @@ func TestKeyHintsUseOneFormat(t *testing.T) {
 	hints = append(hints, m.confirmPanel().actions...)
 	m.openRevert("turn-1", "x")
 	hints = append(hints, m.confirmPanel().actions...)
-	_, shown := unicodeIcons.bodyWindow(panelView{body: make([]string, 20), cursor: -1}, 4)
+	_, shown := m.screen.bodyWindow(panelView{body: make([]string, 20), cursor: -1}, 4)
 	hints = append(hints, shown[len(shown)-1], reviewFooter)
 	for _, hint := range hints {
 		if lowerKeyName.MatchString(hint) {
@@ -136,27 +136,96 @@ func TestHelpSeparatesInterruptAndExitContexts(t *testing.T) {
 	t.Parallel()
 	m := newTestModel(nil, Options{})
 	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 60, Height: 30})
-	m.openHelp()
-	text := strings.Join(strings.Fields(stripANSI(strings.Join(m.helpBody(), "\n"))), " ")
-	for _, entry := range []string{"Esc one press in a rate-limit wait interrupts", "/exit In a text field", "Ctrl+C At a decision prompt"} {
-		if !strings.Contains(text, entry) {
-			t.Errorf("missing separate key row %q", entry)
-		}
+	m, _ = drive(t, m, press(tea.KeyF1, 0, ""))
+	if m.help == nil {
+		t.Fatal("F1 did not open Keys")
 	}
+	_, lines := keysDocCollect(t, m)
+	keysDocAssert(t, lines, "Turn", "Esc", "rate-limit")
+	keysDocAssert(t, lines, "", "/exit", "text field")
+	keysDocAssert(t, lines, "", "Ctrl+C", "decision")
 }
 
 func TestHelpPanelShowsWholeActions(t *testing.T) {
 	t.Parallel()
-	for _, width := range []int{100, 60, 40} {
+	rows := []struct {
+		group, chord string
+		frags        []string
+	}{
+		{"Compose", "Enter", []string{"prompt"}},
+		{"Compose", "Shift+Enter", []string{"newline"}},
+		{"Compose", "Alt+Enter", []string{"queued"}},
+		{"Compose", "Ctrl+R", []string{"history"}},
+		{"Compose", "Alt+Up", []string{"queued"}},
+		{"Compose", "Ctrl+W", []string{"delete"}},
+		{"Compose", "Ctrl+-", []string{"undo"}},
+		{"Compose", "Ctrl+^", []string{"redo"}},
+		{"Compose", "Tab", []string{"highlighted"}},
+		{"Compose", "Ctrl+V", []string{"clipboard", "image"}},
+		{"Compose", "Ctrl+G", []string{"editor"}},
+		{"Compose", "Shift+Tab", []string{"effort"}},
+		{"Compose", "!", []string{"shell"}},
+		{"Compose", "/", []string{"palette", "command"}},
+		{"Compose", "@", []string{"models", "paths"}},
+		{"Compose", "?", []string{"help", "keys"}},
+		{"Compose", "F1", []string{"keys"}},
+		{"Turn", "Esc", []string{"interrupt"}},
+		{"Turn", "Esc", []string{"rate-limit"}},
+		{"Turn", "Ctrl+C", []string{"exit"}},
+		{"Turn", "Ctrl+Z", []string{"suspend"}},
+		{"Turn", "Ctrl+O", []string{"full"}},
+		{"Turn", "Alt+Q", []string{"queued"}},
+		{"Turn", "DAL_NO_MOTION=1", []string{"motion"}},
+		{"Panels", "Up", []string{"list cursor"}},
+		{"Panels", "Ctrl+P", []string{"list cursor"}},
+		{"Panels", "Down", []string{"list cursor"}},
+		{"Panels", "Ctrl+N", []string{"list cursor"}},
+		{"Panels", "F6", []string{"mouse"}},
+		{"Panels", "PgDn", []string{"page"}},
+		{"Panels", "Enter", []string{"activates", "confirms"}},
+		{"Panels", "Ctrl+T", []string{"auto"}},
+		{"Panels", "/exit", []string{"text field"}},
+		{"Approval", "y", []string{"accept"}},
+		{"Approval", "a", []string{"thread"}},
+		{"Approval", "n", []string{"decline"}},
+		{"Approval", "Esc", []string{"cancel"}},
+		{"Approval", "Tab", []string{"steer"}},
+		{"Approval", "Ctrl+O", []string{"full", "review"}},
+		{"Questions", "Up", []string{"focus", "move"}},
+		{"Questions", "Tab", []string{"question"}},
+		{"Questions", "Enter", []string{"choose", "select"}},
+		{"Questions", "Space", []string{"toggle", "choose"}},
+		{"Questions", "s", []string{"skip", "submit"}},
+		{"Questions", "d", []string{"dismiss"}},
+		{"Questions", "p", []string{"preview"}},
+		{"Questions", "?", []string{"keys"}},
+		{"Review", "k", []string{"scroll"}},
+		{"Review", "j", []string{"scroll"}},
+		{"Review", "Home", []string{"top"}},
+		{"Review", "G", []string{"bottom"}},
+		{"Review", "[", []string{"entry"}},
+		{"Review", "]", []string{"entry"}},
+		{"Review", "m", []string{"diagram", "view"}},
+		{"Review", "q", []string{"close"}},
+		{"Settings", "Left", []string{"cycle"}},
+		{"Settings", "Right", []string{"cycle"}},
+		{"Settings", "Space", []string{"toggle"}},
+		{"Settings", "Down", []string{"setting"}},
+		{"", "/help", []string{"help"}},
+		{"", "/clear", []string{"context"}},
+		{"", "/preset", []string{"decider"}},
+	}
+	for _, size := range [][2]int{{120, 40}, {80, 24}, {60, 30}, {40, 12}} {
 		m := newTestModel(nil, Options{})
-		m, _ = drive(t, m, tea.WindowSizeMsg{Width: width, Height: 30})
-		m.openHelp()
-		assertHelpFits(t, m, width)
-		flat := strings.Join(strings.Fields(stripANSI(strings.Join(m.helpBody(), "\n"))), "")
-		for _, row := range keyTable {
-			if !strings.Contains(flat, strings.Join(strings.Fields(row.action), "")) {
-				t.Fatalf("width %d: the help panel does not show %q", width, row.action)
-			}
+		m, _ = drive(t, m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		m, _ = drive(t, m, press(tea.KeyF1, 0, ""))
+		if m.help == nil {
+			t.Fatalf("width %d: F1 did not open Keys", size[0])
+		}
+		assertHelpFits(t, m, size[0])
+		_, lines := keysDocCollect(t, m)
+		for _, row := range rows {
+			keysDocAssert(t, lines, row.group, row.chord, row.frags...)
 		}
 	}
 }

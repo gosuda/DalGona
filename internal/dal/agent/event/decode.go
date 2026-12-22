@@ -276,7 +276,7 @@ func decodeToolStarted(r *objectReader) ToolStarted {
 	})
 	args, argsBlob := r.rawPayload("args")
 	return ToolStarted{
-		CallID: r.str("call_id"), TurnID: r.str("turn_id"), Tool: r.str("tool"), Args: args, ArgsBlob: argsBlob,
+		CallID: r.str("call_id"), TurnID: r.str("turn_id"), Tool: r.str("tool"), Args: args, ArgsBlob: argsBlob, ArgsSHA: r.str("args_sha"),
 		Class: r.str("class"), Repairs: r.number("repairs"), Files: files,
 		Command: r.str("command"), Cwd: r.str("cwd"), StartedAt: r.timestamp("started_at"),
 	}

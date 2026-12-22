@@ -12,12 +12,37 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 )
 
+func assertPlainHairline(t *testing.T, m model, width int) {
+	t.Helper()
+	plain := m.dockLines()
+	if len(plain) == 0 {
+		t.Fatalf("plain-composer hairline at %d columns: no dock lines", width)
+	}
+	if cellCount(m, plain[0]) != width-1 || strings.Trim(stripANSI(plain[0]), m.iconSet().rule) != "" {
+		t.Fatalf("plain-composer hairline at %d columns: %q", width, stripANSI(plain[0]))
+	}
+}
+
+func assertPanelHairline(t *testing.T, m model, width int) {
+	t.Helper()
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
+	rows := m.panelLines()
+	lines := m.dockLines()
+	if len(lines) == 0 || len(rows) == 0 {
+		t.Fatalf("panel hairline at %d columns: no dock or panel lines", width)
+	}
+	if cellCount(m, rows[0]) != min(78, width-1) || cellCount(m, lines[0]) != cellCount(m, rows[0]) || strings.Trim(stripANSI(lines[0]), m.iconSet().rule) != "" {
+		t.Fatalf("panel hairline at %d columns: %q (header %d cells)", width, stripANSI(lines[0]), cellCount(m, rows[0]))
+	}
+}
+
 func TestPanelDescriptionFollowsFocusBelow61Columns(t *testing.T) {
 	t.Parallel()
 	for _, width := range []int{120, 80, 61, 60, 40} {
 		t.Run(fmt.Sprint(width), func(t *testing.T) {
 			t.Parallel()
 			m := narrowPanelModel(t, width, 12)
+			assertPlainHairline(t, m, width)
 			m.openList(newModelList([]rpc.Model{
 				{ID: "first", DisplayName: "Amber"},
 				{ID: "second", DisplayName: "Cobalt"},
@@ -28,7 +53,7 @@ func TestPanelDescriptionFollowsFocusBelow61Columns(t *testing.T) {
 			if len(rows) != 8 || cellCount(m, rows[0]) != min(78, width-1) {
 				t.Fatalf("unexpected panel dimensions: %q", rows)
 			}
-			t.Logf("%d columns: header %d, selected body %d, footer %d cells", width, cellCount(m, rows[0]), cellCount(m, rows[2]), cellCount(m, rows[len(rows)-1]))
+			assertPanelHairline(t, m, width)
 			text := stripANSI(strings.Join(rows, "\n"))
 			assertContains(t, text, "┃ ● second", "2/2")
 			if width >= 61 {

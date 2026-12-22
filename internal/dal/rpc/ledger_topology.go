@@ -306,6 +306,8 @@ func (p BugBundleParams) Encode(o *Writer) {
 	o.OptStr("threadId", p.ThreadID)
 	encodeOptBool(o, "submit", p.Submit)
 	o.OptStr("note", p.Note)
+	o.OptStr("bundlePath", p.BundlePath)
+	o.OptStr("digest", p.Digest)
 	o.Close()
 }
 

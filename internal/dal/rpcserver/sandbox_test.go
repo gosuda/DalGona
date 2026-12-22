@@ -144,6 +144,7 @@ func requireSandboxResume(t *testing.T, r *rig, threadID string) {
 }
 
 func TestCommandExecNeverAsksForSandbox(t *testing.T) {
+	parallelRig(t)
 	r := newSandboxRig(t)
 	c := r.connect()
 	var response rpc.CommandExecResponse
@@ -182,6 +183,7 @@ func TestCommandExecDecodesAndHonorsSandboxPolicy(t *testing.T) {
 }
 
 func TestCommandExecDefaultsToActiveThreadSandbox(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.SandboxCapabilities = runner.HostCapabilities
 	r.cfg.Config.Sandbox = config.SandboxConfig{Mode: config.SandboxWorkspaceWrite}

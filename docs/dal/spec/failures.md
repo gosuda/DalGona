@@ -95,6 +95,8 @@ Correlation holds session, turn, and call id. It is local-only, stored in a 0600
 
 The public attachment is an allowlisted failing step only. It holds one recorded call plus the script step that re-emits that same call. It holds one finish step with tool calls and at most 32 file requirements. Arguments are masked, valid object JSON, at most 8192 encoded bytes. File paths are at most 256 bytes and the attachment JSON is at most 16384 bytes. No file contents, earlier prompts, session events, output blobs, raw errors, or original correlation ids enter it. Inline file-content payloads select `unavailable` rather than publish content.
 
+Workspace privacy checks inspect projected argument values and file paths, not JSON field names. A workspace basename matching the product remains public in relative paths.
+
 Every automatic issue contains an attachment envelope, including unavailable cases. Status is exactly `ready` or `unavailable`. Unavailable envelopes carry only schema version, status, and reason. Over-bound arguments yield `unavailable`, never partial executable JSON. No automatic conversion runs commands or spends model tokens.
 
 | Condition | Exact reason |

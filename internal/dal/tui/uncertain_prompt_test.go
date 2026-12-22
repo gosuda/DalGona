@@ -2,6 +2,7 @@ package tui
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,5 +97,85 @@ func TestPromptRejectedOnAMachineLinkIsRestored(t *testing.T) {
 	m, _ = drive(t, m, resultMsg{op: "followup", text: "third", err: rejected})
 	if got := queuedTexts(m.queue); len(got) != 1 || got[0] != "third" {
 		t.Fatalf("queue after a rejected follow-up = %q, want the follow-up restored", got)
+	}
+}
+
+func TestUnknownSteerOutcomeIsNotRestoredOrResent(t *testing.T) {
+	t.Parallel()
+	caller := &turnFeedbackCaller{steerErr: rpc.NativeKind(rpc.ErrorUnknownOutcome)}
+	m := runningFeedbackModel(t, caller)
+	m, cmd := dispatchSteer(t, m, "secret correction")
+	if !slices.Contains(historyTexts(m), "secret correction") {
+		t.Fatalf("history = %q, want the posted steer text preserved", historyTexts(m))
+	}
+	m = typeText(t, m, "newer draft")
+	m = runCommand(t, m, cmd, "missing unknown steer answer")
+	checkUnknownSteerOutcome(t, m, caller)
+	m, _ = drive(t, m, newNotification("turn/completed", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"completed"}}`)))
+	checkUnknownSteerNotResent(t, m, caller)
+}
+
+func checkUnknownSteerOutcome(t *testing.T, m model, caller *turnFeedbackCaller) {
+	t.Helper()
+	if got := m.input.composer.Value(); got != "newer draft" {
+		t.Fatalf("composer after unknown steer = %q, want the newer draft unchanged", got)
+	}
+	if m.thread.steerAccepted {
+		t.Fatal("unknown steer outcome set steerAccepted, want false")
+	}
+	if got := steeringEntries(m); len(got) != 0 {
+		t.Fatalf("unknown steer committed Steering receipts %+v, want none", got)
+	}
+	if !m.noticeError {
+		t.Fatalf("noticeError after unknown steer = false, want true: %q", m.notice)
+	}
+	assertContains(t, m.notice, "outcome unknown", "/resume", "before resending", "history")
+	if n := methodCallCount(caller, "turn/steer"); n != 1 {
+		t.Fatalf("turn/steer calls after unknown outcome = %d, want exactly 1", n)
+	}
+}
+
+func checkUnknownSteerNotResent(t *testing.T, m model, caller *turnFeedbackCaller) {
+	t.Helper()
+	if n := methodCallCount(caller, "turn/steer"); n != 1 {
+		t.Fatalf("turn completion resent an unknown steer: calls = %d, want 1", n)
+	}
+	if got := m.input.composer.Value(); got != "newer draft" {
+		t.Fatalf("composer after turn completion = %q, want the newer draft unchanged", got)
+	}
+	if !slices.Contains(historyTexts(m), "secret correction") {
+		t.Fatalf("history after turn completion = %q, want the posted steer text preserved", historyTexts(m))
+	}
+}
+
+func TestKnownSteerFailureRestoresDraftAheadOfNewerText(t *testing.T) {
+	t.Parallel()
+	caller := &turnFeedbackCaller{steerErr: &rpc.RPCError{Code: -32600, Message: "thread is busy"}}
+	m := runningFeedbackModel(t, caller)
+	m, cmd := dispatchSteer(t, m, "first correction")
+	m = typeText(t, m, "newer")
+	m = runCommand(t, m, cmd, "missing rejected steer answer")
+	if got := m.input.composer.Value(); got != "first correction\nnewer" {
+		t.Fatalf("composer after known steer failure = %q, want the failed draft ahead of the newer text", got)
+	}
+	if m.thread.steerAccepted {
+		t.Fatal("rejected steer set steerAccepted, want false")
+	}
+	if got := steeringEntries(m); len(got) != 0 {
+		t.Fatalf("rejected steer committed Steering receipts %+v, want none", got)
+	}
+	if !m.noticeError {
+		t.Fatalf("noticeError after rejected steer = false, want true: %q", m.notice)
+	}
+	assertContains(t, m.notice, "busy")
+	if n := methodCallCount(caller, "turn/steer"); n != 1 {
+		t.Fatalf("turn/steer calls after rejection = %d, want exactly 1", n)
+	}
+	m, _ = drive(t, m, newNotification("turn/completed", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"completed"}}`)))
+	if n := methodCallCount(caller, "turn/steer"); n != 1 {
+		t.Fatalf("turn completion resent a rejected steer: calls = %d, want 1", n)
+	}
+	if got := m.input.composer.Value(); got != "first correction\nnewer" {
+		t.Fatalf("composer after turn completion = %q, want the restored draft unchanged", got)
 	}
 }

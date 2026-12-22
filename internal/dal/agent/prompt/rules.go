@@ -127,7 +127,7 @@ func loadRulesDir(root, dir string) []ruleDoc {
 		if len(docs) >= maxRuleFiles || !strings.HasSuffix(strings.ToLower(entry.Name()), ".md") {
 			continue
 		}
-		resolved, ok := regularWorkspaceFile(root, filepath.Join(dir, entry.Name()))
+		resolved, ok := RegularWorkspaceFile(root, filepath.Join(dir, entry.Name()))
 		if !ok {
 			continue
 		}

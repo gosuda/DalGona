@@ -55,6 +55,8 @@ type Admission struct {
 	Key       string
 	Displaced string
 	previous  Severity
+	prior     slot
+	at        int
 }
 
 func Normalize(note string) string {
@@ -103,13 +105,13 @@ func (g *Guard) Admit(note string, severity Severity) Admission {
 	if g.seen[key] >= severity {
 		return Admission{Verdict: VerdictDuplicate, Key: key}
 	}
-	displaced, ok := g.reserve(key, severity)
+	held, ok := g.reserve(key, severity)
 	if !ok {
 		return Admission{Verdict: VerdictBudget, Key: key}
 	}
 	previous := g.seen[key]
 	g.seen[key] = severity
-	return Admission{Verdict: VerdictAccepted, Key: key, Displaced: displaced, previous: previous}
+	return Admission{Verdict: VerdictAccepted, Key: key, Displaced: held.displaced, previous: previous, prior: held.prior, at: held.at}
 }
 
 func (g *Guard) Withdraw(admission Admission) {
@@ -119,27 +121,43 @@ func (g *Guard) Withdraw(admission Admission) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.seen[admission.Key] = admission.previous
+	own := slices.IndexFunc(g.slots, func(s slot) bool { return s.key == admission.Key })
+	switch {
+	case own >= 0 && admission.prior.key != "":
+		g.slots[own] = admission.prior
+	case own >= 0:
+		g.slots = slices.Delete(g.slots, own, own+1)
+	case admission.prior.key != "" && len(g.slots) < g.maxNotes:
+		g.slots = slices.Insert(g.slots, min(admission.at, len(g.slots)), admission.prior)
+	}
 }
 
-func (g *Guard) reserve(key string, severity Severity) (string, bool) {
+type reservation struct {
+	displaced string
+	prior     slot
+	at        int
+}
+
+func (g *Guard) reserve(key string, severity Severity) (reservation, bool) {
 	own := slices.IndexFunc(g.slots, func(s slot) bool { return s.key == key })
 	if own >= 0 {
-		return g.escalate(own, severity), true
+		prior := g.slots[own]
+		return reservation{displaced: g.escalate(own, severity), prior: prior, at: own}, true
 	}
 	if severity == SeverityBlocker {
-		return "", true
+		return reservation{}, true
 	}
 	if len(g.slots) < g.maxNotes {
 		g.slots = append(g.slots, slot{key: key, severity: severity, pending: true})
-		return "", true
+		return reservation{at: len(g.slots) - 1}, true
 	}
 	low := g.lowestPending()
 	if low < 0 || g.slots[low].severity >= severity {
-		return "", false
+		return reservation{}, false
 	}
-	displaced := g.slots[low].key
+	prior := g.slots[low]
 	g.slots[low] = slot{key: key, severity: severity, pending: true}
-	return displaced, true
+	return reservation{displaced: prior.key, prior: prior, at: low}, true
 }
 
 func (g *Guard) escalate(own int, severity Severity) string {

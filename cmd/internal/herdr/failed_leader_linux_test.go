@@ -50,9 +50,31 @@ func requireChildExit(t *testing.T, pid int) {
 		t.Errorf("pidfd %d outside poll range", fd)
 		return
 	}
-	fds := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
-	if n, pollErr := unix.Poll(fds, 500); pollErr != nil || n == 0 {
+	if pollErr := waitForChildExit(int32(fd)); pollErr != nil {
 		_ = unix.PidfdSendSignal(fd, unix.SIGKILL, nil, 0)
 		t.Fatalf("child %d survived failed leader and stdout drain: %v", pid, pollErr)
+	}
+}
+
+func waitForChildExit(fd int32) error {
+	fds := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return os.ErrDeadlineExceeded
+		}
+		timeout := unix.NsecToTimespec(remaining.Nanoseconds())
+		n, err := unix.Ppoll(fds, &timeout, nil)
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return os.ErrDeadlineExceeded
+		}
+		return nil
 	}
 }

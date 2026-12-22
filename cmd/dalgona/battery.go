@@ -22,9 +22,9 @@ func loadConfig() (config.Config, error) {
 	return cfg, nil
 }
 
-func openSession(cfg config.Config, std stdio) (*client.Session, error) {
+func openSession(ctx context.Context, cfg config.Config, std stdio) (*client.Session, error) {
 	if name := std.remoteName(cfg.Remote); name != "" {
-		store, err := authStore(cfg)
+		store, err := authStore(ctx, cfg)
 		if err != nil {
 			return nil, err
 		}
@@ -47,7 +47,7 @@ func runWeb(ctx context.Context, args []string, std stdio) int {
 	if err != nil {
 		return fail(std, 1, err)
 	}
-	session, err := openSession(cfg, std)
+	session, err := openSession(ctx, cfg, std)
 	if err != nil {
 		return fail(std, 1, err)
 	}

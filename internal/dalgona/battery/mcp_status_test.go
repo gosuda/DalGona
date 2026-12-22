@@ -27,7 +27,7 @@ func TestMCPStatusReportsFailedServer(t *testing.T) {
 		}
 	})
 	project := t.TempDir()
-	extra.Tools(t.Context(), project)
+	batteryTools(t, extra, project)
 	statuses := extra.MCPStatus(t.Context(), project)
 	if len(statuses) != 1 || statuses[0].Name != "bogus" || statuses[0].Status != "failed" || statuses[0].Error == "" || len(statuses[0].Tools) != 0 {
 		t.Fatalf("statuses = %+v, want one failed server with an error and no tools", statuses)

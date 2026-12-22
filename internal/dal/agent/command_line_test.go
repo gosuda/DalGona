@@ -62,7 +62,7 @@ func requireCutFieldsMasked(t *testing.T, started event.ToolStarted, prefix stri
 
 func TestExecStartMasksBeforeCutAndKeepsPreparedInput(t *testing.T) {
 	t.Parallel()
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{`boundary-[a-z]{30}`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`boundary-[a-z]{30}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +79,8 @@ func TestExecStartMasksBeforeCutAndKeepsPreparedInput(t *testing.T) {
 		}
 		requireCutFieldsMasked(t, started, prefix)
 		retained, err := w.t.LoadRaw(started.Args, started.ArgsBlob)
-		if err != nil || string(retained) != input || string(p.toolCall().Args) != input {
-			t.Fatalf("display masking changed the prepared invocation or stored arguments: %v", err)
+		if err != nil || strings.Contains(string(retained), "boundary-") || strings.Count(string(retained), "{{secret:") != 2 || string(p.toolCall().Args) != input {
+			t.Fatalf("expected masked storage and unchanged execution input: %v", err)
 		}
 	}
 }
@@ -88,7 +88,7 @@ func TestExecStartMasksBeforeCutAndKeepsPreparedInput(t *testing.T) {
 func TestExecStartMaskFailurePublishesNoCommand(t *testing.T) {
 	t.Parallel()
 	home := t.TempDir()
-	store, err := auth.NewWithPatterns(home, []string{`boundary-[a-z]{8}`})
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{`boundary-[a-z]{8}`})
 	if err != nil {
 		t.Fatal(err)
 	}

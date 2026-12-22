@@ -52,7 +52,7 @@ func exerciseDeciderVisit(t *testing.T, order, outcome string) {
 
 func checkSaveNotice(t *testing.T, m model, outcome string) {
 	t.Helper()
-	view := stripANSI(m.View().Content)
+	view := stripANSI(m.View().Content) + "\n" + stripANSI(committedText(m))
 	if outcome == "success" {
 		if strings.Contains(view, "Could not save") {
 			t.Fatalf("successful save reported failure: %s", view)
@@ -88,6 +88,7 @@ func TestMentionRoleFailureKeepsCatalogAndRejectsStaleErrors(t *testing.T) {
 		t.Fatal("role error shown after leaving model completion")
 	}
 	m, _ = drive(t, m, msg)
-	assertContains(t, stripANSI(m.View().Content), "lookup failed", "@m:", "openai/gpt-5")
+	assertContains(t, stripANSI(m.View().Content), "@m:", "openai/gpt-5")
+	assertShown(t, m, "lookup failed")
 	assertContains(t, m.notice, "Reopen @m:")
 }

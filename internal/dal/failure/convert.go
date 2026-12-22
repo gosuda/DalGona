@@ -7,6 +7,8 @@ import (
 	"errors"
 	"path/filepath"
 	"strings"
+
+	"github.com/gosuda/dalgona/internal/dal/secrets"
 )
 
 const (
@@ -93,6 +95,7 @@ type ConvertInput struct {
 	Freeform    bool
 	OrigArgs    jsontext.Value
 	Workspace   string
+	Product     string
 	Completed   bool
 	Panic       bool
 	Files       []FileRequirement
@@ -114,17 +117,21 @@ func BuildFailureStep(ctx context.Context, masker Masker, in ConvertInput) (Fail
 	if failed {
 		return unavailable, nil
 	}
+	return readyFailureStep(in, decoded), nil
+}
+
+func readyFailureStep(in ConvertInput, decoded any) FailureStep {
 	projected, refusal := projectArgs(in.Tool, decoded, in.Workspace)
 	if refusal != "" {
-		return UnavailableStep(refusal), nil
+		return UnavailableStep(refusal)
 	}
-	encodedArgs, refusal := encodeProjectedArgs(projected)
+	encodedArgs, refusal := in.encodeProjectedArgs(projected)
 	if refusal != "" {
-		return UnavailableStep(refusal), nil
+		return UnavailableStep(refusal)
 	}
 	files, refusal := projectFiles(in.Files)
 	if refusal != "" {
-		return UnavailableStep(refusal), nil
+		return UnavailableStep(refusal)
 	}
 	finish := "tool_calls"
 	step := FailureStep{
@@ -139,9 +146,51 @@ func BuildFailureStep(ctx context.Context, masker Masker, in ConvertInput) (Fail
 	}
 	encoded, err := json.Marshal(step)
 	if err != nil || len(encoded) > maxStepJSON {
-		return UnavailableStep(ReasonOverBound), nil
+		return UnavailableStep(ReasonOverBound)
 	}
-	return step, nil
+	if reason := in.filePrivacyReason(files); reason != "" {
+		return UnavailableStep(reason)
+	}
+	return step
+}
+
+func (in *ConvertInput) filePrivacyReason(files []FileRequirement) string {
+	for _, file := range files {
+		if reason := stepPrivacyReason(file.Path, in.Workspace, in.Product); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+func (in *ConvertInput) projectedPrivacyReason(value any) string {
+	switch item := value.(type) {
+	case string:
+		return stepPrivacyReason(item, in.Workspace, in.Product)
+	case map[string]any:
+		for _, field := range item {
+			if reason := in.projectedPrivacyReason(field); reason != "" {
+				return reason
+			}
+		}
+	case []any:
+		for _, entry := range item {
+			if reason := in.projectedPrivacyReason(entry); reason != "" {
+				return reason
+			}
+		}
+	}
+	return ""
+}
+
+func stepPrivacyReason(text, workspace, product string) string {
+	if len(secrets.Scan(text)) != 0 {
+		return ReasonMaskedNotExact
+	}
+	if scrubPrivacy(text, workspace, product) != text {
+		return ReasonPrivateContent
+	}
+	return ""
 }
 
 func unavailableInputStep(in ConvertInput) (FailureStep, bool) {
@@ -168,7 +217,7 @@ func decodeMaskedInput(masker Masker, in ConvertInput) (any, FailureStep, bool) 
 	if err != nil {
 		return nil, UnavailableStep(ReasonMaskingFailed), true
 	}
-	if strings.Contains(masked, "{{") || strings.Contains(masked, "[redacted]") {
+	if strings.Contains(masked, "{{") || strings.Contains(masked, "[redacted]") || len(secrets.Scan(masked)) != 0 {
 		return nil, UnavailableStep(ReasonMaskedNotExact), true
 	}
 	var decoded any
@@ -178,13 +227,16 @@ func decodeMaskedInput(masker Masker, in ConvertInput) (any, FailureStep, bool) 
 	return decoded, FailureStep{}, false
 }
 
-func encodeProjectedArgs(projected any) (jsontext.Value, string) {
+func (in *ConvertInput) encodeProjectedArgs(projected any) (jsontext.Value, string) {
 	encodedArgs, err := json.Marshal(projected)
 	if err != nil {
 		return nil, ReasonOverBound
 	}
 	if len(encodedArgs) > maxStepArgs {
 		return nil, ReasonOverBound
+	}
+	if reason := in.projectedPrivacyReason(projected); reason != "" {
+		return nil, reason
 	}
 	if hasPrivateShape(string(encodedArgs)) {
 		return nil, ReasonPreimage
@@ -435,7 +487,7 @@ func projectExecField(key string, value any, workspace string, out map[string]an
 	case "escalate":
 		return projectExecFlag(key, value, out)
 	case "justification":
-		return projectExecText(key, value, out)
+		return projectText(key, value, out)
 	default:
 		return ""
 	}
@@ -481,15 +533,6 @@ func projectExecFlag(key string, value any, out map[string]any) string {
 		return ReasonPrivateContent
 	}
 	out[key] = flag
-	return ""
-}
-
-func projectExecText(key string, value any, out map[string]any) string {
-	text, ok := value.(string)
-	if !ok {
-		return ReasonPrivateContent
-	}
-	out[key] = text
 	return ""
 }
 
@@ -558,14 +601,12 @@ func projectSearchField(key string, value any, workspace string, out map[string]
 	switch key {
 	case "mode":
 		return projectSearchMode(value, out)
-	case "pattern":
-		return projectSearchText(key, value, out)
+	case "pattern", "lang":
+		return projectText(key, value, out)
 	case "path", "glob":
 		return projectSearchPath(key, value, workspace, out)
 	case "kind":
 		return projectSearchKind(key, value, out)
-	case "lang":
-		return projectSearchText(key, value, out)
 	case "literal", "ignore_case":
 		return projectSearchFlag(key, value, out)
 	case "limit":
@@ -586,7 +627,7 @@ func projectSearchMode(value any, out map[string]any) string {
 	return ""
 }
 
-func projectSearchText(key string, value any, out map[string]any) string {
+func projectText(key string, value any, out map[string]any) string {
 	text, ok := value.(string)
 	if !ok {
 		return ReasonPrivateContent

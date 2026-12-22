@@ -37,7 +37,7 @@ func (e approvalFilesEditor) Plan(context.Context, tool.Call, tool.Env) (tool.Pl
 
 func captureApprovalFiles(t *testing.T, changes []tool.FileChange) []ApprovalFile {
 	t.Helper()
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{`token-[a-z0-9]{8,}`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}

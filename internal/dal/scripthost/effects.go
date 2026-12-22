@@ -321,8 +321,13 @@ func (fx effects) recorded(trace effectTrace) (script.Recorded, bool) {
 }
 
 func (fx effects) recordedTool(started event.ToolStarted, completed *event.ToolCompleted) script.Recorded {
-	args, err := fx.t.LoadRaw(started.Args, started.ArgsBlob)
-	rec := script.Recorded{Op: script.ToolOp(started.Tool), ArgsSHA: script.ArgsSHA(args)}
+	rec := script.Recorded{Op: script.ToolOp(started.Tool), ArgsSHA: started.ArgsSHA}
+	var err error
+	if rec.ArgsSHA == "" {
+		var args jsontext.Value
+		args, err = fx.t.LoadRaw(started.Args, started.ArgsBlob)
+		rec.ArgsSHA = script.ArgsSHA(args)
+	}
 	switch {
 	case err != nil || completed == nil || completed.Recovered == recoveredInterrupted:
 		rec.Interrupted = true

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -57,15 +58,17 @@ func checkHeldDelivery(t *testing.T, command, destination string) {
 	if pending != nil {
 		m, _ = drive(t, m, pending())
 	}
-	assertShown(t, m, "Held")
-	assertShown(t, m, "32")
+	assertShown(t, m, fmt.Sprintf("Enter sends next%s32 held", m.iconSet().separator))
 	m, _ = drive(t, typeKeys(t, m, command), press(tea.KeyEnter, 0, ""))
 	m, confirm := drive(t, armModel(m), press(tea.KeyEnter, 0, ""))
 	m = runCommand(t, m, confirm, "missing confirmed command")
 	if command == "/new" {
 		assertShown(t, m, "32 follow-ups moved")
 	} else {
-		assertShown(t, m, "context cleared")
+		assertShown(t, m, "Context cleared · earlier messages stay visible but leave model context")
+		if got := entriesWithText(m, "Context cleared · earlier messages stay visible but leave model context"); len(got) != 1 {
+			t.Fatalf("context-cleared committed entries = %d, want 1", len(got))
+		}
 	}
 	if len(startedDrafts(t, client)) != 1 {
 		t.Fatal("held queue released without empty Enter")
@@ -88,7 +91,7 @@ func fillFollowupQueue(t *testing.T, m model) (model, []string) {
 		drafts = append(drafts, draft)
 		m, _ = drive(t, typeText(t, m, draft), press(tea.KeyEnter, tea.ModAlt, ""))
 		if i >= 30 {
-			assertShown(t, m, fmt.Sprintf("queued follow-up %d of 32", i+1))
+			assertShown(t, m, fmt.Sprintf("Queued%s%d of 32", m.iconSet().separator, i+1))
 		}
 	}
 	m, _ = drive(t, typeText(t, m, "overflow"), press(tea.KeyEnter, tea.ModAlt, ""))
@@ -154,5 +157,56 @@ func checkLateInterruptDelivery(t *testing.T) {
 	params, ok := last.params.(rpc.TurnSteerParams)
 	if !ok || params.ExpectedTurnID != "turn-2" || len(params.Input) != 1 || params.Input[0].Text != "correction" {
 		t.Fatalf("after delayed interrupt got %#v, want steer for turn-2", last)
+	}
+}
+
+func TestFailedTurnHoldsQueueUntilEmptyEnterReleasesOne(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, checkFailedTurnHeldRelease)
+}
+
+func checkFailedTurnHeldRelease(t *testing.T) {
+	t.Helper()
+	client := new(deliveryCaller)
+	m := panelPicker(t, client)
+	m, start := drive(t, typeText(t, m, "active"), press(tea.KeyEnter, 0, ""))
+	m = runCommand(t, m, start, "missing initial turn")
+	m = queueFollowupTexts(t, m, "next", "later")
+	m, pending := drive(t, m, newNotification("turn/completed", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"failed"}}`)))
+	if pending != nil {
+		m, _ = drive(t, m, pending())
+	}
+	assertDeliveries(t, client, m, []string{"t1:active"}, []string{"next", "later"})
+	assertShown(t, m, fmt.Sprintf("Enter sends next%s2 held", m.iconSet().separator))
+	m = typeText(t, m, "draft")
+	if got := stripANSI(m.liveRow()); strings.Contains(got, "Enter sends next") {
+		t.Fatalf("live row %q shows held hint while a draft is typed", got)
+	}
+	m, _ = drive(t, m, press('u', tea.ModCtrl, ""))
+	m, cmd := drive(t, m, press(tea.KeyEnter, 0, ""))
+	m = runCommand(t, m, cmd, "missing delivery of next")
+	assertDeliveries(t, client, m, []string{"t1:active", "t1:next"}, []string{"later"})
+	m, cmd = drive(t, m, newNotification("turn/completed", []byte(`{"threadId":"t1","turn":{"id":"turn-2","items":[],"status":"completed"}}`)))
+	if cmd != nil {
+		m = runCommand(t, m, cmd, "missing delivery of later")
+	}
+	assertDeliveries(t, client, m, []string{"t1:active", "t1:next", "t1:later"}, []string{})
+}
+
+func queueFollowupTexts(t *testing.T, m model, texts ...string) model {
+	t.Helper()
+	for _, text := range texts {
+		m, _ = drive(t, typeText(t, m, text), press(tea.KeyEnter, tea.ModAlt, ""))
+	}
+	return m
+}
+
+func assertDeliveries(t *testing.T, client *deliveryCaller, m model, wantStarted, wantQueued []string) {
+	t.Helper()
+	if got := startedDrafts(t, client); !slices.Equal(got, wantStarted) {
+		t.Fatalf("turn/start deliveries = %q, want %q", got, wantStarted)
+	}
+	if got := queuedTexts(m.queue); !slices.Equal(got, wantQueued) {
+		t.Fatalf("queued follow-ups = %q, want %q", got, wantQueued)
 	}
 }

@@ -101,6 +101,7 @@ func TestHistoryZeroLengthContentReadsAsZero(t *testing.T) {
 }
 
 func TestHistoryContentReadsDefaultTo64KiBAndAllow256KiB(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connectNative(ServeOptions{})
 	threadID := c.startThread(r)

@@ -16,17 +16,27 @@ func (m *model) commitTool(key string, item rpc.Item, children []string) {
 	} else {
 		full = m.withAttachments(item, m.renderSettled(item, children, verbosityFull))
 	}
-	m.commitSummary(key, summary, full)
+	if m.commitSummary(key, summary, full) && !isAskItem(item) {
+		m.markToolEntry(key)
+	}
 }
 
-func (m *model) commitSummary(key string, summary row, full []string) {
+func (m *model) commitSummary(key string, summary row, full []string) bool {
 	head, _ := m.rowHead(summary, &summary.cuts)
 	lines := []string{head, ""}
 	if full == nil {
 		full = lines
 	}
-	if m.keepEntry(key, full) {
-		m.queueCommit(heldCommit{lines: lines, summary: &summary})
+	if !m.keepEntry(key, full) {
+		return false
+	}
+	m.queueCommit(heldCommit{lines: lines, summary: &summary})
+	return true
+}
+
+func (m *model) markToolEntry(key string) {
+	if n := len(m.out.entries); n > 0 && m.out.entries[n-1].key == key {
+		m.out.entries[n-1].toolCall = true
 	}
 }
 

@@ -21,7 +21,7 @@ func TestRecoverStrictUnmaskAbortsOnMissingPatternSecret(t *testing.T) {
 	t.Parallel()
 	patterns := []string{`token-[a-z0-9]{8,}`}
 	authHome := t.TempDir()
-	store, err := auth.NewWithPatterns(authHome, patterns)
+	store, err := auth.NewWithPatterns(t.Context(), authHome, patterns)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func seededPlaceholderChange(t *testing.T, h *harness, authHome string, patterns
 	change.PreBlob.Blob = sha
 	change.PreBlob.Bytes = int64(len(seed.masked))
 	_ = os.Remove(filepath.Join(authHome, "secrets.json"))
-	reloaded, err := auth.NewWithPatterns(authHome, patterns)
+	reloaded, err := auth.NewWithPatterns(t.Context(), authHome, patterns)
 	if err != nil {
 		t.Fatal(err)
 	}

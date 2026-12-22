@@ -45,7 +45,11 @@ func (h *Host) mentionedModel(ctx context.Context, threadID, token string) (stri
 			return "", "could not be checked against the thread preset"
 		}
 		cfg := h.Config()
-		role, ok := resolveThreadAndGlobalRole(cfg, h.authenticatedProviders(), state, token)
+		providers, lookupErr := h.authenticatedProviders(ctx)
+		if lookupErr != nil {
+			return "", "could not load authenticated providers"
+		}
+		role, ok := resolveThreadAndGlobalRole(cfg, providers, state, token)
 		switch {
 		case ok:
 			token = role.Model

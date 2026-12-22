@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 )
@@ -84,6 +85,55 @@ func TestMailPersonPromptIncorporatesPendingBatch(t *testing.T) {
 	requireTurnHops(t, h, recipient, 3, 0)
 	if again := consumptions(h.events(recipient.ID())); len(again) != 1 {
 		t.Fatalf("mail.consumed events after the next prompt = %d, want 1", len(again))
+	}
+}
+
+func TestCloseDuringMutualMailSettlement(t *testing.T) {
+	h := newHarness(t)
+	threads := []*Thread{h.start(), h.start()}
+	startMutualMailSettlement(t, threads)
+	requireMutualMailClose(t, threads)
+}
+
+func startMutualMailSettlement(t *testing.T, threads []*Thread) {
+	t.Helper()
+	for i, recipient := range threads {
+		mustSetRunOnMail(t, recipient, true)
+		message := peerMail(recipientAddress(t, recipient), "ab"[i:i+1], 1000, 1, "hello")
+		message.From = recipientAddress(t, threads[1-i])
+		mustMailReceive(t, recipient, message)
+	}
+
+	for _, thread := range threads {
+		thread.closeClosing()
+	}
+	for _, thread := range threads {
+		busy, err := ask(t.Context(), thread, func(a *actor) bool {
+			a.mailAutoTurn(t.Context())
+			return a.busy
+		})
+		if err != nil || !busy {
+			t.Fatalf("mail turn not active: busy=%v err=%v", busy, err)
+		}
+	}
+}
+
+func requireMutualMailClose(t *testing.T, threads []*Thread) {
+	t.Helper()
+	results := make(chan error, len(threads))
+	for _, thread := range threads {
+		go func() { results <- thread.Close() }()
+	}
+
+	for range threads {
+		select {
+		case err := <-results:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Thread.Close blocked during mutual mail settlement")
+		}
 	}
 }
 

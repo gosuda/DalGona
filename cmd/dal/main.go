@@ -27,6 +27,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/rpcserver"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool/search"
+	"github.com/gosuda/dalgona/internal/dal/tui"
 )
 
 const binary = "dal"
@@ -54,7 +55,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	env := app.CLIEnv{
 		Product: config.ProductDal, Home: home, Dial: local.dial,
 		Stdin: stdin, Stdout: stdout, Stderr: stderr,
-		TUI: herdr.Wrap(herdr.Dal, false, tuiwire.Local(local.dial)),
+		TUI:          herdr.Wrap(herdr.Dal, false, tuiwire.Local(local.dial)),
+		ValidateKeys: tui.ValidateKeys,
 	}
 	code := app.RunCLI(ctx, env, args)
 	if err := local.Close(); err != nil {

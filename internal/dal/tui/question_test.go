@@ -33,6 +33,8 @@ func openQuestion(t *testing.T, data string) (model, chan requestAnswer) {
 	t.Helper()
 	answer := make(chan requestAnswer, 1)
 	m := newTestModel(nil, Options{})
+	now := m.now()
+	m.conn.clock = func() time.Time { return now }
 	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
 	m, _ = drive(t, m, questionRequest(answer, data))
 	if len(m.approvals) != 1 || m.approvals[0].card == nil {
@@ -103,8 +105,24 @@ func TestQuestionAnswerRefusesTheScalarPastTheLimit(t *testing.T) {
 		t.Fatalf("answer changed to %d scalars past the limit, want 2000", len(m.input.field.text))
 	}
 	const notice = "Answer holds at most 2000 characters; nothing was inserted"
-	if !slices.ContainsFunc(m.out.entries, func(e entry) bool { return plainRows(e.text) == notice }) {
-		t.Fatalf("no refusal notice %q: %+v", notice, m.out.entries)
+	if got := countCommittedNotice(m, notice); got != 0 {
+		t.Fatalf("refusal notice was committed %d times at width 80, want 0: %+v", got, m.out.entries)
+	}
+	if live := stripANSI(m.liveRow()); !strings.Contains(live, notice) {
+		t.Fatalf("live row does not hold the full refusal notice %q: %q", notice, live)
+	}
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 30, Height: 24})
+	if got := countCommittedNotice(m, notice); got != 1 {
+		t.Fatalf("refusal notice was committed %d times at width 30, want exactly 1: %+v", got, m.out.entries)
+	}
+	m, _ = drive(t, m, noopMsg{})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 30, Height: 24})
+	if got := countCommittedNotice(m, notice); got != 1 {
+		t.Fatalf("refusal notice was committed %d times after resizing at width 30, want still 1: %+v", got, m.out.entries)
+	}
+	if got := string(m.input.field.text); got != full {
+		t.Fatalf("answer changed to %d scalars after the resizes, want 2000", len(m.input.field.text))
 	}
 }
 

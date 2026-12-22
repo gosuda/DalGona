@@ -82,13 +82,13 @@ func TestMouseCaretOnWrappedDiagnosticRow(t *testing.T) {
 	t.Parallel()
 	draft := strings.Repeat("x", 24) + "界山e\u0301z"
 	for _, target := range []string{"界", "z"} {
-		m, _ := drive(t, paletteModel(t), tea.WindowSizeMsg{Width: 24, Height: 2})
+		m, _ := drive(t, paletteModel(t), tea.WindowSizeMsg{Width: 40, Height: 2})
 		m.mouseEnabled = true
 		m.screen.method = ansi.GraphemeWidth
-		m.thread.candy = candyStampedClean
+		m.thread.candyFails = candyFailLimit
 		m.input.composer.SetValue(draft)
 		click := clickText(t, m, target)
-		if click.Y != clickText(t, m, "Verified").Y {
+		if click.Y != clickText(t, m, "Stuck · 3 fails").Y {
 			t.Fatal("expected the diagnostic on the wrapped input row")
 		}
 		m, _ = drive(t, m, click)
@@ -106,11 +106,11 @@ func TestMouseCaretAboveDiagnosticRow(t *testing.T) {
 	t.Parallel()
 	m, _ := drive(t, paletteModel(t), tea.WindowSizeMsg{Width: 24, Height: 6})
 	m.mouseEnabled = true
-	m.thread.candy = candyStampedClean
+	m.thread.candyFails = candyFailLimit
 	m.input.composer.SetValue("abcdefghijkl界山z\nnext\n")
 	m = typeKeys(t, m, "@")
 	click := clickText(t, m, "山")
-	if click.Y >= clickText(t, m, "Verified").Y {
+	if click.Y >= clickText(t, m, "Stuck · 3 fails").Y {
 		t.Fatal("expected an unprefixed continuation above the diagnostic")
 	}
 	m, _ = drive(t, m, click)

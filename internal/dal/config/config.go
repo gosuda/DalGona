@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -444,6 +445,24 @@ func LoadWithHome(product Product, home, cwd string, flags Flags) (Config, error
 	return cfg, nil
 }
 
+func LoadTerminalKeys(home string) (map[string]string, error) {
+	if home == "" {
+		return map[string]string{}, nil
+	}
+	keys := map[string]string{}
+	for _, name := range []string{"config.toml", "settings.toml"} {
+		layer := readLayer(filepath.Join(home, name))
+		if layer.err != nil {
+			return nil, layer.err
+		}
+		if layer.doc == nil {
+			continue
+		}
+		maps.Copy(keys, layer.doc.Keys)
+	}
+	return keys, nil
+}
+
 func loadConfigLayers(cfg *Config, product Product) error {
 	var settingsDoc *fileDoc
 	for _, name := range []string{"config.toml", "settings.toml"} {
@@ -624,7 +643,64 @@ func decodeLayer(path string, raw []byte) layer {
 	return layer{path: path, doc: doc, raw: raw}
 }
 
-func formatDecode(path string, err error) error {
+func MaskTerminalKey(home, text string) string {
+	var patterns []string
+	if home == "" {
+		return auth.MaskDiagnostic(home, text, nil)
+	}
+	for _, name := range []string{"config.toml", "settings.toml"} {
+		raw, err := os.ReadFile(filepath.Join(home, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "<redacted>"
+		}
+		layerPatterns, err := diagnosticPatterns(raw)
+		if err != nil {
+			return "<redacted>"
+		}
+		if layerPatterns != nil {
+			patterns = layerPatterns
+		}
+	}
+	return auth.MaskDiagnostic(home, text, patterns)
+}
+
+type TerminalBindingError struct {
+	File   string
+	Line   int
+	Action string
+	cause  string
+}
+
+func (e *TerminalBindingError) Error() string {
+	return fmt.Sprintf("%s:%d: [keys] %s", e.File, e.Line, e.cause)
+}
+
+func terminalBindingError(path, action string, line, missingLine int, decode *toml.DecodeError) error {
+	file := filepath.Base(path)
+	if missingLine != 0 {
+		return &TerminalBindingError{File: file, Line: missingLine, Action: action, cause: "missing value"}
+	}
+	cause := "cannot decode binding"
+	if strings.HasSuffix(decode.Error(), " is already defined") {
+		cause = "key is already defined"
+	}
+	masked := MaskTerminalKey(filepath.Dir(path), action)
+	if masked == "<redacted>" {
+		return &TerminalBindingError{File: file, Line: line, Action: action, cause: cause}
+	}
+	return fmt.Errorf("%s:%d: [keys] %q: %s", file, line, masked, cause)
+}
+
+func formatDecode(path string, raw []byte, err error) error {
+	if decode, ok := errors.AsType[*toml.DecodeError](err); ok {
+		line, _ := decode.Position()
+		if action, found, missingLine := terminalActionAt(raw, line, decode); found {
+			return terminalBindingError(path, action, line, missingLine, decode)
+		}
+	}
 	strict, ok := errors.AsType[*toml.StrictMissingError](err)
 	if ok && len(strict.Errors) > 0 {
 		decodeError := &strict.Errors[0]

@@ -20,7 +20,11 @@ func TestDeciderTimeoutRetainsSelectionAndBoundsBlockedProbes(t *testing.T) {
 	if err := store.SetCredential("typesafe", cred); err != nil {
 		t.Fatal(err)
 	}
-	_, err := store.RefreshSlotUnderLock(t.Context(), "typesafe", cred.IdentityKey(), func(ctx context.Context, current auth.Credential) (auth.Credential, bool, error) {
+	slots, slotsErr := store.StoredSlots(t.Context(), "typesafe")
+	if slotsErr != nil || len(slots) != 1 {
+		t.Fatalf("StoredSlots = %+v, %v", slots, slotsErr)
+	}
+	_, err := store.RefreshSlotUnderLock(t.Context(), "typesafe", slots[0].ID, func(ctx context.Context, current auth.Credential) (auth.Credential, bool, error) {
 		checkBlockedDeciderProbes(ctx, t, r)
 		return current, false, nil
 	})

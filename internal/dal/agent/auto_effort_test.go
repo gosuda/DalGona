@@ -217,7 +217,7 @@ func TestBlockedEffortJudgeDoesNotHoldThreadClose(t *testing.T) {
 func TestAutomaticYieldReminderDoesNotRejudgeChild(t *testing.T) {
 	t.Parallel()
 	judge := &effortJudge{answers: []string{"high", "low"}}
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{"Call yield now"})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{"Call yield now"})
 	if err != nil {
 		t.Fatal(err)
 	}

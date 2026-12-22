@@ -12,7 +12,9 @@ The server MUST negotiate protocol version `2025-11-25`. The client MUST reject 
 
 Each JSON-RPC request MUST use a new numeric identifier. The client MUST ignore notifications and responses with other identifiers while it waits for the matching response.
 
-The host MUST report `runtimeStatus` for each started server. A server that is still connecting MUST report `starting`. A connected server MUST report `connected`. A server whose connection or tool discovery failed MUST report `failed`, with its cause in `toolsError`. A server that needs login MUST report `authenticationRequired`. The host MUST NOT list a server that it has not started for the workspace.
+The host MUST report `runtimeStatus` for each started server. A server that is still connecting MUST report `starting`. A connected server MUST report `connected`. A server whose connection or tool discovery failed MUST report `failed`, with its cause in `toolsError`. A server that needs login MUST report `authenticationRequired`. A probed health row for a workspace server in an untrusted workspace MUST report `untrusted`. The host MUST NOT list a server that it has not started for the workspace.
+
+If workspace discovery fails while building tools for an existing thread, the host MUST log the cause and keep built-in tools available for the turn. The thread MUST retry discovery on the next submission, even if the model and tool configuration have not changed.
 
 ## stdio transport
 
@@ -23,6 +25,8 @@ Each message MUST be one UTF-8 JSON object followed by a newline. Messages MUST 
 A stdio request MUST finish within five minutes unless its caller sets an earlier deadline. Cancellation MUST close the whole child process group and return without waiting for the pending pipe operation.
 
 A process crash MUST invalidate the transport. The client MUST restart the process, repeat initialization, and retry the interrupted request once. The client MUST return the second failure without another retry.
+
+A message from a stdio server MUST NOT exceed 16 MiB before the newline. If a message exceeds this limit, the client MUST close the transport and fail the pending request without retrying it. The server may already have completed the operation.
 
 Closing the client MUST close standard input, terminate the whole process group, and reap the direct child. Terminating a child that already exited MUST succeed. The transport MUST bound pipe waits with WaitDelay so a grandchild holding stdout cannot hang Close.
 
@@ -118,6 +122,7 @@ The daemon exposes `dalgona/mcp/health`, `dalgona/mcp/toggle`, and `dalgona/mcp/
 `dalgona/mcp/health` reports configured, running, and disabled servers with their `enabled`, `healthy`, `runtimeStatus`, `authStatus`, and `toolCount` fields.
 When `probe` is `true`, the daemon probes enabled servers with bounded timeouts.
 A health probe MUST NOT start a network request for an OAuth server that lacks a bound token.
+A health probe MUST NOT start a workspace server in an untrusted workspace. Its row MUST report `runtimeStatus` `untrusted` and the error `workspace not trusted`.
 
 `dalgona/mcp/toggle` disables or enables a user server stored in `settings.toml`.
 Disabling stores the server specification in `<home>/mcp-disabled.json` with mode `0600`, removes it from `settings.toml`, and reloads user MCP servers.

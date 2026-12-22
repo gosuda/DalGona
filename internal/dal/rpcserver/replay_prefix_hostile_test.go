@@ -128,12 +128,31 @@ func TestReplayOfReorderedAndRepeatedEventsDoesNotPanic(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(300) {
 		r := rand.New(rand.NewPCG(seed, 5))
-		path, _ := hostileThread(r)
+		path, calls := hostileThread(r)
 		hostile := append([]event.Seqd(nil), path...)
 		r.Shuffle(len(hostile), func(i, j int) { hostile[i], hostile[j] = hostile[j], hostile[i] })
 		hostile = append(hostile, hostile[:len(hostile)/2]...)
-		replayItems(hostile)
+		items := replayItems(hostile)
 		tr := newTracker("t1", nil, nil, nil, slog.New(slog.DiscardHandler))
 		tr.replayLive(hostile)
+		checkReplayedStatuses(t, seed, calls, items)
+	}
+}
+
+func checkReplayedStatuses(t *testing.T, seed uint64, calls []*hostileCall, items map[string][]string) {
+	t.Helper()
+	for _, call := range calls {
+		for _, status := range items[call.id] {
+			if status == "" {
+				t.Fatalf("seed %d: call %s replayed with an empty status in %q", seed, call.id, items[call.id])
+			}
+			if call.finished != 0 {
+				continue
+			}
+			switch status {
+			case rpc.StatusCompleted, rpc.StatusDeclined, rpc.StatusFailed:
+				t.Fatalf("seed %d: call %s replayed as %q without ToolCompleted", seed, call.id, items[call.id])
+			}
+		}
 	}
 }

@@ -41,6 +41,10 @@ type TokenSource interface {
 	Refresh(ctx context.Context) (string, error)
 }
 
+type oauthBindingError string
+
+func (e oauthBindingError) Error() string { return string(e) }
+
 type LoginRequiredError struct {
 	Name string
 	Err  error
@@ -95,32 +99,36 @@ func NewTokenSource(opts AuthOptions) (TokenSource, error) {
 	return nil, nil
 }
 
-func AuthStatus(opts AuthOptions) string {
+func AuthStatus(ctx context.Context, opts AuthOptions) (string, error) {
 	switch {
 	case opts.URL == "":
-		return AuthUnsupported
+		return AuthUnsupported, nil
 	case opts.BearerTokenEnv != "":
-		return bearerStatus(opts.BearerTokenEnv)
+		if os.Getenv(opts.BearerTokenEnv) == "" {
+			return AuthNotLoggedIn, nil
+		}
+		return AuthBearerToken, nil
 	case opts.OAuth:
-		return oauthStatus(opts)
+		return oauthStatus(ctx, opts)
 	default:
-		return AuthUnsupported
+		return AuthUnsupported, nil
 	}
 }
 
-func bearerStatus(env string) string {
-	if os.Getenv(env) == "" {
-		return AuthNotLoggedIn
-	}
-	return AuthBearerToken
-}
-
-func oauthStatus(opts AuthOptions) string {
+func oauthStatus(ctx context.Context, opts AuthOptions) (string, error) {
 	source, err := newOAuthSource(opts)
-	if err != nil || source.ready() != nil {
-		return AuthNotLoggedIn
+	if err != nil {
+		return "", err
 	}
-	return AuthOAuth
+	_, err = source.current(ctx)
+	_, mismatch := errors.AsType[oauthBindingError](err)
+	if errors.Is(err, errNotLoggedIn) || mismatch {
+		return AuthNotLoggedIn, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return AuthOAuth, nil
 }
 
 type bearerSource struct {
@@ -166,7 +174,7 @@ func newOAuthSource(opts AuthOptions) (*oauthSource, error) {
 }
 
 func (s *oauthSource) Token(ctx context.Context) (string, error) {
-	entry, err := s.current()
+	entry, err := s.current(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -175,7 +183,7 @@ func (s *oauthSource) Token(ctx context.Context) (string, error) {
 }
 
 func (s *oauthSource) Refresh(ctx context.Context) (string, error) {
-	entry, err := s.current()
+	entry, err := s.current(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -183,13 +191,8 @@ func (s *oauthSource) Refresh(ctx context.Context) (string, error) {
 	return token.Access, err
 }
 
-func (s *oauthSource) ready() error {
-	_, err := s.current()
-	return err
-}
-
-func (s *oauthSource) current() (*sourceEntry, error) {
-	credential, err := s.credential()
+func (s *oauthSource) current(ctx context.Context) (*sourceEntry, error) {
+	credential, err := s.credential(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -219,6 +222,7 @@ func (s *oauthSource) current() (*sourceEntry, error) {
 func (s *oauthSource) save(entry *sourceEntry, credential auth.Credential) error {
 	s.mu.Lock()
 	expected := entry.stored
+	credential.ID = expected.ID
 	entry.saving = credential
 	s.mu.Unlock()
 	written, err := s.store.SetCredentialIfUnchanged(CredentialKey(s.name), expected, credential)
@@ -234,22 +238,24 @@ func (s *oauthSource) save(entry *sourceEntry, credential auth.Credential) error
 	return nil
 }
 
-func (s *oauthSource) credential() (auth.Credential, error) {
+func (s *oauthSource) credential(ctx context.Context) (auth.Credential, error) {
 	if s.store == nil {
 		return auth.Credential{}, errNotLoggedIn
 	}
 	key := CredentialKey(s.name)
-	entries := s.store.Entries()
-	index := slices.IndexFunc(entries, func(entry auth.ProviderEntry) bool { return entry.ID == key })
-	if index < 0 {
+	slots, err := s.store.StoredSlots(ctx, key)
+	if err != nil {
+		return auth.Credential{}, fmt.Errorf("load %s token: %w", key, err)
+	}
+	if len(slots) == 0 {
 		return auth.Credential{}, errNotLoggedIn
 	}
-	credential := entries[index].Credential
+	credential := slots[0]
 	if credential.Type != oauthType || cmp.Or(credential.Access, credential.Refresh) == "" {
 		return auth.Credential{}, errNotLoggedIn
 	}
 	if credential.Account != s.resource {
-		return auth.Credential{}, fmt.Errorf("%s token was issued for %s, not %s; run dalgona mcp login %s", key, cmp.Or(credential.Account, "no resource"), s.resource, s.name)
+		return auth.Credential{}, oauthBindingError(fmt.Sprintf("%s token was issued for %s, not %s; run dalgona mcp login %s", key, cmp.Or(credential.Account, "no resource"), s.resource, s.name))
 	}
 	return credential, nil
 }
@@ -261,10 +267,10 @@ func (s *oauthSource) registration() (Registration, error) {
 	}
 	relogin := "; run dalgona mcp login " + s.name
 	if registration.Resource != s.resource {
-		return Registration{}, fmt.Errorf("%s registration is for %s, not %s%s", RegistrationFile, cmp.Or(registration.Resource, "no resource"), s.resource, relogin)
+		return Registration{}, oauthBindingError(fmt.Sprintf("%s registration is for %s, not %s%s", RegistrationFile, cmp.Or(registration.Resource, "no resource"), s.resource, relogin))
 	}
 	if s.clientID != "" && registration.ClientID != s.clientID {
-		return Registration{}, fmt.Errorf("%s registration uses client %s, not oauth_client_id %s%s", RegistrationFile, registration.ClientID, s.clientID, relogin)
+		return Registration{}, oauthBindingError(fmt.Sprintf("%s registration uses client %s, not oauth_client_id %s%s", RegistrationFile, registration.ClientID, s.clientID, relogin))
 	}
 	if registration.ClientID == "" || !oauth.SecureURL(registration.Issuer) || !oauth.SecureURL(registration.TokenEndpoint) || !oauth.SecureURL(registration.AuthorizationEndpoint) {
 		return Registration{}, fmt.Errorf("%s registration for %s is incomplete or insecure%s", RegistrationFile, s.name, relogin)

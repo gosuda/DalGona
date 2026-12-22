@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -163,9 +166,37 @@ func TestServiceCancelledBuilderDoesNotPoisonWaiter(t *testing.T) {
 	})
 }
 
+func TestRunnerRejectsCachedKeyOnReloadFailure(t *testing.T) {
+	t.Setenv("DALGONA_CLOUDFLARE_TOKEN", "")
+	home := t.TempDir()
+	const raw = `{"cloudflare":{"type":"api_key","key":"old-key"},"mcp-web":{"type":"api_key","key":"legacy-key"}}`
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := auth.Load(t.Context(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := auth.Load(t.Context(), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = other.Logout("cloudflare"); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(home, "auth.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := New(Options{Auth: store})
+	_, err = r.construct(t.Context(), config.RunnerSpec{Service: "cloudflare", URL: "https://example.org"})
+	if err == nil || !strings.Contains(err.Error(), "auth.json") {
+		t.Fatal("runner did not report the credential reload failure", err)
+	}
+}
+
 func TestTokenIgnoresProviderAPIKeyEnvironment(t *testing.T) {
 	home := t.TempDir()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +206,7 @@ func TestTokenIgnoresProviderAPIKeyEnvironment(t *testing.T) {
 	t.Setenv("CLOUDFLARE_API_KEY", "account-key")
 	t.Setenv("DALGONA_CLOUDFLARE_TOKEN", "")
 	r := New(Options{Auth: store})
-	if got, err := r.token("cloudflare", "DALGONA_CLOUDFLARE_TOKEN"); err != nil || got != "worker-secret" {
+	if got, err := r.token(t.Context(), "cloudflare", "DALGONA_CLOUDFLARE_TOKEN"); err != nil || got != "worker-secret" {
 		t.Fatalf("token = %q, %v; want the auth.json key", got, err)
 	}
 }

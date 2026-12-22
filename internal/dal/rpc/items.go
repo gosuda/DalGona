@@ -309,9 +309,9 @@ func (s *itemDecoder) member(name string, d *jsontext.Decoder) error {
 		s.it.Arguments = jsontext.Value(bytes.Clone(v))
 		return err
 	case "content", "contentItems":
-		return readParts(d, &s.content)
+		return s.readParts(d, &s.content)
 	case "summary":
-		return readParts(d, &s.summary)
+		return s.readParts(d, &s.summary)
 	case "changes":
 		return ReadArray(d, func() error { return s.it.readChange(d) })
 	case "result":
@@ -340,7 +340,7 @@ func (s *itemDecoder) resultMember(name string, d *jsontext.Decoder) error {
 	if name != "content" {
 		return d.SkipValue()
 	}
-	return readParts(d, &s.content)
+	return s.readParts(d, &s.content)
 }
 
 var itemStringFields = map[string]func(*Item) *string{
@@ -469,25 +469,69 @@ func readHue(d *jsontext.Decoder, hue *[2]int) error {
 	return err
 }
 
-func readParts(d *jsontext.Decoder, parts *[]string) error {
+func (s *itemDecoder) readParts(d *jsontext.Decoder, parts *[]string) error {
 	return ReadArray(d, func() error {
 		if d.PeekKind() == '"' {
 			v, err := ReadString(d)
 			*parts = append(*parts, v)
 			return err
 		}
-		var text string
-		err := ReadMembers(d, func(name string, d *jsontext.Decoder) error {
-			if name != "text" {
-				return d.SkipValue()
-			}
-			v, err := ReadString(d)
-			text = v
+		var part itemPart
+		if err := ReadMembers(d, part.member); err != nil {
 			return err
-		})
-		*parts = append(*parts, text)
-		return err
+		}
+		if part.image.Type == "image" || part.image.Type == "localImage" {
+			s.it.Images = append(s.it.Images, part.image)
+		} else if part.hasText {
+			*parts = append(*parts, part.text)
+		}
+		return nil
 	})
+}
+
+type itemPart struct {
+	image   ItemImage
+	text    string
+	hasText bool
+}
+
+func (p *itemPart) member(name string, d *jsontext.Decoder) error {
+	switch name {
+	case "text":
+		var err error
+		p.text, err = ReadString(d)
+		p.hasText = true
+		return err
+	case "bytes":
+		n, err := ReadInt(d)
+		p.image.Bytes = int64(n)
+		return err
+	}
+	field := p.image.stringField(name)
+	if field == nil {
+		return d.SkipValue()
+	}
+	var err error
+	*field, err = ReadString(d)
+	return err
+}
+
+func (img *ItemImage) stringField(name string) *string {
+	switch name {
+	case "type":
+		return &img.Type
+	case "url":
+		return &img.URL
+	case "mime":
+		return &img.Mime
+	case "path":
+		return &img.Path
+	case "name":
+		return &img.Name
+	case "altText":
+		return &img.AltText
+	}
+	return nil
 }
 
 func (it *Item) textMember(key string) MemberFunc {

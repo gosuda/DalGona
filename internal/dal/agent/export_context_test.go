@@ -131,7 +131,7 @@ func TestExportContextMasksEscapedSecrets(t *testing.T) {
 			t.Fatal(err)
 		}
 		content, _, err := thread.ExportContext(t.Context())
-		want := strings.ReplaceAll(strings.Join(secrets, " "), secret, "{{secret:auth:stub}}")
+		want := strings.ReplaceAll(strings.Join(secrets, " "), secret, authSlotPlaceholder(t, h.cfg.Auth, "stub"))
 		quoted, quoteErr := jsontext.AppendQuote(nil, want)
 		if err != nil || quoteErr != nil || !jsontext.Value(content).IsValid() || !bytes.Contains(content, quoted) {
 			t.Errorf("escape case %d: missing masked message: %v", i, err)

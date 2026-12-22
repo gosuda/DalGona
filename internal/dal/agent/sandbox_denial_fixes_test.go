@@ -70,7 +70,7 @@ func TestBackgroundPollDenialSkipsRootGrantAndRetry(t *testing.T) {
 func TestDenialMetaMasksSecretsBeforeJournaling(t *testing.T) {
 	t.Parallel()
 	const secret = "sk-super-secret-sandbox-token-99999"
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{`sk-super-secret-[a-z0-9-]+`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`sk-super-secret-[a-z0-9-]+`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +111,7 @@ func TestDenialMetaMasksSecretsBeforeJournaling(t *testing.T) {
 func TestDenialMetaMasksEscapedFieldsAndKeepsExtensions(t *testing.T) {
 	t.Parallel()
 	const secret = "token-123456789"
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{`token-[0-9]+`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`token-[0-9]+`})
 	if err != nil {
 		t.Fatal(err)
 	}

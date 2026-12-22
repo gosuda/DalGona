@@ -78,8 +78,8 @@ func TestWaitingWithoutRequestNamesTheNeedOnce(t *testing.T) {
 	m := newTestModel(nil, Options{})
 	m.live.plan = decoderPlan()
 	for state, want := range map[string]string{
-		stateAwaitingApproval: "needs approval",
-		stateAwaitingInput:    "needs an answer",
+		stateAwaitingApproval: "Needs approval",
+		stateAwaitingInput:    "Needs an answer",
 	} {
 		m.thread.state = state
 		for _, width := range []int{40, 80} {

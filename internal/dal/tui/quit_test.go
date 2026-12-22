@@ -146,7 +146,7 @@ func TestQuitCommandWaitsForPrintedRows(t *testing.T) {
 		case m.out.settling:
 			m, command = updateWithCommand(t, m, settledMsg{n: m.out.settleN})
 		case m.out.printing:
-			m, command = updateWithCommand(t, m, printedMsg{})
+			m, command = updateWithCommand(t, m, printedMsg{prints: m.anchorState().prints})
 		default:
 			t.Fatalf("quit held back with nothing to wait for; pending %d", len(m.out.pending))
 		}

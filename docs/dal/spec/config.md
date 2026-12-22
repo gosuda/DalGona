@@ -51,6 +51,41 @@ Dal and Dalgona accept two top-level stream timeouts as Go duration strings.
 The loader accepts zero and negative durations but rejects malformed strings and values outside the signed 64-bit nanosecond range.
 Providers can apply their own defaults or minimums.
 
+### Local terminal keys
+
+The local `[keys]` table accepts exactly seven actions and is their only local source. A connected machine MUST NOT supply or override a binding, and no remote setting or wire configuration backs one.
+
+| Action | Default | Operation |
+|---|---|---|
+| `cycle_mode` | `Shift+Tab` | Cycles thinking effort at the prompt or approval mode when fewer than two effort levels exist |
+| `queue_followup` | `Alt+Enter` | Queues the composer text as a follow-up |
+| `review` | `Ctrl+O` | Opens the review on the newest entry |
+| `history` | `Ctrl+R` | Opens the history panel of sent prompts |
+| `editor` | `Ctrl+G` | Opens the prompt draft in `$VISUAL` or `$EDITOR` |
+| `recall_queued` | `Alt+Up` | Moves the newest queued follow-up into the composer |
+| `machines` | `Ctrl+G` | Opens the Machines panel |
+
+The program reads `config.toml` then `settings.toml` from its product home. `settings.toml` overrides `config.toml` per action, and an action absent from both files keeps its table default. An override for one action MUST NOT reset another action.
+
+One valid override is:
+
+```toml
+[keys]
+review = "Alt+O"
+```
+
+A binding MUST be one chord: `F1`-`F12`, `Shift+Tab`, `Ctrl+` or `Alt+` plus one ASCII letter or named key (`Enter`, `Up`, `Down`, `Left`, `Right`, `Tab`). Letter case MUST match Keys spelling, with no spaces, sequences, bare text or unsupported modifiers.
+
+Fixed editing, undo, navigation and decision-card keys MUST NOT change through `[keys]`, including `Alt+B`, `Alt+Q`, `Ctrl+C` and `Ctrl+Z`. `F1` and `F6` parse as function-key names but remain unavailable. `Ctrl+A`, `Ctrl+C`, `Ctrl+E`, `Ctrl+H`, `Ctrl+I`, `Ctrl+J`, `Ctrl+K`, `Ctrl+M`, `Ctrl+N`, `Ctrl+P`, `Ctrl+T`, `Ctrl+U`, `Ctrl+V`, `Ctrl+W` and `Ctrl+Z` MUST fail. Terminals may send `Ctrl+H` as Backspace, `Ctrl+I` as Tab and `Ctrl+M` as Enter, so those chords stay fixed where a terminal uses that alias. `Alt+B`, `Alt+Q`, `Alt+Left`, `Alt+Right`, `Ctrl+Enter` and `Ctrl+Tab` MUST fail. `Ctrl+Tab` is reserved. `Alt+Up` and `Alt+Down` are not fixed reservations. `Ctrl+-`, `Ctrl+_`, `Ctrl+Shift+-`, `Ctrl+^` and `Ctrl+Shift+6` MUST fail as unsupported aliases.
+
+Validation MUST resolve all overrides before checking effective chords against live defaults and fixed reservations. Two actions MUST NOT share an effective chord in overlapping contexts, including `review` and `machines`. A structured question card keeps `Shift+Tab` and `Alt+Enter`, so `review` and `machines` MUST NOT take either chord. `cycle_mode` and `queue_followup` use those chords by default for prompt-only operations. A freed default chord MAY move to another action only after passing fixed and overlap checks. `editor` and `machines` are the only disjoint pair and MAY share `Ctrl+G`. `editor` applies only without machine management and `machines` only with machine management.
+
+An unknown action ID MUST fail startup as an invalid `[keys]` binding.
+
+Dispatch and displayed keys MUST resolve by action ID from the effective binding. Global keystroke substitution and displayed-text matching MUST NOT control the seven actions.
+
+Validation MUST finish before terminal input opens or any machine connection opens. An invalid binding MUST stop startup with an error naming the action ID and cause. The error MUST mask secrets in rejected action IDs and chords before quoting them and MUST NOT interpret rejected text. Diagnostics MUST check stored credentials and configured patterns without modifying the credential store or waiting for its lock. If a secret source cannot be read, diagnostics MUST redact the entire rejected value. To recover from a collision, change one colliding action or remove its override, then restart.
+
 ## herdr settings
 
 | Key | Type | Default | Product | Meaning |

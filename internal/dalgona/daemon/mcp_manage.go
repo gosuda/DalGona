@@ -20,6 +20,7 @@ const (
 	methodMCPHealth    = "dalgona/mcp/health"
 	methodMCPToggle    = "dalgona/mcp/toggle"
 	methodMCPReconnect = "dalgona/mcp/reconnect"
+	mcpSourceProject   = "project"
 )
 
 type (
@@ -174,7 +175,15 @@ func (c mcpConfigCall) effectiveHealthRows(ctx context.Context, inventory agent.
 			continue
 		}
 		seen[entry.Name] = true
-		rows = append(rows, c.projectHealthRow(ctx, entry, statusByName[entry.Name], p.Probe))
+		row := projectHealthRow(entry, statusByName[entry.Name])
+		switch {
+		case !p.Probe:
+		case entry.Source == mcpSourceProject && !inventory.TrustedWorkspace:
+			row = untrustedHealthRow(row)
+		default:
+			row = c.applyLiveProbe(ctx, entry, row)
+		}
+		rows = append(rows, row)
 	}
 	return rows, seen
 }
@@ -189,8 +198,8 @@ func appendDisabledHealthRows(rows []mcpHealthRow, seen map[string]bool, disable
 	return rows
 }
 
-func (c mcpConfigCall) projectHealthRow(ctx context.Context, entry agent.MCPInventoryServer, st agent.MCPServerStatus, probe bool) mcpHealthRow {
-	row := mcpHealthRow{
+func projectHealthRow(entry agent.MCPInventoryServer, st agent.MCPServerStatus) mcpHealthRow {
+	return mcpHealthRow{
 		Name:          entry.Name,
 		Source:        entry.Source,
 		Enabled:       true,
@@ -201,10 +210,13 @@ func (c mcpConfigCall) projectHealthRow(ctx context.Context, entry agent.MCPInve
 		ToolCount:     len(st.Tools),
 		Error:         st.Error,
 	}
-	if !probe {
-		return row
-	}
-	return c.applyLiveProbe(ctx, entry, row)
+}
+
+func untrustedHealthRow(row mcpHealthRow) mcpHealthRow {
+	row.Healthy = false
+	row.RuntimeStatus = "untrusted"
+	row.Error = "workspace not trusted"
+	return row
 }
 
 func (c mcpConfigCall) applyLiveProbe(ctx context.Context, entry agent.MCPInventoryServer, row mcpHealthRow) mcpHealthRow {
@@ -217,7 +229,14 @@ func (c mcpConfigCall) applyLiveProbe(ctx context.Context, entry agent.MCPInvent
 		Home:           c.host.Config().Home,
 		Store:          c.host.Auth(),
 	}
-	if entry.Config.OAuth && mcp.AuthStatus(authOpts) != mcp.AuthOAuth {
+	authStatus, err := mcp.AuthStatus(ctx, authOpts)
+	if err != nil {
+		row.Healthy = false
+		row.RuntimeStatus = "failed"
+		row.Error = err.Error()
+		return row
+	}
+	if entry.Config.OAuth && authStatus != mcp.AuthOAuth {
 		row.Healthy = false
 		row.RuntimeStatus = "authenticationRequired"
 		row.Error = "login required: run dalgona mcp login " + entry.Name

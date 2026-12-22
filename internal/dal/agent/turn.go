@@ -78,10 +78,14 @@ func (w *worker) activeConfig() config.Config {
 
 func (w *worker) use(ctx context.Context, v view) error {
 	if !w.turnPinned {
+		providers, err := w.t.host.authenticatedProviders(ctx)
+		if err != nil {
+			return err
+		}
 		overrides, resetDefault := resolvePathOverrides(v.records)
 		w.turnOverlay = settingsOverlay{
 			cfg:           w.t.host.Config(),
-			authProviders: w.t.host.authenticatedProviders(),
+			authProviders: providers,
 			overrides:     overrides,
 			resetDefault:  resetDefault,
 		}
@@ -163,7 +167,7 @@ func (w *worker) loadTriggers(v view) {
 		return
 	}
 	fired := make(map[string]bool)
-	for _, item := range event.ActivePath(v.records) {
+	for _, item := range v.records {
 		if action, ok := item.Event.(event.GuardAction); ok {
 			fired[action.Rule] = true
 		}

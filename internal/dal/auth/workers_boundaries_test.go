@@ -28,7 +28,7 @@ func TestUnmaskStrictRejectsMissingWorkersPartsAfterMalformedPrefix(t *testing.T
 	if auth.ContainsSecretPlaceholder(prefix) {
 		t.Fatal("non-credential part recognized as a placeholder")
 	}
-	for _, suffix := range []string{"account", "token", "1:account", "1:token"} {
+	for _, suffix := range []string{"0123456789abcdef", "0123456789abcdef:account", "0123456789abcdef:token"} {
 		placeholder := "{{secret:auth:cloudflare-workers-ai:" + suffix + "}}"
 		input := prefix + placeholder
 		if !auth.ContainsSecretPlaceholder(input) {

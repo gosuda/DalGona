@@ -62,6 +62,10 @@ func TestPlanRefusals(t *testing.T) {
 	}{
 		{"hold includes target", state{}, planArgs{Target: "score", Hold: []string{"score"}}, "hold must not include the target metric"},
 		{"hold too long", state{}, planArgs{Target: "score", Hold: nine}, "hold takes at most 8 metrics"},
+		{"invalid guardrail direction", state{}, planArgs{Target: "score", Hold: []string{"cost_usd"}, Directions: map[string]string{"cost_usd": "down"}}, "direction for cost_usd must be higher or lower: down"},
+		{"hold without target", state{Goal: goal{Target: "score"}}, planArgs{Hold: []string{"cost_usd"}}, "direction, hold and directions require a target"},
+		{"directions without target", state{}, planArgs{Directions: map[string]string{"cost_usd": "lower"}}, "direction, hold and directions require a target"},
+		{"direction without target", state{}, planArgs{Direction: "higher"}, "direction, hold and directions require a target"},
 		{"reps zero", state{}, planArgs{Target: "score", Reps: new(0)}, "reps must be from 1 to 20"},
 		{"reps too large", state{}, planArgs{Target: "score", Reps: new(21)}, "reps must be from 1 to 20"},
 		{"reps shrink after baseline", state{Reps: 2, Rounds: []round{{Variant: "baseline"}}}, planArgs{Target: "score", Reps: new(1)}, "reps cannot shrink after the baseline"},

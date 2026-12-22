@@ -6,7 +6,7 @@
 
 Any other argument MUST print `usage: dalgona doctor [--online]` on standard error and MUST exit 2.
 
-The command MUST exit 1 when at least one row has the status `fail`. Otherwise the command MUST exit 0. A `warn` row MUST NOT change the exit code.
+For valid arguments, the command MUST exit 1 if any row reports `fail` and 0 otherwise. Neither `ok` nor `warn` changes the exit code. An unavailable sandbox MUST cause exit 1 when the loaded config sets `on_unavailable = "fail"`. A warning about unenforced network denial MUST NOT change the exit code.
 
 The command MUST read the home, the config, the journal directories, the daemon socket, the daemon log, the plugin files and the stored credentials. The command MUST NOT write any file.
 
@@ -85,15 +85,29 @@ The `providers` check MUST write one row for each provider that has a stored or 
 
 A duration MUST follow the duration form of [DESIGN.md](../../../DESIGN.md).
 
-| Check | Row | Meaning |
-| --- | --- | --- |
-| `sandbox` | `ok sandbox: Landlock` | The Linux harness is available. |
-| `sandbox` | `ok sandbox: sandbox-exec` | The macOS harness is available. |
-| `sandbox` | `ok sandbox: wxc-exec ProcessContainer` | The Windows `wxc-exec.exe` harness passed `--probe`. |
-| `sandbox` | `ok sandbox: off by configuration` | The config sets `[sandbox] mode = "off"`. |
-| `sandbox` | `warn sandbox: <cause>; commands follow on_unavailable` | The harness is not available. |
+When the loaded config sets `[sandbox] mode = "off"`, the check MUST print only the off row for `sandbox`. Otherwise it MUST inspect `HostCapabilities()` without running a user command in the sandbox. It MUST report the backend, outer sandbox, network and policy in that order, even after a backend failure.
 
-The `sandbox` check MUST inspect `HostCapabilities()`, outer-sandbox status, and configured `[sandbox]` settings without running a user command in the sandbox.
+The default mode is `workspace-write` and the default `on_unavailable` policy is `adaptive`. These defaults also apply when the config fails to load. The backend label includes any available version or capability detail. The network label gives the enforcement level or `none`, followed by any detail in parentheses.
+
+| Row | Meaning | Exit effect |
+| --- | --- | --- |
+| `ok sandbox: off by configuration` | The config disables the sandbox. | Unchanged |
+| `ok sandbox: <backend> (mode <mode>)` | The backend is available. | Unchanged |
+| `warn sandbox: <cause>; on_unavailable=<policy>` | A backend other than `wxc-exec` is unavailable and the policy is not `fail`. | Unchanged |
+| `fail sandbox: <cause>; on_unavailable=fail` | A backend other than `wxc-exec` is unavailable and the policy requires it. | Exit 1 |
+| `warn sandbox: <cause>; zero-NTFS-mutation fallback (<policy>)` | `wxc-exec` is unavailable and the policy is not `fail`. | Unchanged |
+| `fail sandbox: <cause>; zero-NTFS-mutation fallback (fail)` | `wxc-exec` is unavailable and the policy requires it. | Exit 1 |
+| `ok sandbox: outer sandbox: none` | The host detects no outer sandbox. | Unchanged |
+| `ok sandbox: outer sandbox: <reason>` | The host gives a reason or reports `detected` without one. | Unchanged |
+| `ok sandbox: network: <network>` | Enforcement is not `none` or the loaded config does not request `deny`. | Unchanged |
+| `warn sandbox: network: <network>; configured deny cannot be enforced` | The loaded config requests `deny` but enforcement is `none`. | Unchanged |
+| `ok sandbox: writable roots: none (read-only)` | Read-only mode grants no writable roots. | Unchanged |
+| `ok sandbox: scoped cache: none (read-only)` | Read-only mode grants no scoped cache. | Unchanged |
+| `warn sandbox: writable roots: not checked (<error>)` | The check cannot read the working directory and stops checking policy. | Unchanged |
+| `warn sandbox: policy: <error>` | Policy compilation failed. No root or cache rows follow. | Unchanged |
+| `ok sandbox: writable roots: <roots>` | The compiled policy lists paths separated by `, ` or reports `none`. | Unchanged |
+| `ok sandbox: scoped cache: <cache>` | The compiled policy gives the cache directory or `none`. | Unchanged |
+| `warn sandbox: skipped writable root <path> (<reason>)` | Each skipped root gets one row after the cache row. | Unchanged |
 
 | Check | Row | Meaning |
 | --- | --- | --- |

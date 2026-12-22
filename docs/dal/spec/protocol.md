@@ -101,6 +101,7 @@ The daemon MUST NOT repeat that conversion.
 Existing secret masking and method-specific assembly remain authoritative.
 `turn/start` and `turn/steer` join their text input items with one LF, in input order.
 A `mention` or `skill` item contributes `@` followed by its path under the existing input conversion.
+File mentions MUST show `[binary file skipped]` when the file head or selected line projection contains NUL or invalid UTF-8.
 Preservation applies to each original text item before that explicit assembly.
 JSON escape spelling MAY change during transport without changing decoded text.
 

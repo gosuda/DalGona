@@ -69,6 +69,17 @@ func TestNewThreadLeavesApprovalToConfig(t *testing.T) {
 	}
 }
 
+func TestNewThreadSendsGate(t *testing.T) {
+	t.Parallel()
+	caller := new(fakeCaller)
+	m := newTestModel(caller, Options{Gate: "just test"})
+	m.startThread()()
+	params, ok := caller.calls[0].params.(rpc.ThreadStartParams)
+	if !ok || params.Gate != "just test" {
+		t.Fatalf("thread/start gate = %q, want %q", params.Gate, "just test")
+	}
+}
+
 func TestNewThreadShowsServerApproval(t *testing.T) {
 	t.Parallel()
 	m := newTestModel(new(fakeCaller), Options{})

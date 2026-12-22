@@ -169,7 +169,7 @@ func TestAskToolInDal(t *testing.T) {
 func TestAskQuestionTextIsMasked(t *testing.T) {
 	t.Parallel()
 	const secret = "token-abcdefgh1234"
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{`token-[a-z0-9]{8,}`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}

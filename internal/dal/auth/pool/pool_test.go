@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,11 +19,120 @@ import (
 
 func loadPoolStore(t *testing.T, home string) *auth.Store {
 	t.Helper()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatalf("load auth store: %v", err)
 	}
 	return store
+}
+
+func TestContendedRefreshDoesNotCoolSlot(t *testing.T) {
+	for _, method := range []string{"resolve", "fresh", "recover"} {
+		t.Run(method, func(t *testing.T) {
+			checkRefreshDeadline(t, method)
+		})
+	}
+}
+
+func checkRefreshDeadline(t *testing.T, method string) {
+	t.Helper()
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	home := t.TempDir()
+	store := loadPoolStore(t, home)
+	cred := auth.Credential{Type: "oauth", Access: "old-access", Refresh: "refresh-value", Expires: "2000-01-01T00:00:00Z"}
+	mustAddSlot(t, store, "anthropic", cred)
+	slots, err := store.StoredSlots(t.Context(), "anthropic")
+	if err != nil || len(slots) != 1 {
+		t.Fatal("expected one OAuth slot", err)
+	}
+	p := pool.New(pool.Options{Store: store})
+	unlock, err := auth.LockHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	lookupErr := contendedRefresh(ctx, p, method, slots[0])
+	if err = unlock(); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(lookupErr, context.DeadlineExceeded) {
+		t.Errorf("refresh did not return caller deadline: %v", lookupErr)
+	}
+	summaries, err := p.Summaries(t.Context(), "anthropic", "")
+	if err != nil || len(summaries) == 0 || summaries[0].Status != pool.SlotReady {
+		t.Fatal("caller cancellation made the slot unavailable", err)
+	}
+}
+
+func contendedRefresh(ctx context.Context, p *pool.Pool, method string, cred auth.Credential) error {
+	req := pool.ResolveRequest{Provider: "anthropic"}
+	switch method {
+	case "resolve":
+		_, err := p.Resolve(ctx, req)
+		return err
+	case "fresh":
+		_, err := p.EnsureFresh(ctx, req.Provider, 0)
+		return err
+	default:
+		lease := pool.Lease{Provider: req.Provider, SlotID: req.Provider + ":" + cred.ID, Credential: cred, Bearer: cred.Access}
+		_, err := p.Recover(ctx, pool.RecoverRequest{ResolveRequest: req, Current: lease, Status: 401})
+		return err
+	}
+}
+
+func TestPoolMigrationRespectsDeadline(t *testing.T) {
+	for _, method := range []string{"resolve", "fresh", "summaries"} {
+		t.Run(method, func(t *testing.T) {
+			checkPoolMigrationDeadline(t, method)
+		})
+	}
+}
+
+func checkPoolMigrationDeadline(t *testing.T, method string) {
+	t.Helper()
+	home := t.TempDir()
+	p := pool.New(pool.Options{Store: loadPoolStore(t, home)})
+	unlock, err := auth.LockHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if unlockErr := unlock(); unlockErr != nil {
+			t.Error(unlockErr)
+		}
+	}()
+	const raw = `{"openai":{"type":"api_key","key":"new-key-without-id"}}`
+	if err = os.WriteFile(filepath.Join(home, "auth.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- poolLookup(ctx, p, method) }()
+	select {
+	case lookupErr := <-done:
+		if !errors.Is(lookupErr, context.DeadlineExceeded) {
+			t.Fatalf("migration did not return deadline: %v", lookupErr)
+		}
+	case <-time.After(time.Second):
+		t.Cleanup(func() { t.Logf("lookup after lock release: %v", <-done) })
+		t.Fatal("pool blocked past the caller deadline")
+	}
+}
+
+func poolLookup(ctx context.Context, p *pool.Pool, method string) error {
+	switch method {
+	case "resolve":
+		_, err := p.Resolve(ctx, pool.ResolveRequest{Provider: "openai"})
+		return err
+	case "fresh":
+		_, err := p.EnsureFresh(ctx, "openai", 0)
+		return err
+	default:
+		_, err := p.Summaries(ctx, "openai", "")
+		return err
+	}
 }
 
 func TestPoolABC401RefreshThenSiblingRotation(t *testing.T) {
@@ -350,6 +461,47 @@ func TestPoolStepBRefreshTracksIdentityAfterExternalSlotRemoval(t *testing.T) {
 	})
 	if rec.Action != pool.ActionRotateSlot || rec.Lease.Label != "b@example.com" || rec.Lease.Bearer != "tok-b-1" {
 		t.Fatalf("after removing slot A externally, expected rotation to B (never cross-account adopt), got %+v", rec)
+	}
+}
+
+func TestPoolStepBAdoptsTokenOnlySlotRotatedByAnotherStore(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("CHATGPT_API_KEY", "")
+	storeA := loadPoolStore(t, home)
+	storeB := loadPoolStore(t, home)
+	mustAddSlot(t, storeA, "chatgpt", auth.Credential{Type: "oauth", Access: "rotating-access-1", Refresh: "rotating-refresh-1"})
+	mustAddSlot(t, storeA, "chatgpt", auth.Credential{Type: "api_key", Key: "backup-api-key"})
+	var refreshCalls atomic.Int32
+	p := pool.New(pool.Options{
+		Store: storeB,
+		Refresh: func(context.Context, oauth.Provider, string) (oauth.Token, error) {
+			refreshCalls.Add(1)
+			return oauth.Token{}, errors.New("single-use refresh token already spent")
+		},
+	})
+	lease := mustResolve(t, p, pool.ResolveRequest{SessionID: "s1", Provider: "chatgpt"})
+	if _, err := storeA.RefreshSlotUnderLock(t.Context(), "chatgpt", lease.Credential.ID, func(_ context.Context, current auth.Credential) (auth.Credential, bool, error) {
+		current.Access = "rotating-access-2"
+		current.Refresh = "rotating-refresh-2"
+		return current, true, nil
+	}); err != nil {
+		t.Fatalf("refresh in store A: %v", err)
+	}
+	rec := mustRecover(t, p, pool.RecoverRequest{
+		SessionID: "s1", Provider: "chatgpt",
+		Current: lease,
+		Status:  http.StatusUnauthorized,
+		Err:     errors.New("401"),
+	})
+	if rec.Action != pool.ActionRefreshSame || rec.Lease.Bearer != "rotating-access-2" || refreshCalls.Load() != 0 {
+		t.Fatalf("rotated slot was not adopted in place: %+v, refreshCalls=%d", rec, refreshCalls.Load())
+	}
+	next := mustRecover(t, p, pool.RecoverRequest{
+		SessionID: "s1", Provider: "chatgpt", Current: rec.Lease,
+		Status: http.StatusUnauthorized, Err: errors.New("401"), RefreshedCurrent: true,
+	})
+	if next.Action != pool.ActionRotateSlot || next.Lease.Bearer != "backup-api-key" || refreshCalls.Load() != 0 {
+		t.Fatalf("second rejection did not rotate to backup: %+v", next)
 	}
 }
 

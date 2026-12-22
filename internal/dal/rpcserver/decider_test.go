@@ -20,14 +20,11 @@ func TestDeciderCheckTimesOutDuringCredentialRefresh(t *testing.T) {
 	r := newRig(t, config.ApprovalAuto)
 	s := server{host: r.host}
 	store := r.host.Auth()
-	cred := auth.Credential{Type: "api_key", Key: "decision-test"}
-	if err := store.SetCredential("typesafe", cred); err != nil {
-		t.Fatal(err)
-	}
+	slotID := soleStoredSlot(t, store, auth.Credential{Type: "api_key", Key: "decision-test"})
 	done := make(chan struct{})
 	var check rpc.DeciderCheckResponse
 	var checkErr error
-	_, err := store.RefreshSlotUnderLock(t.Context(), "typesafe", cred.IdentityKey(), func(ctx context.Context, current auth.Credential) (auth.Credential, bool, error) {
+	_, err := store.RefreshSlotUnderLock(t.Context(), "typesafe", slotID, func(ctx context.Context, current auth.Credential) (auth.Credential, bool, error) {
 		ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 		defer cancel()
 		go func() {
@@ -49,6 +46,18 @@ func TestDeciderCheckTimesOutDuringCredentialRefresh(t *testing.T) {
 	if checkErr != nil || check.OK || check.Error == nil || check.Error.Kind != "timeout" {
 		t.Fatalf("expected timeout during refresh, got %+v, %v", check, checkErr)
 	}
+}
+
+func soleStoredSlot(t *testing.T, store *auth.Store, cred auth.Credential) string {
+	t.Helper()
+	if err := store.SetCredential("typesafe", cred); err != nil {
+		t.Fatal(err)
+	}
+	slots, err := store.StoredSlots(t.Context(), "typesafe")
+	if err != nil || len(slots) != 1 {
+		t.Fatalf("StoredSlots = %+v, %v", slots, err)
+	}
+	return slots[0].ID
 }
 
 func TestDeciderSmolRecognizesMixedCaseProviderEnv(t *testing.T) {

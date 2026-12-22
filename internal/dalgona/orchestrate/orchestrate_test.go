@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -470,8 +471,8 @@ func TestRunWorktreeRootInsideRepoIsNotSweptIntoSnapshot(t *testing.T) {
 
 func TestRunReleasesLeasesAndSurfacesStagnation(t *testing.T) {
 	t.Parallel()
-	assertHeartbeatRenewsLeasePastMaxIdle(t)
-	assertStaleHeartbeatAllowsTakeover(t)
+	synctest.Test(t, assertHeartbeatRenewsLeasePastMaxIdle)
+	synctest.Test(t, assertStaleHeartbeatAllowsTakeover)
 	assertRunSurfacesStagnation(t)
 }
 

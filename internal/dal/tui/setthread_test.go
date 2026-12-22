@@ -15,7 +15,7 @@ func TestThreadSwitchKeepsFollowups(t *testing.T) {
 	if len(m.queue) != 2 {
 		t.Fatalf("followups after /new = %q, want both kept", queuedTexts(m.queue))
 	}
-	assertContains(t, m.View().Content, "2 follow-ups moved to")
+	assertShown(t, m, "2 follow-ups moved to")
 	assertContains(t, m.notice, "2 follow-ups moved to")
 }
 

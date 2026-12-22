@@ -88,11 +88,11 @@ func useCopilotServer(t *testing.T, server *httptest.Server) func(string) (oauth
 
 func copilotCredential(t *testing.T, home string) (auth.Credential, bool) {
 	t.Helper()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range store.Entries() {
+	for _, entry := range storedEntries(t, store) {
 		if entry.ID == "copilot" {
 			return entry.Credential, true
 		}
@@ -104,7 +104,7 @@ func TestCopilotDeviceLoginStoresGitHubToken(t *testing.T) {
 	var polls atomic.Int32
 	lookup := useCopilotServer(t, copilotGitHub(t, pendingTwiceThenGranted(&polls)))
 	home := t.TempDir()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,16 +116,19 @@ func TestCopilotDeviceLoginStoresGitHubToken(t *testing.T) {
 		t.Fatalf("output = %q, want %q", out.String(), copilotLoginLine)
 	}
 	credential, found := copilotCredential(t, home)
-	want := auth.Credential{Type: "oauth", Access: "fake-github-login"}
-	if !found || credential != want || polls.Load() != 3 {
-		t.Fatalf("credential = %+v (found %v) after %d polls, want %+v with no refresh token and no expiry after 3 polls", credential, found, polls.Load(), want)
+	if !found || !grantedCopilotCredential(credential) || polls.Load() != 3 {
+		t.Fatalf("credential = %+v (found %v) after %d polls, want a slot ID, type oauth, access fake-github-login, no refresh token and no expiry after 3 polls", credential, found, polls.Load())
 	}
+}
+
+func grantedCopilotCredential(credential auth.Credential) bool {
+	return credential.ID != "" && credential.Type == "oauth" && credential.Access == "fake-github-login" && credential.Refresh == "" && credential.Expires == ""
 }
 
 func TestCopilotDeviceLoginDenialStoresNothing(t *testing.T) {
 	lookup := useCopilotServer(t, copilotGitHub(t, denied))
 	home := t.TempDir()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +154,7 @@ func TestLoginDeviceAuthRejectsCopilot(t *testing.T) {
 }
 
 func TestRegistryOffersCopilotOnlyWithACredential(t *testing.T) {
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

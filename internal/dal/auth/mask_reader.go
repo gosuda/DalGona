@@ -27,7 +27,7 @@ func (s *Store) MaskReader(ctx context.Context, input *io.SectionReader, output 
 func (s *Store) readerReplacements(input *maskInput) ([]replacement, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	credentials, err := s.readerCredentials()
+	credentials, err := s.readerCredentials(input.ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -38,8 +38,8 @@ func (s *Store) readerReplacements(input *maskInput) ([]replacement, error) {
 	return s.readerItems(credentials, hits), nil
 }
 
-func (s *Store) readerCredentials() ([]replacement, error) {
-	if err := s.reloadAuthIfChanged(); err != nil {
+func (s *Store) readerCredentials(ctx context.Context) ([]replacement, error) {
+	if err := s.reloadAuthContext(ctx); err != nil {
 		s.maskErr = fmt.Errorf("reload credentials: %w", err)
 		return nil, s.maskErr
 	}
@@ -57,7 +57,7 @@ func (s *Store) persistReaderHits(input *maskInput, credentials []replacement) (
 	if err := context.Cause(input.ctx); err != nil {
 		return nil, err
 	}
-	if err := s.persistMaskHits(hits); err != nil {
+	if err := s.persistMaskHits(input.ctx, hits); err != nil {
 		return nil, err
 	}
 	return hits, nil
@@ -203,8 +203,6 @@ func (h *readerHits) value(key hitSize, start int64) (string, error) {
 	}
 	return value.String(), nil
 }
-
-const placeholderExpression = `\{\{secret:(?:(?:(?:pattern|builtin)[0-9]+|keyword):[0-9]+|auth:[^\x00-\x20:{}]+(?::(?:access|refresh))?|(?:[A-Za-z_][A-Za-z_0-9]*)?_(?:API_KEY|TOKEN|SECRET|PASSWORD))\}\}`
 
 type placeholderReader struct {
 	matcher    *secrets.RegexpReader
