@@ -23,6 +23,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -1168,19 +1169,19 @@ func queuedSteerClickHarness(t *testing.T) (*harness, *state.ThreadView) {
 func requireSteerClickAttachment(t *testing.T, chips []state.Attachment, id, text string) {
 	t.Helper()
 	if len(chips) != 1 || chips[0].ID != id || chips[0].Text != text {
-		t.Fatalf("Steer now changed attachment %q before admission: %+v", id, chips)
+		t.Fatalf("queue action changed attachment %q before admission: %+v", id, chips)
 	}
 }
 
 func requireQueuedSteerDraftsKept(h *harness) {
 	h.t.Helper()
 	if h.text() != "newer draft" || !h.shows("Attachments") {
-		h.t.Fatalf("Steer now changed the editor: field %q, chips %+v", h.text(), h.dock.draft.chips)
+		h.t.Fatalf("queue action changed the editor: field %q, chips %+v", h.text(), h.dock.draft.chips)
 	}
 	requireSteerClickAttachment(h.t, h.dock.draft.chips, "paste-2", "newer log")
 	items := h.view.FollowUps(testKey)
 	if len(items) != 1 || items[0].ID != 11 || items[0].Text != "first queued" {
-		h.t.Fatalf("Steer now changed the queue before admission: %+v", items)
+		h.t.Fatalf("queue action changed the queue before admission: %+v", items)
 	}
 	requireSteerClickAttachment(h.t, items[0].Attachments, "paste-1", "original log")
 }
@@ -1223,6 +1224,108 @@ func TestQueuedSteerClickCannotRetargetReplacementTurn(t *testing.T) {
 		t.Fatalf("Steer now displayed for turn-A submitted after replacement: %+v", got)
 	}
 	requireFreshQueuedSteerClick(h, "turn-B")
+}
+
+func requireOnlySendNext(t *testing.T, got []state.Intent, id uint64) {
+	t.Helper()
+	if want := (state.SendFollowUp{Key: testKey, ID: id}); len(got) != 1 || got[0] != want {
+		t.Fatalf("submitted %+v, want only %+v", got, want)
+	}
+}
+
+func TestHeldFollowUpKeepsTheTurnEndedNoticeWhileDrawing(t *testing.T) {
+	h, tv := queuedSteerClickHarness(t)
+	before := len(h.intents)
+	queueDisplayedClick(h, "Steer now")
+	tv.ActiveTurn, tv.Idle = "", true
+	for range 4 {
+		h.frame()
+	}
+	if got := h.intents[before:]; len(got) != 0 {
+		t.Fatalf("a refused steer submitted %+v", got)
+	}
+	if !h.shows("Send next") || h.dock.notice.text != messages.EndpointTurnEnded {
+		t.Fatalf("after drawing the held queue the notice is %q, want %q", h.dock.notice.text, messages.EndpointTurnEnded)
+	}
+	h.click("Send next")
+	if h.dock.notice.text == messages.EndpointTurnEnded {
+		t.Fatal("an accepted Send next must clear the turn-ended notice")
+	}
+}
+
+func TestHeldFollowUpHidesSendNextUntilTheThreadCanSend(t *testing.T) {
+	h := idleHarness(t, Host{})
+	h.env.ComposerHeight = 600
+	h.view.followUps[testKey] = []state.FollowUp{{ID: 11, Text: "first queued"}}
+	h.view.threads[testThreadKey].Idle = false
+	h.frame()
+	h.frame()
+	if h.shows("Send next") || !h.shows("Edit") || !h.shows("Remove") {
+		t.Fatal("a thread that cannot send must keep Edit and Remove and hide Send next")
+	}
+	h.view.threads[testThreadKey].Idle = true
+	h.frame()
+	h.frame()
+	if !h.shows("Send next") {
+		t.Fatal("an idle thread must offer Send next")
+	}
+}
+
+func TestHeldFollowUpSendNextRequiresActivationAndKeepsBothDrafts(t *testing.T) {
+	h, tv := queuedSteerClickHarness(t)
+	if h.shows("Send next") || !h.shows("Steer now") {
+		t.Fatal("running queue must offer Steer now instead of Send next")
+	}
+	before := len(h.intents)
+	head := h.view.followUps[testKey][0]
+	h.ax = accesstest.New()
+	tv.ActiveTurn, tv.Idle = "", true
+	h.frame()
+	h.frame()
+	if got := h.intents[before:]; len(got) != 0 {
+		t.Fatalf("idle layout dispatched queued work: %+v", got)
+	}
+	if !h.shows("Edit") || !h.shows("Remove") || h.shows("Steer now") {
+		t.Fatal("idle queue must retain Edit and Remove without Steer now")
+	}
+	next := h.ax.Find(t, "Send next", platform.RoleButton)
+	h.requireInWindow(next.Name, next.Bounds)
+	h.ax.Request(t, next, platform.ActionActivate)
+	h.frame()
+	h.frame()
+	requireOnlySendNext(t, h.intents[before:], head.ID)
+	requireQueuedSteerDraftsKept(h)
+}
+
+func TestHeldFollowUpSendNextCannotRetargetChangedHead(t *testing.T) {
+	first := state.FollowUp{ID: 11, Text: "first queued"}
+	second := state.FollowUp{ID: 12, Text: "second queued"}
+	for _, tc := range []struct {
+		name  string
+		items []state.FollowUp
+	}{
+		{"removed", []state.FollowUp{second}},
+		{"replaced with identical text", []state.FollowUp{{ID: 13, Text: first.Text}, second}},
+		{"moved behind another item", []state.FollowUp{second, first}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := idleHarness(t, Host{})
+			h.env.ComposerHeight = 600
+			h.view.followUps[testKey] = []state.FollowUp{first, second}
+			h.frame()
+			h.frame()
+			before := len(h.intents)
+			queueDisplayedClick(h, "Send next")
+			h.view.followUps[testKey] = tc.items
+			h.frame()
+			h.frame()
+			if got := h.intents[before:]; len(got) != 0 {
+				t.Fatalf("stale Send next dispatched after head changed: %+v", got)
+			}
+			h.click("Send next")
+			requireOnlySendNext(t, h.intents[before:], tc.items[0].ID)
+		})
+	}
 }
 
 func TestQueuedFollowUpSteerNowAndModArrowUpRecall(t *testing.T) {

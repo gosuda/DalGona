@@ -23,6 +23,7 @@ var (
 
 type envelope struct {
 	first, last uint64
+	arrived     uint64
 	thread      string
 	method      string
 	params      jsontext.Value
@@ -54,3 +55,5 @@ func (s *sequencer) accept(e envelope) error {
 	s.next = e.last + 1
 	return nil
 }
+
+func (s *sequencer) passed(ordinal uint64) bool { return s.next > ordinal }

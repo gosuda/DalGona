@@ -21,6 +21,7 @@ import (
 const queueLabel = "Queued follow-ups"
 
 type followUpQueue struct {
+	next   map[uint64]*form.Control
 	steer  map[uint64]*form.Control
 	edit   map[uint64]*form.Control
 	remove map[uint64]*form.Control
@@ -38,6 +39,7 @@ func followUpSummary(f state.FollowUp) string {
 
 func (q *followUpQueue) update(gtx layout.Context, d *Dock, env frame) {
 	items := env.view.FollowUps(d.key)
+	q.release(gtx, d, env, items)
 	live := make(map[uint64]bool, len(items))
 	for _, f := range items {
 		live[f.ID] = true
@@ -56,6 +58,19 @@ func (q *followUpQueue) update(gtx layout.Context, d *Dock, env frame) {
 	q.prune(live)
 }
 
+func (q *followUpQueue) release(gtx layout.Context, d *Dock, env frame, items []state.FollowUp) {
+	for i, f := range items {
+		if c := q.next[f.ID]; c != nil && c.Clicked(gtx) && i == 0 && d.acceptsTurn(env) && d.offersNext(env) {
+			env.Submit(state.SendFollowUp{Key: d.key, ID: f.ID})
+		}
+	}
+}
+
+func (d *Dock) offersNext(env frame) bool {
+	tv, ok := threadOf(env)
+	return ok && tv.Idle && d.ui.shown.key == d.key && d.ui.shown.turn == tv.ActiveTurn
+}
+
 func (d *Dock) steerFollowUp(env frame, f state.FollowUp) {
 	if !d.acceptsTurn(env) || d.ui.shown.turn == "" {
 		return
@@ -66,6 +81,7 @@ func (d *Dock) steerFollowUp(env frame, f state.FollowUp) {
 func (q *followUpQueue) prune(live map[uint64]bool) {
 	for id := range q.edit {
 		if !live[id] {
+			delete(q.next, id)
 			delete(q.steer, id)
 			delete(q.edit, id)
 			delete(q.remove, id)
@@ -92,7 +108,7 @@ func (q *followUpQueue) layout(gtx layout.Context, d *Dock, env frame, look dock
 		return q.rows.layout(gtx, look, len(items)+1, func(gtx layout.Context, i int) layout.Dimensions {
 			return layout.Inset{Left: unit.Dp(theme.Space4), Right: unit.Dp(theme.Space4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				if i > 0 {
-					return q.item(gtx, env, look, items[i-1])
+					return q.item(gtx, env, look, items[i-1], i == 1 && d.offersNext(env))
 				}
 				st := caption(look.palette.Dim)
 				st.Weight = theme.WeightControl
@@ -111,9 +127,13 @@ func (q *followUpQueue) layout(gtx layout.Context, d *Dock, env frame, look dock
 	return layout.Dimensions{Size: size}
 }
 
-func (q *followUpQueue) item(gtx layout.Context, env frame, look dockLook, f state.FollowUp) layout.Dimensions {
+func (q *followUpQueue) item(gtx layout.Context, env frame, look dockLook, f state.FollowUp, next bool) layout.Dimensions {
 	summary := followUpSummary(f)
 	var controls []layout.Widget
+	if next {
+		send := control{ctl: q.click(q.next, f.ID), label: "Send next", describe: summary, variant: variantQuiet, height: theme.TagHeight}
+		controls = append(controls, func(gtx layout.Context) layout.Dimensions { return send.layout(gtx, look) })
+	}
 	if running(env) {
 		steer := control{ctl: q.click(q.steer, f.ID), label: "Steer now", describe: summary, variant: variantQuiet, height: theme.TagHeight}
 		controls = append(controls, func(gtx layout.Context) layout.Dimensions { return steer.layout(gtx, look) })

@@ -85,7 +85,7 @@ func (v *fakeView) AcceptsImages(k state.ThreadKey) (accepts, known bool) {
 
 func (v *fakeView) openThread(active string) *state.ThreadView {
 	tv := &state.ThreadView{
-		Key: testThreadKey, Phase: client.PhaseConnected, Live: true, ActiveTurn: active,
+		Key: testThreadKey, Phase: client.PhaseConnected, Live: true, ActiveTurn: active, Idle: active == "",
 		Thread: state.ThreadSummary{ID: testThread, Cwd: "/home/dev/project"},
 	}
 	v.threads[tv.Key] = tv

@@ -169,9 +169,6 @@ func (m *machine) enqueue(key DraftKey, d Draft) {
 	}
 	m.queues[key] = append(queue, FollowUp{ID: m.next(), Text: d.Text, Attachments: d.Attachments})
 	m.consume(key, d)
-	if ep, ts := m.thread(key.thread()); ts != nil {
-		m.progress(ep, ts)
-	}
 }
 
 func (m *machine) busy(key ThreadKey) bool {
@@ -179,27 +176,47 @@ func (m *machine) busy(key ThreadKey) bool {
 }
 
 func (m *machine) progress(ep *endpointState, ts *threadState) {
-	if !m.ready(ep, ts) {
+	earned := ts.turns.advance
+	if earned == 0 || !ep.seq.passed(ts.cut.cut) || !m.ready(ep, ts) {
 		return
 	}
 	keys := slices.SortedFunc(maps.Keys(m.queues), func(a, b DraftKey) int { return cmp.Compare(a.Window, b.Window) })
-	at := slices.IndexFunc(keys, func(k DraftKey) bool { return k.thread() == ts.key && len(m.queues[k]) > 0 })
+	at := slices.IndexFunc(keys, func(k DraftKey) bool {
+		return k.thread() == ts.key && len(m.queues[k]) > 0 && m.queues[k][0].ID < earned
+	})
 	if at < 0 {
+		ts.turns.advance = 0
 		return
 	}
-	key := keys[at]
-	payload := m.queues[key][0].draft()
-	mu := &mutation{key: key, method: methodTurnStart, params: rpc.TurnStartParams{ThreadID: key.Thread, Input: payload.input(), SandboxPolicy: m.sandboxPolicyFor(key.thread())}, payload: payload}
-	if m.admit(ep, mu) {
+	m.sendHead(ep, ts, keys[at])
+}
+
+func (m *machine) progressCovered(ep *endpointState, e envelope) {
+	for _, ts := range ep.threads {
+		if e.first <= ts.cut.cut && ts.cut.cut <= e.last {
+			m.progress(ep, ts)
+		}
+	}
+}
+
+func (m *machine) sendHead(ep *endpointState, ts *threadState, key DraftKey) {
+	if m.admit(ep, m.startMutation(key, m.queues[key][0].draft())) {
+		ts.turns.advance = 0
 		m.dropFollowUpAt(key, 0)
 	}
+}
+
+func (m *machine) startMutation(key DraftKey, payload Draft) *mutation {
+	params := rpc.TurnStartParams{ThreadID: key.Thread, Input: payload.input(), SandboxPolicy: m.sandboxPolicyFor(key.thread())}
+	return &mutation{key: key, method: methodTurnStart, params: params, payload: payload}
 }
 
 func (m *machine) ready(ep *endpointState, ts *threadState) bool {
 	if ts.proj != nil && ts.proj.finished(ts.starting) {
 		ts.starting = ""
 	}
-	return ep.live && ts.proj != nil && ts.proj.activeTurn == "" && ts.starting == "" && !m.busy(ts.key)
+	idle := ts.current() && ts.proj.activeTurn == "" && ts.starting == ""
+	return ep.live && idle && !m.busy(ts.key)
 }
 
 func (m *machine) followUpIndex(key DraftKey, id uint64) int {

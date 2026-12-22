@@ -85,7 +85,7 @@ func New(host Host) (*Dock, error) {
 		shell:    shellState{chipped: map[shellChipKey]bool{}, excluded: map[shellChipKey]bool{}, shown: map[uint64]bool{}},
 		attach:   attachments{arrivals: make(chan arrival, arrivalQueue), ctx: pasteCtx, stop: stopPaste, shown: map[string]bool{}, images: map[string]*chipImage{}},
 		external: externalEditor{results: make(chan externalEditResult, 2)},
-		queue:    followUpQueue{steer: map[uint64]*form.Control{}, edit: map[uint64]*form.Control{}, remove: map[uint64]*form.Control{}},
+		queue:    followUpQueue{next: map[uint64]*form.Control{}, steer: map[uint64]*form.Control{}, edit: map[uint64]*form.Control{}, remove: map[uint64]*form.Control{}},
 	}
 	return d, nil
 }
@@ -182,6 +182,7 @@ func (d *Dock) bind(env frame) {
 	}
 	if d.bound {
 		d.savePosition()
+		clear(d.queue.next)
 		clear(d.queue.steer)
 		clear(d.queue.edit)
 		clear(d.queue.remove)

@@ -18,6 +18,8 @@ const (
 	defaultSubscriptions = 8
 	methodResolved       = "serverRequest/resolved"
 	methodStatus         = "thread/status/changed"
+	methodTurnStarted    = "turn/started"
+	methodTurnCompleted  = "turn/completed"
 	methodSandboxChosen  = "dalgona/sandbox/chosen"
 	resolutionTimedOut   = "timedOut"
 	resolutionAnswered   = "answered"
@@ -95,6 +97,7 @@ type threadState struct {
 	pageErr      error
 	missing      bool
 	starting     string
+	turns        turnLedger
 	sandbox      uint64
 	pages        pageStore
 	version      uint64
@@ -228,6 +231,7 @@ func (m *machine) retire(ep *endpointState) {
 	m.expireWorkspaces(ep)
 	for _, ts := range ep.threads {
 		ts.cut, ts.opening, ts.refresh, ts.paging, ts.queue, ts.fetching = threadCut{}, 0, false, 0, nil, 0
+		ts.turns = turnLedger{}
 		ts.subscribedAt, ts.childSince = time.Time{}, nil
 		ts.pages = pageStore{}
 		ts.proj.settle()
@@ -352,6 +356,7 @@ func (m *machine) intake(ep *endpointState, e envelope) *responder {
 		m.resync(ep, err)
 		return nil
 	}
+	m.progressCovered(ep, e)
 	return to
 }
 
@@ -362,6 +367,11 @@ func (m *machine) deliver(ep *endpointState, ts *threadState, e envelope) error 
 	}
 	if e.method == methodSandboxChosen {
 		m.reportSandboxFallback(ts)
+	}
+	if e.method == methodTurnStarted || e.method == methodTurnCompleted {
+		e.arrived = m.next()
+		ts.turns.arrive(e, ts.shownTurn())
+		m.touch(ts)
 	}
 	now, err := ts.cut.route(e)
 	if err != nil || !now {
@@ -507,7 +517,7 @@ func (m *machine) applyProjection(ep *endpointState, ts *threadState, e envelope
 		m.loadDetails(ep, ts)
 	case e.method == methodResolved:
 		m.announceResolution(ep, ts)
-	case e.method == "turn/completed":
+	case e.method == methodTurnCompleted:
 		m.progress(ep, ts)
 	}
 	return nil

@@ -51,6 +51,10 @@ type (
 		ID   uint64
 		Turn string
 	}
+	SendFollowUp struct {
+		Key DraftKey
+		ID  uint64
+	}
 	EditFollowUp struct {
 		Key DraftKey
 		ID  uint64
@@ -262,8 +266,7 @@ func (i SetThreadSandbox) apply(m *machine) {
 }
 
 func (i Send) apply(m *machine) {
-	params := rpc.TurnStartParams{ThreadID: i.Key.Thread, Input: i.Draft.input(), SandboxPolicy: m.sandboxPolicyFor(i.Key.thread())}
-	m.submit(i.Key, i.Draft, &mutation{key: i.Key, method: methodTurnStart, params: params, payload: i.Draft})
+	m.submit(i.Key, i.Draft, m.startMutation(i.Key, i.Draft))
 }
 
 func (i Steer) apply(m *machine) {
@@ -289,6 +292,13 @@ func (i SteerFollowUp) apply(m *machine) {
 	payload := m.queues[i.Key][at].draft()
 	if m.admit(m.endpoint(i.Key.Endpoint), steerMutation(i.Key, i.Turn, payload)) {
 		m.dropFollowUpAt(i.Key, at)
+	}
+}
+
+func (i SendFollowUp) apply(m *machine) {
+	ep, ts := m.thread(i.Key.thread())
+	if ts != nil && m.followUpIndex(i.Key, i.ID) == 0 && m.ready(ep, ts) {
+		m.sendHead(ep, ts, i.Key)
 	}
 }
 
@@ -407,6 +417,10 @@ func (i Dismiss) apply(m *machine) {
 	if mu == nil || mu.state == MutationDispatched || mu.state == MutationReconciling {
 		return
 	}
+	m.settle(mu)
+}
+
+func (m *machine) settle(mu *mutation) {
 	m.mutations = slices.DeleteFunc(m.mutations, func(x *mutation) bool { return x == mu })
 	if ep, ts := m.thread(mu.key.thread()); ts != nil {
 		m.touch(ts)
@@ -420,7 +434,7 @@ func (i Restore) apply(m *machine) {
 		return
 	}
 	if m.place(mu.key, mu.payload) {
-		m.mutations = slices.DeleteFunc(m.mutations, func(x *mutation) bool { return x == mu })
+		m.settle(mu)
 	}
 }
 

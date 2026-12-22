@@ -122,6 +122,7 @@ type ThreadView struct {
 	HistoryID       string
 	Thread          ThreadSummary
 	ActiveTurn      string
+	Idle            bool
 	Turns           []TurnView
 	Requests        []RequestView
 	Resolved        []ResolvedRequest
@@ -423,6 +424,7 @@ func (m *machine) threadView(ep *endpointState, ts *threadState) *ThreadView {
 	t.contents, t.images = ts.pages.views()
 	m.describe(ep, ts, t)
 	applyProjectionView(ep, ts, t, live)
+	t.Idle = live && m.ready(ep, ts)
 	m.cache[ts.key] = cachedThread{version: ts.version, endpoint: ep.version, view: t}
 	return t
 }

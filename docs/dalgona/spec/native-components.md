@@ -692,10 +692,11 @@ Unsupported or damaged images MUST retain their label and error instead of becom
 
 ## C13: Follow-up queue
 
-Status: `internal/dalgona/gui/composer` implements the queue list with Edit and Remove. The shell owns the thread-switch decision.
+Status: `internal/dalgona/gui/composer` implements the queue list with Send next, Steer now, Edit, and Remove. The shell owns the thread-switch decision.
 
 The queue MUST show each item's first line tucked at the top of the composer card.
 Each item MUST offer Steer now while running, Edit, and Remove actions.
+The head item MUST offer Send next only while the thread is connected, idle, and free of pending operations.
 Pressing `Mod+ArrowUp` while queued items exist MUST recall the latest follow-up into the editor.
 Edit MUST remove that queued item and place its complete text in the field.
 It MUST reopen the command list when applicable.
@@ -713,7 +714,17 @@ Each window's queue MUST contain at most 32 items and 256 KiB of UTF-8 text.
 Exceeding either bound MUST preserve the field and show a queue-full error.
 A full queue notice MUST tell the user to wait for the active turn to finish.
 
-The client MUST send the next item only after the shared reducer permits progression.
+The client MUST send one item after it observes the current turn complete successfully.
+An interrupted, failed, missing, or unknown outcome MUST hold the queue.
+A repeated or late completion MUST NOT send another item.
+A success observed during another pending operation MUST advance the queue after that operation settles.
+That advance MUST send only an item queued before the success.
+A failed operation MUST hold the queue until the user restores or dismisses it.
+A newer turn MUST cancel an unused advance.
+A reconnect without an observed success MUST hold the queue.
+Adding an item to an idle thread MUST NOT send it.
+Send next MUST send only the selected head item, and only once.
+Send next MUST NOT read or alter the current editor draft.
 It MUST remove that item from the queue before starting its send.
 A failed send MUST retain the payload in an actionable failure notice.
 An explicit safe retry MUST send that payload once.

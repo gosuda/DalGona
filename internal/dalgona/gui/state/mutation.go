@@ -93,6 +93,9 @@ func (m *machine) admit(ep *endpointState, mu *mutation) bool {
 	}
 	mu.id = rpc.NewOperationID()
 	m.mutations = append(m.mutations, mu)
+	if _, ts := m.thread(mu.key.thread()); ts != nil {
+		m.touch(ts)
+	}
 	m.use(ep)
 	m.dispatchWaiting(ep)
 	return true

@@ -312,6 +312,7 @@ func (c pageCall) resume(m *machine, r resultMsg) {
 		err = ts.proj.mergePage(page)
 	}
 	ts.pageErr = err
+	m.progress(ep, ts)
 }
 
 func expired(err error) bool {
