@@ -1,11 +1,12 @@
 <script lang="ts">
-import { tick } from "svelte";
+import { onDestroy, setContext, tick, untrack } from "svelte";
 import { MediaQuery } from "svelte/reactivity";
 import { contextFraction } from "#lib/band.ts";
 import ApprovalCard from "#lib/components/ApprovalCard.svelte";
 import ChangedFilesDrawer from "#lib/components/ChangedFilesDrawer.svelte";
 import CommandPalette from "#lib/components/CommandPalette.svelte";
 import Composer from "#lib/components/Composer.svelte";
+import DecisionHost from "#lib/components/DecisionHost.svelte";
 import NoticeStack from "#lib/components/NoticeStack.svelte";
 import KeyListPanel from "#lib/components/panels/KeyListPanel.svelte";
 import LoginPanel from "#lib/components/panels/LoginPanel.svelte";
@@ -15,9 +16,9 @@ import SettingsPanel from "#lib/components/panels/SettingsPanel.svelte";
 import ThreadPanels from "#lib/components/panels/ThreadPanels.svelte";
 import QuestionCard from "#lib/components/QuestionCard.svelte";
 import QuestionTime from "#lib/components/QuestionTime.svelte";
-import StateTag from "#lib/components/StateTag.svelte";
 import StatusBand from "#lib/components/StatusBand.svelte";
 import SubagentDock from "#lib/components/SubagentDock.svelte";
+import ThreadHeader from "#lib/components/ThreadHeader.svelte";
 import ThreadList from "#lib/components/ThreadList.svelte";
 import Transcript from "#lib/components/Transcript.svelte";
 import { messageOrTranscript } from "#lib/focus.ts";
@@ -30,18 +31,25 @@ import { isQuestionRequest } from "#lib/question.ts";
 import {
 	computeVisualViewportMetrics,
 	deriveCandyStatus,
-	requestsElsewhere,
+	itemOccurrence,
 } from "#lib/reducer.ts";
-import type { Session } from "#lib/session.svelte.ts";
-import { effectiveWaitingThreadIds } from "#lib/sidebar.ts";
+import { Session } from "#lib/session.svelte.ts";
+import { effectiveWaitingThreadIds, projectThreads } from "#lib/sidebar.ts";
 import { resolveParentThread } from "#lib/subagent-dock.ts";
-import type { TurnStatus } from "#lib/types.ts";
+import { transcriptEntryKey } from "#lib/transcript.ts";
+import type {
+	QuestionRequest,
+	QuestionSelection,
+	ServerRequest,
+	TurnStatus,
+} from "#lib/types.ts";
 
 interface Props {
 	session: Session;
 }
 
 let { session }: Props = $props();
+setContext(Session, () => session);
 const narrowViewport = new MediaQuery("(max-width: 52rem)");
 const stackedHeader = new MediaQuery("(max-width: 28rem)");
 const shortViewport = new MediaQuery(
@@ -49,10 +57,292 @@ const shortViewport = new MediaQuery(
 );
 let sidebarOpen = $state(true);
 let drawerOpen = $state(false);
+let sidebar = $state<{ showWaiting: () => void }>();
+let reviewRequest = $state.raw<ServerRequest | null>(null);
+const basicAnswers = new WeakMap<
+	QuestionRequest,
+	readonly QuestionSelection[]
+>();
+onDestroy(() => {
+	if (reviewRequest) session.pinReview(null);
+});
+
+function visibleCharacter(row: HTMLElement, top: number): Range | null {
+	const range = document.createRange();
+	if (typeof range.getBoundingClientRect !== "function") return null;
+	const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		if (!(node instanceof Text) || !node.length) continue;
+		range.selectNodeContents(node);
+		if (range.getBoundingClientRect().bottom <= top) continue;
+		let left = 0;
+		let right = node.length - 1;
+		while (left < right) {
+			const mid = Math.floor((left + right) / 2);
+			range.setStart(node, mid);
+			range.setEnd(node, mid + 1);
+			if (range.getBoundingClientRect().bottom <= top) left = mid + 1;
+			else right = mid;
+		}
+		range.setStart(node, left);
+		range.setEnd(node, left + 1);
+		return range;
+	}
+	return null;
+}
+
+function readingSurface() {
+	const viewport = document.getElementById("transcript");
+	return {
+		owner: narrowViewport.current ? document.scrollingElement : viewport,
+		top: narrowViewport.current
+			? headerHeight
+			: (viewport?.getBoundingClientRect().top ?? 0),
+		rows: viewport?.querySelectorAll<HTMLElement>("[data-entry-key]"),
+	};
+}
+
+function savePosition(): () => void {
+	const { owner, top, rows } = readingSurface();
+	const detached = document.querySelector(".jump-bar") !== null;
+	const scrollTop = owner?.scrollTop ?? 0;
+	let row: HTMLElement | undefined;
+	if (detached && rows) {
+		for (const entry of rows) {
+			if (entry.getBoundingClientRect().bottom > top) {
+				row = entry;
+				break;
+			}
+		}
+	}
+	const range = row ? visibleCharacter(row, top) : null;
+	const offset = (range ?? row)?.getBoundingClientRect().top ?? top;
+	const key = row?.dataset["entryKey"];
+	return () => {
+		const target = readingSurface();
+		if (!target.owner) return;
+		if (!detached) {
+			target.owner.scrollTop = target.owner.scrollHeight;
+			return;
+		}
+		if (key === undefined) {
+			target.owner.scrollTop = scrollTop;
+			return;
+		}
+		const item =
+			row?.isConnected && row.dataset["entryKey"] === key
+				? row
+				: Array.from(target.rows ?? []).find(
+						(entry) => entry.dataset["entryKey"] === key,
+					);
+		if (!item) {
+			announcement =
+				"The reading location is no longer available. Jump to latest.";
+			return;
+		}
+		const anchor =
+			range && item.contains(range.startContainer) && !range.collapsed
+				? range
+				: item;
+		target.owner.scrollTop +=
+			anchor.getBoundingClientRect().top - target.top - (offset - top);
+	};
+}
+
+function restoreFocus(opener: HTMLElement | null): void {
+	if (
+		opener?.isConnected &&
+		opener !== document.body &&
+		!opener.closest("[inert], [hidden], dialog:not([open])") &&
+		!opener.matches(":disabled")
+	) {
+		opener.focus({ preventScroll: true });
+		if (document.activeElement === opener) return;
+	}
+	messageOrTranscript()?.focus({ preventScroll: true });
+}
+
+interface ReaderReturn {
+	thread: string | null;
+	restore: () => Promise<void>;
+}
+
+let returnTo: ReaderReturn | null = null;
+let focusHeldFor = $state.raw<ServerRequest | null>(null);
+
+function saveReader(): ReaderReturn {
+	const thread = session.activeThreadId;
+	const opener = document.activeElement;
+	const field = document.getElementById("prompt");
+	const selection =
+		field instanceof HTMLTextAreaElement
+			? {
+					field,
+					start: field.selectionStart,
+					end: field.selectionEnd,
+					direction: field.selectionDirection,
+				}
+			: null;
+	const rail = sidebarOpen;
+	const drawer = drawerOpen;
+	const restorePosition = savePosition();
+	return {
+		thread,
+		async restore() {
+			sidebarOpen = rail;
+			drawerOpen = drawer && narrowViewport.current;
+			await tick();
+			if (thread !== session.activeThreadId || reviewRequest !== null) return;
+			restoreFocus(opener instanceof HTMLElement ? opener : null);
+			if (selection?.field.isConnected)
+				selection.field.setSelectionRange(
+					selection.start,
+					selection.end,
+					selection.direction,
+				);
+			restorePosition();
+		},
+	};
+}
+
+function openWaiting(): void {
+	let request: ServerRequest | undefined;
+	for (const head of session.decisionHeads) {
+		if (session.captureOffer(head) === null) continue;
+		if (request) {
+			request = undefined;
+			break;
+		}
+		request = head;
+	}
+	if (request) returnTo = saveReader();
+	if (narrowViewport.current) drawerOpen = true;
+	else sidebarOpen = true;
+	void tick().then(() => {
+		sidebar?.showWaiting();
+		if (request && returnTo?.thread === session.activeThreadId)
+			reviewDecision(request);
+	});
+}
+
+function reviewDecision(request: ServerRequest): void {
+	returnTo ??= saveReader();
+	drawerOpen = false;
+	session.pinReview(request);
+	reviewRequest = request;
+}
+
+function showThreads(): void {
+	backToReader();
+	if (narrowViewport.current) drawerOpen = true;
+	else sidebarOpen = true;
+}
+
+function backToReader(): void {
+	const saved = returnTo;
+	returnTo = null;
+	session.pinReview(null);
+	reviewRequest = null;
+	if (saved?.thread !== session.activeThreadId) return;
+	returning = true;
+	void saved.restore().finally(() => {
+		returning = false;
+	});
+}
+
+function showReview(dialog: HTMLDialogElement): () => void {
+	dialog.showModal();
+	return () => dialog.close();
+}
+let reviewDialog = $state<HTMLDialogElement>();
+$effect(() => {
+	if (reviewDialog === undefined || reviewRequest === null || reviewDialog.open)
+		return;
+	return showReview(reviewDialog);
+});
 let paletteOpen = $state(false);
 let filesDrawerOpen = $state(false);
+let fileReturn = $state.raw<ReaderReturn | null>(null);
+const filesSheetViewport = new MediaQuery("(max-width: 70rem)");
+let filesSheetSuspended = $state(false);
+const filesPresented = $derived(filesDrawerOpen && !filesSheetSuspended);
+
+$effect(() => {
+	if (!filesSheetViewport.current || !fileReturn) filesSheetSuspended = false;
+});
+
+function openFileSource(source: {
+	threadId: string;
+	turnId: string;
+	itemId: string;
+	path: string;
+	hunk: number;
+	occurrence?: symbol;
+}): boolean {
+	const sheet = document.querySelector<HTMLDialogElement>(
+		"dialog.files-drawer[open]",
+	);
+	if (source.threadId !== session.activeThreadId) return false;
+	const index = session.transcript.items.findIndex(
+		(item) =>
+			item.kind === "fileChange" &&
+			item.turnId === source.turnId &&
+			item.id === source.itemId &&
+			itemOccurrence(item) === source.occurrence &&
+			item.changes.some((change) => change.path === source.path),
+	);
+	const item = session.transcript.items[index];
+	if (item?.kind !== "fileChange") return false;
+	const fileIndex = item.changes.findLastIndex(
+		(change) => change.path === source.path,
+	);
+	const key = transcriptEntryKey(item, index);
+	const row = Array.from(
+		document.querySelectorAll<HTMLElement>("#transcript [data-entry-key]"),
+	).find((entry) => entry.dataset["entryKey"] === key);
+	if (!row) return false;
+	filesSheetSuspended = sheet !== null;
+	fileReturn = saveReader();
+	sheet?.close();
+	row
+		.querySelector<HTMLButtonElement>(
+			'[data-file-disclosure][aria-expanded="false"]',
+		)
+		?.click();
+	void tick().then(async () => {
+		if (!fileReturn || !row.isConnected) return;
+		row.tabIndex = -1;
+		row.focus({ preventScroll: true });
+		const file = row.querySelectorAll("details")[fileIndex];
+		file?.dispatchEvent(new Event("reveal-diff"));
+		await tick();
+		if (!fileReturn || !row.isConnected) return;
+		const hunk = file?.querySelector(`[data-hunk="${source.hunk}"]`);
+		(hunk ?? file ?? row).scrollIntoView?.({ block: "center" });
+	});
+	return true;
+}
+
+function backToFiles(): void {
+	const saved = fileReturn;
+	filesSheetSuspended = false;
+	fileReturn = null;
+	if (saved?.thread !== session.activeThreadId) return;
+	const sheet = document.querySelector<HTMLDialogElement>(
+		"dialog.files-drawer",
+	);
+	if (sheet && !sheet.open) sheet.showModal();
+	void saved.restore();
+}
+
+function closeFileSurface(): void {
+	if (filesSheetSuspended) return;
+	fileReturn = null;
+	closeFilesDrawer(true);
+}
 let sidebarTrigger = $state<HTMLButtonElement>();
 let filesTrigger = $state<HTMLButtonElement>();
+let moreTrigger = $state<HTMLButtonElement>();
 let transcriptView = $state<{ openSearch: () => void }>();
 let headerHeight = $state(0);
 let dockHeight = $state(0);
@@ -90,10 +380,20 @@ $effect(() => {
 	};
 });
 
+function resetFiles(): void {
+	fileReturn = null;
+	filesSheetSuspended = false;
+	filesDrawerOpen = false;
+}
+
+let readerThread = untrack(() => session.activeThreadId);
 $effect(() => {
-	if (session.activeThreadId === null) {
-		filesDrawerOpen = false;
-	}
+	if (session.activeThreadId === readerThread) return;
+	readerThread = session.activeThreadId;
+	resetFiles();
+	returnTo = null;
+	session.pinReview(null);
+	reviewRequest = null;
 });
 const waitingAttention = $derived(
 	effectiveWaitingThreadIds(
@@ -106,6 +406,28 @@ const waitingThreadIds = $derived(waitingAttention.waiting);
 const bubbledWaitingIds = $derived(waitingAttention.bubbled);
 const activeThread = $derived(
 	session.threads.find((thread) => thread.id === session.activeThreadId),
+);
+const projection = $derived(
+	projectThreads({
+		threads: session.threads,
+		requests: session.requests,
+		knownChildren: session.knownChildren,
+		outcomes: session.threadTurnOutcomes,
+	}),
+);
+const identity = $derived(
+	projection.rows.find((row) => row.id === session.activeThreadId) ?? {
+		id: session.activeThreadId ?? "",
+		title: session.activeTitle,
+		project: "",
+		suffix: "",
+		state: null,
+		reason: null,
+		remaining: 0,
+		bubbled: false,
+		updatedAt: null,
+		model: null,
+	},
 );
 const parentThread = $derived(
 	resolveParentThread(
@@ -140,6 +462,20 @@ const candy = $derived(
 		: deriveCandyStatus(session.transcript, contextPct),
 );
 
+const band = $derived({
+	threadTitle: session.activeTitle,
+	status: session.status,
+	effortPick: session.effortPick,
+	models: session.models,
+	selectedModel: session.selectedModel,
+	modelDisabled: session.connection !== "connected",
+	usage,
+	statusHide: session.statusHide,
+	folder,
+	queued: session.queuedFollowups.length,
+	candy,
+	onOpenModel: () => session.openPanel("model"),
+});
 const turnStates: Record<TurnStatus, StateKey> = {
 	inProgress: "inProgress",
 	completed: "completed",
@@ -149,28 +485,151 @@ const turnStates: Record<TurnStatus, StateKey> = {
 const headerState: StateKey = $derived(
 	session.connection === "disconnected"
 		? "disconnected"
-		: session.transcript.turnStatus === null
-			? "idle"
-			: session.transcript.turnStatus === "inProgress"
-				? (stateKey("active", openThreadFlags) ?? "inProgress")
-				: turnStates[session.transcript.turnStatus],
+		: identity.state === "awaitingApproval"
+			? "awaitingApproval"
+			: session.transcript.turnStatus === null
+				? "idle"
+				: session.transcript.turnStatus === "inProgress"
+					? (stateKey("active", openThreadFlags) ?? "inProgress")
+					: turnStates[session.transcript.turnStatus],
 );
 const titleText = $derived(
 	`dalgona · ${session.activeTitle} · ${stateWords[headerState]}`,
 );
-const elsewhere = $derived(
-	new Set(
-		requestsElsewhere(
-			session.requests,
-			session.activeThreadId,
-			session.transcript.childThreadIds,
-		),
-	),
+let compositionTarget = $state<EventTarget | null>(null);
+const composing = $derived(compositionTarget !== null);
+$effect(() => {
+	const target = compositionTarget;
+	if (!(target instanceof Node)) return;
+	if (!target.isConnected) {
+		compositionTarget = null;
+		return;
+	}
+	const observer = new MutationObserver(() => {
+		if (!target.isConnected && compositionTarget === target)
+			compositionTarget = null;
+	});
+	observer.observe(document, { childList: true, subtree: true });
+	return () => observer.disconnect();
+});
+let readerDeferred = $state.raw<ServerRequest | null>(null);
+function readerOwnsFocus(): boolean {
+	return (
+		document.querySelector(".jump-bar") !== null ||
+		document.activeElement?.closest(".files-drawer") != null
+	);
+}
+$effect(() => {
+	if (!readerDeferred) return;
+	function release(): void {
+		if (!readerOwnsFocus()) readerDeferred = null;
+	}
+	const observer = new MutationObserver(release);
+	observer.observe(document.body, { childList: true, subtree: true });
+	document.addEventListener("focusin", release);
+	return () => {
+		observer.disconnect();
+		document.removeEventListener("focusin", release);
+	};
+});
+const modalOpen = $derived(
+	session.panel !== null ||
+		paletteOpen ||
+		drawerOpen ||
+		reviewRequest !== null ||
+		(filesPresented && filesSheetViewport.current),
 );
-let composing = $state(false);
-const openRequests = $derived(
-	session.requests.filter((request) => !elsewhere.has(request)),
+let previousRequest: ServerRequest | null = null;
+let returning = $state(false);
+let decisionOpener: HTMLElement | null = null;
+$effect.pre(() => {
+	const request = session.currentRequest;
+	if (request === previousRequest) return;
+	const previous = previousRequest;
+	previousRequest = request;
+	readerDeferred = request && readerOwnsFocus() ? request : null;
+	untrack(() => {
+		if (request !== null) {
+			const active = document.activeElement;
+			if (
+				previous === null ||
+				(active instanceof HTMLElement &&
+					active !== document.body &&
+					!active.closest(".request-card, .question-card"))
+			) {
+				decisionOpener = active instanceof HTMLElement ? active : null;
+			}
+			focusHeldFor =
+				returning ||
+				modalOpen ||
+				readerDeferred !== null ||
+				document.querySelector("dialog[open]") !== null
+					? request
+					: null;
+		} else if (previous !== focusHeldFor && !reviewRequest) {
+			const opener = decisionOpener;
+			void tick().then(() => {
+				if (
+					document.activeElement === document.body &&
+					session.currentRequest === null &&
+					!reviewRequest
+				)
+					restoreFocus(opener);
+			});
+		}
+	});
+});
+
+let noticeOpener: HTMLElement | null = null;
+function rememberNoticeOpener(event: FocusEvent): void {
+	if (
+		event.target instanceof HTMLElement &&
+		event.target.closest(".notice") &&
+		event.relatedTarget instanceof HTMLElement &&
+		!event.relatedTarget.closest(".notice")
+	)
+		noticeOpener = event.relatedTarget;
+}
+
+async function dismissNotice(id: number): Promise<void> {
+	const opener = noticeOpener;
+	noticeOpener = null;
+	session.dismiss(id);
+	await tick();
+	if (
+		reviewRequest ||
+		document.activeElement?.closest(
+			".request-card, .decision-host, .question-card",
+		)
+	)
+		return;
+	if (
+		session.currentRequest &&
+		session.currentRequest !== focusHeldFor &&
+		!opener?.closest(".request-card, .question-card")
+	) {
+		const heading = document.querySelector<HTMLElement>(
+			".request-card h2, .question-card h2",
+		);
+		if (heading) {
+			heading.focus({ preventScroll: true });
+			return;
+		}
+	}
+	restoreFocus(opener);
+}
+$effect.pre(() => {
+	if (focusHeldFor && !modalOpen && !readerDeferred && !returning)
+		focusHeldFor = null;
+});
+const dockDeferred = $derived(
+	readerDeferred !== null ||
+		(session.currentRequest === focusHeldFor && session.panel !== null),
 );
+const holdFocus = $derived(
+	composing || session.currentRequest === focusHeldFor || modalOpen,
+);
+const openRequests = $derived(session.openRequests);
 const shownPosition = $derived(
 	session.currentRequest === null
 		? 0
@@ -197,6 +656,13 @@ $effect(() => {
 });
 
 function toggleSidebar(): void {
+	if (
+		projection.counts.waiting > 0 &&
+		(narrowViewport.current ? !drawerOpen : !sidebarOpen)
+	) {
+		openWaiting();
+		return;
+	}
 	if (!narrowViewport.current) {
 		sidebarOpen = !sidebarOpen;
 		return;
@@ -217,6 +683,11 @@ function leaveDrawer(): void {
 }
 
 function toggleFilesDrawer(): void {
+	if (filesSheetSuspended) {
+		backToFiles();
+		return;
+	}
+	fileReturn = null;
 	if (session.activeThreadId === null) {
 		filesDrawerOpen = false;
 		return;
@@ -228,9 +699,10 @@ function closeFilesDrawer(restoreFocus = false): void {
 	filesDrawerOpen = false;
 	if (!restoreFocus) return;
 	void tick().then(() => {
-		if (filesTrigger?.isConnected && !filesTrigger.disabled) {
-			filesTrigger.focus();
-			return;
+		const target = narrowViewport.current ? moreTrigger : filesTrigger;
+		if (target?.isConnected && !target.disabled) {
+			target.focus({ preventScroll: true });
+			if (document.activeElement === target) return;
 		}
 		const fallback = messageOrTranscript();
 		fallback?.focus({ preventScroll: fallback.id === "transcript" });
@@ -256,7 +728,7 @@ function exit(): void {
 	closed = true;
 	paletteOpen = false;
 	drawerOpen = false;
-	filesDrawerOpen = false;
+	resetFiles();
 	session.closePanel();
 	session.exit();
 	window.close();
@@ -272,6 +744,18 @@ function reconnect(): void {
 }
 
 function exitCommand(event: KeyboardEvent): void {
+	if (
+		reviewRequest &&
+		event.key === "Escape" &&
+		!isImeKey(event) &&
+		!composing &&
+		(event.repeat || event.target === reviewDialog)
+	) {
+		if (!event.repeat && !event.defaultPrevented) backToReader();
+		event.preventDefault();
+		event.stopImmediatePropagation();
+		return;
+	}
 	const target = event.target;
 	const prefix = exitPrefix;
 	exitPrefix = "";
@@ -304,28 +788,45 @@ function exitCommand(event: KeyboardEvent): void {
 	}
 }
 
-function runPaletteAction(action: PaletteAction): void {
+function runPaletteAction(action: PaletteAction): boolean {
 	switch (action.kind) {
 		case "panel":
 			session.openPanel(action.panel);
-			return;
+			return session.panel === action.panel;
 		case "exit":
 			exit();
-			return;
+			return true;
 		case "toggleSidebar":
 			toggleSidebar();
-			return;
+			return true;
 		case "searchTranscript":
 			transcriptView?.openSearch();
-			return;
+			return true;
 		case "toggleFilesDrawer":
 			toggleFilesDrawer();
-			return;
+			return true;
 	}
 }
 
 function onWindowKeydown(event: KeyboardEvent): void {
+	if (reviewRequest !== null) return;
 	if (closed || event.defaultPrevented || isImeKey(event)) return;
+	if (
+		fileReturn &&
+		!event.repeat &&
+		event.key === "Escape" &&
+		!(
+			event.target instanceof Element &&
+			event.target.closest(".request-card, .question-card")
+		) &&
+		session.panel === null &&
+		!paletteOpen &&
+		!drawerOpen
+	) {
+		event.preventDefault();
+		backToFiles();
+		return;
+	}
 	if (
 		(event.metaKey || event.ctrlKey) &&
 		!event.altKey &&
@@ -398,7 +899,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 <svelte:head>
 	<title>{titleText}</title>
 </svelte:head>
-<svelte:window onkeydowncapture={exitCommand} onkeydown={onWindowKeydown} oncompositionstart={() => (composing = true)} oncompositionend={() => (composing = false)} />
+<svelte:window onfocusin={rememberNoticeOpener} onkeydowncapture={exitCommand} onkeydown={onWindowKeydown} oncompositionstart={(event) => (compositionTarget = event.target)} oncompositionend={() => (compositionTarget = null)} />
 {#if closed}
 	<main>
 		<h1>Client closed</h1>
@@ -426,6 +927,12 @@ function onWindowKeydown(event: KeyboardEvent): void {
 		></div>
 	{/if}
 	<ThreadList
+		bind:this={sidebar}
+		{projection}
+		requests={session.requests}
+		knownChildren={session.knownChildren}
+		decisionHeads={session.decisionHeads}
+		onReviewRequest={reviewDecision}
 		threads={session.threads}
 		activeId={session.activeThreadId}
 		loading={session.loadingThreads}
@@ -443,12 +950,59 @@ function onWindowKeydown(event: KeyboardEvent): void {
 		{drawerOpen}
 	/>
 
+	{#if reviewRequest !== null}
+		<dialog bind:this={reviewDialog} class="review" aria-label="Review request" onclose={backToReader} oncancel={(event) => { event.preventDefault(); if (!composing) backToReader(); }}>
+			<DecisionHost
+				{session}
+				request={reviewRequest}
+				holdFocus={composing}
+				{basicAnswers}
+				onBack={backToReader}
+				onDispatched={backToReader}
+				onAnnounce={(text) => (announcement = text)}
+			/>
+			<button type="button" class="quiet" onclick={showThreads}>Show threads</button>
+		</dialog>
+	{/if}
+
+	{#snippet parentNavigation()}
+		{#if parentThread !== null}
+			<nav class="parent-bar" aria-label="Parent thread">
+				<button
+					type="button"
+					class="quiet parent-back"
+					onclick={() => void session.selectThread(parentThread.id)}
+				>
+					<span aria-hidden="true">←</span>
+					<span class="parent-back-label">Back to {parentThread.title}</span>
+				</button>
+			</nav>
+		{/if}
+	{/snippet}
+
+	{#snippet agents()}
+		{#if session.activeThreadId !== null}
+			<SubagentDock
+				childIds={session.transcript.childThreadIds}
+				threads={session.threads}
+				waitingThreadIds={waitingThreadIds}
+				topology={session.topology}
+				onOpenTopology={() => session.openPanel("agents")}
+				onOpenThread={(threadId) => void session.selectThread(threadId)}
+			/>
+		{/if}
+	{/snippet}
+
 	<main id="main-content" class="workspace" inert={drawerOpen}>
 		<header class="thread-head frosted-chrome" bind:offsetHeight={headerHeight}>
 			{#snippet heading()}
 				<div class="thread-title">
-					<h2 title={session.activeTitle}>{session.activeTitle}</h2>
-					<StateTag
+					<ThreadHeader
+						{...band}
+						showBand={!shortViewport.current}
+						{identity}
+						waitingCount={projection.counts.waiting}
+						onOpenWaiting={openWaiting}
 						state={headerState}
 						startedAtMs={session.transcript.turnStartedAtMs}
 						retryRemainingMs={session.retryRemainingMs}
@@ -472,7 +1026,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 						: "false"}
 				onclick={toggleSidebar}
 			>
-				{narrowViewport.current ? "Threads" : sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+				{narrowViewport.current ? "Threads" : sidebarOpen ? "Hide sidebar" : "Show sidebar"}{#if narrowViewport.current || !sidebarOpen}<span class="sidebar-waiting">{` · Waiting ${projection.counts.waiting}`}</span>{/if}
 			</button>
 			{#if !stackedHeader.current}{@render heading()}{/if}
 			{#snippet actions()}
@@ -501,58 +1055,54 @@ function onWindowKeydown(event: KeyboardEvent): void {
 						bind:this={filesTrigger}
 						type="button"
 						class="quiet files-trigger"
-						aria-expanded={filesDrawerOpen ? "true" : "false"}
+						aria-expanded={filesPresented ? "true" : "false"}
 						title="Changed files (Ctrl+Shift+D)"
 						onclick={toggleFilesDrawer}
 					>Files · {changedFiles.length}</button>
 				{/if}
 			{/snippet}
-			{#snippet band()}
-				<StatusBand
-					threadTitle={session.activeTitle}
-					status={session.status}
-					effortPick={session.effortPick}
-					models={session.models}
-					selectedModel={session.selectedModel}
-					modelDisabled={session.connection !== "connected"}
-					usage={usage}
-					statusHide={session.statusHide}
-					folder={folder}
-					queued={session.queuedFollowups.length}
-					{candy}
-					onOpenModel={() => session.openPanel("model")}
-				/>
-			{/snippet}
-			{#if narrowViewport.current}
-				<button class="quiet" type="button" popovertarget="thread-actions">More</button>
-				<div id="thread-actions" popover="auto">
-					{@render actions()}
-					{#if shortViewport.current}
-						{@render band()}
+			{#if !narrowViewport.current}{@render actions()}{/if}
+			<button class="quiet more-trigger" type="button" bind:this={moreTrigger} popovertarget="thread-actions">More</button>
+			<div id="thread-actions" popover="auto">
+				{#if narrowViewport.current}
+					{#if session.notices.length > 0 || session.waitingElsewhere.count > 0}
+						{@render noticeStack(true)}
 					{/if}
-				</div>
-			{:else}
-				{@render actions()}
-			{/if}
-			{#if !shortViewport.current}
-				{@render band()}
-			{/if}
+					{@render actions()}
+					{@render parentNavigation()}
+					{@render agents()}
+					{#if shortViewport.current}
+						<StatusBand {...band} />
+					{/if}
+				{:else}
+					{#if session.activeThreadId !== null}
+						<button
+							type="button"
+							class="quiet"
+							popovertarget="thread-actions"
+							popovertargetaction="hide"
+							onclick={() => {
+								moreTrigger?.focus({ preventScroll: true });
+								transcriptView?.openSearch();
+							}}
+						>Search transcript</button>
+					{/if}
+					<button
+						type="button"
+						class="quiet"
+						aria-haspopup="dialog"
+						popovertarget="thread-actions"
+						popovertargetaction="hide"
+						onclick={() => session.openPanel("keys")}
+					>Keyboard shortcuts</button>
+				{/if}
+			</div>
 		</header>
 
-		{#if parentThread !== null}
-			<nav class="parent-bar" aria-label="Parent thread">
-				<button
-					type="button"
-					class="quiet parent-back"
-					onclick={() => void session.selectThread(parentThread.id)}
-				>
-					<span aria-hidden="true">←</span>
-					<span class="parent-back-label">Back to {parentThread.title}</span>
-				</button>
-			</nav>
-		{/if}
+		{#if fileReturn}<button type="button" class="quiet" onclick={backToFiles}>Back to changed files</button>{/if}
+		{#if !narrowViewport.current}{@render parentNavigation()}{/if}
 
-		<div class="workspace-body" class:files-open={filesDrawerOpen}>
+		<div class="workspace-body" class:files-open={filesPresented}>
 			<Transcript
 				bind:this={transcriptView}
 				onQuote={(text) => session.insertIntoComposer(text)}
@@ -586,59 +1136,62 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				open={filesDrawerOpen}
 				threadId={session.activeThreadId}
 				files={changedFiles}
-				onClose={() => closeFilesDrawer(true)}
+				onClose={closeFileSurface}
+				onOpenSource={openFileSource}
 				onInspectFlow={(symbol, path) => session.openFlow(symbol, path)}
 			/>
 		</div>
 
-		<div class="dock" class:deciding={session.currentRequest !== null} bind:clientHeight={dockHeight}>
+		{#snippet noticeStack(inMore: boolean)}
 			<NoticeStack
 				notices={session.notices}
 				waiting={session.waitingElsewhere}
-				onDismiss={(id) => session.dismiss(id)}
+				onDismiss={(id) => void dismissNotice(id)}
 				onOpenWaiting={(threadId) => void session.selectThread(threadId)}
-				announcement={announcement}
+				{announcement}
+				{inMore}
 			/>
+		{/snippet}
+
+		<div class="dock" class:deciding={session.currentRequest !== null} bind:clientHeight={dockHeight}>
+			{@render noticeStack(false)}
 
 			{#each openRequests as pending (pending.id)}
 				{#if pending !== session.currentRequest && isQuestionRequest(pending) && pending.expiresAt !== undefined}
 					<div class="queued-question">Question waiting · <QuestionTime request={pending} /></div>
 				{/if}
 			{/each}
-			{#if session.currentRequest !== null && isQuestionRequest(session.currentRequest)}
-				<QuestionCard
-					request={session.currentRequest}
-					draft={session.questionDrafts.get(session.currentRequest.id)}
-					holdFocus={composing || session.panel !== null || paletteOpen || drawerOpen}
-					position={shownPosition}
-					total={openRequests.length}
-					subagent={subagentTitle}
-					submission={session.questionSubmissions.get(session.currentRequest.id) ?? null}
-					onSubmit={(request, selections) => session.answerQuestion(request, selections)}
-					onDismiss={(request) => session.cancelQuestion(request)}
-					onAnnounce={(text) => (announcement = text)}
-				/>
-			{:else if session.currentRequest !== null && !isQuestionRequest(session.currentRequest)}
+			{#if reviewRequest === null && !dockDeferred && session.currentRequest !== null && isQuestionRequest(session.currentRequest)}
+				{#key session.currentRequest.id}
+					<QuestionCard
+						request={session.currentRequest}
+						{basicAnswers}
+						draft={session.questionDrafts.get(session.currentRequest.id)}
+						{holdFocus}
+						position={shownPosition}
+						total={openRequests.length}
+						subagent={subagentTitle}
+						submission={session.questionSubmissions.get(session.currentRequest.id) ?? null}
+						onSubmit={(request, selections) => session.answerQuestion(request, selections)}
+						onDismiss={(request) => session.cancelQuestion(request)}
+						onAnnounce={(text) => (announcement = text)}
+					/>
+				{/key}
+			{:else if reviewRequest !== session.currentRequest && !dockDeferred && session.currentRequest !== null && !isQuestionRequest(session.currentRequest)}
 				<ApprovalCard
+					parentRestoresFocus
+					{holdFocus}
 					request={session.currentRequest}
 					changes={session.approvalChanges}
 					position={shownPosition}
 					total={openRequests.length}
 					subagent={subagentTitle}
+					sourceTitle={subagentTitle ?? (activeThread?.id === session.currentRequest.threadId ? threadTitle(activeThread) : session.currentRequest.threadId)}
 					onDecision={(request, decision) => session.respondApproval(request, decision)}
 				/>
 			{/if}
 
-			{#if session.activeThreadId !== null}
-				<SubagentDock
-					childIds={session.transcript.childThreadIds}
-					threads={session.threads}
-					waitingThreadIds={waitingThreadIds}
-					topology={session.topology}
-					onOpenTopology={() => session.openPanel("agents")}
-					onOpenThread={(threadId) => void session.selectThread(threadId)}
-				/>
-			{/if}
+			{#if !narrowViewport.current}{@render agents()}{/if}
 
 			<Composer
 				effortPick={session.effortPick}
@@ -696,8 +1249,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 		activeThreadId={session.activeThreadId}
 		running={session.running}
 		threads={session.threads}
-		waitingThreadIds={waitingThreadIds}
-		threadTurnOutcomes={session.threadTurnOutcomes}
+		identities={projection.rows}
 		onClose={() => (paletteOpen = false)}
 		onAction={runPaletteAction}
 		onSelectThread={selectSidebarThread}
@@ -718,7 +1270,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 <style>
 	.shell {
 		display: grid;
-		grid-template-columns: minmax(16rem, 19rem) minmax(0, 1fr);
+		grid-template-columns: 16rem minmax(0, 1fr);
 		height: var(--vvh, 100dvh);
 		min-height: 0;
 		overflow-x: clip;
@@ -739,7 +1291,8 @@ function onWindowKeydown(event: KeyboardEvent): void {
 	.sidebar-toggle,
 	.palette-trigger,
 	.settings-trigger,
-	.files-trigger {
+	.files-trigger,
+	.more-trigger {
 		flex: none;
 	}
 
@@ -752,6 +1305,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 	}
 
 	.workspace-body {
+		position: relative;
 		display: grid;
 		flex: 1 1 0;
 		min-width: 0;
@@ -779,38 +1333,32 @@ function onWindowKeydown(event: KeyboardEvent): void {
 		max-width: 100%;
 		align-items: center;
 		flex-wrap: nowrap;
-		gap: var(--space-3);
+		gap: var(--space-1);
 		border-block-end: var(--border-width) solid var(--line);
-		padding: calc(var(--space-2) + env(safe-area-inset-top, 0px))
-			calc(var(--space-5) + env(safe-area-inset-right, 0px))
-			var(--space-2)
-			calc(var(--space-5) + env(safe-area-inset-left, 0px));
+		padding: calc(var(--space-1) + env(safe-area-inset-top, 0px))
+			calc(var(--space-3) + env(safe-area-inset-right, 0px))
+			var(--space-1)
+			calc(var(--space-3) + env(safe-area-inset-left, 0px));
 	}
 
 	.thread-title {
 		display: flex;
-		flex: 1 1 auto;
+		flex: 1 1 0;
 		min-width: 0;
+		margin-inline-start: max(0px, (100% - 70rem) / 2);
 		flex-direction: row;
 		align-items: center;
 		gap: var(--space-2);
 	}
 
-	.thread-title h2 {
-		display: -webkit-box;
-		max-width: 48rem;
-		min-width: 0;
-		margin: 0;
-		overflow: hidden;
-		overflow-wrap: anywhere;
-		-webkit-box-orient: vertical;
-		-webkit-line-clamp: 2;
-		line-clamp: 2;
-		font-size: var(--size-heading);
-		font-weight: var(--weight-control);
-		letter-spacing: var(--tracking-title);
-		line-height: var(--leading-card-title);
-		text-wrap-style: stable;
+	.review {
+		inline-size: min(48rem, 100%);
+		block-size: min(44rem, var(--vvh, 100dvh));
+		max-inline-size: 100%;
+		max-block-size: var(--vvh, 100dvh);
+		padding: 0;
+		background: var(--surface);
+		color: inherit;
 	}
 
 	.parent-bar {
@@ -877,12 +1425,13 @@ function onWindowKeydown(event: KeyboardEvent): void {
 
 	.dock.deciding {
 		flex: 0 1 auto;
-		max-height: calc(var(--vvh, 100dvh) - 6rem);
+		max-height: calc(var(--vvh, 100dvh) - var(--thread-header-height, 6rem));
 		overflow-y: auto;
 		overscroll-behavior: contain;
 	}
 
 	.dock :global(.request-card) {
+		flex: 0 1 auto;
 		width: min(calc(100% - 2 * var(--space-6)), calc(56rem - 2 * var(--space-6)));
 		margin-inline: auto;
 	}
@@ -901,6 +1450,10 @@ function onWindowKeydown(event: KeyboardEvent): void {
 	@media (max-width: 52rem) {
 		:global(html) {
 			scroll-padding-block-start: var(--thread-header-height, 0px);
+		}
+
+		.shell :global(#transcript :focus-visible) {
+			scroll-margin-block-end: calc(var(--dock-height) + var(--vv-offset, 0px));
 		}
 
 		.shell {
@@ -963,6 +1516,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 			}
 
 			.shell.drawer-open :global(.sidebar) {
+				transition-property: transform;
 				transition-duration: var(--motion-enter);
 			}
 		}
@@ -978,6 +1532,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 
 			.shell.drawer-open :global(.sidebar) {
 				opacity: 1;
+				transition-property: opacity;
 			}
 		}
 
@@ -1006,8 +1561,10 @@ function onWindowKeydown(event: KeyboardEvent): void {
 			border-block-start: var(--border-width) solid var(--line);
 		}
 
-		.dock.deciding {
-			max-height: var(--vvh, 100dvh);
+		@media (max-height: 28rem) {
+			.dock.deciding {
+				max-height: var(--vvh, 100dvh);
+			}
 		}
 	}
 
@@ -1025,10 +1582,11 @@ function onWindowKeydown(event: KeyboardEvent): void {
 	#thread-actions {
 		margin: 0;
 		inset: auto;
-		inset-block-start: calc(env(safe-area-inset-top, 0px) + var(--control-height-coarse));
+		inset-block-start: var(--thread-header-height, var(--control-height-coarse));
 		inset-inline-end: var(--space-2);
 		max-width: calc(100% - var(--space-4));
-		max-height: 75dvh;
+		max-height: calc(var(--vvh, 100dvh) - var(--thread-header-height, 0px) - env(safe-area-inset-bottom, 0px));
+		overflow-y: auto;
 		padding: var(--space-2);
 		border: var(--border-width) solid var(--line);
 		border-radius: var(--radius-control);
@@ -1048,10 +1606,6 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				calc(var(--space-2) + env(safe-area-inset-right, 0px))
 				0 calc(var(--space-2) + env(safe-area-inset-left, 0px));
 		}
-
-		.thread-title {
-			flex: 1 1 0;
-		}
 	}
 
 	@media (max-width: 40rem) {
@@ -1061,12 +1615,20 @@ function onWindowKeydown(event: KeyboardEvent): void {
 	}
 
 	@media (max-width: 28rem) {
+		.thread-head {
+			display: grid;
+			grid-template-columns: minmax(0, 1fr) auto;
+			border-block-end: 0;
+			box-shadow: inset 0 calc(-1 * var(--border-width)) var(--line);
+		}
+
 		.thread-title {
-			flex-basis: 100%;
+			grid-row: 1 / span 2;
 		}
 
 		.sidebar-toggle {
-			margin-inline-end: auto;
+			flex-direction: column;
+			gap: 0;
 		}
 	}
 </style>

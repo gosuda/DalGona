@@ -50,7 +50,9 @@ const forbidContentsList = [
 	"a",
 ];
 const LOCAL_FRAGMENT_URI = /^#[A-Za-z0-9_.:-]+$/;
-const SVG_ALLOWED_URI = /^(?!\/\/)(?:[^a-z:]|[a-z+.-]+(?:[^a-z+.-:]|$))/i;
+const NONLOCAL_SVG_URL =
+	/url\((?![ \t\n\r\f]*(["']?)#[a-z0-9_.:-]+\1[ \t\n\r\f]*\))/i;
+const SVG_ALLOWED_URI = /^(?!\/\/|[a-z][a-z0-9+.-]*:)[^:]/i;
 const URI_ATTRS = new Set([
 	"href",
 	"xlink:href",
@@ -63,23 +65,50 @@ const URI_ATTRS = new Set([
 	"background",
 ]);
 
-let svgPurifier: Purifier | null = null;
+const svgPurifiers = new Map<"svg" | "d2", Purifier>();
 
-function getSvgPurifier(): Purifier {
-	if (svgPurifier !== null) return svgPurifier;
+function sizeD2Viewport(svg: SVGSVGElement): void {
+	if (svg.hasAttribute("width") || svg.hasAttribute("height")) return;
+	const box = svg.viewBox.baseVal;
+	if (!box || box.width <= 0 || box.height <= 0) return;
+	svg.setAttribute("width", String(box.width));
+	svg.setAttribute("height", String(box.height));
+}
+
+function preserveD2Layout(node: Element): void {
+	if (node instanceof SVGSVGElement) sizeD2Viewport(node);
+	if (node.localName !== "text" || !(node instanceof SVGElement)) return;
+	const anchor = node.style.getPropertyValue("text-anchor");
+	if (anchor === "start" || anchor === "middle" || anchor === "end") {
+		node.setAttribute("text-anchor", anchor);
+	}
+	const size = node.style.fontSize;
+	if (/^\d+(?:\.\d+)?px$/.test(size)) node.setAttribute("font-size", size);
+}
+
+function getSvgPurifier(lang: string): Purifier {
+	const profile = lang === "d2" ? "d2" : "svg";
+	const cached = svgPurifiers.get(profile);
+	if (cached) return cached;
 	const instance = DOMPurify(window);
+	if (profile === "d2") {
+		instance.addHook("beforeSanitizeAttributes", preserveD2Layout);
+	}
 	instance.addHook("uponSanitizeAttribute", (_node, data) => {
-		if (!URI_ATTRS.has(data.attrName.toLowerCase())) return;
-		if (!LOCAL_FRAGMENT_URI.test(data.attrValue.trim())) {
+		if (
+			NONLOCAL_SVG_URL.test(data.attrValue) ||
+			(URI_ATTRS.has(data.attrName.toLowerCase()) &&
+				!LOCAL_FRAGMENT_URI.test(data.attrValue.trim()))
+		) {
 			data.keepAttr = false;
 		}
 	});
-	svgPurifier = instance;
+	svgPurifiers.set(profile, instance);
 	return instance;
 }
 
-function sanitizeSvg(svg: string): string {
-	const fragment = getSvgPurifier().sanitize(svg, {
+function sanitizeSvg(lang: string, svg: string): string {
+	const fragment = getSvgPurifier(lang).sanitize(svg, {
 		USE_PROFILES: { svg: true, svgFilters: true },
 		ADD_TAGS: ["use"],
 		FORBID_TAGS: forbidTagList,
@@ -359,7 +388,7 @@ export async function renderDiagram(
 	}
 	const task = render(source, resolvedTheme)
 		.then((raw) => {
-			const sanitized = sanitizeSvg(raw);
+			const sanitized = sanitizeSvg(lang, raw);
 			if (sanitized !== "") {
 				defaultCache.set(cacheLang, source, sanitized);
 			}

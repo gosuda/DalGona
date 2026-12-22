@@ -51,7 +51,7 @@ function fakeSession(): Session {
 			open: () => Promise.resolve(),
 			notify: () => undefined,
 			call: () => Promise.reject(new Error("unmocked")),
-			respond: () => undefined,
+			respond: () => true,
 			close: () => undefined,
 		}),
 		() => undefined,

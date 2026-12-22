@@ -51,7 +51,9 @@ class RecordingPort implements RpcPort {
 	}
 
 	notify(_method: string, _params: JsonValue): void {}
-	respond(_id: string, _result: JsonValue): void {}
+	respond(_id: string, _result: JsonValue): boolean {
+		return true;
+	}
 	close(): void {}
 }
 
@@ -314,5 +316,38 @@ describe("model panel", () => {
 				],
 			},
 		]);
+	});
+
+	test("marks the pending pick Selected and the in-use model Active, including when they match", async () => {
+		const { session, ports } = await openModels({
+			modelList: models,
+			effort: "medium",
+		});
+		await vi.waitFor(() => {
+			expect(screen.getByLabelText("GPT A")).toBeTruthy();
+		});
+		const row = (label: string) => {
+			const element = screen.getByLabelText(label).closest(".option");
+			if (element === null) throw new Error(`no row for ${label}`);
+			return element;
+		};
+		expect(row("GPT A").textContent).toContain("Selected");
+		expect(row("GPT A").textContent).toContain("Active");
+		expect(row("GPT B").textContent).not.toContain("Selected");
+		expect(row("GPT B").textContent).not.toContain("Active");
+		await fireEvent.click(screen.getByLabelText("GPT B"));
+		expect(row("GPT B").textContent).toContain("Selected");
+		expect(row("GPT B").textContent).not.toContain("Active");
+		expect(row("GPT A").textContent).toContain("Active");
+		expect(row("GPT A").textContent).not.toContain("Selected");
+		await fireEvent.click(screen.getByLabelText("GPT A"));
+		expect(row("GPT A").textContent).toContain("Selected");
+		expect(row("GPT A").textContent).toContain("Active");
+		expect(row("GPT B").textContent).not.toContain("Selected");
+		expect(row("GPT B").textContent).not.toContain("Active");
+		await fireEvent.click(screen.getByLabelText("GPT B"));
+		await fireEvent.click(screen.getByRole("button", { name: "Close" }));
+		expect(batchCalls(ports[0])).toEqual([]);
+		expect(session.panel).toBeNull();
 	});
 });

@@ -1,11 +1,13 @@
 <script lang="ts">
 import Panel from "#lib/components/panels/Panel.svelte";
+import ThreadIdentity from "#lib/components/ThreadIdentity.svelte";
 import { handoffFocus } from "#lib/focus.ts";
 import { threadTitle } from "#lib/labels.ts";
 import { oneLine } from "#lib/oneLine.ts";
 import { rankItems } from "#lib/rank-items.ts";
 import { appendThreadPage } from "#lib/reducer.ts";
 import type { Session } from "#lib/session.svelte.ts";
+import { projectThreads, type ThreadIdentityView } from "#lib/sidebar.ts";
 import { clusterDeletion } from "#lib/text/editing.ts";
 import {
 	faultNotices,
@@ -44,13 +46,59 @@ const canLoadPage = $derived(
 	!loading && (error !== "" || session.connection === "connected"),
 );
 const searchable = $derived(searchEligibleChecked(filter));
+const pageThreads = $derived.by(() => {
+	const live = new Map(session.threads.map((thread) => [thread.id, thread]));
+	return threads.map((thread) => live.get(thread.id) ?? thread);
+});
 const shown = $derived(
-	rankItems(filter.trim(), threads, (thread) => [
+	rankItems(filter.trim(), pageThreads, (thread) => [
 		threadTitle(thread),
 		thread.preview,
 		thread.id,
 	]).map((ranked) => ranked.item),
 );
+
+const identities = $derived.by(() => {
+	const seenHits = new Set<string>();
+	const hitSummaries: ThreadSummary[] = [];
+	for (const hit of hits) {
+		if (seenHits.has(hit.threadId)) continue;
+		seenHits.add(hit.threadId);
+		hitSummaries.push({
+			id: hit.threadId,
+			title: hit.name,
+			preview: hit.preview,
+			status: "unknown",
+			updatedAt: hit.updatedAt,
+			model: null,
+			cwd: hit.cwd || "",
+		});
+	}
+	const projected = projectThreads({
+		threads: [...pageThreads, ...session.threads, ...hitSummaries],
+		requests: session.requests,
+		knownChildren: session.knownChildren,
+		outcomes: session.threadTurnOutcomes,
+	});
+	return new Map(projected.rows.map((row) => [row.id, row]));
+});
+const shownRows = $derived(
+	shown.flatMap((thread) => {
+		const identity = identities.get(thread.id);
+		return identity === undefined ? [] : [{ thread, identity }];
+	}),
+);
+const hitRows = $derived.by(() => {
+	const seen = new Set<string>();
+	const rows: { hit: ThreadSearchHit; identity: ThreadIdentityView }[] = [];
+	for (const hit of hits) {
+		if (seen.has(hit.threadId)) continue;
+		seen.add(hit.threadId);
+		const identity = identities.get(hit.threadId);
+		if (identity !== undefined) rows.push({ hit, identity });
+	}
+	return rows;
+});
 
 $effect(() => {
 	if (open) return;
@@ -135,8 +183,8 @@ async function choose(threadId: string): Promise<void> {
 </script>
 
 <Panel title="Open an earlier thread" {open} onClose={() => session.closePanel()}>
-	{#snippet children()}
-		{#if open}
+	{#snippet children(visible)}
+		{#if visible}
 			<input
 				type="search" bind:this={filterField} bind:value={filter} placeholder="Parser cleanup" aria-label="Filter threads"
 				aria-invalid={filterError === "" ? undefined : "true"}
@@ -152,12 +200,18 @@ async function choose(threadId: string): Promise<void> {
 		{#if open}
 			{#if shown.length === 0 && !loading && error === ""}
 				<p class="empty">{threads.length === 0 ? "No threads yet. Start one with /new." : `No threads match “${filter}”. Clear the filter.`}</p>
-			{:else if shown.length > 0}
+			{:else if shownRows.length > 0}
 				<ul class="threads">
-					{#each shown as thread (thread.id)}
+					{#each shownRows as row (row.thread.id)}
 						<li>
-							<button type="button" class="thread-choice" aria-disabled={opening ? "true" : undefined} onclick={() => void choose(thread.id)}>
-								<span class="title">{threadTitle(thread)}</span>
+							<button
+								type="button"
+								class="thread-choice"
+								aria-disabled={opening ? "true" : undefined}
+								onclick={() => void choose(row.thread.id)}
+								{@attach handoffFocus(() => filterField)}
+							>
+								<ThreadIdentity identity={row.identity} />
 							</button>
 						</li>
 					{/each}
@@ -185,10 +239,16 @@ async function choose(threadId: string): Promise<void> {
 					<p class="empty">No conversations match “{filter}”. Try another search.</p>
 				{:else}
 					<ul class="threads">
-						{#each hits as hit (hit.threadId)}
-							<li><button type="button" class="thread-choice" aria-disabled={opening ? "true" : undefined} onclick={() => void choose(hit.threadId)}>
-								<span class="title">{hit.name || hit.preview || "Untitled thread"}</span>
-								<span>{hit.snippet}</span>
+						{#each hitRows as row (row.hit.threadId)}
+							<li><button
+								type="button"
+								class="thread-choice"
+								aria-disabled={opening ? "true" : undefined}
+								onclick={() => void choose(row.hit.threadId)}
+								{@attach handoffFocus(() => filterField)}
+							>
+								<ThreadIdentity identity={row.identity} />
+								<span>{row.hit.snippet}</span>
 							</button></li>
 						{/each}
 					</ul>
@@ -211,10 +271,6 @@ async function choose(threadId: string): Promise<void> {
 		width: 100%;
 		min-height: var(--control-height);
 		text-align: start;
-	}
-
-	.title {
-		overflow-wrap: anywhere;
 	}
 
 	.error {

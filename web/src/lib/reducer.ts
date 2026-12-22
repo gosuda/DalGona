@@ -764,46 +764,46 @@ export function itemKey(turnId: string | undefined, itemId: string): string {
 	return JSON.stringify([turnId ?? null, itemId]);
 }
 
-export function trackRequest(
-	requests: readonly ServerRequest[],
-	request: ServerRequest,
-): readonly ServerRequest[] {
-	if (!requests.some((entry) => entry.id === request.id)) {
-		return [...requests, request];
-	}
-	return requests.map((entry) => (entry.id === request.id ? request : entry));
-}
-
-export function resolveRequest(
-	requests: readonly ServerRequest[],
-	requestId: RequestId,
-): readonly ServerRequest[] {
-	return requests.filter((entry) => entry.id !== requestId);
-}
-
 export type PatchChanges = Readonly<
-	Record<string, Readonly<Record<string, readonly FileChange[]>>>
+	Record<
+		string,
+		Readonly<Record<string, Readonly<Record<string, readonly FileChange[]>>>>
+	>
 >;
 
 export function recordPatchChanges(
 	patches: PatchChanges,
 	threadId: string,
+	turnId: string,
 	itemId: string,
 	changes: readonly FileChange[],
 ): PatchChanges {
+	const byTurn = Object.hasOwn(patches, threadId)
+		? patches[threadId]
+		: undefined;
+	const byItem =
+		byTurn !== undefined && Object.hasOwn(byTurn, turnId)
+			? byTurn[turnId]
+			: undefined;
 	return {
 		...patches,
-		[threadId]: { ...patches[threadId], [itemId]: changes },
+		[threadId]: {
+			...(byTurn ?? {}),
+			[turnId]: { ...(byItem ?? {}), [itemId]: changes },
+		},
 	};
 }
 
 export function patchChangesFor(
 	patches: PatchChanges,
 	threadId: string,
+	turnId: string,
 	itemId: string,
 ): readonly FileChange[] | null {
 	if (!Object.hasOwn(patches, threadId)) return null;
-	const byItem = patches[threadId];
+	const byTurn = patches[threadId];
+	if (byTurn === undefined || !Object.hasOwn(byTurn, turnId)) return null;
+	const byItem = byTurn[turnId];
 	if (byItem === undefined || !Object.hasOwn(byItem, itemId)) return null;
 	return byItem[itemId] ?? null;
 }
@@ -812,15 +812,34 @@ export function forgetPatchChanges(
 	patches: PatchChanges,
 	request: ServerRequest,
 ): PatchChanges {
-	if (patchChangesFor(patches, request.threadId, request.itemId) === null) {
+	if (
+		patchChangesFor(
+			patches,
+			request.threadId,
+			request.turnId,
+			request.itemId,
+		) === null
+	) {
 		return patches;
 	}
+	const byTurn: Readonly<
+		Record<string, Readonly<Record<string, readonly FileChange[]>>>
+	> = patches[request.threadId] ?? {};
 	const byItem: Readonly<Record<string, readonly FileChange[]>> =
-		patches[request.threadId] ?? {};
-	const kept = Object.fromEntries(
+		byTurn[request.turnId] ?? {};
+	const keptByItem = Object.fromEntries(
 		Object.entries(byItem).filter(([itemId]) => itemId !== request.itemId),
 	);
-	return { ...patches, [request.threadId]: kept };
+	if (Object.keys(keptByItem).length === 0) {
+		const keptByTurn = Object.fromEntries(
+			Object.entries(byTurn).filter(([turnId]) => turnId !== request.turnId),
+		);
+		return { ...patches, [request.threadId]: keptByTurn };
+	}
+	return {
+		...patches,
+		[request.threadId]: { ...byTurn, [request.turnId]: keptByItem },
+	};
 }
 
 export function keepPendingPatchChanges(
@@ -829,11 +848,17 @@ export function keepPendingPatchChanges(
 ): PatchChanges {
 	let kept: PatchChanges = {};
 	for (const request of requests) {
-		const changes = patchChangesFor(patches, request.threadId, request.itemId);
+		const changes = patchChangesFor(
+			patches,
+			request.threadId,
+			request.turnId,
+			request.itemId,
+		);
 		if (changes !== null) {
 			kept = recordPatchChanges(
 				kept,
 				request.threadId,
+				request.turnId,
 				request.itemId,
 				changes,
 			);
@@ -853,52 +878,94 @@ function isOpenRequest(
 	);
 }
 
-export interface ActiveRequestSelection {
-	readonly request: ServerRequest | null;
-	readonly shownID: RequestId | null;
+function threadRoot(
+	threadId: string,
+	firstParent: ReadonlyMap<string, string>,
+	resolvedRoots: Map<string, string>,
+): string {
+	const cachedRoot = resolvedRoots.get(threadId);
+	if (cachedRoot !== undefined) {
+		return cachedRoot;
+	}
+	const path: string[] = [];
+	const positions = new Map<string, number>();
+	let current = threadId;
+	let root = threadId;
+	for (;;) {
+		const cycleStart = positions.get(current);
+		if (cycleStart !== undefined) {
+			root = current;
+			for (let index = cycleStart; index < path.length; index += 1) {
+				const node = path[index];
+				if (node !== undefined && node < root) root = node;
+			}
+			break;
+		}
+		const memoized = resolvedRoots.get(current);
+		if (memoized !== undefined) {
+			root = memoized;
+			break;
+		}
+		positions.set(current, path.length);
+		path.push(current);
+		const parent = firstParent.get(current);
+		if (parent === undefined) {
+			root = current;
+			break;
+		}
+		current = parent;
+	}
+	for (const node of path) {
+		resolvedRoots.set(node, root);
+	}
+	return root;
 }
 
-export function activeRequest(
-	requests: readonly ServerRequest[],
-	threadId: string | null,
-	childThreadIds: readonly string[],
-	shownID: RequestId | null = null,
-): ServerRequest | null {
-	if (shownID !== null) {
-		const pinned = requests.find(
-			(entry) =>
-				entry.id === shownID &&
-				isOpenRequest(threadId, childThreadIds, entry.threadId),
-		);
-		if (pinned !== undefined) {
-			return pinned;
+export function threadRootLookup(
+	knownChildren: KnownChildThreads,
+): (threadId: string) => string {
+	const firstParent = new Map<string, string>();
+	for (const [parentId, childIds] of Object.entries(knownChildren)) {
+		for (const childId of childIds) {
+			if (!firstParent.has(childId)) {
+				firstParent.set(childId, parentId);
+			}
 		}
 	}
-	return (
-		requests.find((entry) =>
-			isOpenRequest(threadId, childThreadIds, entry.threadId),
-		) ?? null
-	);
+	const resolvedRoots = new Map<string, string>();
+	return (threadId) => threadRoot(threadId, firstParent, resolvedRoots);
 }
 
-export function selectActiveRequest(
+export function familyHeads(
 	requests: readonly ServerRequest[],
-	threadId: string | null,
-	childThreadIds: readonly string[],
-	shownID: RequestId | null,
-): ActiveRequestSelection {
-	const request = activeRequest(requests, threadId, childThreadIds, shownID);
-	return { request, shownID: request?.id ?? null };
-}
-
-export function requestsElsewhere(
-	requests: readonly ServerRequest[],
-	threadId: string | null,
-	childThreadIds: readonly string[],
+	knownChildren: KnownChildThreads | ((threadId: string) => string),
+	pinned: ServerRequest | null,
+	reviewed: ServerRequest | null = null,
 ): readonly ServerRequest[] {
-	return requests.filter(
-		(entry) => !isOpenRequest(threadId, childThreadIds, entry.threadId),
-	);
+	const rootOf =
+		typeof knownChildren === "function"
+			? knownChildren
+			: threadRootLookup(knownChildren);
+	const seenIds = new Set<RequestId>();
+	const headsByRoot = new Map<
+		string,
+		{ entry: ServerRequest; index: number }
+	>();
+	requests.forEach((entry, index) => {
+		if (seenIds.has(entry.id)) return;
+		seenIds.add(entry.id);
+		const root = rootOf(entry.threadId);
+		if (
+			entry === reviewed ||
+			!headsByRoot.has(root) ||
+			(entry === pinned && headsByRoot.get(root)?.entry !== reviewed)
+		) {
+			headsByRoot.set(root, { entry, index });
+		}
+	});
+	return [...headsByRoot.values()]
+		.sort((left, right) => left.index - right.index)
+		.map(({ entry }) => entry);
 }
 
 export function dropSentFollowup(queue: readonly string[]): readonly string[] {

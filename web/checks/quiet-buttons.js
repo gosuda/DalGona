@@ -1,15 +1,25 @@
-(() => {
+export function quietButtons(scope = "body", requiredLabel = "") {
 	const failures = [];
+	const root = document.querySelector(scope);
+	if (!root) return { ok: false, failures: [`${scope}: not found`] };
 	const forced = matchMedia("(forced-colors: active)").matches;
-	const buttons = [...document.querySelectorAll("button.quiet")].filter(
+	const buttons = [...root.querySelectorAll("button.quiet")].filter(
 		(el) =>
 			el.getClientRects().length > 0 &&
 			!el.matches(":hover, :active") &&
 			el.getAnimations().length === 0,
 	);
-	if (buttons.length === 0) {
-		return { ok: false, failures: ["quiet buttons: none in view"] };
-	}
+	if (
+		!buttons.some((button) =>
+			button.textContent.trim().startsWith(requiredLabel),
+		)
+	)
+		return {
+			ok: false,
+			failures: [
+				`${scope}: no visible idle quiet button matching "${requiredLabel}"`,
+			],
+		};
 	const resolve = (property, token) => {
 		if (getComputedStyle(document.body).getPropertyValue(token).trim() === "") {
 			return `${token} is not defined`;
@@ -21,7 +31,7 @@
 		probe.remove();
 		return value;
 	};
-	const typed = [...document.querySelectorAll("button")].filter(
+	const typed = [...root.querySelectorAll("button")].filter(
 		(el) =>
 			el.getClientRects().length > 0 &&
 			!el.matches(
@@ -95,4 +105,4 @@
 		want("label", style.color, resolve("color", "--dim"), "--dim");
 	}
 	return { ok: failures.length === 0, failures };
-})();
+}

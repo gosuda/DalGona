@@ -63,6 +63,7 @@ const tailPreview = $derived(
 			open={presentation.mode === "full" && !item.complete && running}
 		>
 			<summary>
+				<span class="disclosure" aria-hidden="true"></span>
 				<span class="thinking-title">Thinking</span>
 				{#if lines > 0}
 					<span class="thinking-meta">{countLabel(lines, "line", "lines")}</span>
@@ -90,14 +91,13 @@ const tailPreview = $derived(
 <style>
 	.thinking-row {
 		display: flex;
-		align-items: flex-start;
-		justify-content: space-between;
+		align-items: baseline;
+		width: fit-content;
 		gap: var(--space-2);
-		max-width: 70ch;
+		max-width: 100%;
 	}
 
 	.reasoning {
-		flex: 1 1 auto;
 		min-width: 0;
 		color: var(--dim);
 		font-size: var(--size-small);
@@ -105,12 +105,27 @@ const tailPreview = $derived(
 
 	.reasoning summary {
 		display: flex;
-		align-items: baseline;
+		align-items: center;
+		min-height: var(--control-height);
 		flex-wrap: wrap;
-		gap: var(--space-2);
+		gap: var(--space-1) var(--space-2);
 		color: var(--text);
 		cursor: pointer;
 		font-weight: var(--weight-strong);
+	}
+
+	.disclosure::before {
+		content: "▸";
+	}
+
+	.reasoning[open] .disclosure::before {
+		content: "▾";
+	}
+
+	@media (pointer: coarse) {
+		.reasoning summary {
+			min-height: var(--control-height-coarse);
+		}
 	}
 
 	.thinking-meta,

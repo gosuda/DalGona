@@ -179,6 +179,7 @@ const sanitizeConfig: Config = {
 		"span",
 	],
 	ALLOWED_ATTR: ["href", "title", "class", "start", "align"],
+	ADD_URI_SAFE_ATTR: ["start", "align"],
 	ALLOWED_URI_REGEXP: SAFE_LINK,
 	ALLOW_DATA_ATTR: false,
 };
@@ -188,6 +189,11 @@ let purifier: Purifier | null = null;
 function getPurifier(): Purifier {
 	if (purifier !== null) return purifier;
 	const instance = DOMPurify(window);
+	instance.addHook("uponSanitizeAttribute", (_node, data) => {
+		if (data.attrName === "start") data.keepAttr = /^\d+$/.test(data.attrValue);
+		if (data.attrName === "align")
+			data.keepAttr = /^(left|center|right)$/.test(data.attrValue);
+	});
 	instance.addHook("afterSanitizeAttributes", (node) => {
 		if (node.localName === "a") {
 			node.setAttribute("rel", "noopener noreferrer nofollow");

@@ -1450,6 +1450,28 @@ describe("transcript scannability, thinking blocks, turn actions, and search", (
 		}
 	});
 
+	test("Escape focuses the transcript when the shortcut opener leaves the thread", async () => {
+		const { rerender } = render(Transcript, {
+			props: {
+				...props([reply("a1", "Plain text", true)]),
+				turnStatus: "completed",
+			},
+		});
+		const copy = screen.getByRole("button", { name: "Copy" });
+		copy.focus();
+		await fireEvent.keyDown(copy, { key: "f", ctrlKey: true });
+		await tick();
+		const input = screen.getByRole("searchbox", { name: "Search transcript" });
+		expect(document.activeElement).toBe(input);
+
+		await rerender({ ...props([]), turnStatus: "completed" });
+		expect(copy.isConnected).toBe(false);
+		await fireEvent.keyDown(input, { key: "Escape" });
+		expect(document.activeElement).toBe(
+			screen.getByRole("region", { name: "Transcript" }),
+		);
+	});
+
 	test("Cmd/Ctrl+F opens incremental search with Prev/Next navigation, i/n count, and zero live regions", async () => {
 		const { container } = render(Transcript, {
 			props: {

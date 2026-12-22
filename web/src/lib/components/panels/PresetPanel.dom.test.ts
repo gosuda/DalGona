@@ -19,7 +19,7 @@ function fakeSession(activeThreadId: string | null = "t-1"): Session {
 			open: () => Promise.resolve(),
 			notify: () => undefined,
 			call: () => Promise.reject(new Error("unmocked")),
-			respond: () => undefined,
+			respond: () => true,
 			close: () => undefined,
 		}),
 		() => undefined,
@@ -143,7 +143,7 @@ describe("PresetPanel scoped presets and 4-role overrides", () => {
 					open: async () => {},
 					close: () => {},
 					notify: () => {},
-					respond: () => {},
+					respond: () => true,
 					async call(name, params, parse) {
 						if (name === `dalgona/${method}`) {
 							requests.push(params);
@@ -575,5 +575,161 @@ describe("PresetPanel scoped presets and 4-role overrides", () => {
 				(screen.getByLabelText("slow model") as HTMLInputElement).value,
 			).toBe("gpt-6-pro");
 		});
+	});
+
+	test("shows Selected and Active as distinct words across presets, on return, and only applies on Apply preset", async () => {
+		const session = fakeSession(null);
+		session.openPanel("preset");
+		vi.spyOn(session, "listPresets").mockResolvedValue({
+			active: "Balanced",
+			scope: "global",
+			presets: [
+				{
+					name: "Balanced",
+					default: "gpt-5-mini",
+					slow: "gpt-5",
+					smol: "gpt-5-nano",
+					advisor: "gpt-5",
+					active: true,
+					builtin: true,
+				},
+				{
+					name: "Fast",
+					default: "gpt-5-mini",
+					slow: "gpt-5-mini",
+					smol: "gpt-5-nano",
+					advisor: "gpt-5-mini",
+					active: false,
+					builtin: false,
+				},
+				{
+					name: "Focus",
+					default: "gpt-6",
+					slow: "gpt-6-pro",
+					smol: "gpt-5-mini",
+					advisor: "gpt-6",
+					active: false,
+					builtin: true,
+				},
+			],
+		});
+		vi.spyOn(session, "listDeciders").mockResolvedValue(automatic);
+		const setPreset = vi.spyOn(session, "setPreset").mockResolvedValue(true);
+
+		render(PresetPanel, { props: { session, open: true } });
+
+		const words = (button: HTMLElement) => ({
+			selected: button.textContent?.includes("Selected") ?? false,
+			active: button.textContent?.includes("Active") ?? false,
+		});
+		const presetButton = (name: string) =>
+			screen.getByRole("button", { name: new RegExp(`^${name}`) });
+
+		await screen.findByRole("button", { name: /^Balanced/ });
+		expect(words(presetButton("Balanced"))).toEqual({
+			selected: true,
+			active: true,
+		});
+		expect(presetButton("Balanced").getAttribute("aria-pressed")).toBe("true");
+		expect(words(presetButton("Fast"))).toEqual({
+			selected: false,
+			active: false,
+		});
+		expect(presetButton("Fast").getAttribute("aria-pressed")).toBe("false");
+		expect(words(presetButton("Focus"))).toEqual({
+			selected: false,
+			active: false,
+		});
+		expect(presetButton("Focus").getAttribute("aria-pressed")).toBe("false");
+
+		await fireEvent.click(presetButton("Fast"));
+		expect(words(presetButton("Fast"))).toEqual({
+			selected: true,
+			active: false,
+		});
+		expect(presetButton("Fast").getAttribute("aria-pressed")).toBe("true");
+		expect(words(presetButton("Balanced"))).toEqual({
+			selected: false,
+			active: true,
+		});
+		expect(presetButton("Balanced").getAttribute("aria-pressed")).toBe("false");
+		expect(setPreset).not.toHaveBeenCalled();
+
+		await fireEvent.click(presetButton("Focus"));
+		expect(words(presetButton("Focus"))).toEqual({
+			selected: true,
+			active: false,
+		});
+		expect(words(presetButton("Fast"))).toEqual({
+			selected: false,
+			active: false,
+		});
+		expect(words(presetButton("Balanced"))).toEqual({
+			selected: false,
+			active: true,
+		});
+		expect(setPreset).not.toHaveBeenCalled();
+
+		await fireEvent.click(presetButton("Balanced"));
+		expect(words(presetButton("Balanced"))).toEqual({
+			selected: true,
+			active: true,
+		});
+		expect(words(presetButton("Focus"))).toEqual({
+			selected: false,
+			active: false,
+		});
+		expect(words(presetButton("Fast"))).toEqual({
+			selected: false,
+			active: false,
+		});
+		expect(setPreset).not.toHaveBeenCalled();
+
+		await fireEvent.click(presetButton("Fast"));
+		await fireEvent.click(screen.getByRole("button", { name: "Apply preset" }));
+		await waitFor(() => {
+			expect(setPreset).toHaveBeenCalledTimes(1);
+		});
+		expect(setPreset).toHaveBeenCalledWith("Fast", "global");
+	});
+
+	test("closing Presets after picking another preset activates nothing", async () => {
+		const session = fakeSession(null);
+		session.openPanel("preset");
+		vi.spyOn(session, "listPresets").mockResolvedValue({
+			active: "Balanced",
+			scope: "global",
+			presets: [
+				{
+					name: "Balanced",
+					default: "gpt-5-mini",
+					slow: "gpt-5",
+					smol: "gpt-5-nano",
+					advisor: "gpt-5",
+					active: true,
+					builtin: true,
+				},
+				{
+					name: "Fast",
+					default: "gpt-5-mini",
+					slow: "gpt-5-mini",
+					smol: "gpt-5-nano",
+					advisor: "gpt-5-mini",
+					active: false,
+					builtin: false,
+				},
+			],
+		});
+		vi.spyOn(session, "listDeciders").mockResolvedValue(automatic);
+		const setPreset = vi.spyOn(session, "setPreset").mockResolvedValue(true);
+
+		render(PresetPanel, { props: { session, open: true } });
+		const fast = await screen.findByRole("button", { name: /^Fast/ });
+		await fireEvent.click(fast);
+		expect(fast.textContent).toContain("Selected");
+		expect(fast.textContent).not.toContain("Active");
+		await fireEvent.click(screen.getByRole("button", { name: /close/i }));
+		expect(setPreset).not.toHaveBeenCalled();
+		expect(session.panel).toBeNull();
 	});
 });

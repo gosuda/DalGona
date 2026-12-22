@@ -316,6 +316,7 @@ func (r BugBundleResult) Encode(o *Writer) {
 	o.Str("bundlePath", r.BundlePath)
 	o.OptStr("issueUrl", r.IssueURL)
 	o.Int("redactedCount", int64(r.RedactedCount))
+	o.OptStr("digest", r.Digest)
 	o.Close()
 }
 

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import App from "#lib/components/App.svelte";
 import SettingsPanel from "#lib/components/panels/SettingsPanel.svelte";
 import { RpcError } from "#lib/protocol.ts";
 import { type RpcPort, Session } from "#lib/session.svelte.ts";
@@ -51,7 +52,9 @@ class RecordingPort implements RpcPort {
 	}
 
 	notify(_method: string, _params: JsonValue): void {}
-	respond(_id: string, _result: JsonValue): void {}
+	respond(_id: string, _result: JsonValue): boolean {
+		return true;
+	}
 	close(): void {}
 }
 
@@ -223,6 +226,16 @@ function renderedSettingKeys(): string[] {
 	).map((node) => node.getAttribute("data-setting-row") ?? "");
 }
 
+function visibleSettingKeys(): string[] {
+	return Array.from(
+		document.querySelectorAll<HTMLElement>("[data-setting-row]"),
+	)
+		.filter(
+			(node) => !node.hidden && !node.closest<HTMLElement>("section")?.hidden,
+		)
+		.map((node) => node.getAttribute("data-setting-row") ?? "");
+}
+
 describe("settings panel", () => {
 	test("renders dalgona settings in server order and keeps desktop permission with Notifications", async () => {
 		await openSettings(dalgonaBaseline, { desktopNotifications: "off" });
@@ -257,6 +270,14 @@ describe("settings panel", () => {
 		expect(
 			screen.getByRole("button", { name: "Allow desktop notifications" }),
 		).toBeTruthy();
+	});
+
+	test("search finds the desktop permission action inside server notifications", async () => {
+		await openSettings(dalgonaBaseline, { desktopNotifications: "off" });
+		const name = "Allow desktop notifications";
+		const search = screen.getByRole("searchbox", { name: "Search settings" });
+		await fireEvent.input(search, { target: { value: name } });
+		expect(screen.getByRole("button", { name })).toBeTruthy();
 	});
 
 	test("renders dal settings without the dalgona-only features", async () => {
@@ -444,7 +465,7 @@ describe("settings panel", () => {
 
 	test("saving approval explains that open threads keep their policies", async () => {
 		const { session } = await openSettings({ approval: "auto" });
-		await fireEvent.change(screen.getByLabelText("Approval"), {
+		await fireEvent.change(screen.getByRole("combobox", { name: "Approval" }), {
 			target: { value: "ask" },
 		});
 		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -465,7 +486,7 @@ describe("settings panel", () => {
 				"dalgona/preset/set": () => ({}),
 			},
 		});
-		await fireEvent.change(screen.getByLabelText("Approval"), {
+		await fireEvent.change(screen.getByRole("combobox", { name: "Approval" }), {
 			target: { value: "ask" },
 		});
 		current = settingsRead(updated, version);
@@ -515,7 +536,7 @@ describe("settings panel", () => {
 				"dalgona/preset/set": () => ({}),
 			},
 		});
-		const approval = screen.getByLabelText("Approval");
+		const approval = screen.getByRole("combobox", { name: "Approval" });
 		await fireEvent.change(approval, { target: { value: "ask" } });
 		current = settingsRead({ approval: "yolo" }, "b".repeat(64));
 		await session.setPreset("balanced", "global");
@@ -589,7 +610,7 @@ describe("settings panel", () => {
 				},
 			},
 		});
-		const approval = screen.getByLabelText("Approval");
+		const approval = screen.getByRole("combobox", { name: "Approval" });
 		await fireEvent.change(approval, { target: { value: "ask" } });
 		await fireEvent.click(screen.getByLabelText("Reduce motion"));
 		await fireEvent.change(screen.getByLabelText("Icons"), {
@@ -708,6 +729,36 @@ describe("settings panel", () => {
 			).toBeTruthy();
 			expect(batchCalls(ports[0])).toHaveLength(0);
 		}
+	});
+
+	test("a completed save keeps Search settings focused until composition ends", async () => {
+		const { session } = await openSettings(dalgonaBaseline);
+		cleanup();
+		render(App, { props: { session } });
+		await fireEvent.change(screen.getByRole("combobox", { name: "Approval" }), {
+			target: { value: "yolo" },
+		});
+		const pending = Promise.withResolvers<void>();
+		const save = session.saveSettings.bind(session);
+		const saving = vi
+			.spyOn(session, "saveSettings")
+			.mockImplementation(async (...args) => {
+				await pending.promise;
+				return save(...args);
+			});
+		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		expect(saving).toHaveBeenCalledOnce();
+		const search = screen.getByRole("searchbox", { name: "Search settings" });
+		search.focus();
+		await fireEvent.compositionStart(search);
+		await fireEvent.input(search, { target: { value: "theme" } });
+		pending.resolve();
+		expect(await saving.mock.results[0]?.value).toBe(true);
+		expect(document.activeElement === search).toBe(true);
+		expect(search).toHaveProperty("value", "theme");
+		await fireEvent.compositionEnd(search);
+		expect(session.panel).toBeNull();
+		expect(search.isConnected).toBe(false);
 	});
 
 	test("Save stays focusable and reports aria-disabled while the settings save", async () => {
@@ -939,5 +990,384 @@ describe("settings panel", () => {
 			cleanup();
 			document.body.replaceChildren();
 		}
+	});
+
+	test("section links scroll and focus their heading, and search across groups keeps the same control and draft", async () => {
+		await openSettings(dalgonaBaseline, { desktopNotifications: "off" });
+		for (const name of [
+			"Execution",
+			"Appearance",
+			"Features",
+			"Notifications",
+		]) {
+			expect(screen.getByRole("link", { name })).toBeTruthy();
+		}
+		const appearance = screen.getByRole("heading", { name: "Appearance" });
+		const reveal = vi.spyOn(appearance, "scrollIntoView");
+		await fireEvent.click(screen.getByRole("link", { name: "Appearance" }));
+		expect(reveal).toHaveBeenCalledWith({ block: "start" });
+		expect(document.activeElement).toBe(appearance);
+		const theme = screen.getByLabelText("Theme") as HTMLSelectElement;
+		await fireEvent.change(theme, { target: { value: "night" } });
+		const user = userEvent.setup();
+		const search = screen.getByRole("searchbox", { name: "Search settings" });
+		await user.type(search, "sandbox");
+		expect(visibleSettingKeys()).toEqual([
+			"sandbox.mode",
+			"sandbox.writable_roots",
+			"sandbox.network",
+			"sandbox.on_unavailable",
+			"statusHide",
+		]);
+		expect(screen.getByLabelText("Theme")).toBe(theme);
+		expect(theme.value).toBe("night");
+		await user.click(screen.getByRole("button", { name: "Clear search" }));
+		expect(document.activeElement).toBe(search);
+		expect(visibleSettingKeys()).toEqual(renderedSettingKeys());
+		await user.type(search, "terminal");
+		expect(visibleSettingKeys()).toEqual(["icons", "reduce_motion"]);
+	});
+
+	test("search matches visible status checkbox labels without matching hidden select options, and a toggle while filtered saves only after explicit change", async () => {
+		const { ports } = await openSettings(dalgonaBaseline, {
+			desktopNotifications: "off",
+		});
+		const theme = screen.getByLabelText("Theme") as HTMLSelectElement;
+		await fireEvent.change(theme, { target: { value: "night" } });
+		const user = userEvent.setup();
+		const search = screen.getByRole("searchbox", { name: "Search settings" });
+		await user.type(search, "approval");
+		expect(visibleSettingKeys()).toContain("approval");
+		expect(visibleSettingKeys()).toContain("statusHide");
+		expect(visibleSettingKeys()).not.toContain("theme");
+		expect(visibleSettingKeys()).not.toContain("icons");
+		expect(visibleSettingKeys()).not.toContain("verbosity");
+		await user.click(screen.getByRole("button", { name: "Clear search" }));
+		await user.type(search, "sandbox");
+		expect(visibleSettingKeys()).toEqual([
+			"sandbox.mode",
+			"sandbox.writable_roots",
+			"sandbox.network",
+			"sandbox.on_unavailable",
+			"statusHide",
+		]);
+		const sandbox = screen.getByRole<HTMLInputElement>("checkbox", {
+			name: "Sandbox",
+		});
+		expect(sandbox).toHaveProperty("checked", false);
+		expect(batchCalls(ports[0])).toEqual([]);
+		await user.click(sandbox);
+		expect(sandbox).toHaveProperty("checked", true);
+		await user.click(screen.getByRole("button", { name: "Clear search" }));
+		expect(visibleSettingKeys()).toEqual(renderedSettingKeys());
+		expect(screen.getByLabelText("Theme")).toBe(theme);
+		expect(theme.value).toBe("night");
+		expect(sandbox).toHaveProperty("checked", true);
+		await user.type(search, "appearance sandbox");
+		expect(visibleSettingKeys()).toEqual(["statusHide"]);
+		await user.click(screen.getByRole("button", { name: "Clear search" }));
+		await user.type(search, "unicode");
+		expect(visibleSettingKeys()).not.toContain("icons");
+		const save = screen.getByRole("button", { name: "Save" });
+		expect(save.hasAttribute("disabled")).toBe(false);
+		await user.click(screen.getByRole("button", { name: "Clear search" }));
+		expect(theme.value).toBe("night");
+		expect(sandbox).toHaveProperty("checked", true);
+		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		await vi.waitFor(() => {
+			expect(batchCalls(ports[0])).toHaveLength(1);
+		});
+		expect(editsOf(batchCalls(ports[0])[0] ?? null)).toEqual([
+			{ keyPath: "theme", value: "night" },
+			{ keyPath: "statusHide", value: ["sandbox"] },
+		]);
+	});
+
+	test.each(["paste", "drop"])(
+		"Search settings refuses multiline %s without replacing the selection",
+		async (action) => {
+			await openSettings(dalgonaBaseline);
+			const search = screen.getByRole<HTMLInputElement>("searchbox", {
+				name: "Search settings",
+			});
+			await fireEvent.input(search, { target: { value: "theme" } });
+			search.focus();
+			search.setSelectionRange(1, 4, "backward");
+			const data = {
+				getData: (type: string) => (type === "text/plain" ? "a\r\nb" : ""),
+			};
+			const accepted =
+				action === "paste"
+					? await fireEvent.paste(search, { clipboardData: data })
+					: await fireEvent.drop(search, { dataTransfer: data });
+			expect(accepted).toBe(false);
+			expect(search.value).toBe("theme");
+			expect(search.selectionStart).toBe(1);
+			expect(search.selectionEnd).toBe(4);
+			expect(search.selectionDirection).toBe("backward");
+			expect(search.getAttribute("aria-invalid")).toBe("true");
+			const error = document.getElementById(
+				search.getAttribute("aria-describedby") ?? "",
+			);
+			expect(error?.textContent).toMatch(/one line/);
+			expect(error?.getAttribute("role")).toBe("alert");
+			await fireEvent.input(search, { target: { value: "icons" } });
+			expect(search.hasAttribute("aria-invalid")).toBe(false);
+			expect(screen.queryByText(/one line/)).toBeNull();
+		},
+	);
+
+	test("search shows a query-specific zero state while Save stays available, and clearing restores every group", async () => {
+		await openSettings(dalgonaBaseline, { desktopNotifications: "off" });
+		const user = userEvent.setup();
+		await user.type(
+			screen.getByRole("searchbox", { name: "Search settings" }),
+			"zzznomatch",
+		);
+		expect(screen.getByText("No settings match “zzznomatch”")).toBeTruthy();
+		expect(visibleSettingKeys()).toEqual([]);
+		const save = screen.getByRole("button", { name: "Save" });
+		expect(save.hasAttribute("disabled")).toBe(false);
+		await user.click(screen.getByRole("button", { name: "Clear search" }));
+		expect(screen.queryByText(/No settings match/)).toBeNull();
+		expect(visibleSettingKeys()).toEqual(renderedSettingKeys());
+	});
+
+	test("search uses only the displayed boolean state and follows a live toggle until explicit save", async () => {
+		const { ports } = await openSettings(dalgonaBaseline, {
+			desktopNotifications: "off",
+		});
+		const theme = screen.getByLabelText("Theme") as HTMLSelectElement;
+		await fireEvent.change(theme, { target: { value: "night" } });
+		const memory = screen.getByLabelText("Memory") as HTMLInputElement;
+		const notifications = screen.getByRole<HTMLInputElement>("checkbox", {
+			name: "Notifications",
+		});
+		const user = userEvent.setup();
+		const search = screen.getByRole("searchbox", { name: "Search settings" });
+		await user.type(search, "memory off");
+		expect(visibleSettingKeys()).toEqual([]);
+		expect(screen.getByText("No settings match “memory off”")).toBeTruthy();
+		expect(memory).toHaveProperty("checked", true);
+		expect(batchCalls(ports[0])).toEqual([]);
+		await user.click(screen.getByRole("button", { name: "Clear search" }));
+		await user.type(search, "memory on");
+		expect(visibleSettingKeys()).toEqual(["memory.enabled"]);
+		expect(screen.getByLabelText("Memory")).toBe(memory);
+		await user.click(memory);
+		expect(memory).toHaveProperty("checked", false);
+		expect(visibleSettingKeys()).toEqual([]);
+		expect(screen.getByText("No settings match “memory on”")).toBeTruthy();
+		expect(batchCalls(ports[0])).toEqual([]);
+		await user.click(screen.getByRole("button", { name: "Clear search" }));
+		expect(document.activeElement).toBe(search);
+		expect(visibleSettingKeys()).toEqual(renderedSettingKeys());
+		expect(screen.getByLabelText("Memory")).toBe(memory);
+		expect(memory).toHaveProperty("checked", false);
+		expect(screen.getByLabelText("Theme")).toBe(theme);
+		expect(theme.value).toBe("night");
+		await user.type(search, "notifications off");
+		expect(visibleSettingKeys()).toEqual([]);
+		expect(
+			screen.getByText("No settings match “notifications off”"),
+		).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Clear search" }));
+		await user.click(notifications);
+		expect(notifications).toHaveProperty("checked", false);
+		await user.type(search, "notifications off");
+		expect(visibleSettingKeys()).toEqual(["notifications"]);
+		expect(screen.getByRole("checkbox", { name: "Notifications" })).toBe(
+			notifications,
+		);
+		await user.click(screen.getByRole("button", { name: "Clear search" }));
+		expect(visibleSettingKeys()).toEqual(renderedSettingKeys());
+		expect(screen.getByLabelText("Theme")).toBe(theme);
+		expect(theme.value).toBe("night");
+		expect(memory).toHaveProperty("checked", false);
+		expect(notifications).toHaveProperty("checked", false);
+		expect(batchCalls(ports[0])).toEqual([]);
+		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		await vi.waitFor(() => {
+			expect(batchCalls(ports[0])).toHaveLength(1);
+		});
+		expect(editsOf(batchCalls(ports[0])[0] ?? null)).toEqual([
+			{ keyPath: "theme", value: "night" },
+			{ keyPath: "memory.enabled", value: false },
+			{ keyPath: "notifications", value: false },
+		]);
+	});
+
+	test("search uses the displayed desktop notification state for the fallback-only row", async () => {
+		const { notifications: omittedNotifications, ...fallbackBaseline } =
+			dalgonaBaseline;
+		expect(omittedNotifications).toBe(true);
+		const { ports } = await openSettings(fallbackBaseline, {
+			desktopNotifications: "off",
+		});
+		expect(renderedSettingKeys()).toContain("notifications");
+		const desktopText = screen.getByText("Desktop notifications are off");
+		const user = userEvent.setup();
+		const search = screen.getByRole("searchbox", { name: "Search settings" });
+		await user.type(search, "notifications off");
+		expect(visibleSettingKeys()).toEqual(["notifications"]);
+		expect(screen.queryByText(/No settings match/)).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Clear search" }));
+		expect(visibleSettingKeys()).toEqual(renderedSettingKeys());
+		expect(screen.getByText("Desktop notifications are off")).toBe(desktopText);
+		await user.type(search, "desktop blocked");
+		expect(visibleSettingKeys()).toEqual([]);
+		expect(
+			screen.getByText("No settings match “desktop blocked”"),
+		).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Clear search" }));
+		expect(visibleSettingKeys()).toEqual(renderedSettingKeys());
+		expect(screen.getByText("Desktop notifications are off")).toBe(desktopText);
+		expect(batchCalls(ports[0])).toEqual([]);
+	});
+
+	test("section navigation from a no-match search clears the query, focuses the now-visible heading, and preserves an unsaved edit without saving; a visible target keeps its matching filter", async () => {
+		const { ports } = await openSettings(dalgonaBaseline, {
+			desktopNotifications: "off",
+		});
+		const heading = screen.getByRole("heading", { name: "Appearance" });
+		const theme = screen.getByLabelText("Theme") as HTMLSelectElement;
+		await fireEvent.change(theme, { target: { value: "night" } });
+		const user = userEvent.setup();
+		const search = screen.getByRole("searchbox", { name: "Search settings" });
+		await user.type(search, "zzznomatch");
+		expect(visibleSettingKeys()).toEqual([]);
+		expect(heading.closest<HTMLElement>("section")?.hidden).toBe(true);
+		await fireEvent.click(screen.getByRole("link", { name: "Appearance" }));
+		await vi.waitFor(() => {
+			expect(document.activeElement).toBe(heading);
+		});
+		expect(search).toHaveProperty("value", "");
+		expect(heading.closest<HTMLElement>("section")?.hidden).toBe(false);
+		expect(visibleSettingKeys()).toEqual(renderedSettingKeys());
+		expect(screen.getByLabelText("Theme")).toBe(theme);
+		expect(theme.value).toBe("night");
+		expect(batchCalls(ports[0])).toEqual([]);
+		await user.type(search, "theme");
+		expect(visibleSettingKeys()).toEqual(["theme"]);
+		await fireEvent.click(screen.getByRole("link", { name: "Appearance" }));
+		await vi.waitFor(() => {
+			expect(document.activeElement).toBe(heading);
+		});
+		expect(search).toHaveProperty("value", "theme");
+		expect(visibleSettingKeys()).toEqual(["theme"]);
+		expect(theme.value).toBe("night");
+		expect(batchCalls(ports[0])).toEqual([]);
+	});
+
+	test("reveals and focuses the first invalid field hidden by search without saving", async () => {
+		const { ports } = await openSettings({
+			...dalgonaBaseline,
+			approval: "",
+		});
+		const approval = screen.getByRole<HTMLSelectElement>("combobox", {
+			name: "Approval",
+		});
+		await fireEvent.input(screen.getByLabelText("Usage reserve"), {
+			target: { value: "101" },
+		});
+		const user = userEvent.setup();
+		const search = screen.getByRole("searchbox", { name: "Search settings" });
+		await user.type(search, "theme");
+		expect(visibleSettingKeys()).toEqual(["theme"]);
+		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		await vi.waitFor(() => {
+			expect(document.activeElement).toBe(approval);
+		});
+		expect(search).toHaveProperty("value", "");
+		expect(visibleSettingKeys()).toContain("approval");
+		expect(screen.getByRole("alert").textContent).toContain(
+			"Choose a policy for approvals.",
+		);
+		expect(batchCalls(ports[0])).toEqual([]);
+	});
+
+	test("labels a configured apply_patch edit style as Apply patch without making it a saved change", async () => {
+		const { ports } = await openSettings({
+			...dalgonaBaseline,
+			edit_style: "apply_patch",
+		});
+		const editStyle = screen.getByRole<HTMLSelectElement>("combobox", {
+			name: "Edit style",
+		});
+		expect(editStyle.value).toBe("apply_patch");
+		const applyPatch = editStyle.querySelector<HTMLOptionElement>(
+			'option[value="apply_patch"]',
+		);
+		expect(applyPatch?.textContent).toBe("Apply patch");
+		expect(applyPatch?.disabled).toBe(true);
+		await fireEvent.change(screen.getByRole("combobox", { name: "Approval" }), {
+			target: { value: "yolo" },
+		});
+		expect(editStyle.value).toBe("apply_patch");
+		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		await vi.waitFor(() => {
+			expect(batchCalls(ports[0])).toHaveLength(1);
+		});
+		expect(editsOf(batchCalls(ports[0])[0] ?? null)).toEqual([
+			{ keyPath: "approval", value: "yolo" },
+		]);
+	});
+
+	test("saves an explicit supported edit style chosen instead of configured apply_patch", async () => {
+		const { ports } = await openSettings({
+			...dalgonaBaseline,
+			edit_style: "apply_patch",
+		});
+		const editStyle = screen.getByRole<HTMLSelectElement>("combobox", {
+			name: "Edit style",
+		});
+		expect(editStyle.value).toBe("apply_patch");
+		await fireEvent.change(editStyle, { target: { value: "anchor" } });
+		expect(editStyle.querySelector('option[value="apply_patch"]')).toBeNull();
+		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		await vi.waitFor(() => {
+			expect(batchCalls(ports[0])).toHaveLength(1);
+		});
+		expect(editsOf(batchCalls(ports[0])[0] ?? null)).toEqual([
+			{ keyPath: "edit_style", value: "anchor" },
+		]);
+	});
+
+	test("reveals and focuses Usage reserve when it is the hidden invalid field", async () => {
+		const { ports } = await openSettings(dalgonaBaseline);
+		const usage = screen.getByLabelText("Usage reserve") as HTMLInputElement;
+		await fireEvent.input(usage, { target: { value: "101" } });
+		const user = userEvent.setup();
+		const search = screen.getByRole("searchbox", { name: "Search settings" });
+		await user.type(search, "theme");
+		expect(visibleSettingKeys()).toEqual(["theme"]);
+		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		await vi.waitFor(() => {
+			expect(document.activeElement).toBe(usage);
+		});
+		expect(search).toHaveProperty("value", "");
+		expect(visibleSettingKeys()).toContain("usage_reserve_pct");
+		expect(screen.getByRole("alert").textContent).toContain(
+			"Enter a whole number from 0 to 100 for usage reserve.",
+		);
+		expect(batchCalls(ports[0])).toEqual([]);
+	});
+
+	test("focuses the first hidden-status checkbox when a competing statusHide change conflicts", async () => {
+		const initial = { statusHide: [] };
+		let current = settingsRead(initial, "a".repeat(64));
+		const { session, ports } = await openSettings(initial, {
+			answers: {
+				"dalgona/settings/read": () => current,
+				"dalgona/preset/set": () => ({}),
+			},
+		});
+		await fireEvent.click(screen.getByLabelText("Folder"));
+		current = settingsRead({ statusHide: ["queue"] }, "b".repeat(64));
+		await session.setPreset("balanced", "global");
+		await fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		await screen.findByText(/Hidden status items changed elsewhere/);
+		expect(document.activeElement).toBe(screen.getByLabelText("Effort"));
+		expect(batchCalls(ports[0])).toEqual([]);
 	});
 });

@@ -11,42 +11,68 @@ interface Props {
 
 let { session, open }: Props = $props();
 let note = $state("");
-let preview = $state<BugBundleResult | null>(null);
+let preview = $state<(BugBundleResult & { digest: string }) | null>(null);
+let issueUrl = $state<string>();
+const inputs = $derived({ note, open, threadId: session.activeThreadId });
 let consent = $state(false);
-let busy = $state(false);
+let pending = $state<"build" | "rebuild" | "submit" | null>(null);
+const busy = $derived(pending !== null);
 let error = $state("");
 
 $effect(() => {
-	if (!open) return;
-	consent = false;
-	error = "";
+	if (inputs.open) {
+		preview = null;
+		consent = false;
+		issueUrl = undefined;
+		error = "";
+	}
 });
 
 async function buildPreview(): Promise<void> {
 	if (busy) return;
-	busy = true;
+	const requested = inputs;
+	pending = preview === null ? "build" : "rebuild";
 	error = "";
+	issueUrl = undefined;
+	preview = null;
 	consent = false;
 	try {
-		preview = await session.createBugBundle({ submit: false, note });
+		const result = await session.createBugBundle({ submit: false, note });
+		if (requested !== inputs) return;
+		if (!result.digest) {
+			error =
+				"The preview has no digest. Build a new preview before submitting.";
+			return;
+		}
+		preview = { ...result, digest: result.digest };
 	} catch (failure) {
-		error = errorMessage(failure);
+		if (requested === inputs) error = errorMessage(failure);
 	} finally {
-		busy = false;
+		pending = null;
 	}
 }
 
 async function submitBundle(): Promise<void> {
 	if (busy || !consent || preview === null) return;
-	busy = true;
+	const requested = inputs;
+	const { bundlePath, digest } = preview;
+	pending = "submit";
 	error = "";
+	preview = null;
+	consent = false;
 	try {
-		preview = await session.createBugBundle({ submit: true, note });
+		const result = await session.createBugBundle({
+			submit: true,
+			note: requested.note,
+			bundlePath,
+			digest,
+		});
+		if (requested === inputs) issueUrl = result.issueUrl;
 		session.notify("info", "Diagnostic issue bundle prepared");
 	} catch (failure) {
-		error = errorMessage(failure);
+		if (requested === inputs) error = errorMessage(failure);
 	} finally {
-		busy = false;
+		pending = null;
 	}
 }
 </script>
@@ -67,6 +93,9 @@ async function submitBundle(): Promise<void> {
 				></textarea>
 			</label>
 
+			{#if issueUrl}
+				<p>Issue draft: <a href={issueUrl} target="_blank" rel="noreferrer">{issueUrl}</a></p>
+			{/if}
 			{#if preview !== null}
 				<section class="bundle-card" aria-label="Redacted preview">
 					<dl class="bundle-facts">
@@ -78,14 +107,6 @@ async function submitBundle(): Promise<void> {
 							<dt>Redacted values</dt>
 							<dd>{preview.redactedCount}</dd>
 						</div>
-						{#if preview.issueUrl}
-							<div>
-								<dt>Issue draft</dt>
-								<dd>
-									<a href={preview.issueUrl} target="_blank" rel="noreferrer">{preview.issueUrl}</a>
-								</dd>
-							</div>
-						{/if}
 					</dl>
 					<label class="consent-row">
 						<input type="checkbox" bind:checked={consent} />
@@ -101,14 +122,14 @@ async function submitBundle(): Promise<void> {
 			<button type="button" class="quiet" onclick={() => session.closePanel()}>
 				Close
 			</button>
-			{#if preview === null}
+			{#if preview === null && pending !== "rebuild" && pending !== "submit"}
 				<button
 					type="button"
 					class="point"
 					aria-disabled={busy ? "true" : undefined}
 					onclick={() => void buildPreview()}
 				>
-					{busy ? "Preparing…" : "Build redacted preview"}
+					{busy ? "Working…" : "Build redacted preview"}
 				</button>
 			{:else}
 				<button
@@ -125,7 +146,7 @@ async function submitBundle(): Promise<void> {
 					aria-disabled={busy || !consent ? "true" : undefined}
 					onclick={() => void submitBundle()}
 				>
-					{busy ? "Submitting…" : "Submit report"}
+					Submit report
 				</button>
 			{/if}
 		{/if}

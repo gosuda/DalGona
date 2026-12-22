@@ -565,6 +565,16 @@ describe("Humane Harness JSON-RPC payload parsers", () => {
 				.filename,
 		).toBe("t1.md");
 
+		for (const digest of ["", "a".repeat(63), "A".repeat(64), 123]) {
+			expect(() =>
+				parseBugBundleResponse({
+					bundlePath: "/tmp/bug.zip",
+					redactedCount: 4,
+					digest,
+				}),
+			).toThrow();
+		}
+
 		expect(
 			parseBugBundleResponse({
 				bundlePath: "/tmp/bug.zip",
@@ -755,7 +765,7 @@ describe("Session humane-harness RPC integration", () => {
 					}
 					return Promise.resolve(parse({}));
 				},
-				respond() {},
+				respond: () => true,
 				close() {},
 			};
 		};
@@ -997,6 +1007,7 @@ describe("Session humane-harness RPC integration", () => {
 							return Promise.resolve(
 								parse({
 									bundlePath: "/tmp/bug.zip",
+									digest: "a".repeat(64),
 									redactedCount: 2,
 									issueUrl: "https://github.com/gosuda/dalgona/issues/9",
 								}),
@@ -1017,7 +1028,7 @@ describe("Session humane-harness RPC integration", () => {
 							return Promise.resolve(parse({}));
 					}
 				},
-				respond() {},
+				respond: () => true,
 				close() {},
 			};
 		};
@@ -1032,9 +1043,11 @@ describe("Session humane-harness RPC integration", () => {
 		});
 		expect((await session.listPresets()).active).toBe("balanced");
 		expect((await session.readUsage()).reservePct).toBe(80);
-		expect(
-			(await session.createBugBundle({ note: "  help  " })).bundlePath,
-		).toBe("/tmp/bug.zip");
+		const reviewed = await session.createBugBundle({ note: "  help  " });
+		expect(reviewed).toMatchObject({
+			bundlePath: "/tmp/bug.zip",
+			digest: "a".repeat(64),
+		});
 
 		await session.selectThread("t1");
 		const historyBeforeDelta = session.history;
@@ -1124,10 +1137,20 @@ describe("Session humane-harness RPC integration", () => {
 			(
 				await session.createBugBundle({
 					submit: true,
-					note: "crash log",
+					note: "  help  ",
+					bundlePath: reviewed.bundlePath,
+					digest: "a".repeat(64),
 				})
 			).issueUrl,
 		).toBe("https://github.com/gosuda/dalgona/issues/9");
+		expect(
+			called.findLast((entry) => entry.method === "dalgona/bug/bundle")?.params,
+		).toMatchObject({
+			submit: true,
+			note: "help",
+			bundlePath: reviewed.bundlePath,
+			digest: reviewed.digest,
+		});
 		expect((await session.listMcpStatus("v1")).configVersion).toBe("v1");
 		expect((await session.readMcpConfig()).version).toBe("v1");
 		const wrote = await session.writeMcpConfig("v1", [

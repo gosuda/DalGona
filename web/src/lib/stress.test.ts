@@ -3,8 +3,6 @@ import {
 	acceptThreadStatus,
 	emptyTranscript,
 	reduceNotification,
-	requestsElsewhere,
-	trackRequest,
 } from "#lib/reducer.ts";
 import { type RpcPort, Session } from "#lib/session.svelte.ts";
 import type {
@@ -147,7 +145,9 @@ class StressPort implements RpcPort {
 
 	notify(): void {}
 
-	respond(): void {}
+	respond(): boolean {
+		return true;
+	}
 
 	close(): void {
 		this.closed = true;
@@ -336,32 +336,39 @@ describe("notice store bounds", () => {
 });
 
 describe("request store bounds", () => {
-	test("four thousand distinct requests are tracked and scoped", () => {
-		let requests = trackRequest([], {
-			id: "req-0",
-			method: "item/commandExecution/requestApproval",
-			threadId: "t1",
-			turnId: "turn-1",
-			itemId: "item-0",
-			title: "Run",
-			detail: "ls",
-			reason: null,
-		});
-		for (let i = 1; i < 4000; i += 1) {
-			requests = trackRequest(requests, {
-				id: `req-${i}`,
-				method: "item/commandExecution/requestApproval",
+	test("four thousand distinct requests are tracked and scoped", async () => {
+		const { session, ports } = await connectedWithThread();
+		try {
+			const port = ports[0];
+			if (!port) throw new Error("missing port");
+			for (let i = 0; i < 4000; i += 1) {
+				port.request({
+					id: `req-${i}`,
+					method: "item/commandExecution/requestApproval",
+					threadId: i % 2 === 0 ? "t1" : "t2",
+					turnId: "turn-1",
+					itemId: `item-${i}`,
+					title: "Run",
+					detail: "ls",
+					reason: null,
+				});
+			}
+			expect(session.requests).toHaveLength(4000);
+			expect(session.openRequests.map((request) => request.id)).toEqual(
+				Array.from({ length: 2000 }, (_, i) => `req-${2 * i}`),
+			);
+			expect(session.waitingElsewhere).toEqual({ count: 2000, threadId: "t2" });
+			expect(session.currentRequest?.id).toBe("req-0");
+			port.deliver({
+				type: "requestResolved",
 				threadId: "t1",
-				turnId: "turn-1",
-				itemId: `item-${i}`,
-				title: "Run",
-				detail: "ls",
-				reason: null,
+				requestId: "req-0",
+				resolution: "responded",
 			});
+			expect(session.currentRequest?.id).toBe("req-2");
+		} finally {
+			session.stop();
 		}
-		expect(requests.length).toBe(4000);
-		expect(requestsElsewhere(requests, "t2", []).length).toBe(4000);
-		expect(requestsElsewhere(requests, "t1", []).length).toBe(0);
 	});
 });
 

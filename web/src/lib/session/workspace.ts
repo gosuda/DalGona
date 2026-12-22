@@ -3,6 +3,7 @@ import {
 	applyTheme,
 	parseThemeSetting,
 	type ThemeSetting,
+	themeStorage,
 } from "../theme/theme";
 import type {
 	AppNotification,
@@ -19,7 +20,7 @@ import { parseVerbosity, type Verbosity } from "../verbosity";
 
 export function applyThemeToPage(setting: ThemeSetting): void {
 	if (typeof document === "undefined") return;
-	applyTheme(setting, document, localStorage);
+	applyTheme(setting, document, themeStorage());
 }
 
 export function pickSelectedModel(

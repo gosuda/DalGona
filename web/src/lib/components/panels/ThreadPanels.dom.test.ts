@@ -65,7 +65,7 @@ function recordingPort(
 			return Promise.resolve(parse(answer(params)));
 		},
 		notify: (): void => undefined,
-		respond: (): void => undefined,
+		respond: () => true,
 		open: () => Promise.resolve(),
 		close: (): void => undefined,
 	};
@@ -776,6 +776,10 @@ test("searches conversation text after a pause and ignores cancelled results", a
 		closePanelIf: (opened: number) => {
 			if (opened === 1) close();
 		},
+		threads: [],
+		requests: [],
+		knownChildren: {},
+		threadTurnOutcomes: new Map(),
 	} as unknown as Session;
 	render(ResumePanel, { session, open: true });
 	const input = screen.getByRole("searchbox", { name: "Filter threads" });
@@ -836,6 +840,10 @@ test("the resume filter lists prefix hits, then substring hits, then in-order le
 		closePanel: vi.fn(),
 		openedPanel: 1,
 		closePanelIf: vi.fn(),
+		threads: [],
+		requests: [],
+		knownChildren: {},
+		threadTurnOutcomes: new Map(),
 	} as unknown as Session;
 	render(ResumePanel, { session, open: true });
 	await screen.findByText("review it");
@@ -857,6 +865,10 @@ test("a filter paste with a line break inserts nothing", async () => {
 		closePanel: vi.fn(),
 		openedPanel: 1,
 		closePanelIf: vi.fn(),
+		threads: [],
+		requests: [],
+		knownChildren: {},
+		threadTurnOutcomes: new Map(),
 	} as unknown as Session;
 	render(ResumePanel, { session, open: true });
 	const input = screen.getByRole("searchbox", {
@@ -893,6 +905,10 @@ test("Backspace in the thread filter selects the whole conjoining Hangul cluster
 		closePanel: vi.fn(),
 		openedPanel: 1,
 		closePanelIf: vi.fn(),
+		threads: [],
+		requests: [],
+		knownChildren: {},
+		threadTurnOutcomes: new Map(),
 	} as unknown as Session;
 	render(ResumePanel, { session, open: true });
 	const input = screen.getByRole("searchbox", {
@@ -953,6 +969,10 @@ test("conversation search offers retry and distinguishes no matches", async () =
 		closePanel: vi.fn(),
 		openedPanel: 1,
 		closePanelIf: vi.fn(),
+		threads: [],
+		requests: [],
+		knownChildren: {},
+		threadTurnOutcomes: new Map(),
 	} as unknown as Session;
 	render(ResumePanel, { session, open: true });
 	await fireEvent.input(screen.getByRole("searchbox"), {
@@ -976,6 +996,10 @@ function searchSession(search: ReturnType<typeof vi.fn>): Session {
 		closePanel: vi.fn(),
 		openedPanel: 1,
 		closePanelIf: vi.fn(),
+		threads: [],
+		requests: [],
+		knownChildren: {},
+		threadTurnOutcomes: new Map(),
 	} as unknown as Session;
 }
 
@@ -1050,15 +1074,28 @@ test("resume closes after the thread loads and focus lands in the enabled messag
 		closePanelIf: (opened: number) => {
 			if (opened === 1) close();
 		},
+		threads: [],
+		requests: [],
+		knownChildren: {},
+		threadTurnOutcomes: new Map(),
 	} as unknown as Session;
 	view = render(ResumePanel, { session, open: true });
 	await tick();
-	await fireEvent.click(await screen.findByRole("button", { name: "hello" }));
+	await fireEvent.click(
+		await screen.findByRole("button", { name: /^hello\b/ }),
+	);
 	expect(select).toHaveBeenCalledWith("thread-2");
 	expect(close).not.toHaveBeenCalled();
 	expect(document.querySelector("dialog[open]")).not.toBeNull();
+	const filter = screen.getByLabelText("Filter threads");
+	filter.focus();
+	await fireEvent.compositionStart(filter);
 	finish();
 	await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+	await tick();
+	expect(document.querySelector("dialog[open]")).not.toBeNull();
+	expect(document.activeElement === filter).toBe(true);
+	await fireEvent.compositionEnd(filter);
 	await tick();
 	expect(document.querySelector("dialog[open]")).toBeNull();
 	expect(prompt.disabled).toBe(false);
@@ -1097,11 +1134,15 @@ test("resume keeps focus on the chosen thread, shows one status line and takes n
 		closePanelIf: (opened: number) => {
 			if (opened === 1) close();
 		},
+		threads: [],
+		requests: [],
+		knownChildren: {},
+		threadTurnOutcomes: new Map(),
 	} as unknown as Session;
 	view = render(ResumePanel, { session, open: true });
 	await tick();
 	const choice = (await screen.findByRole("button", {
-		name: "hello",
+		name: /^hello\b/,
 	})) as HTMLButtonElement;
 	expect(spoken("status")).toBeNull();
 	const statuses = screen.getAllByRole("status");
@@ -1123,7 +1164,7 @@ test("resume keeps focus on the chosen thread, shows one status line and takes n
 	await tick();
 	expect(spoken("status")).toBeNull();
 	const again = (await screen.findByRole("button", {
-		name: "hello",
+		name: /^hello\b/,
 	})) as HTMLButtonElement;
 	expect(again.disabled).toBe(false);
 	expect(again.hasAttribute("aria-disabled")).toBe(false);
@@ -1158,7 +1199,7 @@ test("a resume that ends after Escape leaves the next panel and its sign-in open
 		name: "Open an earlier thread",
 	});
 	await fireEvent.click(
-		await within(dialog).findByRole("button", { name: "hello" }),
+		await within(dialog).findByRole("button", { name: /^hello\b/ }),
 	);
 	expect(select).toHaveBeenCalledWith("thread-2");
 	await fireEvent.keyDown(dialog, { key: "Escape" });
@@ -1212,7 +1253,7 @@ test("a resume panel reopened during an earlier attempt starts enabled and keeps
 		name: "Open an earlier thread",
 	});
 	await fireEvent.click(
-		await within(dialog).findByRole("button", { name: "hello" }),
+		await within(dialog).findByRole("button", { name: /^hello\b/ }),
 	);
 	expect(spoken("status", dialog)?.textContent).toBe("Opening thread…");
 	await fireEvent.keyDown(dialog, { key: "Escape" });
@@ -1223,7 +1264,7 @@ test("a resume panel reopened during an earlier attempt starts enabled and keeps
 		name: "Open an earlier thread",
 	});
 	const choice = (await within(reopened).findByRole("button", {
-		name: "hello",
+		name: /^hello\b/,
 	})) as HTMLButtonElement;
 	expect(spoken("status", reopened)).toBeNull();
 	expect(choice.getAttribute("aria-disabled")).toBeNull();
@@ -1240,6 +1281,330 @@ test("a resume panel reopened during an earlier attempt starts enabled and keeps
 	later.resolve();
 	await later.promise;
 	await vi.waitFor(() => expect(session.panel).toBeNull());
+});
+
+test("resume ranks live names and shows live status in page order", async () => {
+	const first = {
+		id: "a",
+		title: "Original",
+		preview: "",
+		status: "active" as const,
+		updatedAt: 1,
+		model: null,
+		cwd: "/work",
+	};
+	const second = { ...first, id: "b", title: "Second" };
+	const session = new Session(vi.fn());
+	session.threads = [first, second];
+	vi.spyOn(session, "listThreads").mockResolvedValue({
+		threads: session.threads,
+		nextCursor: null,
+	});
+	const view = render(ResumePanel, { session, open: true });
+	await screen.findByRole("button", { name: /Original.*Working/ });
+	session.threads = [second, { ...first, title: "Renamed", status: "idle" }];
+	await tick();
+	const renamed = screen.getByRole("button", { name: /Renamed.*Ready/ });
+	expect(view.container.querySelector(".thread-choice")).toBe(renamed);
+	const filter = screen.getByRole("searchbox", { name: "Filter threads" });
+	await fireEvent.input(filter, { target: { value: "Renamed" } });
+	expect(screen.getByRole("button", { name: /Renamed.*Ready/ })).toBe(renamed);
+	expect(screen.queryByRole("button", { name: /Second/ })).toBeNull();
+	renamed.focus();
+	expect(document.activeElement).toBe(renamed);
+	session.threads = [second, { ...first, title: "Different", status: "idle" }];
+	await tick();
+	expect(renamed.isConnected).toBe(false);
+	expect(document.activeElement).toBe(filter);
+});
+
+test("resume shows distinct complete identities for colliding titles and chooses by raw id", async () => {
+	const updatedAt = 1_700_000_000;
+	const row = (id: string, cwd: string) => ({
+		id,
+		title: "Parser cleanup",
+		preview: "",
+		status: "idle" as const,
+		updatedAt,
+		model: "gpt-test",
+		cwd,
+	});
+	const select = vi.fn().mockResolvedValue(undefined);
+	const session = {
+		listThreads: vi.fn().mockResolvedValue({
+			threads: [row("dup-a1", "/work/alpha"), row("dup-b1", "/work/beta")],
+			nextCursor: null,
+		}),
+		searchThreads: vi.fn().mockResolvedValue([]),
+		selectThread: select,
+		closePanel: vi.fn(),
+		openedPanel: 1,
+		closePanelIf: vi.fn(),
+		threads: [],
+		requests: [],
+		knownChildren: {},
+		threadTurnOutcomes: new Map(),
+	} as unknown as Session;
+	render(ResumePanel, { session, open: true });
+	const first = await screen.findByRole("button", {
+		name: /Parser cleanup.*alpha.*#\s*a1.*Ready.*gpt-test/,
+	});
+	const second = await screen.findByRole("button", {
+		name: /Parser cleanup.*beta.*#\s*b1.*Ready.*gpt-test/,
+	});
+	expect(first).not.toBe(second);
+	await fireEvent.click(second);
+	expect(select).toHaveBeenCalledTimes(1);
+	expect(select).toHaveBeenCalledWith("dup-b1");
+});
+
+test("conversation hits keep unpaged identities, loaded outcomes and snippets", async () => {
+	vi.useFakeTimers();
+	const updatedAt = 1_700_000_000;
+	const loaded = {
+		id: "dup-a1",
+		title: "Parser cleanup",
+		preview: "",
+		status: "idle" as const,
+		updatedAt,
+		model: "gpt-test",
+		cwd: "/work/alpha",
+	};
+	const search = vi.fn().mockResolvedValue([
+		{
+			threadId: "hit-b1",
+			name: "Parser cleanup",
+			preview: "",
+			snippet: "needle in conversation",
+			matches: 1,
+			cwd: "/work/gamma",
+			updatedAt,
+		},
+		{
+			threadId: "dup-a1",
+			name: "Parser cleanup",
+			preview: "",
+			snippet: "loaded needle snippet",
+			matches: 2,
+			cwd: "/work/alpha",
+			updatedAt,
+		},
+	]);
+	const select = vi.fn().mockResolvedValue(undefined);
+	const session = {
+		listThreads: vi
+			.fn()
+			.mockResolvedValue({ threads: [loaded], nextCursor: null }),
+		searchThreads: search,
+		selectThread: select,
+		closePanel: vi.fn(),
+		openedPanel: 1,
+		closePanelIf: vi.fn(),
+		threads: [],
+		requests: [],
+		knownChildren: {},
+		threadTurnOutcomes: new Map([["dup-a1", "completed"]]),
+	} as unknown as Session;
+	render(ResumePanel, { session, open: true });
+	await tick();
+	const input = screen.getByRole("searchbox", { name: "Filter threads" });
+	await fireEvent.input(input, { target: { value: "needle" } });
+	await vi.advanceTimersByTimeAsync(300);
+	await tick();
+	const unpaged = screen.getByRole("button", {
+		name: /Parser cleanup.*gamma.*#\s*b1.*State unavailable.*Model unavailable.*needle in conversation/,
+	});
+	const loadedHit = screen.getByRole("button", {
+		name: /Parser cleanup.*alpha.*#\s*a1.*Done.*gpt-test.*loaded needle snippet/,
+	});
+	expect(unpaged).not.toBe(loadedHit);
+	await fireEvent.click(unpaged);
+	expect(select).toHaveBeenCalledWith("hit-b1");
+	await tick();
+	await fireEvent.click(loadedHit);
+	expect(select).toHaveBeenCalledTimes(2);
+	expect(select).toHaveBeenLastCalledWith("dup-a1");
+});
+
+test("a stale conversation search cannot replace the current hit identity", async () => {
+	vi.useFakeTimers();
+	const updatedAt = 1_700_000_000;
+	const stale =
+		Promise.withResolvers<
+			readonly {
+				threadId: string;
+				name: string;
+				preview: string;
+				snippet: string;
+				matches: number;
+				cwd: string;
+				updatedAt: number;
+			}[]
+		>();
+	const search = vi
+		.fn()
+		.mockImplementationOnce(() => stale.promise)
+		.mockResolvedValue([
+			{
+				threadId: "hit-b1",
+				name: "Parser cleanup",
+				preview: "",
+				snippet: "current needle snippet",
+				matches: 1,
+				cwd: "/work/gamma",
+				updatedAt,
+			},
+		]);
+	const select = vi.fn().mockResolvedValue(undefined);
+	const session = {
+		listThreads: vi.fn().mockResolvedValue({ threads: [], nextCursor: null }),
+		searchThreads: search,
+		selectThread: select,
+		closePanel: vi.fn(),
+		openedPanel: 1,
+		closePanelIf: vi.fn(),
+		threads: [],
+		requests: [],
+		knownChildren: {},
+		threadTurnOutcomes: new Map(),
+	} as unknown as Session;
+	render(ResumePanel, { session, open: true });
+	const input = screen.getByRole("searchbox", { name: "Filter threads" });
+	await fireEvent.input(input, { target: { value: "needle" } });
+	await vi.advanceTimersByTimeAsync(300);
+	await fireEvent.input(input, { target: { value: "needlework" } });
+	await vi.advanceTimersByTimeAsync(300);
+	await tick();
+	const current = screen.getByRole("button", {
+		name: /Parser cleanup.*State unavailable.*Model unavailable.*current needle snippet/,
+	});
+	stale.resolve([
+		{
+			threadId: "hit-a1",
+			name: "Parser cleanup",
+			preview: "",
+			snippet: "stale needle snippet",
+			matches: 1,
+			cwd: "/work/alpha",
+			updatedAt,
+		},
+	]);
+	await tick();
+	expect(
+		screen.queryByRole("button", { name: /stale needle snippet/ }),
+	).toBeNull();
+	expect(current.textContent).toContain("current needle snippet");
+	await fireEvent.click(current);
+	expect(select).toHaveBeenCalledWith("hit-b1");
+});
+
+test("fork shows the current source identity exactly once above the turn choices", async () => {
+	const { session } = activeSession({ "dalgona/thread/tree": tree });
+	const updatedAt = 1_700_000_000;
+	session.threads = [
+		{
+			id: "thread-1",
+			title: "Parser cleanup",
+			preview: "",
+			status: "idle",
+			updatedAt,
+			model: "gpt-test",
+			cwd: "/work/alpha",
+		},
+		{
+			id: "other-a1",
+			title: "Parser cleanup",
+			preview: "",
+			status: "idle",
+			updatedAt,
+			model: "gpt-test",
+			cwd: "/work/beta",
+		},
+	];
+	render(ThreadPanels, { props: { session } });
+	session.openPanel("fork");
+	const dialog = await screen.findByRole("dialog", { name: "Fork at a turn" });
+	await within(dialog).findByLabelText(/first prompt/);
+	expect(within(dialog).getAllByText("Parser cleanup")).toHaveLength(1);
+	expect(dialog.textContent).toContain("alpha");
+	expect(dialog.textContent).toContain("#-1");
+	expect(dialog.textContent).not.toContain("#a1");
+	expect(dialog.textContent).toContain("gpt-test");
+	await fireEvent.click(await within(dialog).findByLabelText(/first prompt/));
+	expect(
+		(
+			within(dialog).getByRole("button", {
+				name: "Fork here",
+			}) as HTMLButtonElement
+		).disabled,
+	).toBe(false);
+});
+
+test("fork shows a loaded thread literally titled 'No thread selected' as its source, distinguished by raw id", async () => {
+	const { session } = activeSession({ "dalgona/thread/tree": tree });
+	const updatedAt = 1_700_000_000;
+	session.threads = [
+		{
+			id: "thread-1",
+			title: "No thread selected",
+			preview: "",
+			status: "idle",
+			updatedAt,
+			model: "gpt-test",
+			cwd: "/work/alpha",
+		},
+		{
+			id: "other-a1",
+			title: "No thread selected",
+			preview: "",
+			status: "idle",
+			updatedAt,
+			model: "gpt-test",
+			cwd: "/work/beta",
+		},
+	];
+	render(ThreadPanels, { props: { session } });
+	session.openPanel("fork");
+	const dialog = await screen.findByRole("dialog", { name: "Fork at a turn" });
+	await within(dialog).findByLabelText(/first prompt/);
+	expect(within(dialog).getAllByText("No thread selected")).toHaveLength(1);
+	expect(within(dialog).queryByText("Untitled thread")).toBeNull();
+	expect(dialog.textContent).toContain("alpha");
+	expect(dialog.textContent).toContain("#-1");
+	expect(dialog.textContent).not.toContain("#a1");
+});
+
+test("fork shows Untitled for a selected thread with no loaded metadata and still forks by raw id", async () => {
+	const { session, calls } = activeSession({
+		"dalgona/thread/tree": tree,
+	});
+	const forkThread = vi
+		.spyOn(session, "forkThread")
+		.mockResolvedValue(undefined);
+	render(ThreadPanels, { props: { session } });
+	session.openPanel("fork");
+	const dialog = await screen.findByRole("dialog", { name: "Fork at a turn" });
+	await within(dialog).findByLabelText(/first prompt/);
+	expect(calls).toContainEqual({
+		method: "dalgona/thread/tree",
+		params: { threadId: "thread-1" },
+	});
+	expect(within(dialog).getAllByText("Untitled thread")).toHaveLength(1);
+	expect(within(dialog).queryByText("No thread selected")).toBeNull();
+	expect(session.activeThreadId).toBe("thread-1");
+	await fireEvent.click(await within(dialog).findByLabelText(/first prompt/));
+	expect(
+		(
+			within(dialog).getByRole("button", {
+				name: "Fork here",
+			}) as HTMLButtonElement
+		).disabled,
+	).toBe(false);
+	await fireEvent.click(
+		within(dialog).getByRole("button", { name: "Fork here" }),
+	);
+	expect(forkThread).toHaveBeenCalledWith("turn-1");
+	expect(session.activeThreadId).toBe("thread-1");
 });
 
 type PanelAction = {

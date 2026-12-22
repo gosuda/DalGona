@@ -6,7 +6,7 @@ import {
 	waitFor,
 } from "@testing-library/svelte";
 import { tick } from "svelte";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, assert, describe, expect, test, vi } from "vitest";
 import DiffCard from "#lib/components/DiffCard.svelte";
 import BtwDrawer from "#lib/components/panels/BtwDrawer.svelte";
 import BugPanel from "#lib/components/panels/BugPanel.svelte";
@@ -33,7 +33,7 @@ function fakeSession(): Session {
 			open: () => Promise.resolve(),
 			notify: () => undefined,
 			call: () => Promise.reject(new Error("unmocked")),
-			respond: () => undefined,
+			respond: () => true,
 			close: () => undefined,
 		}),
 		() => undefined,
@@ -302,6 +302,36 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 		).toBeNull();
 	});
 
+	test.each(["Copy last reply", "Copy export"])(
+		"%s offers the full text for manual copy after clipboard rejection",
+		async (name) => {
+			const session = fakeSession();
+			const content = `${"a".repeat(4000)}\nEnd of export`;
+			vi.spyOn(session, "exportThread").mockResolvedValue({
+				content,
+				filename: "t-1.md",
+			});
+			const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+			vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+			render(CopyPanel, { props: { session, open: true } });
+			if (name === "Copy export") {
+				await fireEvent.click(
+					screen.getByRole("button", { name: "Export Markdown" }),
+				);
+			}
+			await fireEvent.click(await screen.findByRole("button", { name }));
+			const expected = name === "Copy export" ? content : "Final summary text";
+			expect(writeText).toHaveBeenCalledWith(expected);
+			const field = screen.getByRole("textbox", { name: "Manual copy" });
+			assert(field instanceof HTMLTextAreaElement);
+			expect(field.value).toBe(expected);
+			field.select();
+			expect(field.selectionEnd - field.selectionStart).toBe(expected.length);
+			expect(screen.getByRole("alert").textContent).toMatch(/manually/);
+			expect(session.notices).toEqual([]);
+		},
+	);
+
 	test.each(["Copy last reply", "Copy"])(
 		"%s explains how to recover without a clipboard",
 		async (name) => {
@@ -320,9 +350,7 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 				render(CopyPanel, { props: { session, open: true } });
 			}
 			await fireEvent.click(await screen.findByRole("button", { name }));
-			expect(screen.getByRole("alert").textContent).toMatch(
-				/Allow clipboard access|copy it manually/,
-			);
+			expect(screen.getByRole("alert").textContent).toMatch(/manually/);
 			expect(session.notices).toEqual([]);
 		},
 	);
@@ -377,12 +405,76 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 		});
 	});
 
+	test.each(["Rebuild preview", "Submit report"])(
+		"BugPanel keeps %s focused while discarding the reviewed bundle",
+		async (name) => {
+			const session = fakeSession();
+			const bundle = {
+				bundlePath: "/tmp/preview",
+				digest: "b".repeat(64),
+				redactedCount: 1,
+			};
+			const pending = Promise.withResolvers<typeof bundle>();
+			const create = vi
+				.spyOn(session, "createBugBundle")
+				.mockResolvedValueOnce(bundle)
+				.mockReturnValueOnce(pending.promise);
+			render(BugPanel, { props: { session, open: true } });
+			await fireEvent.click(
+				screen.getByRole("button", { name: "Build redacted preview" }),
+			);
+			await fireEvent.click(await screen.findByRole("checkbox"));
+			const action = screen.getByRole("button", { name });
+			action.focus();
+			await fireEvent.click(action);
+			expect(screen.queryByText(bundle.bundlePath)).toBeNull();
+			expect(screen.queryByRole("checkbox")).toBeNull();
+			expect(document.activeElement === action).toBe(true);
+			expect(action.getAttribute("aria-disabled")).toBe("true");
+			await fireEvent.click(action);
+			expect(create).toHaveBeenCalledTimes(2);
+			pending.resolve(bundle);
+			await tick();
+		},
+	);
+
+	test("BugPanel invalidates consent and the reviewed bundle on edits", async () => {
+		const session = fakeSession();
+		vi.spyOn(session, "createBugBundle").mockResolvedValue({
+			bundlePath: "/tmp/preview",
+			digest: "b".repeat(64),
+			redactedCount: 1,
+		});
+		render(BugPanel, { props: { session, open: true } });
+		const build = { name: "Build redacted preview" };
+		const submit = { name: "Submit report" };
+		await fireEvent.click(screen.getByRole("button", build));
+		await fireEvent.click(await screen.findByRole("checkbox"));
+		expect(
+			screen.getByRole("button", submit).hasAttribute("aria-disabled"),
+		).toBe(false);
+		await fireEvent.input(screen.getByRole("textbox"), {
+			target: { value: "edited" },
+		});
+		expect(screen.queryByText("/tmp/preview")).toBeNull();
+		expect(screen.queryByRole("checkbox")).toBeNull();
+		expect(screen.queryByRole("button", submit)).toBeNull();
+		await fireEvent.click(screen.getByRole("button", build));
+		expect(
+			(await screen.findByRole<HTMLInputElement>("checkbox")).checked,
+		).toBe(false);
+		expect(
+			screen.getByRole("button", submit).getAttribute("aria-disabled"),
+		).toBe("true");
+	});
+
 	test("BugPanel enforces 2-tier redacted preview before opt-in submit", async () => {
 		const session = fakeSession();
 		const bugSpy = vi
 			.spyOn(session, "createBugBundle")
 			.mockResolvedValueOnce({
 				bundlePath: "/tmp/redacted.tar.gz",
+				digest: "a".repeat(64),
 				redactedCount: 3,
 			})
 			.mockResolvedValueOnce({
@@ -392,11 +484,14 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 			});
 
 		render(BugPanel, { props: { session, open: true } });
+		await fireEvent.input(screen.getByRole("textbox"), {
+			target: { value: "Crash" },
+		});
 		await fireEvent.click(
 			screen.getByRole("button", { name: "Build redacted preview" }),
 		);
 		expect(await screen.findByText("/tmp/redacted.tar.gz")).toBeTruthy();
-		expect(bugSpy).toHaveBeenCalledWith({ submit: false, note: "" });
+		expect(bugSpy).toHaveBeenCalledWith({ submit: false, note: "Crash" });
 
 		const submitBtn = screen.getByRole("button", { name: "Submit report" });
 		expect(submitBtn.getAttribute("aria-disabled")).toBe("true");
@@ -406,8 +501,20 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 		await fireEvent.click(screen.getByRole("checkbox"));
 		await fireEvent.click(submitBtn);
 		await waitFor(() => {
-			expect(bugSpy).toHaveBeenCalledWith({ submit: true, note: "" });
+			expect(bugSpy).toHaveBeenCalledWith({
+				submit: true,
+				note: "Crash",
+				bundlePath: "/tmp/redacted.tar.gz",
+				digest: "a".repeat(64),
+			});
 		});
+		expect(
+			await screen.findByRole("link", {
+				name: "https://github.com/gosuda/dalgona/issues/new",
+			}),
+		).toBeTruthy();
+		expect(screen.queryByRole("checkbox")).toBeNull();
+		expect(screen.queryByText("/tmp/redacted.tar.gz")).toBeNull();
 	});
 
 	test("HandoffPanel, CopyPanel, McpPanel, and KeywordsPanel execute their primary flows", async () => {

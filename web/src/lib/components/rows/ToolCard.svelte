@@ -93,7 +93,7 @@ function questionStatus(
 			{@const progress = toolProgress(item)}
 			{@const diagnostic = firstDiagnostic(item)}
 			<div class="headline">
-				<button type="button" class="summary" aria-expanded={expanded} aria-controls={expanded ? detailId : undefined} onclick={() => (expanded = !expanded)}>
+				<button type="button" class="summary" data-file-disclosure={item.kind === "fileChange" ? "" : undefined} aria-expanded={expanded} aria-controls={expanded ? detailId : undefined} onclick={() => (expanded = !expanded)}>
 					<span class="subject">
 						<span aria-hidden="true">{expanded ? "▾" : "▸"}</span>
 						<strong class="item-label">{item.kind === "commandExecution" ? "Shell" : item.kind === "fileChange" ? "Edit" : approvalText(item.name) || "Tool"}</strong>
@@ -139,13 +139,27 @@ function questionStatus(
 		gap: var(--space-2);
 	}
 
+	.headline > .quiet {
+		flex-shrink: 0;
+	}
+
 	.tool-item .summary {
-		flex: 1;
+		row-gap: var(--space-1);
 		flex-wrap: wrap;
-		border-color: transparent;
+		border: 0;
 		background: transparent;
-		padding: var(--space-1) var(--space-2);
+		padding: var(--space-1) 0;
 		transition: none;
+	}
+
+	button.summary {
+		inline-size: fit-content;
+	}
+
+	@media (forced-colors: active) {
+		.tool-item button.summary {
+			border: var(--border-width) solid ButtonText;
+		}
 	}
 
 	div.summary, .subject, .meta, .diagnostic {
@@ -156,10 +170,6 @@ function questionStatus(
 		font-weight: var(--weight-text);
 	}
 
-	.subject {
-		flex: 1;
-	}
-
 	.item-label {
 		font-weight: var(--weight-strong);
 		overflow-wrap: anywhere;
@@ -168,7 +178,6 @@ function questionStatus(
 	.subject .item-label { min-width: 0; }
 
 	.target {
-		flex: 1;
 		min-width: 0;
 		font-family: var(--face-mono);
 		white-space: nowrap;
@@ -178,7 +187,6 @@ function questionStatus(
 
 	.meta {
 		flex-wrap: wrap;
-		margin-inline-start: auto;
 		color: var(--dim);
 		font-size: var(--size-caption);
 		font-variant-numeric: tabular-nums;
@@ -218,8 +226,7 @@ function questionStatus(
 	}
 
 	@container (max-width: 40rem) {
-		.subject { flex-basis: 100%; }
-		.meta { margin-inline-start: 0; }
+		.subject, button.summary .meta { flex-basis: 100%; }
 		.headline { align-items: flex-start; }
 	}
 </style>

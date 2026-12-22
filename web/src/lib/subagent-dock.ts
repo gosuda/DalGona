@@ -9,12 +9,19 @@ import type {
 
 export const SUBAGENT_DOCK_THROTTLE_MS = 150;
 
-export type DockNodeState = "waiting" | "working" | "failed" | "done" | "idle";
+export type DockNodeState =
+	| "waiting"
+	| "working"
+	| "failed"
+	| "done"
+	| "idle"
+	| "unknown";
 
 export interface SubagentDockEntry {
 	readonly id: string;
 	readonly label: string;
 	readonly state: DockNodeState;
+	readonly rawStatus: string | undefined;
 }
 
 export interface SubagentDockSnapshot {
@@ -57,6 +64,7 @@ const statePriority: Readonly<Record<DockNodeState, number>> = {
 	failed: 2,
 	done: 3,
 	idle: 4,
+	unknown: 5,
 };
 
 function mapTopologyState(state: string): DockNodeState {
@@ -72,7 +80,7 @@ function mapTopologyState(state: string): DockNodeState {
 	}
 	if (lower === "failed" || lower === "error") return "failed";
 	if (lower === "done" || lower === "completed") return "done";
-	return "idle";
+	return lower === "idle" ? "idle" : "unknown";
 }
 
 function mapThreadState(
@@ -80,13 +88,13 @@ function mapThreadState(
 	waiting: boolean,
 ): DockNodeState {
 	if (waiting) return "waiting";
-	if (thread === undefined) return "idle";
+	if (thread === undefined) return "unknown";
 	const key = stateKey(thread.status, thread.activeFlags ?? []);
 	if (key === "awaitingApproval") return "waiting";
 	if (key === "inProgress") return "working";
 	if (key === "failed") return "failed";
 	if (key === "completed") return "done";
-	return "idle";
+	return key === "idle" ? "idle" : "unknown";
 }
 
 export function canonicalTopologyState(rawState: string): CanonicalNodeState {
@@ -135,6 +143,7 @@ export function buildSubagentDockSnapshot(
 			id,
 			label: thread ? threadTitle(thread) : id,
 			state: mapThreadState(thread, waitingThreadIds.has(id)),
+			rawStatus: thread?.status,
 		});
 	}
 	if (topology !== null) {
@@ -148,6 +157,7 @@ export function buildSubagentDockSnapshot(
 				id: node.id,
 				label: node.label || existing?.label || node.id,
 				state: nextState,
+				rawStatus: node.state.trim() || undefined,
 			});
 		}
 	}

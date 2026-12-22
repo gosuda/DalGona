@@ -23,7 +23,7 @@ function commandText(detail: string) {
 			position: 1,
 			total: 1,
 			subagent: null,
-			onDecision: vi.fn(),
+			onDecision: vi.fn(() => true),
 		},
 	});
 	return container.querySelector("pre")?.textContent ?? "";

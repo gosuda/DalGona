@@ -85,7 +85,9 @@ class FakeRpc implements RpcPort {
 		this.handlers.onRequest(request);
 	}
 
-	respond(_id: RequestId, _result: JsonValue): void {}
+	respond(_id: RequestId, _result: JsonValue): boolean {
+		return true;
+	}
 
 	close(): void {}
 }
@@ -1337,6 +1339,66 @@ describe("login panel", () => {
 		const plain = screen.getByLabelText("API key for openai");
 		expect(plain.getAttribute("aria-describedby")).toMatch(/^[^ ]+-error$/);
 		expect(screen.queryByText(hint)).toBeNull();
+	});
+
+	test("a key typed for one provider is not kept or sent after picking another provider", async () => {
+		const { session, rpc } = await connected({
+			"dalgona/auth/providers": providers([
+				{ id: "openai", flows: ["apiKey"], signedIn: false },
+				{ id: "anthropic", flows: ["apiKey"], signedIn: false },
+			]),
+			"dalgona/auth/start": (params) => {
+				const id = (params as { target?: { id?: string } })?.target?.id ?? "";
+				return apiKeyStart(id, `tx-${id}`);
+			},
+			"dalgona/auth/submit": () => authSucceeded("anthropic", "tx-anthropic"),
+		});
+		session.openPanel("login");
+		render(LoginPanel, {
+			props: { session, open: true, onClose: vi.fn() },
+		});
+		await fireEvent.click(await screen.findByLabelText(/^openai/));
+		await fireEvent.input(screen.getByLabelText("API key for openai"), {
+			target: { value: "sk-openai-secret" },
+		});
+		await fireEvent.click(screen.getByLabelText(/^anthropic/));
+		const field = await screen.findByLabelText<HTMLInputElement>(
+			"API key for anthropic",
+		);
+		expect(field.value).toBe("");
+		await fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+		expect(screen.getByText("Enter the API key.")).toBeTruthy();
+		expect(
+			rpc.calls.filter((call) => call.method === "dalgona/auth/submit"),
+		).toEqual([]);
+	});
+
+	test("a successful API key login clears the key from the field", async () => {
+		const { session, rpc } = await connected({
+			"dalgona/auth/providers": providers([
+				{ id: "openai", flows: ["apiKey"], signedIn: false },
+			]),
+			"dalgona/auth/start": () => apiKeyStart("openai"),
+			"dalgona/auth/submit": () => authSucceeded("openai"),
+		});
+		session.openPanel("login");
+		render(LoginPanel, {
+			props: { session, open: true, onClose: vi.fn() },
+		});
+		await fireEvent.click(await screen.findByLabelText(/^openai/));
+		const field = screen.getByLabelText<HTMLInputElement>("API key for openai");
+		await fireEvent.input(field, { target: { value: "sk-test" } });
+		await fireEvent.click(screen.getByRole("button", { name: "Log in" }));
+		await vi.waitFor(() =>
+			expect(
+				rpc.calls.some((call) => call.method === "dalgona/auth/submit"),
+			).toBe(true),
+		);
+		await vi.waitFor(() =>
+			expect(
+				screen.getByLabelText<HTMLInputElement>("API key for openai").value,
+			).toBe(""),
+		);
 	});
 
 	test("a key hint that is not a string is refused at the boundary", () => {
