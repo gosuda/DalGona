@@ -264,6 +264,104 @@ func TestInvalidToolArgumentsFailTheStream(t *testing.T) {
 	}
 }
 
+func TestStreamedToolIdentityRejectsInvalidBatch(t *testing.T) {
+	t.Parallel()
+	const start = `{"index":0,"id":"a","function":{"name":"read"}}`
+	const valid = `{"index":0,"id":"a","function":{"name":"read","arguments":"{}"}}`
+	const orphan = `{"index":1,"function":{"arguments":"{\"path\":\"lost\"}"}}`
+	for name, fragments := range map[string][]string{
+		"reassigned ID": {
+			start, `{"index":0,"id":"b","function":{"name":"read","arguments":"{}"}}`,
+		},
+		"reassigned name": {
+			start, `{"index":0,"id":"a","function":{"name":"search","arguments":"{}"}}`,
+		},
+		"ID on two indices": {
+			valid, `{"index":1,"id":"a","function":{"name":"read","arguments":"{}"}}`,
+		},
+		"orphan arguments":           {orphan},
+		"orphan after resolved call": {valid, orphan},
+		"conflicting names in one fragment": {
+			`{"index":0,"id":"a","function":{"name":"read","arguments":"{}"},"custom":{"name":"search"}}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			summary := collectToolFragments(t, fragments...)
+			if summary.failure == nil || summary.failure.Err == nil || !bytes.Contains(summary.failure.Body, []byte(fragments[len(fragments)-1])) {
+				t.Errorf("want decode error on the invalid fragment, got %+v", summary.failure)
+			}
+			if len(summary.calls) != 0 || summary.stop != "" {
+				t.Errorf("invalid batch emitted calls = %+v, stop = %q", summary.calls, summary.stop)
+			}
+		})
+	}
+}
+
+func TestStreamedToolIdentityPreservesInterleavedCalls(t *testing.T) {
+	t.Parallel()
+	summary := collectToolFragments(t,
+		`{"index":3,"function":{"arguments":"{\"path\":"}}`,
+		`{"index":0,"id":"b","function":{"name":"search","arguments":"{\"query\":"}}`,
+		`{"index":3,"id":"a","function":{"name":"read","arguments":" \"a\""}}`,
+		`{"index":0,"function":{"arguments":"\"needle\""}}`,
+		`{"index":3,"function":{"arguments":"}"}}`,
+		`{"index":0,"id":"b","function":{"name":"search","arguments":"}"}}`,
+	)
+	if summary.failure != nil || summary.stop != "toolUse" || len(summary.calls) != 2 {
+		t.Fatalf("calls = %+v, stop = %q, error = %+v", summary.calls, summary.stop, summary.failure)
+	}
+	for i, want := range []struct{ id, name, args string }{
+		{"a", "read", `{"path": "a"}`},
+		{"b", "search", `{"query":"needle"}`},
+	} {
+		got := summary.calls[i]
+		if got.ID != want.id || got.Name != want.name || string(got.Args) != want.args || got.Freeform {
+			t.Errorf("call %d = %+v, want %+v", i, got, want)
+		}
+	}
+}
+
+func TestStreamedToolIdentityPreservesCustomInput(t *testing.T) {
+	t.Parallel()
+	summary := collectToolFragments(t,
+		`{"index":0,"id":"p","custom":{"name":"apply_patch","input":"first\n"}}`,
+		`{"index":0,"custom":{"input":" second"}}`,
+	)
+	if summary.failure != nil || summary.stop != "toolUse" || len(summary.calls) != 1 {
+		t.Fatalf("calls = %+v, stop = %q, error = %+v", summary.calls, summary.stop, summary.failure)
+	}
+	if call := summary.calls[0]; call.ID != "p" || call.Name != "apply_patch" || !call.Freeform || string(call.Args) != "first\n second" {
+		t.Fatalf("custom call = %+v", call)
+	}
+}
+
+type toolFragmentResponse string
+
+func (body toolFragmentResponse) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(string(body))),
+	}, nil
+}
+
+func collectToolFragments(t *testing.T, fragments ...string) streamSummary {
+	t.Helper()
+	const prefix = `data: {"choices":[{"index":0,"delta":{"tool_calls":[`
+	const separator = "]}}]}\n\n" + prefix
+	const finish = `]},"finish_reason":"tool_calls"}]}` + "\n\ndata: [DONE]\n\n"
+	body := prefix + strings.Join(fragments, separator) + finish
+	provider := New(Config{
+		BaseURL: "https://chat.invalid", APIKey: testKey,
+		Client: &http.Client{Transport: toolFragmentResponse(body), Timeout: 5 * time.Second},
+		Retry: model.RetryOptions{Sleep: func(context.Context, time.Duration) error {
+			return errors.New("unexpected tool stream retry")
+		}},
+	})
+	return collectStream(t, provider, stubRequest())
+}
+
 type streamTimeoutTransport struct {
 	attempts atomic.Int32
 	partial  io.Reader

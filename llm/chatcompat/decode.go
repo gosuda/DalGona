@@ -2,6 +2,7 @@ package chatcompat
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -120,7 +121,9 @@ func (s *responseState) handleChoice(choice choice) error {
 		s.stream.Emit(model.ReasoningDelta{Text: reasoning})
 	}
 	for _, call := range choice.Delta.ToolCalls {
-		s.applyToolDelta(call)
+		if err := s.applyToolDelta(call); err != nil {
+			return err
+		}
 	}
 	if choice.Finish == "" {
 		return nil
@@ -160,28 +163,44 @@ func chatcompatStopReason(reason string) (string, error) {
 	}
 }
 
-func (s *responseState) applyToolDelta(value toolDelta) {
-	call := s.tool(value)
-	name := value.Function.Name
-	if name == "" {
-		name = value.Custom.Name
+func (s *responseState) applyToolDelta(value toolDelta) error {
+	s.sawTool = true
+	index, err := s.toolIndex(value)
+	if err != nil {
+		return err
 	}
-	if call.Name == "" {
-		call.Name = name
+	if conflictingToolField(value.Function.Name, value.Custom.Name) {
+		return fmt.Errorf("chatcompat: conflicting function and custom names at tool index %d", index)
 	}
-	if value.ID != "" {
+	call := s.tool(index)
+	if conflictingToolField(call.ID, value.ID) {
+		return fmt.Errorf("chatcompat: conflicting IDs at tool index %d", index)
+	}
+	name := cmp.Or(value.Function.Name, value.Custom.Name)
+	if conflictingToolField(call.Name, name) {
+		return fmt.Errorf("chatcompat: conflicting names at tool index %d", index)
+	}
+	if call.ID == "" && value.ID != "" {
+		if s.idIndexes == nil {
+			s.idIndexes = make(map[string]int)
+		}
 		call.ID = value.ID
+		s.idIndexes[value.ID] = index
 	}
+	call.Name = cmp.Or(call.Name, name)
 	call.Args = append(call.Args, value.Function.Arguments...)
 	if value.Custom.Input != "" {
 		call.Freeform = true
 		call.Args = append(call.Args, value.Custom.Input...)
 	}
-	s.sawTool = true
+	return nil
 }
 
-func (s *responseState) tool(value toolDelta) *model.ToolCall {
-	index := s.toolIndex(value)
+func conflictingToolField(bound, incoming string) bool {
+	return bound != "" && incoming != "" && bound != incoming
+}
+
+func (s *responseState) tool(index int) *model.ToolCall {
 	if s.calls == nil {
 		s.calls = make(map[int]*model.ToolCall)
 	}
@@ -189,35 +208,37 @@ func (s *responseState) tool(value toolDelta) *model.ToolCall {
 		s.calls[index] = &model.ToolCall{}
 		s.order = append(s.order, index)
 	}
-	if value.ID != "" {
-		if s.idIndexes == nil {
-			s.idIndexes = make(map[string]int)
-		}
-		s.idIndexes[value.ID] = index
-	}
 	return s.calls[index]
 }
 
-func (s *responseState) toolIndex(value toolDelta) int {
+func (s *responseState) toolIndex(value toolDelta) (int, error) {
+	if index, ok := s.idIndexes[value.ID]; ok {
+		if value.HasIndex && value.Index != index {
+			return 0, fmt.Errorf("chatcompat: same tool ID at indices %d and %d", index, value.Index)
+		}
+		return index, nil
+	}
 	if value.HasIndex {
 		s.nextIndex = max(s.nextIndex, value.Index+1)
-		return value.Index
-	}
-	if index, ok := s.idIndexes[value.ID]; ok {
-		return index
+		return value.Index, nil
 	}
 	index := s.nextIndex
 	s.nextIndex++
-	return index
+	return index, nil
 }
 
 func (s *responseState) emitCalls() error {
 	for _, index := range s.order {
 		call := s.calls[index]
+		if call.Name == "" {
+			return fmt.Errorf("chatcompat: missing name at tool index %d", index)
+		}
 		if err := s.finishCall(call); err != nil {
 			return err
 		}
-		s.stream.Emit(*call)
+	}
+	for _, index := range s.order {
+		s.stream.Emit(*s.calls[index])
 	}
 	s.calls = nil
 	s.order = nil
