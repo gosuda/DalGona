@@ -141,6 +141,64 @@ func TestUsageFallback(t *testing.T) {
 	}
 }
 
+func TestNullUsageIsAbsentAndExplicitZeroWins(t *testing.T) {
+	t.Parallel()
+	const (
+		choiceCounts    = `data: {"choices":[{"index":0,"delta":{},"usage":{"prompt_tokens":5,"completion_tokens":2}}]}` + "\n\n"
+		topNull         = `data: {"choices":[{"index":0,"delta":{},"usage":{"prompt_tokens":5,"completion_tokens":2}}],"usage":null}` + "\n\n"
+		topNullFirst    = `data: {"usage":null,"choices":[{"index":0,"delta":{},"usage":{"prompt_tokens":5,"completion_tokens":2}}]}` + "\n\n"
+		bothNull        = `data: {"choices":[{"index":0,"delta":{},"usage":null}],"usage":null}` + "\n\n"
+		onlyTopNull     = `data: {"choices":[],"usage":null}` + "\n\n"
+		onlyChoiceNull  = `data: {"choices":[{"index":0,"delta":{},"usage":null}]}` + "\n\n"
+		topZero         = `data: {"choices":[{"index":0,"delta":{},"usage":{"prompt_tokens":9,"completion_tokens":4}}],"usage":{"prompt_tokens":0,"completion_tokens":0}}` + "\n\n"
+		choiceZero      = `data: {"choices":[{"index":0,"delta":{},"usage":{"prompt_tokens":0,"completion_tokens":0}}],"usage":null}` + "\n\n"
+		topCountsNullIn = `data: {"choices":[{"index":0,"delta":{},"usage":null}],"usage":{"prompt_tokens":5,"completion_tokens":2}}` + "\n\n"
+	)
+	counted := model.Usage{Input: 5, Output: 2}
+	for _, tc := range []struct {
+		name string
+		body string
+		want model.Usage
+	}{
+		{"top-level null uses choice counts", topNull + chatFinishFrame, counted},
+		{"top-level null before choices uses choice counts", topNullFirst + chatFinishFrame, counted},
+		{"choice null keeps top-level counts", topCountsNullIn + chatFinishFrame, counted},
+		{"top-level counts survive null at both levels", chatUsageFrame + bothNull + chatFinishFrame, counted},
+		{"choice counts survive null at both levels", choiceCounts + bothNull + chatFinishFrame, counted},
+		{"counts survive top-level null", chatUsageFrame + onlyTopNull + chatFinishFrame, counted},
+		{"counts survive choice null", chatUsageFrame + onlyChoiceNull + chatFinishFrame, counted},
+		{"counts survive null after finish", chatFinishFrame + chatUsageFrame + bothNull, counted},
+		{"top-level zeros beat choice counts", chatUsageFrame + topZero + chatFinishFrame, model.Usage{}},
+		{"choice zeros replace earlier counts", chatUsageFrame + choiceZero + chatFinishFrame, model.Usage{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := finiteChatTerminator(t, tc.body+chatDoneFrame)
+			if got.failure != nil || got.done != 1 || got.usageAtDone != tc.want {
+				t.Fatalf("got %+v; want one completion with usage %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMalformedUsageFailsTheStream(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{`7`, `"5"`, `true`, `[]`, `{"prompt_tokens":"5"}`} {
+		for _, tc := range []struct{ name, event string }{
+			{"top level", `{"choices":[],"usage":` + value + `}`},
+			{"choice", `{"choices":[{"index":0,"delta":{},"usage":` + value + `}]}`},
+		} {
+			t.Run(tc.name+" "+value, func(t *testing.T) {
+				t.Parallel()
+				got := finiteChatTerminator(t, chatTextFrame+chatUsageFrame+"data: "+tc.event+"\n\n"+chatFinishFrame+chatDoneFrame)
+				if got.failure == nil || string(got.failure.Body) != tc.event || got.done != 0 {
+					t.Fatalf("got %+v; want a failure retaining %s", got, tc.event)
+				}
+			})
+		}
+	}
+}
+
 func TestUsageCachePrecedence(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

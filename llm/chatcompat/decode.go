@@ -321,8 +321,7 @@ func decodeResponseEvent(data []byte) (responseEvent, error) {
 		case "choices":
 			err = readChoices(decoder, &value.Choices)
 		case "usage":
-			value.HasUsage = true
-			err = readUsage(decoder, &value.Usage)
+			value.HasUsage, err = readOptionalUsage(decoder, &value.Usage)
 		case "error":
 			value.Error, err = model.ReadProviderError(decoder)
 		default:
@@ -364,8 +363,7 @@ func readChoice(decoder *jsontext.Decoder, choice *choice) error {
 		case "finish_reason":
 			err = model.ReadNullableString(decoder, &choice.Finish)
 		case "usage":
-			choice.HasUsage = true
-			err = readUsage(decoder, &choice.Usage)
+			choice.HasUsage, err = readOptionalUsage(decoder, &choice.Usage)
 		default:
 			err = decoder.SkipValue()
 		}
@@ -471,6 +469,13 @@ func readCustomFunction(decoder *jsontext.Decoder, function *customFunction) err
 		}
 		return err
 	})
+}
+
+func readOptionalUsage(decoder *jsontext.Decoder, usage *usage) (bool, error) {
+	if decoder.PeekKind() == 'n' {
+		return false, decoder.SkipValue()
+	}
+	return true, readUsage(decoder, usage)
 }
 
 func readUsage(decoder *jsontext.Decoder, usage *usage) error {
