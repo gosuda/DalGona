@@ -21,9 +21,7 @@ func endpoint(t *testing.T, media, reply string) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", media)
-		if _, err := io.WriteString(w, reply); err != nil {
-			t.Errorf("write search reply: %v", err)
-		}
+		_, _ = io.WriteString(w, reply)
 	}))
 	t.Cleanup(srv.Close)
 	return srv.URL
@@ -39,6 +37,7 @@ func TestSearchFramesRequireOneCompleteValue(t *testing.T) {
 		{"ordinary", "application/json", reply, true},
 		{"stream", "text/event-stream; charset=utf-8", "data: {\"type\":\"progress\"}\n\ndata: " + reply + "\n\ndata: [DONE]\n\n", true},
 		{"extra value", "application/json", reply + "{}", false},
+		{"truncated", "application/json", reply[:len(reply)-1], false},
 		{"extra value in event", "text/event-stream", "data: " + reply + "{}\n\n", false},
 		{"failed after evidence", "text/event-stream", "data: " + reply + "\n\ndata: {\"type\":\"response.failed\"}\n\n", false},
 		{"over limit", "application/json", reply + strings.Repeat(" ", (4<<20)+1-len(reply)), false},
