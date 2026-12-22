@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/app"
+	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/rpcserver"
@@ -120,11 +121,11 @@ func diagnosticChecks(d rpc.DiagnosticsRunResult) []string {
 
 func clearProviderEnvironment(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{
-		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "DEVIN_API_KEY",
-		"CHATGPT_API_KEY", "ANTIGRAVITY_API_KEY", "CURSOR_API_KEY", "OPENAI_BASE_URL",
-	} {
-		t.Setenv(name, "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	for _, id := range auth.Providers() {
+		for _, name := range auth.ProviderEnvNames(id) {
+			t.Setenv(name, "")
+		}
 	}
 }
 

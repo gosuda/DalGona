@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gosuda/dalgona/internal/dal/auth"
 )
 
 type listServer struct {
@@ -61,6 +63,9 @@ func providerConfig(t *testing.T, home string, servers map[string]*listServer) {
 	for id, server := range servers {
 		fmt.Fprintf(&text, "[providers.%s]\nbase_url = %q\napi_key_env = \"%s_KEY\"\n\n", id, server.URL, strings.ToUpper(id))
 		t.Setenv(strings.ToUpper(id)+"_KEY", "")
+		for _, name := range auth.ProviderEnvNames(id) {
+			t.Setenv(name, "")
+		}
 	}
 	writeFile(t, filepath.Join(home, "config.toml"), text.String())
 	store := storeOf(t, home)
@@ -178,6 +183,9 @@ func TestOnlineDeclarativeProviderSelectsConfiguredWire(t *testing.T) {
 	cfg := fmt.Sprintf("[[providers]]\nid = \"anth\"\nwire = \"anthropic-messages\"\nbase_url = %q\napi_key_env = \"ANTH_KEY\"\n\n[[providers]]\nid = \"resp\"\nwire = \"openai-responses\"\nbase_url = %q\napi_key_env = \"RESP_KEY\"\n", anthServer.URL, respServer.URL)
 	t.Setenv("ANTH_KEY", "")
 	t.Setenv("RESP_KEY", "")
+	for _, name := range slices.Concat(auth.ProviderEnvNames("anth"), auth.ProviderEnvNames("resp")) {
+		t.Setenv(name, "")
+	}
 	writeFile(t, filepath.Join(home, "config.toml"), cfg)
 	store := storeOf(t, home)
 	if err := store.SetAPIKey("anth", stubKey+"-anth"); err != nil {
