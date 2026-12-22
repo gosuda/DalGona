@@ -241,6 +241,17 @@ func requireJSONEOF(d *jsontext.Decoder) error {
 }
 
 func verifyRecord(line []byte, wantSeq uint64, wantPrev string) record {
+	r := verifyRecordBody(line)
+	if authenticRecord(r) && r.seq != wantSeq {
+		r.kind = lineSeq
+	}
+	if r.kind == lineOK && r.prev != wantPrev {
+		r.kind = lineLink
+	}
+	return r
+}
+
+func verifyRecordBody(line []byte) record {
 	r := record{kind: lineParse}
 	if len(line)+1 > maxLine {
 		return r
@@ -250,26 +261,26 @@ func verifyRecord(line []byte, wantSeq uint64, wantPrev string) record {
 		return r
 	}
 	r.seq, r.prev, r.hash, r.crc, r.ev = parsed.seq, parsed.prev, parsed.hash, parsed.crc, parsed.ev
-	if parsed.seq != wantSeq {
-		r.kind = lineSeq
-		return r
-	}
 	if crc32.Checksum(parsed.ev, castagnoli) != parsed.crc {
 		r.kind = lineCRC
 		return r
 	}
-	sum := hashRecord(parsed.prev, parsed.seq, parsed.ev)
-	want, ok := parseHex32(parsed.hash)
-	if !ok || !bytes.Equal(want[:], sum[:]) {
+	if !hashMatches(parsed.prev, parsed.seq, parsed.ev, parsed.hash) {
 		r.kind = lineHash
-		return r
-	}
-	if parsed.prev != wantPrev {
-		r.kind = lineLink
 		return r
 	}
 	r.kind = lineOK
 	return r
+}
+
+func hashMatches(prev string, seq uint64, ev []byte, hash string) bool {
+	want, ok := parseHex32(hash)
+	sum := hashRecord(prev, seq, ev)
+	return ok && bytes.Equal(want[:], sum[:])
+}
+
+func authenticRecord(r record) bool {
+	return r.kind == lineOK || r.kind == lineCRC && hashMatches(r.prev, r.seq, r.ev, r.hash)
 }
 
 func encodeLine(buf []byte, seq uint64, prev, hash string, ev []byte) []byte {
