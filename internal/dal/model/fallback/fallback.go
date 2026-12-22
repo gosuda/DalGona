@@ -500,6 +500,7 @@ type attemptResult struct {
 	outcome   Outcome
 	failure   model.Error
 	postDelta bool
+	held      []model.Event
 }
 
 type candidateOutcome struct {
@@ -661,6 +662,7 @@ func consumeAttempt(ctx context.Context, target Candidate, lease pool.Lease, req
 	for {
 		event, nextErr := stream.Next(ctx)
 		if errors.Is(nextErr, io.EOF) {
+			releaseHeld(&state, cb.Emit)
 			return state, nil
 		}
 		if nextErr != nil {
@@ -681,27 +683,55 @@ func dispatchStreamEvent(event model.Event, state *attemptResult, emit func(mode
 		}
 		return fail, true
 	}
+	if !state.postDelta && waitsForContent(event) {
+		state.held = append(state.held, event)
+		return model.Error{}, false
+	}
+	if marksContent(event) {
+		releaseHeld(state, emit)
+		state.postDelta = true
+	}
 	applyStreamEvent(event, state)
 	emitEvent(emit, event)
 	return model.Error{}, false
 }
 
 func applyStreamEvent(event model.Event, state *attemptResult) {
+	if handoff, ok := event.(model.Handoff); ok && handoff.To != "" {
+		state.outcome.ServingModel = handoff.To
+	}
+}
+
+func releaseHeld(state *attemptResult, emit func(model.Event)) {
+	for i, event := range state.held {
+		if isUsage(event) && slices.ContainsFunc(state.held[i+1:], isUsage) {
+			continue
+		}
+		emitEvent(emit, event)
+	}
+	state.held = nil
+}
+
+func isUsage(event model.Event) bool {
+	_, ok := event.(model.Usage)
+	return ok
+}
+
+func waitsForContent(event model.Event) bool {
+	_, done := event.(model.Done)
+	return done || isUsage(event)
+}
+
+func marksContent(event model.Event) bool {
 	switch e := event.(type) {
-	case model.Handoff:
-		if e.To != "" {
-			state.outcome.ServingModel = e.To
-		}
 	case model.TextDelta:
-		if e.Text != "" {
-			state.postDelta = true
-		}
+		return e.Text != ""
 	case model.ReasoningDelta:
-		if e.Text != "" {
-			state.postDelta = true
-		}
+		return e.Text != ""
 	case model.ToolCall:
-		state.postDelta = true
+		return true
+	default:
+		return false
 	}
 }
 

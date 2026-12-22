@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -519,4 +520,234 @@ func TestRouterClearsEffortWhenFallbackCapabilitiesUnknown(t *testing.T) {
 	if seenClamped != "low" {
 		t.Fatalf("known-capability fallback reasoning = %q, want low", seenClamped)
 	}
+}
+
+func TestRouterDropsFailedAttemptUsageBeforeFallback(t *testing.T) {
+	got := runPreContentUsageFallback(t, model.TextDelta{Text: "from-b"}, model.Done{StopReason: "stop"})
+	assertNoFailedUsage(t, got)
+}
+
+func TestRouterDropsEverythingFromAnAttemptThatFailsAfterDone(t *testing.T) {
+	router := fallback.NewRouter(pool.New(pool.Options{Store: seedFallbackStore(t)}))
+	fail := &model.HTTPError{Status: http.StatusServiceUnavailable, Err: errors.New("503")}
+	var events []model.Event
+	outcome, err := router.Execute(t.Context(), usageFallbackPlan(), model.Request{Model: "claude-opus-5-5"}, fallback.Callbacks{
+		Sleep: func(context.Context, time.Duration) error { return nil },
+		Emit:  func(event model.Event) { events = append(events, event) },
+		Open: func(ctx context.Context, target fallback.Candidate, _ pool.Lease, _ model.Request) (model.Stream, error) {
+			if target.Provider == "anthropic" {
+				return scriptedStream(ctx, model.Usage{Input: 100}, model.Done{StopReason: "stop"}, model.Error{Status: http.StatusServiceUnavailable, Err: fail}), nil
+			}
+			return scriptedStream(ctx, model.TextDelta{Text: "from-b"}, model.Done{StopReason: "stop"}), nil
+		},
+	})
+	if err != nil || outcome.ServingProvider != "openai" {
+		t.Fatalf("fallback = (%+v, %v)", outcome, err)
+	}
+	want := []model.Event{model.TextDelta{Text: "from-b"}, model.Done{StopReason: "stop"}}
+	if !slices.Equal(events, want) {
+		t.Fatalf("events = %#v, want %#v", events, want)
+	}
+}
+
+func TestRouterKeepsOnlyWinningAttemptUsage(t *testing.T) {
+	got := runPreContentUsageFallback(t, model.Usage{Input: 7}, model.TextDelta{Text: "from-b"}, model.Done{StopReason: "stop"})
+	assertFallbackUsage(t, got, model.Usage{Input: 7})
+	early := collectSingleProviderEvents(t, model.Usage{Input: 4}, model.Usage{Input: 100}, model.TextDelta{Text: "ok"}, model.Usage{Input: 100, Output: 2}, model.Done{StopReason: "stop"})
+	assertHeldBeforeWin(t, early, model.Usage{Input: 100}, model.Usage{Input: 100, Output: 2})
+	bare := collectSingleProviderEvents(t, model.Usage{Input: 100})
+	assertUsagePresent(t, bare, model.Usage{Input: 100})
+}
+
+func TestRouterDisablesFallbackAfterContent(t *testing.T) {
+	got := runContentThenError(t)
+	assertContentStopsFallback(t, got)
+}
+
+func usageFallbackPlan() fallback.Plan {
+	return fallback.Plan{
+		Primary:       fallback.Candidate{Provider: "anthropic", Model: "claude-opus-5-5"},
+		FallbackChain: []fallback.Candidate{{Provider: "openai", Model: "gpt-6.1-sol"}},
+	}
+}
+
+type usageFallbackObs struct {
+	outcome        fallback.Outcome
+	err            error
+	events         []model.Event
+	anthropicOpens int
+	openaiOpens    int
+}
+
+func runPreContentUsageFallback(t *testing.T, winner ...model.Event) usageFallbackObs {
+	t.Helper()
+	store := seedFallbackStore(t)
+	router := fallback.NewRouter(pool.New(pool.Options{Store: store}))
+	var got usageFallbackObs
+	got.outcome, got.err = router.Execute(t.Context(), usageFallbackPlan(), model.Request{Model: "claude-opus-5-5"}, fallback.Callbacks{
+		Sleep: func(context.Context, time.Duration) error { return nil },
+		Emit:  func(event model.Event) { got.events = append(got.events, event) },
+		Open: func(ctx context.Context, target fallback.Candidate, _ pool.Lease, _ model.Request) (model.Stream, error) {
+			return openUsageAttempt(ctx, target, &got, winner)
+		},
+	})
+	return got
+}
+
+func openUsageAttempt(ctx context.Context, target fallback.Candidate, got *usageFallbackObs, winner []model.Event) (model.Stream, error) {
+	if target.Provider == "anthropic" {
+		got.anthropicOpens++
+		fail := &model.HTTPError{Status: http.StatusServiceUnavailable, Err: errors.New("503")}
+		return scriptedStream(ctx, model.Usage{Input: 100}, model.Error{Status: http.StatusServiceUnavailable, Err: fail}), nil
+	}
+	got.openaiOpens++
+	return scriptedStream(ctx, winner...), nil
+}
+
+func assertNoFailedUsage(t *testing.T, got usageFallbackObs) {
+	t.Helper()
+	if got.err != nil || got.outcome.ServingProvider != "openai" || got.anthropicOpens != 4 || got.openaiOpens != 1 {
+		t.Fatalf("fallback = (%+v, %v) opens=%d/%d", got.outcome, got.err, got.anthropicOpens, got.openaiOpens)
+	}
+	if len(eventUsages(got.events)) != 0 || !hasText(got.events, "from-b") || !hasDone(got.events) {
+		t.Fatalf("events = %#v, want B text and no usage", got.events)
+	}
+}
+
+func assertFallbackUsage(t *testing.T, got usageFallbackObs, want model.Usage) {
+	t.Helper()
+	if got.err != nil || got.outcome.ServingProvider != "openai" || got.anthropicOpens != 4 {
+		t.Fatalf("fallback = (%+v, %v) anthropic opens=%d", got.outcome, got.err, got.anthropicOpens)
+	}
+	assertHeldBeforeWin(t, got.events, want)
+}
+
+func collectSingleProviderEvents(t *testing.T, events ...model.Event) []model.Event {
+	t.Helper()
+	store := seedFallbackStore(t)
+	router := fallback.NewRouter(pool.New(pool.Options{Store: store}))
+	var got []model.Event
+	plan := fallback.Plan{Primary: fallback.Candidate{Provider: "anthropic", Model: "claude-opus-5-5"}}
+	_, err := router.Execute(t.Context(), plan, model.Request{Model: "claude-opus-5-5"}, fallback.Callbacks{
+		Emit: func(event model.Event) { got = append(got, event) },
+		Open: func(ctx context.Context, _ fallback.Candidate, _ pool.Lease, _ model.Request) (model.Stream, error) {
+			return scriptedStream(ctx, events...), nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+type contentStopObs struct {
+	outcome fallback.Outcome
+	err     error
+	opens   int
+	events  []model.Event
+}
+
+func runContentThenError(t *testing.T) contentStopObs {
+	t.Helper()
+	store := seedFallbackStore(t)
+	router := fallback.NewRouter(pool.New(pool.Options{Store: store}))
+	var got contentStopObs
+	got.outcome, got.err = router.Execute(t.Context(), usageFallbackPlan(), model.Request{Model: "claude-opus-5-5"}, fallback.Callbacks{
+		Emit: func(event model.Event) { got.events = append(got.events, event) },
+		Open: func(ctx context.Context, _ fallback.Candidate, _ pool.Lease, _ model.Request) (model.Stream, error) {
+			got.opens++
+			return scriptedStream(ctx, model.Usage{Input: 100}, model.TextDelta{Text: "partial"}, model.Error{Status: http.StatusTooManyRequests, Err: errors.New("cut")}), nil
+		},
+	})
+	return got
+}
+
+func assertContentStopsFallback(t *testing.T, got contentStopObs) {
+	t.Helper()
+	if got.err == nil || got.opens != 1 || got.outcome.State != fallback.StateTerminalExhausted {
+		t.Fatalf("post-content = (%+v, %v) opens=%d", got.outcome, got.err, got.opens)
+	}
+	assertHeldBeforeWin(t, got.events, model.Usage{Input: 100})
+	if !hasText(got.events, "partial") {
+		t.Fatalf("events = %#v, want partial text", got.events)
+	}
+}
+
+func eventUsages(events []model.Event) []model.Usage {
+	var usages []model.Usage
+	for _, event := range events {
+		if usage, ok := event.(model.Usage); ok {
+			usages = append(usages, usage)
+		}
+	}
+	return usages
+}
+
+func usagesEqual(got, want []model.Usage) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func assertHeldBeforeWin(t *testing.T, events []model.Event, want ...model.Usage) {
+	t.Helper()
+	if !usagesEqual(eventUsages(events), want) || (len(want) > 0 && !heldPrecedesWin(events, want[0])) {
+		t.Fatalf("events = %#v, want usages %#v before the win", events, want)
+	}
+}
+
+func assertUsagePresent(t *testing.T, events []model.Event, want model.Usage) {
+	t.Helper()
+	if !usagesEqual(eventUsages(events), []model.Usage{want}) {
+		t.Fatalf("events = %#v, want usage %#v", events, want)
+	}
+}
+
+func heldPrecedesWin(events []model.Event, held model.Usage) bool {
+	for _, event := range events {
+		if usage, ok := event.(model.Usage); ok && usage == held {
+			return true
+		}
+		if streamWin(event) {
+			return false
+		}
+	}
+	return false
+}
+
+func streamWin(event model.Event) bool {
+	switch value := event.(type) {
+	case model.TextDelta:
+		return value.Text != ""
+	case model.ReasoningDelta:
+		return value.Text != ""
+	case model.ToolCall, model.Done:
+		return true
+	default:
+		return false
+	}
+}
+
+func hasText(events []model.Event, text string) bool {
+	for _, event := range events {
+		if delta, ok := event.(model.TextDelta); ok && delta.Text == text {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDone(events []model.Event) bool {
+	for _, event := range events {
+		if _, ok := event.(model.Done); ok {
+			return true
+		}
+	}
+	return false
 }

@@ -252,6 +252,10 @@ When switching to a different wire or model, the router MUST clamp requested eff
 
 The router MUST honor `cooldown-expiry` as the default revert mode and MAY disable revert with `never`. `FallbackCircuitBreaker` MUST track open, half-open, and closed states per provider and report the remaining cooldown ETA. Fallback MUST NOT switch accounts, providers, or models after any stream delta emits. Post-delta failures MUST return terminal errors immediately and MUST NOT replay side effects.
 
+The router MUST hold usage and completion from the current attempt until that attempt emits content or its stream ends without an error. It MUST forward only the latest held usage. It MUST drop held events when that attempt fails and fallback moves on.
+
+A clean end of stream MUST forward held usage and completion. A usage event MUST NOT disable fallback by itself.
+
 Tier 1 and Tier 2 fallback selection MUST enforce `usage_reserve_pct` (default `10`). Subagents and background roles MUST skip slots whose cached remaining quota is at or below the reserve slice. Interactive user turns MUST stay prioritized and MAY consume the reserve slice.
 
 ## Provider quota fetchers and spend ledger
