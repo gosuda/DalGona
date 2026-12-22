@@ -4,9 +4,10 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"fmt"
 	"hash"
 	"math"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 type collector struct {
@@ -91,9 +92,9 @@ func (c *collector) headerProblem(env envelope) string {
 	case env.Key != c.job.key:
 		return "figure result content key does not match the request"
 	case env.Kind != expectedResult[c.job.request.Type]:
-		return fmt.Sprintf("figure result kind %q does not match the request", env.Kind)
+		return messages.FigureResultKindMismatch(env.Kind)
 	case env.Budget < 0 || env.Budget > resultByteLimit(env.Kind) || env.Chunks < 0 || env.Chunks > env.Budget:
-		return fmt.Sprintf("figure result declares %d bytes in %d chunks; the limit is %d bytes", env.Budget, env.Chunks, resultByteLimit(env.Kind))
+		return messages.FigureResultDeclares(env.Budget, env.Chunks, resultByteLimit(env.Kind))
 	}
 	return ""
 }
@@ -151,9 +152,9 @@ func (c *collector) completionProblem(env envelope) string {
 	case c.head == nil:
 		return "figure renderer completed before its result header"
 	case env.Chunks != c.count || env.Chunks != c.head.Chunks:
-		return fmt.Sprintf("figure completion counts %d chunks but %d arrived", env.Chunks, c.count)
+		return messages.FigureCompletionChunks(env.Chunks, c.count)
 	case env.Bytes != c.total || env.Bytes != c.head.Budget:
-		return fmt.Sprintf("figure completion counts %d bytes but %d arrived", env.Bytes, c.total)
+		return messages.FigureCompletionBytes(env.Bytes, c.total)
 	case env.Digest != hex.EncodeToString(c.digest.Sum(nil)):
 		return "figure result digest does not match its chunks"
 	}

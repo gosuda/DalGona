@@ -22,13 +22,16 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
-const longTitle = "Review the desktop keyboard and accessibility changes for the next release across all supported operating systems"
+const (
+	longTitle = "Review the desktop keyboard and accessibility changes for the next release across all supported operating systems"
+	helpDraft = "Review this change"
+)
 
 func Cases() []cases.Case {
 	out := []cases.Case{
 		{Component: 20, Route: "panel", State: "long-context", Step: "open", Scene: guitest.Scene{Panel: "usage", Label: "Spend summary", Setup: func(f *guitest.Fixture) error { f.Threads[0].Name = longTitle; return nil }}, Exercise: longContext},
 		{Component: 20, Route: "panel", State: "overflow", Step: "scroll-body", Scene: guitest.Scene{Panel: "help", Label: "All shortcuts"}, Exercise: scrollHelp},
-		{Component: 20, Route: "panel", State: "dismissed", Step: "escape", Scene: guitest.Scene{Panel: "help", Label: "All shortcuts"}, Exercise: dismissHelp},
+		{Component: 20, Route: "panel", State: "dismissed", Step: "escape", Scene: guitest.Scene{Panel: "help", Label: "All shortcuts", Draft: helpDraft}, Exercise: dismissHelp},
 		{Component: 23, Route: "help", State: "all", Step: "open", Scene: guitest.Scene{Panel: "help", Label: "All shortcuts"}, Exercise: func(t *testing.T, r *guitest.Rig) {
 			dialog(t, r, "Keys")
 			require(t, r.Wait("Composer", "Send, or steer while a turn runs", "Enter"))
@@ -88,23 +91,26 @@ func dialog(t *testing.T, r *guitest.Rig, title string) {
 func body(t *testing.T, r *guitest.Rig) image.Rectangle {
 	t.Helper()
 	bottom := button(t, r, "Close").Bounds.Min.Y
-	top := 0
-	for _, n := range r.Nodes {
-		switch n.Desc.Label {
-		case "All shortcuts", "Endpoint: Local", "Thread: Polish desktop chrome surfaces on Local":
-			top = n.Desc.Bounds.Max.Y
-		}
-	}
 	for _, n := range r.Access.Nodes {
 		switch n.Name {
 		case "Apply preset", "Refresh", "Save", "Use model":
 			bottom = min(bottom, n.Bounds.Min.Y)
 		}
 	}
-	if top == 0 || bottom <= top {
-		t.Fatalf("invalid modal body between context and footer: %d to %d", top, bottom)
+	var viewport image.Rectangle
+	for _, n := range r.Nodes {
+		b := n.Desc.Bounds
+		if n.Desc.Gestures&input.ScrollGesture == 0 || b.Min.Y <= 0 || b.Max.Y > bottom {
+			continue
+		}
+		if b.Dx()*b.Dy() > viewport.Dx()*viewport.Dy() {
+			viewport = b
+		}
 	}
-	return image.Rect(0, top, r.Size.X, bottom)
+	if viewport.Empty() {
+		t.Fatalf("no scrollable panel body above the footer at y=%d", bottom)
+	}
+	return viewport
 }
 
 func wheel(t *testing.T, r *guitest.Rig, delta float32) {
@@ -112,7 +118,7 @@ func wheel(t *testing.T, r *guitest.Rig, delta float32) {
 	area := body(t, r)
 	require(t, r.Input(pointer.Event{
 		Kind: pointer.Scroll, Source: pointer.Mouse,
-		Position: f32.Pt(float32(r.Size.X)/2, float32(area.Min.Y+area.Max.Y)/2), Scroll: f32.Pt(0, delta),
+		Position: f32.Pt(float32(area.Min.X+area.Max.X)/2, float32(area.Min.Y+area.Max.Y)/2), Scroll: f32.Pt(0, delta),
 	}))
 	require(t, r.Advance(0))
 }
@@ -137,13 +143,14 @@ func reveal(t *testing.T, r *guitest.Rig, label string, role platform.Role) plat
 		if has(r, label, role) {
 			break
 		}
-		wheel(t, r, 90)
+		wheel(t, r, float32(min(90, max(1, body(t, r).Dy()/2))))
 	}
 	n := r.Access.Find(t, label, role)
 	area := body(t, r)
 	if !n.Bounds.In(area) || n.Bounds.Empty() {
 		r.Access.Request(t, n, platform.ActionScrollIntoView)
 		require(t, r.Advance(0))
+		area = body(t, r)
 		n = r.Access.Find(t, label, role)
 	}
 	if n.Bounds.Min.Y >= area.Max.Y {
@@ -210,24 +217,22 @@ func dismissHelp(t *testing.T, r *guitest.Rig) {
 	require(t, r.Until("thread restored after Escape", func() bool {
 		return !has(r, "Keys", platform.RoleDialog) && r.HasLabel("Transcript")
 	}))
-	if r.Size == image.Pt(320, 320) && r.Metric.PxPerSp == 2 {
-		clippedComposer(t, r)
-		if r.Access.Tree.Snapshot().Focus() != "" {
-			t.Fatal("expected lost focus after Escape at minimum size")
-		}
-		return
-	}
-	if !r.Router.Source().Focused(r.Composer.FocusTag()) {
-		t.Fatal("Escape did not return focus to the composer")
-	}
+	activeMessage(t, r, helpDraft)
 }
 
-func clippedComposer(t *testing.T, r *guitest.Rig) {
+func activeMessage(t *testing.T, r *guitest.Rig, want string) {
 	t.Helper()
-	clipped := slices.ContainsFunc(r.Nodes, func(n input.SemanticNode) bool {
-		return n.Desc.Label == "Composer dock" && n.Desc.Bounds.Empty()
-	})
-	if !clipped || has(r, "Message", platform.RoleTextField) || has(r, "openai/reviewer", platform.RoleButton) {
-		t.Fatal("expected the clipped composer in the minimum-size baseline")
+	k := state.DraftKey{Endpoint: guitest.EndpointID, Window: guitest.WindowID, Thread: guitest.ThreadID}
+	field := r.Access.Find(t, "Message", platform.RoleTextField)
+	if field.Disabled || field.Bounds.Empty() || !field.Bounds.In(image.Rectangle{Max: r.Size}) {
+		t.Fatalf("Message unavailable in %v: %+v", r.Size, field)
+	}
+	if saved := r.View.Draft(k).Text; saved != want || field.Value != want {
+		t.Fatalf("saved draft %q and Message %q must both equal %q", saved, field.Value, want)
+	}
+	focus := r.Access.Tree.Snapshot().Focus()
+	focused := r.Router.Source().Focused(r.Composer.FocusTag())
+	if focus != field.ID || !focused {
+		t.Fatalf("Message %q at %v: semantic focus %q, composer focused=%t", field.ID, field.Bounds, focus, focused)
 	}
 }

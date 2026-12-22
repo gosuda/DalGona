@@ -103,6 +103,8 @@ const (
 	DiffNumberWidth       Dp = 29
 	DiffSignWidth         Dp = 17
 	DiffPadding           Dp = 5
+	TableCellPadY         Dp = 6
+	TableMinColWidth      Dp = 48
 	TargetNoteWidth       Dp = 112
 	ElapsedWidthChars        = 7
 )

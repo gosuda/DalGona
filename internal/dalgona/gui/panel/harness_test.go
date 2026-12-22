@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"gioui.org/f32"
 	"gioui.org/io/event"
 	"gioui.org/io/input"
@@ -284,10 +286,10 @@ func (h *harness) focus(tag event.Tag) {
 	h.settle()
 }
 
-func (h *harness) typeInto(f *field, text string) {
+func (h *harness) typeInto(f *form.Field, text string) {
 	h.t.Helper()
-	h.focus(f.editor.Tag())
-	at := len([]rune(f.text()))
+	h.focus(f.Ensure().Tag())
+	at := len([]rune(f.Text()))
 	h.router.Queue(key.EditEvent{Range: key.Range{Start: at, End: at}, Text: text})
 	h.settle()
 }
@@ -331,9 +333,9 @@ func (h *harness) reject(fragments ...string) {
 func (h *harness) call(method string) state.Call {
 	h.t.Helper()
 	calls := submitted[state.Call](h.intents)
-	for i := len(calls) - 1; i >= 0; i-- {
-		if calls[i].Method == method {
-			return calls[i]
+	for _, call := range slices.Backward(calls) {
+		if call.Method == method {
+			return call
 		}
 	}
 	h.t.Fatalf("no %s call among %v", method, h.intents)

@@ -72,93 +72,130 @@ func startDesktopTestBus(t *testing.T) string {
 }
 
 type heldFileChooser struct {
-	conn    *dbus.Conn
-	mu      sync.Mutex
-	parents []string
-	release chan struct{}
-	closed  chan dbus.ObjectPath
+	conn      *dbus.Conn
+	requested chan *heldRequest
+	closed    chan dbus.ObjectPath
 }
 
 type heldRequest struct {
-	path   dbus.ObjectPath
-	closed chan dbus.ObjectPath
+	path    dbus.ObjectPath
+	parent  string
+	publish chan struct{}
+	release chan string
+	closed  chan dbus.ObjectPath
 }
 
-func (r heldRequest) Close() *dbus.Error {
+func (r *heldRequest) Close() *dbus.Error {
 	r.closed <- r.path
 	return nil
 }
 
 func (f *heldFileChooser) OpenFile(sender dbus.Sender, parent, _ string, options map[string]dbus.Variant) (dbus.ObjectPath, *dbus.Error) {
 	var token string
-	_ = options["handle_token"].Store(&token)
-	path := dbus.ObjectPath("/org/freedesktop/portal/desktop/request/" + strings.ReplaceAll(strings.TrimPrefix(string(sender), ":"), ".", "_") + "/" + token)
-	f.mu.Lock()
-	f.parents = append(f.parents, parent)
-	f.mu.Unlock()
-	_ = f.conn.Export(heldRequest{path: path, closed: f.closed}, path, "org.freedesktop.portal.Request")
+	if err := options["handle_token"].Store(&token); err != nil {
+		return "", dbus.MakeFailedError(err)
+	}
+	owner := strings.ReplaceAll(strings.TrimPrefix(string(sender), ":"), ".", "_")
+	r := &heldRequest{
+		path:   dbus.ObjectPath("/org/freedesktop/portal/desktop/request/" + owner + "/" + token),
+		parent: parent, publish: make(chan struct{}), release: make(chan string, 1), closed: f.closed,
+	}
+	select {
+	case f.requested <- r:
+	case <-f.conn.Context().Done():
+		return "", dbus.MakeFailedError(dbus.ErrClosed)
+	}
+	select {
+	case <-r.publish:
+	case <-f.conn.Context().Done():
+		return "", dbus.MakeFailedError(dbus.ErrClosed)
+	}
+	if err := f.conn.Export(r, r.path, "org.freedesktop.portal.Request"); err != nil {
+		return "", dbus.MakeFailedError(err)
+	}
 	go func() {
-		<-f.release
-		_ = f.conn.Emit(path, "org.freedesktop.portal.Request.Response", uint32(0),
-			map[string]dbus.Variant{"uris": dbus.MakeVariant([]string{"file:///home/u/a%20b.txt"})})
+		select {
+		case uri := <-r.release:
+			_ = f.conn.Emit(r.path, "org.freedesktop.portal.Request.Response", uint32(0),
+				map[string]dbus.Variant{"uris": dbus.MakeVariant([]string{uri})})
+		case <-f.conn.Context().Done():
+		}
 	}()
-	return path, nil
+	return r.path, nil
 }
 
-func serveHeldChooser(t *testing.T, address string) *heldFileChooser {
+func dialogRig(t *testing.T) (*Window, *heldFileChooser) {
 	t.Helper()
+	address := startDesktopTestBus(t)
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", address)
+	t.Setenv("AT_SPI_BUS_ADDRESS", address)
+	t.Setenv("DISPLAY", "")
 	conn, err := dbus.Connect(address)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	f := &heldFileChooser{conn: conn, release: make(chan struct{}), closed: make(chan dbus.ObjectPath, 1)}
+	f := &heldFileChooser{conn: conn, requested: make(chan *heldRequest, 1), closed: make(chan dbus.ObjectPath, 2)}
 	if err := conn.Export(f, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.FileChooser"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := conn.RequestName("org.freedesktop.portal.Desktop", dbus.NameFlagDoNotQueue); err != nil {
 		t.Fatal(err)
 	}
-	return f
+	return New(new(app.Window), platform.NewAccessibilityTree(4, nil)), f
 }
 
 func x11View() app.X11ViewEvent {
 	return app.X11ViewEvent{Window: 0x4a00007}
 }
 
-func TestWindowDialogFollowsTheViewGeneration(t *testing.T) {
-	address := startDesktopTestBus(t)
-	t.Setenv("DBUS_SESSION_BUS_ADDRESS", address)
-	t.Setenv("AT_SPI_BUS_ADDRESS", address)
-	t.Setenv("DISPLAY", "")
-	chooser := serveHeldChooser(t, address)
-	w := New(new(app.Window), platform.NewAccessibilityTree(4, nil))
-	attach := []platform.DialogRequest{{Kind: platform.DialogOpenFiles, Title: "Attach files"}}
-	if err := w.ShowDialog(attach[0]); !errors.Is(err, ErrNoView) {
-		t.Fatalf("dialog before a view: %v, want ErrNoView", err)
+func (f *heldFileChooser) request(t *testing.T) *heldRequest {
+	return f.requestForParent(t, "x11:4a00007")
+}
+
+func (f *heldFileChooser) requestForParent(t *testing.T, parent string) *heldRequest {
+	t.Helper()
+	select {
+	case r := <-f.requested:
+		if r.parent != parent {
+			t.Fatalf("expected a dialog for parent %q, got %q", parent, r.parent)
+		}
+		return r
+	case <-time.After(10 * time.Second):
+		t.Fatal("the portal never received the dialog")
+		return nil
 	}
-	_ = w.HandleEvent(t.Context(), x11View())
-	if err := w.ShowDialog(attach[0]); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.ShowDialog(attach[0]); !errors.Is(err, ErrDialogOpen) {
-		t.Fatalf("second dialog: %v, want ErrDialogOpen", err)
-	}
-	close(chooser.release)
+}
+
+func requireDialogFile(t *testing.T, w *Window, req platform.DialogRequest, name string) {
+	t.Helper()
 	select {
 	case got := <-w.DialogOutcomes():
-		if got.Err != nil || !slices.Equal(got.Result.Files, []string{"/home/u/a b.txt"}) {
-			t.Fatalf("outcome %+v", got)
+		if got.Window != w.Generation() || got.Request.Title != req.Title || got.Err != nil || !slices.Equal(got.Result.Files, []string{name}) {
+			t.Fatalf("outcome %+v, want %s from the current view", got, name)
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the dialog outcome never arrived")
 	}
-	chooser.mu.Lock()
-	parents := slices.Clone(chooser.parents)
-	chooser.mu.Unlock()
-	if !slices.Equal(parents, []string{"x11:4a00007"}) {
-		t.Fatalf("portal parents %q, want the X11 window", parents)
+}
+
+func TestWindowDialogFollowsTheViewGeneration(t *testing.T) {
+	w, chooser := dialogRig(t)
+	attach := platform.DialogRequest{Kind: platform.DialogOpenFiles, Title: "Attach files"}
+	if err := w.ShowDialog(attach); !errors.Is(err, ErrNoView) {
+		t.Fatalf("dialog before a view: %v, want ErrNoView", err)
 	}
+	_ = w.HandleEvent(t.Context(), x11View())
+	if err := w.ShowDialog(attach); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.ShowDialog(attach); !errors.Is(err, ErrDialogOpen) {
+		t.Fatalf("second dialog: %v, want ErrDialogOpen", err)
+	}
+	r := chooser.request(t)
+	close(r.publish)
+	r.release <- "file:///home/u/a%20b.txt"
+	requireDialogFile(t, w, attach, "/home/u/a b.txt")
 }
 
 func TestWindowDeliversDropsOnlyToTheirViewGeneration(t *testing.T) {
@@ -245,57 +282,128 @@ func TestWindowGenerationAdvancesWithEachValidView(t *testing.T) {
 	}
 }
 
+func (f *heldFileChooser) checkLateClose(t *testing.T, r *heldRequest, done <-chan struct{}) {
+	t.Helper()
+	close(r.publish)
+	select {
+	case path := <-f.closed:
+		if path != r.path {
+			t.Fatalf("closed request %q, want %q", path, r.path)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("closing the window did not close the portal request")
+	}
+	r.release <- "file:///home/u/stale.txt"
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the previous dialog did not finish")
+	}
+}
+
 func TestWindowCloseCancelsItsDialog(t *testing.T) {
-	address := startDesktopTestBus(t)
-	t.Setenv("DBUS_SESSION_BUS_ADDRESS", address)
-	t.Setenv("AT_SPI_BUS_ADDRESS", address)
-	t.Setenv("DISPLAY", "")
-	chooser := serveHeldChooser(t, address)
-	w := New(new(app.Window), platform.NewAccessibilityTree(4, nil))
+	w, chooser := dialogRig(t)
 	_ = w.HandleEvent(t.Context(), x11View())
 	if err := w.ShowDialog(platform.DialogRequest{Kind: platform.DialogChooseFolder, Title: "Choose workspace folder"}); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.After(10 * time.Second)
-	waitPortalRequest(t, chooser, deadline)
+	first := chooser.request(t)
 	_ = w.HandleEvent(t.Context(), app.X11ViewEvent{})
-	expectPortalClosed(t, chooser, deadline)
-	expectNoDialogOutcome(t, w, chooser)
-}
-
-func waitPortalRequest(t *testing.T, chooser *heldFileChooser, deadline <-chan time.Time) {
-	t.Helper()
-	for {
-		chooser.mu.Lock()
-		asked := len(chooser.parents)
-		chooser.mu.Unlock()
-		if asked == 1 {
-			return
-		}
-		select {
-		case <-deadline:
-			t.Fatal("the portal never received the dialog")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
-}
-
-func expectPortalClosed(t *testing.T, chooser *heldFileChooser, deadline <-chan time.Time) {
-	t.Helper()
-	select {
-	case <-chooser.closed:
-	case <-deadline:
-		t.Fatal("closing the window did not close the portal request")
-	}
-}
-
-func expectNoDialogOutcome(t *testing.T, w *Window, chooser *heldFileChooser) {
-	t.Helper()
-	close(chooser.release)
+	chooser.checkLateClose(t, first, w.dialogDone)
 	select {
 	case got := <-w.DialogOutcomes():
 		t.Fatalf("a dialog outcome reached a closed window: %+v", got)
-	case <-time.After(200 * time.Millisecond):
+	default:
+	}
+}
+
+func TestWindowDialogNewGenerationWhileOldHandleHeld(t *testing.T) {
+	w, chooser := dialogRig(t)
+	_ = w.HandleEvent(t.Context(), x11View())
+	if err := w.ShowDialog(platform.DialogRequest{Kind: platform.DialogOpenFiles, Title: "First"}); err != nil {
+		t.Fatal(err)
+	}
+	first, done := chooser.request(t), w.dialogDone
+	_ = w.HandleEvent(t.Context(), app.X11ViewEvent{})
+	_ = w.HandleEvent(t.Context(), x11View())
+	req := platform.DialogRequest{Kind: platform.DialogOpenFiles, Title: "Second"}
+	if err := w.ShowDialog(req); err != nil {
+		t.Fatalf("replacement generation dialog blocked by held old handle: %v", err)
+	}
+	second := chooser.request(t)
+	chooser.checkLateClose(t, first, done)
+	if err := w.ShowDialog(req); !errors.Is(err, ErrDialogOpen) {
+		t.Fatalf("old dialog unlocked the current dialog: %v", err)
+	}
+	close(second.publish)
+	second.release <- "file:///home/u/request%202.txt"
+	requireDialogFile(t, w, req, "/home/u/request 2.txt")
+	select {
+	case path := <-chooser.closed:
+		t.Fatalf("unexpected extra close for request %q", path)
+	default:
+	}
+}
+
+func holdReplacementView(t *testing.T, w *Window) func() {
+	t.Helper()
+	first := w.Generation()
+	w.native.mu.Lock()
+	unlock := sync.OnceFunc(w.native.mu.Unlock)
+	t.Cleanup(unlock)
+	attached := make(chan struct{})
+	go func() {
+		defer close(attached)
+		_ = w.HandleEvent(t.Context(), app.X11ViewEvent{Window: 0x4a00009})
+	}()
+	deadline := time.After(10 * time.Second)
+	for w.Generation() == first {
+		select {
+		case <-deadline:
+			t.Fatal("the replacement view never started a new generation")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	return func() {
+		unlock()
+		select {
+		case <-attached:
+		case <-deadline:
+			t.Fatal("the replacement view never finished attaching")
+		}
+	}
+}
+
+func TestWindowDialogWaitsForReplacementViewAttachment(t *testing.T) {
+	w, chooser := dialogRig(t)
+	_ = w.HandleEvent(t.Context(), x11View())
+	if err := w.ShowDialog(platform.DialogRequest{Kind: platform.DialogOpenFiles, Title: "First"}); err != nil {
+		t.Fatal(err)
+	}
+	first, done := chooser.request(t), w.dialogDone
+	finish := holdReplacementView(t, w)
+	req := platform.DialogRequest{Kind: platform.DialogOpenFiles, Title: "Replacement"}
+	if err := w.ShowDialog(req); !errors.Is(err, ErrNoView) {
+		t.Fatalf("dialog during attachment: %v, want ErrNoView", err)
+	}
+	finish()
+	if err := w.ShowDialog(req); err != nil {
+		t.Fatal(err)
+	}
+	second := chooser.requestForParent(t, "x11:4a00009")
+	chooser.checkLateClose(t, first, done)
+	if err := w.ShowDialog(req); !errors.Is(err, ErrDialogOpen) {
+		t.Fatalf("old dialog unlocked the replacement: %v", err)
+	}
+	close(second.publish)
+	second.release <- "file:///home/u/new.txt"
+	requireDialogFile(t, w, req, "/home/u/new.txt")
+	select {
+	case got := <-w.DialogOutcomes():
+		t.Fatalf("unexpected extra dialog outcome: %+v", got)
+	case path := <-chooser.closed:
+		t.Fatalf("unexpected extra close for request %q", path)
+	default:
 	}
 }
 
@@ -307,20 +415,21 @@ func TestWindowPublishesDialogHandlesAtomically(t *testing.T) {
 	w := New(new(app.Window), platform.NewAccessibilityTree(4, nil))
 	_ = w.HandleEvent(t.Context(), x11View())
 	var racers sync.WaitGroup
-	for i := 0; i < 16; i++ {
-		racers.Add(2)
-		go func() { defer racers.Done(); _ = w.HandleEvent(t.Context(), x11View()) }()
-		go func() {
-			defer racers.Done()
+	for range 16 {
+		racers.Go(func() { _ = w.HandleEvent(t.Context(), x11View()) })
+		racers.Go(func() {
 			_ = w.ShowDialog(platform.DialogRequest{Kind: platform.DialogOpenFiles, Title: "Attach files"})
-		}()
+		})
 	}
 	racers.Wait()
 	_ = w.HandleEvent(t.Context(), app.X11ViewEvent{})
+	quiet := time.NewTimer(500 * time.Millisecond)
+	defer quiet.Stop()
 	for {
 		select {
 		case <-w.DialogOutcomes():
-		case <-time.After(500 * time.Millisecond):
+			quiet.Reset(500 * time.Millisecond)
+		case <-quiet.C:
 			return
 		}
 	}
@@ -372,12 +481,10 @@ func (s *stalledX11) serve() {
 		if err != nil {
 			return
 		}
-		s.served.Add(1)
-		go func() {
-			defer s.served.Done()
+		s.served.Go(func() {
 			defer conn.Close()
 			s.handshake(conn)
-		}()
+		})
 	}
 }
 
@@ -496,15 +603,19 @@ func expectStalledOrigin(t *testing.T, origin func() image.Point) {
 
 func waitCachedOrigin(t *testing.T, origin func() image.Point) {
 	t.Helper()
-	deadline := time.After(10 * time.Second)
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTimer(10 * time.Millisecond)
+	defer poll.Stop()
 	for {
 		if got := origin(); got == image.Pt(11, 22) {
 			return
 		}
+		poll.Reset(10 * time.Millisecond)
 		select {
-		case <-deadline:
+		case <-deadline.C:
 			t.Fatal("the origin cache never received the asynchronous refresh")
-		case <-time.After(10 * time.Millisecond):
+		case <-poll.C:
 		}
 	}
 }
@@ -513,13 +624,11 @@ func hammerCachedOrigin(t *testing.T, origin func() image.Point) {
 	t.Helper()
 	var burst sync.WaitGroup
 	for range 16 {
-		burst.Add(1)
-		go func() {
-			defer burst.Done()
+		burst.Go(func() {
 			if got := origin(); got != image.Pt(11, 22) {
 				t.Errorf("a cached origin query returned %v, want (11,22)", got)
 			}
-		}()
+		})
 	}
 	burst.Wait()
 }

@@ -80,27 +80,27 @@ func (s *Shell) updateAppMenu(gtx layout.Context) {
 		}
 		if s.apps.items[i].Clicked(gtx) && s.appReason(entry) == "" {
 			s.apps.open = false
-			s.runApp(entry)
+			s.runApp(entry, originEntry(&s.apps.items[i], gtx.Now))
 		}
 	}
 }
 
-func (s *Shell) runApp(entry int) {
+func (s *Shell) runApp(entry int, activation overlayEntry) {
 	switch entry {
 	case appNewWindow:
 		run(s.newWindow)
 	case appCloseWindow:
-		run(s.closeWindow)
+		s.requestCloseWindow(activation)
 	default:
 		if Commands[entry].Name == "run" {
-			s.runPaletteCommand("run")
+			s.runPaletteCommand("run", activation)
 			return
 		}
 		r := Route{Panel: Commands[entry].Name, Thread: s.open}
 		if r.Panel == helpRoute {
 			r.Context = s.appContext()
 		}
-		s.openPanel(r, &s.apps.toggle)
+		s.openPanelEntry(r, &s.apps.toggle, activation)
 	}
 }
 
@@ -120,11 +120,18 @@ func run(action func()) {
 }
 
 func (s *Shell) trackContext(gtx layout.Context) {
+	s.switching.focused = nil
 	switch {
 	case s.composerFocused(gtx):
 		s.context = contextComposer
+		s.switching.focused = s.parts.Composer.FocusTag()
 	case s.parts.Transcript != nil && gtx.Focused(s.parts.Transcript.FocusTag()):
 		s.context = contextTranscript
+		s.switching.focused = s.parts.Transcript.FocusTag()
+	case s.sidebar.filterFocused(gtx):
+		s.switching.focused = s.sidebar.filter.Tag()
+	case s.focus.focusedLast != nil && gtx.Focused(s.focus.focusedLast):
+		s.switching.focused = s.focus.focusedLast
 	}
 }
 

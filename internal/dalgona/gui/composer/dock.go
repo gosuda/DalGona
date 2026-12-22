@@ -4,6 +4,7 @@ package composer
 
 import (
 	"context"
+	"crypto/sha256"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/editor"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -27,9 +29,10 @@ type Dock struct {
 	key           state.DraftKey
 	bound         bool
 	draft         localDraft
+	positions     map[state.DraftKey]draftPosition
 	pending       pendingSubmit
 	ticket        uint64
-	sent          map[state.ThreadKey][]string
+	sent          map[state.DraftKey][]string
 	recall        recall
 	guard         interruptGuard
 	palette       palette
@@ -46,6 +49,12 @@ type Dock struct {
 	pendingQuotes []string
 	recipeCall    state.CallID
 	ui            dockWidgets
+}
+
+type draftPosition struct {
+	revision  uint64
+	digest    [sha256.Size]byte
+	selection textinput.Range
 }
 
 type localDraft struct {
@@ -70,17 +79,21 @@ func New(host Host) (*Dock, error) {
 	d := &Dock{
 		host:     host,
 		editor:   ed,
-		sent:     map[state.ThreadKey][]string{},
+		sent:     map[state.DraftKey][]string{},
 		recall:   recall{browsing: -1},
 		shell:    shellState{chipped: map[shellChipKey]bool{}, excluded: map[shellChipKey]bool{}, shown: map[uint64]bool{}},
 		attach:   attachments{arrivals: make(chan arrival, arrivalQueue), ctx: pasteCtx, stop: stopPaste, shown: map[string]bool{}, images: map[string]*chipImage{}},
 		external: externalEditor{results: make(chan externalEditResult, 2)},
-		queue:    followUpQueue{steer: map[uint64]*clickable{}, edit: map[uint64]*clickable{}, remove: map[uint64]*clickable{}},
+		queue:    followUpQueue{steer: map[uint64]*form.Control{}, edit: map[uint64]*form.Control{}, remove: map[uint64]*form.Control{}},
 	}
 	return d, nil
 }
 
 func (d *Dock) FocusTag() event.Tag { return d.editor.Tag() }
+
+func (d *Dock) Composing() bool {
+	return d.editor.Composing() || d.search.open && d.search.editor != nil && d.search.editor.Composing()
+}
 
 func (d *Dock) TextInputFocused(gtx layout.Context) bool {
 	return gtx.Focused(d.editor.Tag()) || d.search.focused(gtx)
@@ -133,7 +146,11 @@ func (d *Dock) render(gtx layout.Context, env frame) layout.Dimensions {
 	d.applyPendingQuotes(env)
 	d.external.drain(d, env)
 	d.attach.drain(gtx, d, env)
-	d.handleClicks(gtx, env)
+	input := gtx
+	if env.Modal || d.editor.Composing() {
+		input = gtx.Disabled()
+	}
+	d.handleClicks(input, env)
 	d.search.update(gtx, d, env)
 	d.handlePowerShortcuts(gtx, env)
 	d.handleQueueRecall(gtx, env)
@@ -158,6 +175,9 @@ func (d *Dock) bind(env frame) {
 	key := draftKey(env)
 	if d.bound && key == d.key {
 		return
+	}
+	if d.bound {
+		d.savePosition()
 	}
 	d.bound, d.key = true, key
 	d.guard = interruptGuard{}
@@ -207,9 +227,26 @@ func appendQuoteBlock(existing, snippet string) string {
 	}
 }
 
+func (d *Dock) savePosition() {
+	current := d.editor.Draft()
+	end := len(current.Text)
+	if current.Selection == (textinput.Range{Start: end, End: end}) {
+		return
+	}
+	if d.positions == nil {
+		d.positions = make(map[state.DraftKey]draftPosition)
+	}
+	d.positions[d.key] = draftPosition{revision: d.draft.revision, digest: sha256.Sum256([]byte(current.Text)), selection: current.Selection}
+}
+
 func (d *Dock) load(v state.Draft) {
 	end := len(v.Text)
-	if d.setEditor(textinput.Draft{Text: v.Text, Selection: textinput.Range{Start: end, End: end}}) != nil {
+	selection := textinput.Range{Start: end, End: end}
+	if pos, ok := d.positions[d.key]; ok && pos.revision == v.Revision && pos.digest == sha256.Sum256([]byte(v.Text)) {
+		selection = pos.selection
+	}
+	delete(d.positions, d.key)
+	if d.setEditor(textinput.Draft{Text: v.Text, Selection: selection}) != nil {
 		return
 	}
 	d.releaseChips()

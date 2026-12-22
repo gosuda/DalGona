@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/f32"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
@@ -34,6 +36,36 @@ func idleHarness(t *testing.T, host Host) *harness {
 }
 
 func tenLines() string { return strings.Repeat("row\r\n", pasteChipLines) }
+
+func TestCompositionOwnsPointerSubmission(t *testing.T) {
+	for _, tc := range []struct{ turn, action string }{
+		{"", "Send"}, {"running", "Steer"}, {"running", "Queue follow-up"},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			h := newHarness(t, Host{})
+			h.view.openThread(tc.turn)
+			h.focus()
+			h.typeText("a")
+			h.router.Queue(
+				key.EditEvent{Range: key.Range{Start: 1, End: 1}, Text: "한"},
+				key.CompositionEvent{Start: 1, End: 2},
+				key.SelectionEvent{Start: 2, End: 2},
+			)
+			h.frame()
+			h.frame()
+			if !h.dock.editor.Composing() || h.text() != "a" {
+				t.Fatal("preedit did not keep the committed prefix separate")
+			}
+			h.click(tc.action)
+			if len(intentsOf[state.Send](h))+len(intentsOf[state.Steer](h))+len(intentsOf[state.Enqueue](h)) != 0 {
+				t.Fatalf("%s submitted a partial composition", tc.action)
+			}
+			if h.text() != "a" || !h.dock.editor.Composing() {
+				t.Fatalf("%s discarded the active composition: %q", tc.action, h.text())
+			}
+		})
+	}
+}
 
 func TestEnterSendsTypedTextThenPastedChip(t *testing.T) {
 	h := idleHarness(t, Host{}).withClipboard(platform.ClipboardContent{Text: tenLines()})
@@ -876,16 +908,60 @@ func TestFloatingSlashPopupDoesNotShiftEditorPosition(t *testing.T) {
 	}
 }
 
+func TestSelectorReleaseCannotWriteAReplacementModel(t *testing.T) {
+	h := quickSelectorHarness(t)
+	h.ax = accesstest.New()
+	h.env.ComposerHeight = 116
+	h.env.CompletionHeight = 240
+	h.typeText("keep this")
+	h.click("Model: claude-sonnet-4")
+	row := h.ax.Find(t, "GPT-5.4", platform.RoleMenuItem)
+	center := row.Bounds.Min.Add(row.Bounds.Size().Div(2))
+	at := f32.Pt(float32(center.X), float32(center.Y))
+	h.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: at})
+	h.frame()
+	model := &h.view.endpoints[0].Models[1]
+	model.ID, model.DisplayName = "replacement-id", "Replacement model"
+	h.router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: at})
+	h.frame()
+	h.frame()
+	if calls := intentsOf[state.Call](h); len(calls) != 0 || h.text() != "keep this" {
+		t.Fatalf("old press wrote after model replacement: calls=%v text=%q", calls, h.text())
+	}
+	replacement := h.ax.Find(t, "Replacement model", platform.RoleMenuItem)
+	h.ax.Request(t, replacement, platform.ActionActivate)
+	h.frame()
+	h.frame()
+	calls := intentsOf[state.Call](h)
+	if len(calls) != 1 || calls[0].Method != "config/batchWrite" || calls[0].Endpoint != testEndpoint {
+		t.Fatalf("fresh model activation sent %v", calls)
+	}
+	batch, ok := calls[0].Params.(settingBatch)
+	if !ok || !slices.Contains(batch.Edits, settingEdit{KeyPath: "model", Value: "replacement-id", MergeStrategy: "replace"}) {
+		t.Fatalf("fresh activation did not select the replacement: %#v", calls[0].Params)
+	}
+}
+
+func TestNoPromptsWritesApprovalValue(t *testing.T) {
+	h := quickSelectorHarness(t)
+	h.click("Approval: Ask")
+	h.click("No prompts")
+	assertBatchWriteCall(t, h, "approval", "yolo")
+}
+
 func TestApprovalChangeKeepsPendingThreadEffortUntilReply(t *testing.T) {
 	h := quickSelectorHarness(t)
 	h.click("Effort: medium")
 	h.click("high")
 	role := assertThreadEffort(t, h, "high")
-	h.click("Approval: ask")
-	h.click("auto")
+	h.click("Approval: Ask")
+	h.click("Auto")
 	calls := intentsOf[state.Call](h)
 	if len(calls) != 2 || calls[1].Method != "config/batchWrite" {
 		t.Fatalf("missing approval change: %+v", calls)
+	}
+	if batch, ok := calls[1].Params.(settingBatch); !ok || len(batch.Edits) != 1 || batch.Edits[0] != (settingEdit{KeyPath: "approval", Value: "auto", MergeStrategy: "replace"}) {
+		t.Fatalf("approval display label changed the setting: %#v", calls[1].Params)
 	}
 	if len(intentsOf[state.CancelCall](h)) != 0 {
 		t.Fatal("approval change discarded the pending thread effort")
@@ -904,7 +980,7 @@ func TestInlineQuickSelectorsSetThreadEffortWithZeroIdleFrames(t *testing.T) {
 	call := assertThreadEffort(t, h, "high")
 	close(call.Selector.Done)
 	h.frame()
-	h.click("Approval: ask")
+	h.click("Approval: Ask")
 	h.press(key.NameEscape, 0)
 	if h.dock.selectors.isOpen() {
 		t.Fatal("Escape must close open quick selector")
@@ -968,13 +1044,13 @@ func TestEffortSelectorPreservesAutoAndDoesNotShiftApprovalWhenPicked(t *testing
 	tv := h.view.threads[testThreadKey]
 	tv.Effort = "auto"
 	h.frame()
-	before, ok := h.node("Approval: ask")
+	before, ok := h.node("Approval: Ask")
 	if !ok || !h.shows("Effort: auto") {
 		t.Fatal("missing effort or approval before the first pick")
 	}
 	tv.TurnEffort = &state.TurnEffort{Level: "high", Auto: true}
 	h.frame()
-	after, ok := h.node("Approval: ask")
+	after, ok := h.node("Approval: Ask")
 	if !ok || before.Desc.Bounds != after.Desc.Bounds || !h.shows("Effort: auto · high") {
 		t.Fatalf("auto pick changed the selector layout or lost its label: %v to %v", before.Desc.Bounds, after.Desc.Bounds)
 	}
@@ -1002,7 +1078,7 @@ func TestEffortSelectorSavesAutoForDraftAndThread(t *testing.T) {
 	}
 }
 
-func assertBatchWriteCall(t *testing.T, h *harness, keyPath string, value any) state.Call {
+func assertBatchWriteCall(t *testing.T, h *harness, keyPath string, value any) {
 	t.Helper()
 	calls := intentsOf[state.Call](h)
 	if len(calls) != 1 || calls[0].Method != "config/batchWrite" || calls[0].Endpoint != testEndpoint {
@@ -1012,7 +1088,6 @@ func assertBatchWriteCall(t *testing.T, h *harness, keyPath string, value any) s
 	if !ok || len(batch.Edits) != 1 || batch.Edits[0].KeyPath != keyPath || batch.Edits[0].Value != value {
 		t.Fatalf("batch params = %#v", calls[0].Params)
 	}
-	return calls[0]
 }
 
 func TestModelChangeRechecksAttachedImages(t *testing.T) {
@@ -1105,47 +1180,47 @@ func TestComposerSandboxPickerUsesDraftOnlyWithoutOpenThread(t *testing.T) {
 	thread := h.view.threads[testThreadKey]
 	thread.Sandbox = ""
 	h.frame()
-	if !h.shows("Sandbox: workspace") {
+	if !h.shows("Sandbox: Workspace write") {
 		t.Fatal("thread without a sandbox choice must show the configured workspace mode")
 	}
 
 	h.env.Thread = state.ThreadKey{Endpoint: testEndpoint}
 	h.frame()
-	if !h.shows("Sandbox: read-only") {
+	if !h.shows("Sandbox: Read-only") {
 		t.Fatal("new thread must show the draft's read-only mode")
 	}
 
 	h.env.Thread = testThreadKey
 	thread.Sandbox = "off"
 	h.frame()
-	if !h.shows("Sandbox: sandbox off") {
+	if !h.shows("Sandbox: Off") {
 		t.Fatal("thread's sandbox off choice must override the configured mode and the draft")
 	}
 
 	h.view.endpoints[0].DraftSandbox = ""
 	thread.Sandbox, thread.EffectiveSandbox = "read-only", "off"
 	h.frame()
-	if !h.shows("Sandbox: read-only") {
+	if !h.shows("Sandbox: Read-only") {
 		t.Fatal("thread that fell back to off must keep its requested read-only pill")
 	}
 
 	h.env.Thread = state.ThreadKey{Endpoint: testEndpoint}
 	h.frame()
-	if !h.shows("Sandbox: workspace") {
+	if !h.shows("Sandbox: Workspace write") {
 		t.Fatal("new thread without a draft choice must show the configured workspace mode")
 	}
 }
 
 func TestComposerSandboxPickerSwitchesThreadModeWithoutConfigWrite(t *testing.T) {
 	h := quickSelectorHarness(t)
-	h.click("Sandbox: workspace")
+	h.click("Sandbox: Workspace write")
 	if !h.dock.selectors.isOpen() {
 		t.Fatal("expected Sandbox quick selector to open")
 	}
-	if !h.shows("read-only") || !h.shows("workspace-write") || !h.shows("off") {
+	if !h.shows("Read-only") || !h.shows("Workspace write") || !h.shows("Off") {
 		t.Fatal("expected all 3 sandbox modes in selector")
 	}
-	h.click("read-only")
+	h.click("Read-only")
 	if got := intentsOf[state.Call](h); len(got) != 0 {
 		t.Fatalf("sandbox selector must not issue config/batchWrite, got %+v", got)
 	}
@@ -1206,8 +1281,10 @@ func TestSlashSandboxCommandSwitchesAndInspects(t *testing.T) {
 		t.Fatalf("routes = %+v, want sandbox inspect route", h.routes)
 	}
 	for _, fallback := range []string{"accept", "dangerously_accept", "dangerouslyAccept"} {
-		if got := sandboxDisplay(fallback); got != "sandbox off" {
-			t.Fatalf("sandboxDisplay(%q) = %q, want sandbox off", fallback, got)
+		h.view.threads[testThreadKey].Sandbox = fallback
+		h.frame()
+		if !h.shows("Sandbox: Off") {
+			t.Fatalf("requested mode %q was not shown as Off", fallback)
 		}
 	}
 }

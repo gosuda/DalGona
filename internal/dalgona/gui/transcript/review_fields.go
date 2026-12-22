@@ -7,14 +7,13 @@ import (
 	"cmp"
 	"errors"
 	"math"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
-	"gioui.org/widget"
-
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
@@ -47,9 +46,9 @@ type viewField struct {
 	data     []byte
 	err      error
 	asked    uint64
-	more     widget.Clickable
-	retry    widget.Clickable
-	restart  widget.Clickable
+	more     form.Control
+	retry    form.Control
+	restart  form.Control
 	pull     bool
 	shown    uint64
 	deferred bool
@@ -83,15 +82,15 @@ func (f *viewField) displayText(l *loader) (string, error) {
 func (f *viewField) state() string {
 	switch {
 	case !f.hasRef && f.suffix == "":
-		return "No content was recorded for this item."
+		return messages.ReaderNoContent
 	case f.hasRef && f.total == 0 && f.suffix == "":
-		return "Empty output."
+		return messages.ReaderEmptyOutput
 	case f.err != nil:
-		return "Loading stopped at byte " + strconv.FormatUint(f.next, 10) + ": " + f.err.Error()
+		return messages.ReaderLoadingStopped(f.next, f.err.Error())
 	case f.base > 0:
-		return "Showing from byte " + strconv.FormatUint(f.base, 10) + " of " + strconv.FormatUint(f.total, 10) + "; earlier output was released from memory."
+		return messages.ReaderReleasedOutput(f.base, f.total)
 	case !f.complete():
-		return "Showing " + byteSize(f.next) + " of " + byteSize(f.total) + "."
+		return messages.ReaderLoadingProgress(byteSize(f.next), byteSize(f.total))
 	}
 	return ""
 }

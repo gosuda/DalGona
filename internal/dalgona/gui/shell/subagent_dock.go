@@ -6,7 +6,6 @@ import (
 	"image"
 	"image/color"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +18,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
@@ -161,12 +161,12 @@ func (d *subagentDock) layoutSegments(gtx layout.Context, s *Shell, p theme.Pale
 func capsuleSegments(p theme.Palette, snap subagentSnapshot) []capsuleSegment {
 	segs := []capsuleSegment{
 		{text: "Agents", color: p.Text, weight: theme.WeightControl},
-		{text: strconv.Itoa(snap.waiting) + " waiting", color: p.Dim, weight: theme.WeightText},
-		{text: strconv.Itoa(snap.working) + " working", color: p.Dim, weight: theme.WeightText},
+		{text: messages.WindowAgentsWaiting(snap.waiting), color: p.Dim, weight: theme.WeightText},
+		{text: messages.WindowAgentsWorking(snap.working), color: p.Dim, weight: theme.WeightText},
 	}
 	if snap.failed > 0 {
 		segs = append(segs, capsuleSegment{
-			text:   strconv.Itoa(snap.failed) + " failed",
+			text:   messages.WindowAgentsFailed(snap.failed),
 			color:  p.FailedText,
 			weight: theme.WeightStrong,
 		})
@@ -189,11 +189,11 @@ func capsuleTextStyle(col color.NRGBA, weight theme.Weight) chrome.TextStyle {
 func subagentSummaryText(snap subagentSnapshot) string {
 	parts := []string{
 		"Agents",
-		strconv.Itoa(snap.waiting) + " waiting",
-		strconv.Itoa(snap.working) + " working",
+		messages.WindowAgentsWaiting(snap.waiting),
+		messages.WindowAgentsWorking(snap.working),
 	}
 	if snap.failed > 0 {
-		parts = append(parts, strconv.Itoa(snap.failed)+" failed")
+		parts = append(parts, messages.WindowAgentsFailed(snap.failed))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -238,7 +238,7 @@ func tallyAgentWord(snap *subagentSnapshot, id string, word uilanguage.State) {
 	case uilanguage.Waiting:
 		snap.waiting++
 		snap.waitingIDs = append(snap.waitingIDs, id)
-	case uilanguage.Working:
+	case uilanguage.Working, uilanguage.Stopping:
 		snap.working++
 	case uilanguage.Failed:
 		snap.failed++

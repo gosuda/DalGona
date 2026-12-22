@@ -145,7 +145,20 @@ They also fail when the table names a test function that does not exist.
 Required component scenarios include the following cases.
 
 - Open each panel from its documented command and keyboard route.
+- Replay the same edit, rejection, save, conflict, and dismissal in a standard panel and a management form.
+- Check field focus, error association, and one dispatch per operation in both forms.
 - Preserve the opener's focus after save, cancel, and failure.
+- Scroll the label of a modal or docked Files field out of view. Verify that typing still edits only the visible field.
+  Scroll the editor past either edge. Verify that the hidden editor no longer receives input.
+- Scroll the last action out of a dock without a footer. Verify that Space cannot trigger the hidden action.
+- Save a code block while detached. Verify the exported bytes and confirm that Jump to latest did not intercept the click.
+- Open a link at double text size. Verify that the confirmation scrolls without moving or obscuring the document.
+- With Find, link feedback, and Jump to latest visible, edit the query and verify each action remains reachable.
+- Jump to the latest message from Find. Verify Escape closes Find and restores focus to the transcript.
+- Deliver a link result during Find, then repeat after focus moves. Keep the visible match in view without taking focus.
+- Scroll the document as a link result arrives. Verify the wheel movement and horizontal code position survive.
+- Drag a selection into the feedback area. Verify scrolling starts at the document edge and stops on release.
+- Copy a patch and navigate across hunks. Verify the chosen hunk and its line numbers remain visible after measurement.
 - Keep request actions reachable while their details exceed the window height.
 - Show complete model, effort, approval, and sandbox state in the declared status details.
 - Navigate a tree containing a failed child, a running child, and an archived branch.
@@ -165,6 +178,7 @@ T09. Keyboard tests MUST cover each shortcut at the correct focus owner.
 Global shortcuts MUST NOT consume text editing, terminal input, or active IME composition.
 The double-Escape interrupt window MUST use a controllable clock.
 The implementation MUST test focus restoration after the opener is removed from the model.
+Hold Space while another input starts a save. Releasing Space after the save finishes MUST NOT repeat the action.
 
 ## Text, figures, and images
 
@@ -276,7 +290,13 @@ T17. Screen-reader tests MUST read the shell, endpoint lane labels, phase words,
 They MUST distinguish equal thread titles and identifiers by their endpoint labels.
 They MUST invoke actions and edit text through the OS accessibility API.
 Text-range tests MUST cover selection and virtualized document navigation.
+Headless tests MUST compare the approval, question, model picker, Settings, and both divider scenes with all three native mappings.
+They MUST check roles, bounds, enabled states, and actions independently of Gio defaults.
+Two failures with distinct identifiers and equal text MUST produce two announcements, even when one banner remains.
+A redraw MUST NOT repeat either announcement.
+Bridge tests MUST NOT substitute for a live reader.
 The live status channel MUST announce meaningful state changes without reading every streamed token.
+After a progress announcement is delivered or superseded, its deadline MUST NOT request another frame.
 
 T18. Native-handle tests MUST invalidate and recreate the platform view.
 Old callbacks MUST not access a destroyed window or a newer handle generation.
@@ -288,6 +308,7 @@ Native dialogs MUST preserve cancellation and return focus to a valid owner.
 T19. The visual fixture matrix MUST cover every theme, the narrow layout, the wide layout, high text scale, and high contrast.
 It MUST cover 100%, 125%, 150%, and 200% display scaling where the OS exposes those values.
 Reflow MUST remain usable at 320 logical pixels without whole-window horizontal scrolling.
+At double text size, scroll a tall header in both directions. Keep the reading area visible and its position fixed.
 Code, diagrams, diffs, and terminal inspection follow their declared local overflow rules.
 
 The matrix MUST verify the single-point priority, state words, focus ring, minimum targets, title truncation, and stable duration width.

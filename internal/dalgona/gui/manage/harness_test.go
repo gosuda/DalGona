@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"maps"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -289,6 +290,14 @@ func (r *rig) choose(_ context.Context, req platform.DialogRequest) (platform.Di
 	return platform.DialogResult{Files: []string{r.chosen}}, nil
 }
 
+func (r *rig) withoutReceipts(p shell.Panel) {
+	r.t.Helper()
+	r.daemon.caps.Features = maps.Clone(r.daemon.caps.Features)
+	delete(r.daemon.caps.Features, rpc.FeatureMutationReceipts)
+	r.daemon.caps.ReceiptMethods = nil
+	r.reconnectBuilder(p)
+}
+
 func (r *rig) connect(ids ...client.EndpointID) {
 	r.t.Helper()
 	for _, id := range ids {
@@ -328,7 +337,7 @@ func (r *rig) env() shell.Env {
 	}
 }
 
-func (r *rig) frame(p shell.Panel) []input.SemanticNode {
+func (r *rig) frame(p shell.Panel) {
 	r.t.Helper()
 	r.now = r.now.Add(16 * time.Millisecond)
 	ops := new(op.Ops)
@@ -339,15 +348,14 @@ func (r *rig) frame(p shell.Panel) []input.SemanticNode {
 	p.Layout(gtx, r.env())
 	r.router.Frame(ops)
 	r.nodes = r.router.AppendSemantics(nil)
-	return r.nodes
 }
 
-func (r *rig) settle(p shell.Panel, w *tasks) []input.SemanticNode {
+func (r *rig) settle(p shell.Panel, w *tasks) {
 	r.t.Helper()
 	w.running.Wait()
 	r.frame(p)
 	w.running.Wait()
-	return r.frame(p)
+	r.frame(p)
 }
 
 func (r *rig) find(label string) (input.SemanticNode, bool) {
@@ -388,10 +396,10 @@ func (r *rig) press(bounds image.Rectangle) {
 	)
 }
 
-func (r *rig) click(p shell.Panel, label string) []input.SemanticNode {
+func (r *rig) click(p shell.Panel, label string) {
 	r.t.Helper()
 	r.press(r.button(label).Desc.Bounds)
-	return r.frame(p)
+	r.frame(p)
 }
 
 func (r *rig) editor(label string) input.SemanticNode {
@@ -410,13 +418,13 @@ func (r *rig) editor(label string) input.SemanticNode {
 	return input.SemanticNode{}
 }
 
-func (r *rig) typeInto(p shell.Panel, label, text string) []input.SemanticNode {
+func (r *rig) typeInto(p shell.Panel, label, text string) {
 	r.t.Helper()
 	r.press(r.editor(label).Desc.Bounds)
 	r.frame(p)
 	r.router.Queue(key.EditEvent{Range: key.Range{Start: 0, End: 1 << 20}, Text: text})
 	r.frame(p)
-	return r.frame(p)
+	r.frame(p)
 }
 
 func (r *rig) shows(fragment string) bool {

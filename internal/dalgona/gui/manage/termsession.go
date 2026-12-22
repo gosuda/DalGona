@@ -82,6 +82,8 @@ type termSession struct {
 	writerDone chan struct{}
 	reading    bool
 	released   bool
+	detachOnce sync.Once
+	detachErr  error
 }
 
 func checkpointInfo(c rpc.TerminalCheckpoint) (terminal.CheckpointInfo, error) {
@@ -436,17 +438,21 @@ func (s *termSession) stopReading() {
 }
 
 func (s *termSession) detach() error {
-	s.stopReading()
-	<-s.readerDone
-	<-s.writerDone
-	var res rpc.TerminalDetachResult
-	_, att := s.cursors()
-	err := s.hub.call(s.b, metadataDeadline, rpc.MethodTerminalDetach, rpc.TerminalAttachmentParams{TerminalID: s.identity.TerminalID, AttachmentID: att.AttachmentID}, &res)
-	s.mu.Lock()
-	s.end = endReleased
-	s.mu.Unlock()
-	s.releaseWorkspace()
-	return err
+	s.detachOnce.Do(func() {
+		s.stopReading()
+		<-s.readerDone
+		<-s.writerDone
+		var res rpc.TerminalDetachResult
+		_, att := s.cursors()
+		s.detachErr = s.hub.call(s.b, metadataDeadline, rpc.MethodTerminalDetach, rpc.TerminalAttachmentParams{TerminalID: s.identity.TerminalID, AttachmentID: att.AttachmentID}, &res)
+		if s.detachErr != nil {
+			s.finish(endFailed, s.detachErr)
+		} else {
+			s.finish(endReleased, nil)
+		}
+		s.releaseWorkspace()
+	})
+	return s.detachErr
 }
 
 func (s *termSession) offsets() (uint64, uint64) {
@@ -513,6 +519,12 @@ func (s *termSession) window(v *terminal.View, top int64, height int, follow boo
 		v.Selection = s.replica.Extent(*sel)
 	}
 	return top
+}
+
+func (s *termSession) moveSelection(sel *terminal.Selection, move terminal.SelectionMove, top, height int64) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.replica.MoveSelection(sel, move, top, height)
 }
 
 func (s *termSession) readout() terminal.ReadableOutput {

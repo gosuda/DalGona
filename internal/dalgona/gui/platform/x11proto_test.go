@@ -308,3 +308,26 @@ func TestX11ErrorsNameTheRejectedRequest(t *testing.T) {
 		t.Fatalf("the connection failed after the protocol error: %v", err)
 	}
 }
+
+func TestX11ErrorCodesWithoutNamesKeepNumericFallback(t *testing.T) {
+	tests := []struct {
+		code  byte
+		value uint32
+		want  []string
+	}{
+		{code: 3, value: 0, want: []string{"request 20", "error Window", "value 0x0"}},
+		{code: 0, value: 0x1a2b, want: []string{"request 20", "error code 0", "value 0x1a2b"}},
+		{code: 42, value: 0xff, want: []string{"request 20", "error code 42", "value 0xff"}},
+	}
+	for _, tc := range tests {
+		text := (&x11Error{code: tc.code, major: 20, value: tc.value}).Error()
+		for _, want := range tc.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("x11Error{code %d, major 20, value %#x}.Error() = %q, want substring %q", tc.code, tc.value, text, want)
+			}
+		}
+		if strings.Contains(text, "error  ") {
+			t.Errorf("x11Error{code %d, major 20, value %#x}.Error() = %q, want no double space after \"error\"", tc.code, tc.value, text)
+		}
+	}
+}

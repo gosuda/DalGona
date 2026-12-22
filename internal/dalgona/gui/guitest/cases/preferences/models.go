@@ -75,16 +75,15 @@ func modelQuery(query string) func(*testing.T, *guitest.Rig) {
 		require(t, r.Until("model query and catalog loaded", func() bool {
 			return len(r.View.Endpoints()[0].Models) == 3 && r.View.Draft(k).Text == query
 		}))
-		if r.Size == image.Pt(320, 320) && r.Metric.PxPerSp == 2 {
-			clippedComposer(t, r)
-			return
-		}
-		if query == "@m:reviewer" {
+		r.Access.Request(t, r.Access.Find(t, "Message", platform.RoleTextField), platform.ActionFocus)
+		require(t, r.Advance(0))
+		activeMessage(t, r, query)
+		if query == "@m:archived" {
+			require(t, r.Wait("No matching models"))
+		} else {
 			reviewerSuggestion(t, r)
-			return
 		}
-		require(t, r.Wait("No matching models"))
-		if has(r, "archived", platform.RoleButton) {
+		if has(r, "archived", platform.RoleButton) || has(r, "Archived model", platform.RoleButton) {
 			t.Fatal("hidden model leaked into mention results")
 		}
 	}
@@ -110,6 +109,9 @@ func visibleSuggestion(t *testing.T, r *guitest.Rig, name string) platform.Seman
 	row, ok := r.Button(name)
 	if !ok || row.Desc.Bounds.Empty() || !row.Desc.Bounds.In(image.Rectangle{Max: r.Size}) {
 		t.Fatalf("model suggestion outside the composer: %v", row.Desc.Bounds)
+	}
+	if match.Bounds.Empty() || !match.Bounds.In(image.Rectangle{Max: r.Size}) {
+		t.Fatalf("%q in %v: native bounds %v, Gio bounds %v, selected=%t, selectable=%t, disabled=%t, description=%q", name, r.Size, match.Bounds, row.Desc.Bounds, match.Selected, match.Selectable, match.Disabled, match.Description)
 	}
 	return match
 }

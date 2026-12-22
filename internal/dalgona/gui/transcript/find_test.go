@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"gioui.org/f32"
 	"gioui.org/io/key"
@@ -31,7 +32,8 @@ func findText() string {
 
 func (h *harness) findQuery(query string) {
 	h.t.Helper()
-	h.router.Queue(key.EditEvent{Range: key.Range{Start: 0, End: 1 << 20}, Text: query})
+	end := utf8.RuneCountInString(query)
+	h.router.Queue(key.EditEvent{Range: key.Range{Start: 0, End: 1 << 20}, Text: query}, key.SelectionEvent{Start: end, End: end})
 	h.frame()
 }
 
@@ -64,7 +66,7 @@ func (h *harness) expectMatch(status string, block int) {
 
 func openTranscriptFind(t *testing.T, h *harness) {
 	t.Helper()
-	h.tap(h.textPoint("First"), 0)
+	h.tap(h.textPoint("First"))
 	h.keyPress("F", key.ModShortcut)
 	h.frame()
 	h.expect("Close find")
@@ -77,7 +79,7 @@ func pressFindBar(t *testing.T, h *harness) {
 	t.Helper()
 	before := h.tr.panes[h.key].sel.Selection
 	bar, _ := h.button("Close find")
-	h.tap(f32.Pt(float32(bar.Desc.Bounds.Min.X-40), float32(bar.Desc.Bounds.Max.Y+6)), 0)
+	h.tap(f32.Pt(float32(bar.Desc.Bounds.Min.X-40), float32(bar.Desc.Bounds.Max.Y+6)))
 	h.frame()
 	if got := h.tr.panes[h.key].sel.Selection; got != before || !h.router.Source().Focused(h.tr.find.field.Tag()) {
 		t.Fatal("a press on the find bar reached the transcript under it or left the find field")
@@ -95,6 +97,22 @@ func codeFold(t *testing.T, p *pane) document.Fold {
 	}
 	t.Fatal("the transcript has no foldable code block")
 	return document.Fold{}
+}
+
+func TestFindReportsPreeditToWindowShortcuts(t *testing.T) {
+	withTranscript(t, assistantTurn(findText()), func(t *testing.T, h *harness) {
+		h.frame()
+		openTranscriptFind(t, h)
+		h.router.Queue(key.EditEvent{Text: "한"}, key.CompositionEvent{Start: 0, End: 1}, key.SelectionEvent{Start: 1, End: 1})
+		h.frame()
+		if !h.tr.find.field.Composing() {
+			t.Fatal("expected Find preedit")
+		}
+		owner, ok := any(h.tr).(interface{ Composing() bool })
+		if !ok || !owner.Composing() {
+			t.Fatal("Find hid active composition from window shortcuts")
+		}
+	})
 }
 
 func TestFindSearchesTheThreadTranscriptAndRevealsEachMatch(t *testing.T) {
@@ -166,7 +184,7 @@ func TestFindNamesTheItemsThatAreOnlyPartlyLoaded(t *testing.T) {
 	withTranscript(t, spilled, func(t *testing.T, h *harness) {
 		h.click("Details")
 		h.settleUntil("Showing the last 10 of 9600 lines.")
-		h.tap(f32.Pt(10, 40), 0)
+		h.tap(f32.Pt(10, 40))
 		h.keyPress("F", key.ModShortcut)
 		h.frame()
 		h.findQuery("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde")

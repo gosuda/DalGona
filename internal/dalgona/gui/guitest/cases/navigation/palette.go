@@ -105,18 +105,20 @@ func chooseThread(t *testing.T, r *guitest.Rig) {
 }
 
 func slashMatches(t *testing.T, r *guitest.Rig) {
-	if draft := r.View.Draft(messageKey); draft.Text != "/mo" {
-		t.Fatalf("slash query changed: %q", draft.Text)
+	typeDraft(t, r, "/mo")
+	model, ok := r.Button("/model")
+	remote, another := r.Button("/remote")
+	if !ok || !another || !model.Desc.Selected || remote.Desc.Selected || model.Desc.Bounds.Min.Y >= remote.Desc.Bounds.Min.Y {
+		t.Fatalf("slash prefix did not outrank substring: model=%+v remote=%+v", model.Desc, remote.Desc)
 	}
-	if hiddenDock(t, r) {
-		if r.HasLabel("Commands") {
-			t.Fatal("hidden dock exposed slash suggestions")
-		}
-		return
-	}
-	first, ok := r.Button("/model")
-	second, another := r.Button("/remote")
-	if !ok || !another || !first.Desc.Selected || second.Desc.Selected || first.Desc.Bounds.Min.Y >= second.Desc.Bounds.Min.Y {
-		t.Fatalf("slash prefix did not outrank substring: model=%+v remote=%+v", first.Desc, second.Desc)
+	requireAccessibleSlashRanking(t, r)
+}
+
+func requireAccessibleSlashRanking(t *testing.T, r *guitest.Rig) {
+	t.Helper()
+	first := visible(t, r, "/model", platform.RoleButton)
+	second := visible(t, r, "/remote", platform.RoleButton)
+	if first.Disabled || !first.Selected || second.Selected || first.Bounds.Min.Y >= second.Bounds.Min.Y {
+		t.Fatalf("accessible slash ranking differs: model=%+v remote=%+v", first, second)
 	}
 }

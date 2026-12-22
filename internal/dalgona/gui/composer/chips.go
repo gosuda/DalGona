@@ -4,11 +4,11 @@ package composer
 
 import (
 	"encoding/base64"
-	"fmt"
 	"strings"
 
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
@@ -55,7 +55,7 @@ func lineCount(text string) int {
 }
 
 func pasteChip(id string, p pastedText) state.Attachment {
-	return state.Attachment{ID: id, Kind: state.AttachmentText, Name: fmt.Sprintf("Pasted text · %d lines", p.lines), Text: p.text}
+	return state.Attachment{ID: id, Kind: state.AttachmentText, Name: messages.PastedText(p.lines), Text: p.text}
 }
 
 type imageFile struct {

@@ -3,6 +3,8 @@ package math
 import (
 	"errors"
 	"fmt"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 type constant uint8
@@ -235,7 +237,7 @@ func (t *mathTable) parseValueTable(base int, what string) valueTable {
 	r := &t.reader
 	r.need(base, 4, what)
 	table := valueTable{base: base, coverage: r.offset(base, base), count: r.u16(base + 2), records: base + 4}
-	r.need(table.records, table.count*mathValueRecordSize, what+" records")
+	r.need(table.records, table.count*mathValueRecordSize, messages.FigureMathRecords(what))
 	t.validateCoverage(table.coverage)
 	return table
 }

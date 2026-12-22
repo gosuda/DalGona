@@ -32,6 +32,68 @@ type Selection struct {
 	Mode   SelectionMode
 }
 
+type SelectionMove uint8
+
+const (
+	MoveLeft SelectionMove = iota
+	MoveRight
+	MoveUp
+	MoveDown
+	MoveHome
+	MoveEnd
+)
+
+func (r *Replica) MoveSelection(sel *Selection, move SelectionMove, top, height int64) int64 {
+	first, end := r.Lines()
+	cols, _ := r.Size()
+	sel.Anchor = clampPoint(sel.Anchor, first, end)
+	sel.Anchor.Column = min(sel.Anchor.Column, cols-1)
+	p := clampPoint(sel.Head, first, end)
+	r.selectionRow, _, _ = r.AppendLine(r.selectionRow[:0], p.Line)
+	p.Column = glyphStart(r.selectionRow, min(p.Column, cols-1))
+	next := move.step(p, cols, int(r.selectionRow[p.Column].Width))
+	if next.Column < 0 && next.Line > first {
+		next.Line--
+		next.Column = cols - 1
+	} else if next.Column >= cols && next.Line < end-1 {
+		next.Line++
+		next.Column = 0
+	}
+	next = clampPoint(next, first, end)
+	if next.Line != p.Line {
+		r.selectionRow, _, _ = r.AppendLine(r.selectionRow[:0], next.Line)
+	}
+	next.Column = glyphStart(r.selectionRow, min(next.Column, cols-1))
+	sel.Head = next
+	top = min(max(top, next.Line-height+1), next.Line)
+	return max(first, min(top, end-height))
+}
+
+func glyphStart(row []vtstate.Cell, column int) int {
+	if column > 0 && row[column].Continuation() {
+		return column - 1
+	}
+	return column
+}
+
+func (m SelectionMove) step(p Point, cols, width int) Point {
+	switch m {
+	case MoveUp:
+		p.Line--
+	case MoveDown:
+		p.Line++
+	case MoveHome:
+		p.Column = 0
+	case MoveEnd:
+		p.Column = cols - 1
+	case MoveLeft:
+		p.Column--
+	case MoveRight:
+		p.Column += width
+	}
+	return p
+}
+
 type Extent struct {
 	Start     Point
 	End       Point
@@ -48,6 +110,19 @@ func (e Extent) Covers(line int64, column int) bool {
 		return false
 	}
 	return line != e.End.Line || column <= e.End.Column
+}
+
+type visibleCell struct {
+	text  string
+	width uint8
+}
+
+func visibleAt(cells []vtstate.Cell, x int) visibleCell {
+	head := glyphStart(cells, x)
+	if cells[head].Style.Attributes&vtstate.AttrConceal != 0 {
+		return visibleCell{text: " ", width: 1}
+	}
+	return visibleCell{text: cells[x].Text, width: cells[x].Width}
 }
 
 type wordClass uint8
@@ -115,10 +190,7 @@ func clampPoint(p Point, first, end int64) Point {
 
 func (w *cursorWalk) cellStart(p Point) Point {
 	if w.load(p.Line) {
-		p.Column = min(p.Column, len(w.cells)-1)
-		if p.Column > 0 && w.cells[p.Column].Continuation() {
-			p.Column--
-		}
+		p.Column = glyphStart(w.cells, min(p.Column, len(w.cells)-1))
 	}
 	return p
 }
@@ -138,10 +210,10 @@ func (w *cursorWalk) wordStart(p Point) Point {
 	if !w.ok {
 		return p
 	}
-	class := classify(w.cells[p.Column].Text)
+	class := classify(visibleAt(w.cells, p.Column).text)
 	for {
 		previous, ok := w.previousCell(p)
-		if !ok || classify(w.cells[previous.Column].Text) != class {
+		if !ok || classify(visibleAt(w.cells, previous.Column).text) != class {
 			w.load(p.Line)
 			return p
 		}
@@ -173,10 +245,10 @@ func (w *cursorWalk) wordEnd(p Point) Point {
 	if w.cells[head].Continuation() {
 		head--
 	}
-	class := classify(w.cells[head].Text)
+	class := classify(visibleAt(w.cells, head).text)
 	for {
 		next, ok := w.nextCell(p)
-		if !ok || classify(w.cells[next.Column].Text) != class {
+		if !ok || classify(visibleAt(w.cells, next.Column).text) != class {
 			w.load(p.Line)
 			return p
 		}
@@ -225,13 +297,7 @@ func (r *Replica) Text(e Extent) string {
 		if !ok {
 			continue
 		}
-		to := len(cells) - 1
-		var from int
-		if e.Rectangle {
-			from, to = e.Start.Column, min(e.End.Column, to)
-		} else {
-			from, to = lineRange(e, line, to)
-		}
+		from, to := selectionColumns(e, line, cells)
 		last := line == e.End.Line
 		segment := cellText(cells, from, to)
 		if wrapped && !last && !e.Rectangle {
@@ -246,13 +312,23 @@ func (r *Replica) Text(e Extent) string {
 	return b.String()
 }
 
-func lineRange(e Extent, line int64, last int) (from, to int) {
-	to = last
-	if line == e.Start.Line {
-		from = e.Start.Column
+func selectionColumns(e Extent, line int64, cells []vtstate.Cell) (from, to int) {
+	to = len(cells) - 1
+	if e.Rectangle || line == e.Start.Line {
+		from = max(0, e.Start.Column)
 	}
-	if line == e.End.Line {
-		to = min(e.End.Column, last)
+	if e.Rectangle || line == e.End.Line {
+		to = min(e.End.Column, to)
+	}
+	if from > to {
+		return from, to
+	}
+	base := glyphStart(cells, from)
+	if cells[base].Style.Attributes&vtstate.AttrConceal == 0 {
+		from = base
+	}
+	if to+1 < len(cells) && visibleAt(cells, to).width == 2 {
+		to++
 	}
 	return from, to
 }
@@ -260,7 +336,7 @@ func lineRange(e Extent, line int64, last int) (from, to int) {
 func cellText(cells []vtstate.Cell, from, to int) string {
 	var b strings.Builder
 	for x := max(from, 0); x <= to && x < len(cells); x++ {
-		b.WriteString(cells[x].Text)
+		b.WriteString(visibleAt(cells, x).text)
 	}
 	return b.String()
 }

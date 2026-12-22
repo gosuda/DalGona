@@ -295,8 +295,8 @@ func TestSameThreadTurnStartSuccessStillBindsAfterEarlyStarted(t *testing.T) {
 		t.Fatalf("interrupt calls = %v, want exactly one", calls)
 	}
 	assertInterruptParams(t, caller, rpc.TurnInterruptParams{ThreadID: "A", TurnID: "a-turn"})
-	if !m.thread.interruptPending || !m.thread.interruptSent {
-		t.Fatalf("interruptPending = %t, interruptSent = %t, want both true", m.thread.interruptPending, m.thread.interruptSent)
+	if !m.thread.interruptPending || m.thread.interruptSent != (rpc.TurnInterruptParams{ThreadID: "A", TurnID: "a-turn"}) {
+		t.Fatalf("interruptPending = %t, interruptSent = %+v, want pending stop for A/a-turn", m.thread.interruptPending, m.thread.interruptSent)
 	}
 }
 

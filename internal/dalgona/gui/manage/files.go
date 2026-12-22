@@ -8,7 +8,6 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"io"
-	"io/fs"
 	"path"
 	"slices"
 	"strconv"
@@ -18,11 +17,13 @@ import (
 	"gioui.org/io/clipboard"
 	"gioui.org/layout"
 	"gioui.org/op"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
-	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/panel"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
@@ -68,7 +69,7 @@ type Files struct {
 	openErr       error
 	routePath     string
 	routeErr      error
-	openBtn       widget.Clickable
+	openBtn       form.Control
 	dir           string
 	entries       []rpc.WorkspaceFileMetadata
 	cursor        string
@@ -79,70 +80,68 @@ type Files struct {
 	watch         string
 	unlisten      func()
 	stale         bool
-	rows          choice
-	up            widget.Clickable
-	refresh       widget.Clickable
-	more          widget.Clickable
-	goTo          widget.Clickable
-	pathEntry     *field
-	filter        *field
-	newName       *field
-	mkfile        widget.Clickable
-	mkdir         widget.Clickable
-	copyPath      widget.Clickable
+	rows          []form.Control
+	up            form.Control
+	refresh       form.Control
+	more          form.Control
+	goTo          form.Control
+	pathEntry     form.Field
+	filter        form.Field
+	newName       form.Field
+	mkfile        form.Control
+	mkdir         form.Control
+	copyPath      form.Control
 	op            mutation
 	doc           document
 	removing      *entryRef
 	renaming      *entryRef
-	renameTo      *field
-	confirm       widget.Clickable
-	keep          widget.Clickable
-	renameBtn     widget.Clickable
-	removeBtn     widget.Clickable
-	renameDir     widget.Clickable
-	removeDir     widget.Clickable
+	renameTo      form.Field
+	confirm       form.Control
+	keep          form.Control
+	renameBtn     form.Control
+	removeBtn     form.Control
+	renameDir     form.Control
+	removeDir     form.Control
 	dirMeta       *rpc.WorkspaceFileMetadata
 	moving        pendingMove
 	nextDir       string
 	nextFile      *rpc.WorkspaceFileMetadata
 	nextRoute     shell.Route
-	saveFirst     widget.Clickable
-	discard       widget.Clickable
-	cancelMv      widget.Clickable
+	saveFirst     form.Control
+	discard       form.Control
+	cancelMv      form.Control
 	copied        string
 	pendingFinish bool
-	held          []heldOperation
+	held          []*heldOperation
 }
 
 type heldOperation struct {
 	lease    lease
 	id       string
-	method   string
-	endpoint client.EndpointID
 	checking bool
 	retryAt  time.Time
 }
 
-func (f *Files) settleOwned(l lease, m *mutation, err error) {
+func (f *Files) settleOwned(l lease, id string, err error) {
 	if uncertain(err) {
-		f.held = append(f.held, heldOperation{lease: l, id: m.id, method: m.method, endpoint: m.endpoint})
+		f.held = append(f.held, &heldOperation{lease: l, id: id})
 		return
 	}
 	f.hub.workspaces.disown(l)
 }
 
 func (f *Files) releaseSettled(v *state.View) {
-	for i := range f.held {
-		f.reconcileHeld(v, &f.held[i])
+	for _, h := range f.held {
+		f.reconcileHeld(v, h)
 	}
-	f.held = slices.DeleteFunc(f.held, func(h heldOperation) bool { return h.id == "" })
+	f.held = slices.DeleteFunc(f.held, func(h *heldOperation) bool { return h.id == "" })
 }
 
 func (f *Files) reconcileHeld(v *state.View, h *heldOperation) {
 	if h.id == "" {
 		return
 	}
-	if resolvedID(f.op, h.id) || resolvedID(f.doc.op, h.id) {
+	if resolvedID(&f.op, h.id) || resolvedID(&f.doc.op, h.id) {
 		f.hub.workspaces.disown(h.lease)
 		h.id = ""
 		return
@@ -150,7 +149,7 @@ func (f *Files) reconcileHeld(v *state.View, h *heldOperation) {
 	if h.checking || f.hub.deps.Now().Before(h.retryAt) {
 		return
 	}
-	b := bind(v, h.endpoint)
+	b := bind(v, h.lease.key.endpoint)
 	if !b.live {
 		return
 	}
@@ -173,8 +172,8 @@ func (f *Files) reconcileHeld(v *state.View, h *heldOperation) {
 	})
 }
 
-func resolvedID(m mutation, id string) bool {
-	return m.id == id && m.state != outcomeUnknown && !m.checking
+func resolvedID(m *mutation, id string) bool {
+	return m.id == id && (m.state == outcomeDone || m.state == outcomeFailed)
 }
 
 func receiptTerminal(r rpc.OperationRecord, err error) bool {
@@ -189,14 +188,30 @@ func receiptTerminal(r rpc.OperationRecord, err error) bool {
 }
 
 func newFiles(h *Hub) *Files {
-	f := &Files{pathEntry: newField(pathPolicy, false), filter: newField(pathPolicy, false), newName: newField(pathPolicy, false), renameTo: newField(pathPolicy, false)}
+	f := &Files{pathEntry: form.Field{Policy: pathPolicy}, filter: form.Field{Policy: pathPolicy}, newName: form.Field{Policy: pathPolicy}, renameTo: form.Field{Policy: pathPolicy}}
 	f.doc = newDocument()
 	f.init(h)
 	return f
 }
 
+func (f *Files) Composing() bool {
+	return f.pathEntry.Composing() || f.filter.Composing() || f.newName.Composing() || f.renameTo.Composing() ||
+		f.doc.text.Composing() || f.doc.search.Composing() || f.doc.saveAsPath.Composing()
+}
+
 func (f *Files) TextInputFocused(gtx layout.Context) bool {
-	return fieldFocused(gtx, f.pathEntry, f.filter, f.newName, f.renameTo, f.doc.text, f.doc.search, f.doc.saveAsPath)
+	return fieldFocused(gtx, &f.pathEntry, &f.filter, &f.newName, &f.renameTo, &f.doc.text, &f.doc.search, &f.doc.saveAsPath)
+}
+
+func (f *Files) GuardThreadChange() bool {
+	if !f.doc.dirty() {
+		return false
+	}
+	if f.moving == moveNone {
+		f.routePath = ""
+		f.moving = moveClose
+	}
+	return true
 }
 
 func (f *Files) RequestLeave(next shell.Route) bool {
@@ -233,23 +248,22 @@ func (f *Files) openRoute(route shell.Route) {
 	}
 	f.release()
 	f.target, f.phase, f.openErr = route.Thread, grantClosed, nil
-	f.epoch++
 	f.dir, f.entries, f.cursor, f.listErr = "", nil, "", nil
 	f.listing, f.dirMeta = false, nil
 	f.removing, f.renaming = nil, nil
-	f.op.state, f.op.err = outcomeIdle, nil
 	f.doc.reset()
 }
 
 func (f *Files) Close() {
 	f.cancelMove()
 	f.routePath = ""
-	f.epoch++
 	f.doc.reset()
 	f.release()
 }
 
 func (f *Files) release() {
+	f.epoch++
+	f.op = mutation{}
 	f.stopWatch()
 	if f.phase == grantOpen {
 		f.hub.workspaces.release(f.lease)
@@ -257,11 +271,15 @@ func (f *Files) release() {
 	f.phase = grantClosed
 }
 
+func (f *Files) Settle(host shell.Env) {
+	f.view = host.View
+	f.work.settle()
+	f.releaseSettled(host.View)
+}
+
 func (f *Files) Layout(gtx layout.Context, host shell.Env) layout.Dimensions {
 	env := f.scene(host)
-	f.view = env.View
-	f.work.settle()
-	f.releaseSettled(env.View)
+	f.Settle(host)
 	b := bind(env.View, f.target.Endpoint)
 	gate := b.gate(rpc.FeatureWorkspace, "workspace files")
 	f.updateOpen(gtx, b, gate)
@@ -322,7 +340,7 @@ func (f *Files) emitCopiedNotice(gtx layout.Context) {
 		return
 	}
 	gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(f.copied))})
-	f.announce(platform.AnnounceCompletion, "Copied "+f.copied)
+	f.announce(platform.AnnounceCompletion, messages.ManageCopied(f.copied))
 	f.copied = ""
 }
 
@@ -357,9 +375,9 @@ func (f *Files) lost() {
 
 func (f *Files) footer(gate string) []action {
 	if f.phase == grantOpen {
-		return []action{{click: &f.refresh, label: "Refresh", variant: quiet, off: f.listing || gate != ""}}
+		return []action{{ctl: &f.refresh, label: "Refresh", kind: chrome.ButtonQuiet, off: f.listing || gate != ""}}
 	}
-	return []action{{click: &f.openBtn, label: "Open workspace", variant: pointed, off: gate != "" || f.phase == grantOpening}}
+	return []action{{ctl: &f.openBtn, label: "Open workspace", kind: chrome.ButtonPoint, off: gate != "" || f.phase == grantOpening}}
 }
 
 func (f *Files) acquire(b binding) {
@@ -381,131 +399,6 @@ func (f *Files) acquire(b binding) {
 			f.list(b, f.dir, "")
 		})
 	})
-}
-
-func (f *Files) openRouteFile(b binding) {
-	requested, ok := f.claimRoutePath()
-	if !ok {
-		return
-	}
-	p, err := workspaceRoutePath(f.lease.grant, requested)
-	if err != nil {
-		f.routeErr = err
-		return
-	}
-	if f.holdRouteFile(requested, p) {
-		return
-	}
-	f.startRouteStat(b, requested, p)
-}
-
-func (f *Files) claimRoutePath() (string, bool) {
-	if f.routePath == "" {
-		return "", false
-	}
-	requested := f.routePath
-	f.routePath = ""
-	return requested, true
-}
-
-func (f *Files) holdRouteFile(requested, p string) bool {
-	dirty := f.doc.dirty()
-	if f.doc.path == p && (dirty || f.doc.loading) {
-		return true
-	}
-	if dirty {
-		f.moving, f.nextRoute = moveRoute, shell.Route{Thread: f.target, Context: requested}
-		return true
-	}
-	return false
-}
-
-func (f *Files) routeStatStale(b binding, epoch uint64, ws string) bool {
-	return f.doc.epoch != epoch || f.phase != grantOpen || f.lease.link != b.link || f.lease.grant.WorkspaceID != ws
-}
-
-func (f *Files) finishRouteStat(b binding, requested string, target rpc.WorkspacePathParams, meta rpc.WorkspaceFileMetadata, err error) {
-	if kindOf(err) == rpc.ErrorExpired {
-		f.routePath = requested
-		f.handleExpiry(err)
-	}
-	f.statRouteFile(b, target.Path, meta, err)
-}
-
-func (f *Files) startRouteStat(b binding, requested, p string) {
-	f.doc.reset()
-	f.doc.path, f.doc.loading = p, true
-	epoch, ws := f.doc.epoch, f.lease.grant.WorkspaceID
-	f.work.spawn(func() func() {
-		var meta rpc.WorkspaceFileMetadata
-		err := f.hub.call(b, metadataDeadline, rpc.MethodWorkspaceStat, rpc.WorkspacePathParams{WorkspaceID: ws, Path: p}, &meta)
-		return func() {
-			if f.routeStatStale(b, epoch, ws) {
-				return
-			}
-			f.finishRouteStat(b, requested, rpc.WorkspacePathParams{WorkspaceID: ws, Path: p}, meta, err)
-		}
-	})
-}
-
-func (f *Files) statRouteFile(b binding, p string, meta rpc.WorkspaceFileMetadata, err error) {
-	if err != nil {
-		f.doc.loading, f.doc.err = false, err
-		return
-	}
-	if meta.Kind == "directory" {
-		f.doc.loading, f.doc.err = false, fmt.Errorf("%q is a folder, not a file", p)
-		return
-	}
-	dir := path.Dir(p)
-	if dir == "." {
-		dir = ""
-	}
-	if dir != f.dir {
-		f.list(b, dir, "")
-	}
-	f.doc.load(f, b, p, meta)
-}
-
-func slashRoutePaths(g rpc.WorkspaceGrant, p string) (string, string) {
-	if g.PathStyle != "windows" {
-		return g.Root, p
-	}
-	return strings.ReplaceAll(g.Root, `\`, "/"), strings.ReplaceAll(p, `\`, "/")
-}
-
-func cutWorkspaceRoot(root, p string) (string, bool) {
-	rel, ok := strings.CutPrefix(p, strings.TrimRight(root, "/"))
-	if root == "" || !ok || !strings.HasPrefix(rel, "/") {
-		return "", false
-	}
-	return rel[1:], true
-}
-
-func validWorkspaceRel(p string) bool {
-	if p == "." || len(p) > pathLimitBytes || strings.IndexByte(p, 0) >= 0 || workspaceDrivePath(p) {
-		return false
-	}
-	return fs.ValidPath(p)
-}
-
-func workspaceRoutePath(g rpc.WorkspaceGrant, p string) (string, error) {
-	root, p := slashRoutePaths(g, p)
-	if path.IsAbs(p) || workspaceDrivePath(p) {
-		rel, ok := cutWorkspaceRoot(root, p)
-		if !ok {
-			return "", fmt.Errorf("the requested file %q is outside the granted workspace %q", p, g.Root)
-		}
-		p = rel
-	}
-	if !validWorkspaceRel(p) {
-		return "", fmt.Errorf("the requested path %q does not name a workspace file", p)
-	}
-	return p, nil
-}
-
-func workspaceDrivePath(p string) bool {
-	return len(p) >= 2 && p[1] == ':' && p[0]|0x20 >= 'a' && p[0]|0x20 <= 'z'
 }
 
 func (f *Files) list(b binding, dir, cursor string) {
@@ -541,7 +434,7 @@ func (f *Files) listed(b binding, dir, cursor string, page rpc.WorkspaceListResu
 	}
 	f.dir, f.cursor, f.revision, f.stale = dir, page.NextCursor, page.DirectoryRevision, false
 	f.entries = append(f.entries, page.Entries...)
-	f.pathEntry.set(dir)
+	f.pathEntry.Set(dir)
 	if cursor == "" {
 		f.statDir(b)
 	}
@@ -566,11 +459,12 @@ func (f *Files) statDir(b binding) {
 
 func (f *Files) reloadDocument(b binding) {
 	if m := f.doc.meta; m != nil {
+		f.releaseSettled(f.view)
 		f.doc.load(f, b, f.doc.path, *m)
 	}
 }
 
-func (f *Files) folderAction(c *widget.Clickable) *widget.Clickable {
+func (f *Files) folderAction(c *form.Control) *form.Control {
 	if f.dir == "" || f.dirMeta == nil {
 		return nil
 	}
@@ -649,19 +543,20 @@ func (f *Files) unwatch(b binding, id string) {
 }
 
 func (f *Files) updateBrowser(gtx layout.Context, b binding) {
-	f.pathEntry.update(gtx, &f.frame)
-	f.filter.update(gtx, &f.frame)
-	f.newName.update(gtx, &f.frame)
-	f.renameTo.update(gtx, &f.frame)
+	f.pathEntry.Update(gtx, f.frame.RequestDismiss)
+	f.filter.Update(gtx, f.frame.RequestDismiss)
+	f.newName.Update(gtx, f.frame.RequestDismiss)
+	f.renameTo.Update(gtx, f.frame.RequestDismiss)
 	visible := f.visible()
-	if at := f.rows.picked(gtx, len(visible)); at >= 0 {
+	at := pickedControl(gtx, f.rows, len(visible))
+	if at >= 0 {
 		f.pick(b, visible[at])
 	}
 	if clicked(gtx, &f.up, f.dir == "" || f.listing) {
 		f.navigate(b, path.Dir(f.dir))
 	}
 	if clicked(gtx, &f.goTo, f.listing) {
-		f.navigate(b, strings.Trim(f.pathEntry.text(), "/"))
+		f.navigate(b, strings.Trim(f.pathEntry.Text(), "/"))
 	}
 	if clicked(gtx, &f.refresh, f.listing) {
 		f.list(b, f.dir, "")
@@ -720,6 +615,7 @@ func (f *Files) updateMove(gtx layout.Context, b binding, env scene) {
 	}
 	if clicked(gtx, &f.cancelMv, false) {
 		f.cancelMove()
+		f.frame.Focus(gtx, f.doc.text.Ensure().Tag())
 		return
 	}
 	if clicked(gtx, &f.discard, f.doc.op.running()) {
@@ -774,7 +670,7 @@ func (f *Files) finishMoveRoute(env scene) {
 }
 
 func (f *Files) visible() []rpc.WorkspaceFileMetadata {
-	q := strings.ToLower(f.filter.text())
+	q := strings.ToLower(f.filter.Text())
 	if q == "" {
 		return f.entries
 	}
@@ -809,7 +705,7 @@ func (f *Files) updateMutations(gtx layout.Context, b binding) {
 }
 
 func (f *Files) updateCreate(gtx layout.Context, b binding, busy bool) {
-	name := f.newName.text()
+	name := f.newName.Text()
 	if clicked(gtx, &f.mkdir, busy || textinput.VisuallyBlank(name)) {
 		f.mutate(b, rpc.MethodWorkspaceMkdir, rpc.WorkspaceMkdirParams{WorkspaceID: f.lease.grant.WorkspaceID, Path: path.Join(f.dir, name), Recursive: false})
 	}
@@ -828,11 +724,11 @@ func (f *Files) updateConfirm(gtx layout.Context, b binding, busy bool) {
 		f.leaveTarget(e.path)
 		f.mutate(b, rpc.MethodWorkspaceRemove, rpc.WorkspaceRemoveParams{WorkspaceID: f.lease.grant.WorkspaceID, Path: e.path, ExpectedRevision: e.meta.Revision, Recursive: e.meta.Kind == "directory"})
 	}
-	if f.renaming != nil && clicked(gtx, &f.confirm, busy || textinput.VisuallyBlank(f.renameTo.text())) {
+	if f.renaming != nil && clicked(gtx, &f.confirm, busy || textinput.VisuallyBlank(f.renameTo.Text())) {
 		e := *f.renaming
 		f.renaming = nil
 		f.leaveTarget(e.path)
-		f.mutate(b, rpc.MethodWorkspaceRename, rpc.WorkspaceRenameParams{WorkspaceID: f.lease.grant.WorkspaceID, From: e.path, To: path.Join(path.Dir(e.path), f.renameTo.text()), ExpectedRevision: e.meta.Revision, Replace: false})
+		f.mutate(b, rpc.MethodWorkspaceRename, rpc.WorkspaceRenameParams{WorkspaceID: f.lease.grant.WorkspaceID, From: e.path, To: path.Join(path.Dir(e.path), f.renameTo.Text()), ExpectedRevision: e.meta.Revision, Replace: false})
 	}
 }
 
@@ -849,8 +745,8 @@ type entryRef struct {
 }
 
 type targetRef struct {
-	remove *widget.Clickable
-	rename *widget.Clickable
+	remove *form.Control
+	rename *form.Control
 	path   string
 	meta   *rpc.WorkspaceFileMetadata
 	dirty  bool
@@ -863,7 +759,7 @@ func (f *Files) selectTarget(gtx layout.Context, ref targetRef) {
 	}
 	if clicked(gtx, ref.rename, off) {
 		f.renaming, f.removing = &entryRef{path: ref.path, meta: *ref.meta}, nil
-		f.renameTo.set(path.Base(ref.path))
+		f.renameTo.Set(path.Base(ref.path))
 	}
 }
 
@@ -878,7 +774,7 @@ func (f *Files) mutate(b binding, method string, params any) {
 	f.work.spawn(func() func() {
 		err := f.hub.call(b, pageDeadline, method, params, nil)
 		return func() {
-			f.settleOwned(l, &f.op, err)
+			f.settleOwned(l, id, err)
 			if f.op.id != id {
 				return
 			}
@@ -911,9 +807,9 @@ func (f *Files) mutated(b binding, method string, err error) {
 	case rpc.MethodWorkspaceRemove, rpc.MethodWorkspaceRename:
 		f.doc.reset()
 	case rpc.MethodWorkspaceMkdir:
-		f.newName.set("")
+		f.newName.Set("")
 	}
-	f.announce(platform.AnnounceCompletion, "Workspace updated on "+string(f.target.Endpoint))
+	f.announce(platform.AnnounceCompletion, messages.ManageWorkspaceUpdated(string(f.target.Endpoint)))
 	f.list(b, f.dir, "")
 }
 
@@ -928,15 +824,15 @@ func (f *Files) body(env scene, b binding, gate string) []layout.Widget {
 	}
 	switch f.phase {
 	case grantClosed:
-		return append(body, sayer(env, toneBody, "Open this thread's workspace with read and write access. The daemon on "+string(f.target.Endpoint)+" asks you to allow it, then browses the thread's runner, local or remote."))
+		return append(body, sayer(env, toneBody, messages.ManageOpenWorkspace(string(f.target.Endpoint))))
 	case grantOpening:
-		return append(body, sayer(env, toneDim, "Waiting for your workspace decision on "+string(f.target.Endpoint)+"…"))
+		return append(body, sayer(env, toneDim, messages.ManageWaitingWorkspace(string(f.target.Endpoint))))
 	case grantFailed:
 		return append(body, sayer(env, toneFailed, openFailure(f.openErr)))
 	case grantOpen:
 	}
 	if f.routeErr != nil {
-		body = append(body, sayer(env, toneFailed, "The file did not load: "+explain(f.routeErr)))
+		body = append(body, sayer(env, toneFailed, messages.ManageFileLoadFailed(explain(f.routeErr))))
 	}
 	body = append(body, f.browser(env)...)
 	return append(body, f.doc.widgets(env, f, b)...)
@@ -953,9 +849,9 @@ func openFailure(err error) string {
 	case rpc.ErrorExpired:
 		return "The workspace handle expired; open the workspace again."
 	case rpc.ErrorInvalidParams, rpc.ErrorUnavailable, rpc.ErrorStaleRevision, rpc.ErrorLimitExceeded, rpc.ErrorBusy, rpc.ErrorUnknownOutcome, rpc.ErrorReplayGap, rpc.ErrorCancelled, rpc.ErrorOperationConflict:
-		return "The workspace did not open: " + explain(err)
+		return messages.ManageWorkspaceFailed(explain(err))
 	}
-	return "The workspace did not open: " + explain(err)
+	return messages.ManageWorkspaceFailed(explain(err))
 }
 
 func (f *Files) moveWidgets(env scene, b binding) []layout.Widget {
@@ -963,11 +859,11 @@ func (f *Files) moveWidgets(env scene, b binding) []layout.Widget {
 		return nil
 	}
 	return []layout.Widget{
-		sayer(env, toneWarning, f.doc.path+" has unsaved changes."),
+		sayer(env, toneWarning, messages.ManageUnsaved(f.doc.path)),
 		buttons(env,
-			action{click: &f.saveFirst, label: "Save changes", variant: primaryVariant(env.Docked), off: f.moveSaveOff(b)},
-			action{click: &f.discard, label: "Discard changes", variant: destructive, off: f.doc.op.running()},
-			action{click: &f.cancelMv, label: "Keep editing", variant: quiet}),
+			action{ctl: &f.saveFirst, label: "Save changes", kind: primaryVariant(env.Docked), off: f.moveSaveOff(b)},
+			action{ctl: &f.discard, label: "Discard changes", kind: chrome.ButtonDestructive, off: f.doc.op.running()},
+			action{ctl: &f.cancelMv, label: "Keep editing", kind: chrome.ButtonQuiet}),
 	}
 }
 
@@ -975,32 +871,38 @@ func (f *Files) browser(env scene) []layout.Widget {
 	out := []layout.Widget{
 		sayer(env, toneCode, f.displayPath(f.dir)),
 		buttons(env,
-			action{click: &f.up, label: "Parent folder", variant: quiet, off: f.dir == ""},
-			action{click: &f.copyPath, label: "Copy path", variant: quiet},
-			action{click: f.folderAction(&f.renameDir), label: "Rename this folder", variant: quiet, off: f.op.running()},
-			action{click: f.folderAction(&f.removeDir), label: "Remove this folder", variant: destructive, off: f.op.running()}),
+			action{ctl: &f.up, label: "Parent folder", kind: chrome.ButtonQuiet, off: f.dir == ""},
+			action{ctl: &f.copyPath, label: "Copy path", kind: chrome.ButtonQuiet},
+			action{ctl: f.folderAction(&f.renameDir), label: "Rename this folder", kind: chrome.ButtonQuiet, off: f.op.running()},
+			action{ctl: f.folderAction(&f.removeDir), label: "Remove this folder", kind: chrome.ButtonDestructive, off: f.op.running()}),
 		func(gtx layout.Context) layout.Dimensions {
-			return f.pathEntry.layout(gtx, env, "Folder path", f.listing)
+			if f.listing {
+				return disabledFieldLayout(gtx, env, &f.pathEntry, "Folder path")
+			}
+			return fieldLayout(gtx, env, &f.pathEntry, "Folder path")
 		},
-		buttons(env, action{click: &f.goTo, label: "Go to folder", variant: secondary, off: f.listing}),
-		func(gtx layout.Context) layout.Dimensions { return f.filter.layout(gtx, env, "Filter names", false) },
+		buttons(env, action{ctl: &f.goTo, label: "Go to folder", kind: chrome.ButtonSecondary, off: f.listing}),
+		func(gtx layout.Context) layout.Dimensions { return fieldLayout(gtx, env, &f.filter, "Filter names") },
 		func(gtx layout.Context) layout.Dimensions {
-			return f.newName.layout(gtx, env, "New name", f.op.running())
+			if f.op.running() {
+				return disabledFieldLayout(gtx, env, &f.newName, "New name")
+			}
+			return fieldLayout(gtx, env, &f.newName, "New name")
 		},
 		buttons(env,
-			action{click: &f.mkfile, label: "Create file", variant: secondary, off: f.op.running() || textinput.VisuallyBlank(f.newName.text())},
-			action{click: &f.mkdir, label: "Create folder", variant: secondary, off: f.op.running() || textinput.VisuallyBlank(f.newName.text())}),
+			action{ctl: &f.mkfile, label: "Create file", kind: chrome.ButtonSecondary, off: f.op.running() || textinput.VisuallyBlank(f.newName.Text())},
+			action{ctl: &f.mkdir, label: "Create folder", kind: chrome.ButtonSecondary, off: f.op.running() || textinput.VisuallyBlank(f.newName.Text())}),
 		f.op.line(env),
 	}
 	out = append(out, f.confirmWidgets(env)...)
 	out = append(out, f.listState(env)...)
 	visible := f.visible()
-	f.rows.grow(len(visible))
+	f.rows = fitControls(f.rows, len(visible))
 	for i, m := range visible {
-		out = append(out, f.entryRow(env, &f.rows.clicks[i], m))
+		out = append(out, f.entryRow(env, &f.rows[i], m))
 	}
 	if f.cursor != "" {
-		out = append(out, buttons(env, action{click: &f.more, label: "Load more entries", variant: quiet, off: f.listing}))
+		out = append(out, buttons(env, action{ctl: &f.more, label: "Load more entries", kind: chrome.ButtonQuiet, off: f.listing}))
 	}
 	return out
 }
@@ -1008,7 +910,7 @@ func (f *Files) browser(env scene) []layout.Widget {
 func (f *Files) listState(env scene) []layout.Widget {
 	switch {
 	case f.listErr != nil:
-		return []layout.Widget{sayer(env, toneFailed, "The folder did not list: "+explain(f.listErr))}
+		return []layout.Widget{sayer(env, toneFailed, messages.ManageFolderFailed(explain(f.listErr)))}
 	case f.listing && len(f.entries) == 0:
 		return []layout.Widget{sayer(env, toneDim, "Listing…")}
 	case len(f.entries) == 0:
@@ -1028,31 +930,36 @@ func (f *Files) confirmWidgets(env scene) []layout.Widget {
 			scope = "this folder and everything inside it"
 		}
 		return []layout.Widget{
-			sayer(env, toneWarning, fmt.Sprintf("Remove %s on %s?", scope, f.displayPath(e.path))),
-			buttons(env, action{click: &f.confirm, label: "Remove " + path.Base(e.path), variant: destructive, off: f.op.running()}, action{click: &f.keep, label: "Keep", variant: quiet}),
+			sayer(env, toneWarning, messages.ManageConfirmRemoval(scope, f.displayPath(e.path))),
+			buttons(env, action{ctl: &f.confirm, label: messages.ManageRemove(path.Base(e.path)), kind: chrome.ButtonDestructive, off: f.op.running()}, action{ctl: &f.keep, label: "Keep", kind: chrome.ButtonQuiet}),
 		}
 	case f.renaming != nil:
 		name := path.Base(f.renaming.path)
 		return []layout.Widget{
 			func(gtx layout.Context) layout.Dimensions {
-				return f.renameTo.layout(gtx, env, "Rename "+name+" to", f.op.running())
+				if f.op.running() {
+					return disabledFieldLayout(gtx, env, &f.renameTo, messages.RenameTo(name))
+				}
+				return fieldLayout(gtx, env, &f.renameTo, messages.RenameTo(name))
 			},
-			buttons(env, action{click: &f.confirm, label: "Rename " + name, variant: primaryVariant(env.Docked), off: f.op.running()}, action{click: &f.keep, label: "Keep name", variant: quiet}),
+			buttons(env, action{ctl: &f.confirm, label: messages.ManageRename(name), kind: primaryVariant(env.Docked), off: f.op.running()}, action{ctl: &f.keep, label: "Keep name", kind: chrome.ButtonQuiet}),
 		}
 	}
 	return nil
 }
 
-func (f *Files) entryRow(env scene, click *widget.Clickable, m rpc.WorkspaceFileMetadata) layout.Widget {
+func (f *Files) entryRow(env scene, click *form.Control, m rpc.WorkspaceFileMetadata) layout.Widget {
 	label := fmt.Sprintf("%s %s", kindMark(m.Kind), m.Name)
 	detail := fmt.Sprintf("%s · %s", sizeText(m), cmp.Or(m.ModifiedAt, "unknown time"))
 	if !m.Writable {
-		detail += " · read-only"
+		detail = messages.ManageReadOnly(detail)
 	}
-	selected := path.Join(f.dir, m.Name) == f.doc.path
+	full := path.Join(f.dir, m.Name)
+	selected := full == f.doc.path
+	id := platform.NodeID(access.Path("workspace-file", f.lease.grant.WorkspaceID, full))
 	return func(gtx layout.Context) layout.Dimensions {
-		return option(gtx, env, optionSpec{click: click, label: label, selected: selected, content: func(gtx layout.Context) layout.Dimensions {
-			return flow(gtx, theme.Space3, sayer(env, toneBody, label), sayer(env, toneDim, detail))
+		return click.Item(gtx, env.owner.frame.Focusable, env.Env, form.Option{ID: id, Label: label, Selected: selected, Content: func(gtx layout.Context) layout.Dimensions {
+			return form.Flow(gtx, theme.Space3, sayer(env, toneBody, label), sayer(env, toneDim, detail))
 		}})
 	}
 }
@@ -1087,5 +994,5 @@ func byteSize(n uint64) string {
 	case n >= 1<<10:
 		return fmt.Sprintf("%.1f KiB", float64(n)/(1<<10))
 	}
-	return fmt.Sprintf("%d bytes", n)
+	return messages.ManageBytes(n)
 }

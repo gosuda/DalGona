@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/godbus/dbus/v5"
+
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 )
 
@@ -20,6 +21,9 @@ const (
 )
 
 func atspiHasText(n SemanticNode) bool {
+	if _, ok := n.RangeValue(); ok {
+		return false
+	}
 	return n.TextContainer || n.Role == RoleTextField || n.Role == RoleSecureField || n.Value != "" || n.TextState != TextReady
 }
 

@@ -11,6 +11,8 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"image"
+	"strings"
 	"testing"
 
 	"gioui.org/io/key"
@@ -105,8 +107,71 @@ func shortcut(name key.Name, reply string) func(*testing.T, *guitest.Rig) {
 	}
 }
 
+func revealApprovalAction(t *testing.T, r *guitest.Rig, name string) {
+	t.Helper()
+	if approvalActionVisible(r, name) {
+		return
+	}
+	if approvalActionVisible(r, "More actions") {
+		clickDecision(t, r, "More actions")
+	}
+	require(t, r.Key(key.NameHome, 0))
+	for range 12 {
+		if approvalActionVisible(r, name) {
+			return
+		}
+		require(t, r.Key(key.NameDownArrow, 0))
+	}
+	t.Fatalf("approval action %q unreachable in %v", name, r.Size)
+}
+
+func approvalActionVisible(r *guitest.Rig, name string) bool {
+	for _, n := range r.Access.Nodes {
+		if n.Role == platform.RoleButton && n.Name == name && visibleAction(r, n) {
+			return true
+		}
+	}
+	return false
+}
+
+func approvalEvidenceVisible(r *guitest.Rig, fragment string) bool {
+	var viewport image.Rectangle
+	for _, n := range r.Nodes {
+		if n.Desc.Label == "Request details" {
+			viewport = n.Desc.Bounds.Intersect(image.Rectangle{Max: r.Size})
+			break
+		}
+	}
+	for _, n := range r.Nodes {
+		if strings.Contains(n.Desc.Label, fragment) && n.Desc.Bounds.Overlaps(viewport) {
+			return true
+		}
+	}
+	return false
+}
+
+func revealApprovalEvidence(t *testing.T, r *guitest.Rig, fragment string) {
+	t.Helper()
+	if approvalActionVisible(r, "Back") && !approvalActionVisible(r, "More actions") {
+		clickDecision(t, r, "Back")
+	}
+	require(t, r.Key(key.NameHome, 0))
+	for range 12 {
+		if approvalEvidenceVisible(r, fragment) {
+			return
+		}
+		require(t, r.Key(key.NameDownArrow, 0))
+	}
+	t.Fatalf("approval evidence %q unreachable in %v", fragment, r.Size)
+}
+
 func denyDirectory(t *testing.T, r *guitest.Rig) {
-	r.Access.Request(t, r.Access.Find(t, "Deny", platform.RoleButton), platform.ActionActivate)
+	revealApprovalAction(t, r, "Deny")
+	deny := r.Access.Find(t, "Deny", platform.RoleButton)
+	if deny.Disabled || deny.Action == "" || !visibleAction(r, deny) {
+		t.Fatalf("deny action is not visible or actionable: %+v", deny)
+	}
+	r.Access.Request(t, deny, platform.ActionActivate)
 	sent(t, r, `{"answers":{"q1":{"answers":["deny"]}}}`)
 }
 
@@ -121,8 +186,15 @@ func patchArrived(t *testing.T, r *guitest.Rig) {
 		v, ok := r.View.Thread(thread)
 		return ok && hasPatch(v, changes[0])
 	}))
-	if r.Access.Find(t, "Accept", platform.RoleButton).Disabled || r.Access.Find(t, "Accept for thread", platform.RoleButton).Disabled || !r.HasLabel(path) {
-		t.Fatal("patch did not reveal the approved file and both grant choices")
+	revealApprovalEvidence(t, r, path)
+	for _, name := range []string{"Accept", "Accept for thread"} {
+		revealApprovalAction(t, r, name)
+		if r.Access.Find(t, name, platform.RoleButton).Disabled {
+			t.Fatalf("verified patch left %q disabled", name)
+		}
+	}
+	if approvalActionVisible(r, "Back") {
+		clickDecision(t, r, "Back")
 	}
 	unanswered(t, r)
 }
@@ -208,6 +280,7 @@ func details(c card, step string) cases.Case {
 		req := c.unverifiedDetails(t, r, step)
 		target := c.stage(t, r)
 		if step != "loading" {
+			revealApprovalAction(t, r, "Retry")
 			retry := r.Access.Find(t, "Retry", platform.RoleButton)
 			if retry.Disabled || retry.Bounds.Empty() {
 				t.Fatalf("digest mismatch did not expose a retry: %+v, %v", retry, req.Err)

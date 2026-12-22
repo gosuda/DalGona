@@ -14,6 +14,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -170,13 +174,13 @@ type agentsPanel struct {
 	viewer      figure.TopologyViewer
 	compiler    *topologyCompiler
 	compile     compileTopologyFn
-	cardsTabBtn Button
-	graphTabBtn Button
-	zoomInBtn   Button
-	zoomOutBtn  Button
-	fitBtn      Button
-	refreshBtn  Button
-	nodeClicks  []Button
+	cardsTabBtn form.Control
+	graphTabBtn form.Control
+	zoomInBtn   form.Control
+	zoomOutBtn  form.Control
+	fitBtn      form.Control
+	refreshBtn  form.Control
+	nodeClicks  []form.Control
 }
 
 func (a *agentsPanel) cancelCompile() {
@@ -218,7 +222,7 @@ func (a *agentsPanel) settle(s *scene) {
 	a.loaded = true
 	a.data = res
 	a.cacheKey = ""
-	a.nodeClicks = make([]Button, len(res.Nodes))
+	a.nodeClicks = make([]form.Control, len(res.Nodes))
 }
 
 func (a *agentsPanel) ensureCompiled(gtx layout.Context, s *scene) {
@@ -340,7 +344,7 @@ func (a *agentsPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	content := a.body(gtx, s)
 	n, row := rows(content)
 	actions := []layout.Widget{func(gtx layout.Context) layout.Dimensions {
-		return a.refreshBtn.Layout(gtx, s.frame, s.env, "Refresh", Secondary)
+		return a.refreshBtn.Button(gtx, s.frame.Focusable, s.env, "Refresh", chrome.ButtonSecondary)
 	}}
 	return s.show(gtx, Content{
 		Title:   titles["agents"],
@@ -354,7 +358,7 @@ func (a *agentsPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 
 func (a *agentsPanel) body(gtx layout.Context, s *scene) []layout.Widget {
 	if a.readErr != "" {
-		return []layout.Widget{s.alert("Could not load agent topology: " + a.readErr)}
+		return []layout.Widget{s.alert(messages.PanelTopologyFailed(a.readErr))}
 	}
 	if !a.loaded {
 		return []layout.Widget{s.note("Loading subagent topology…")}
@@ -365,7 +369,7 @@ func (a *agentsPanel) body(gtx layout.Context, s *scene) []layout.Widget {
 		uilanguage.Failed.Label().Word, a.data.FailedCount,
 	)
 	if a.data.Recipe != "" {
-		head = "Recipe: " + a.data.Recipe + " · " + head
+		head = messages.PanelRecipe(a.data.Recipe, head)
 	}
 	out := []layout.Widget{s.legend(head), a.tabBarWidget(s)}
 	if a.tab == agentsTabGraph {
@@ -375,19 +379,19 @@ func (a *agentsPanel) body(gtx layout.Context, s *scene) []layout.Widget {
 }
 
 func (a *agentsPanel) tabBarWidget(s *scene) layout.Widget {
-	cardsKind, graphKind := Secondary, Quiet
+	cardsKind, graphKind := chrome.ButtonSecondary, chrome.ButtonQuiet
 	if a.tab == agentsTabGraph {
-		cardsKind, graphKind = Quiet, Secondary
+		cardsKind, graphKind = chrome.ButtonQuiet, chrome.ButtonSecondary
 	}
 	return func(gtx layout.Context) layout.Dimensions {
-		return flow(gtx, []layout.Widget{
+		return form.Flow(gtx, theme.Space3,
 			func(gtx layout.Context) layout.Dimensions {
-				return a.cardsTabBtn.Layout(gtx, s.frame, s.env, "Cards", cardsKind)
+				return a.cardsTabBtn.Button(gtx, s.frame.Focusable, s.env, "Cards", cardsKind)
 			},
 			func(gtx layout.Context) layout.Dimensions {
-				return a.graphTabBtn.Layout(gtx, s.frame, s.env, "Graph", graphKind)
+				return a.graphTabBtn.Button(gtx, s.frame.Focusable, s.env, "Graph", graphKind)
 			},
-		})
+		)
 	}
 }
 
@@ -401,7 +405,7 @@ func (a *agentsPanel) graphBody(gtx layout.Context, s *scene) []layout.Widget {
 	if a.viewer.Ready() {
 		out = append(out, a.toolbarWidget(s), a.canvasWidget(s))
 	} else if a.compileErr != "" {
-		out = append(out, s.note("Topology diagram fallback active: "+a.compileErr))
+		out = append(out, s.note(messages.PanelTopologyFallback(a.compileErr)))
 		out = append(out, a.waveLaneWidgets(s)...)
 	}
 	if a.compiler.pending() {
@@ -416,16 +420,18 @@ func (a *agentsPanel) graphBody(gtx layout.Context, s *scene) []layout.Widget {
 func (a *agentsPanel) toolbarWidget(s *scene) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		zoomLabel := fmt.Sprintf("%.0f%%", a.viewer.Zoom()*100)
-		return flow(gtx, []layout.Widget{
+		return form.Flow(gtx, theme.Space3,
 			func(gtx layout.Context) layout.Dimensions {
-				return a.zoomOutBtn.Layout(gtx, s.frame, s.env, "Zoom out", Quiet)
+				return a.zoomOutBtn.Button(gtx, s.frame.Focusable, s.env, "Zoom out", chrome.ButtonQuiet)
 			},
 			func(gtx layout.Context) layout.Dimensions {
-				return a.zoomInBtn.Layout(gtx, s.frame, s.env, "Zoom in", Quiet)
+				return a.zoomInBtn.Button(gtx, s.frame.Focusable, s.env, "Zoom in", chrome.ButtonQuiet)
 			},
-			func(gtx layout.Context) layout.Dimensions { return a.fitBtn.Layout(gtx, s.frame, s.env, "Fit", Quiet) },
-			s.note("Zoom " + zoomLabel + " · Drag to pan"),
-		})
+			func(gtx layout.Context) layout.Dimensions {
+				return a.fitBtn.Button(gtx, s.frame.Focusable, s.env, "Fit", chrome.ButtonQuiet)
+			},
+			s.note(messages.PanelZoom(zoomLabel)),
+		)
 	}
 }
 
@@ -533,7 +539,7 @@ func (a *agentsPanel) waveCardsWidgets(s *scene) []layout.Widget {
 	}
 	var out []layout.Widget
 	for _, w := range waves {
-		out = append(out, s.legend(fmt.Sprintf("Wave %d (%d)", w.wave, len(w.nodes))))
+		out = append(out, s.legend(messages.PanelWave(w.wave, len(w.nodes))))
 		for _, wn := range w.nodes {
 			out = append(out, a.agentCardWidget(s, wn))
 		}
@@ -583,7 +589,7 @@ func (a *agentsPanel) cardFooterLine(s *scene, idx int, n rpc.TopologyNode, summ
 			layout.Flexed(1, s.note(summary)),
 			layout.Rigid(layout.Spacer{Width: dpUnit(theme.Space2)}.Layout),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return a.nodeClicks[idx].Layout(gtx, s.frame, s.env, "Open", Quiet)
+				return a.nodeClicks[idx].Button(gtx, s.frame.Focusable, s.env, "Open", chrome.ButtonQuiet)
 			}),
 		)
 	}
@@ -619,7 +625,7 @@ func (a *agentsPanel) waveLaneWidgets(s *scene) []layout.Widget {
 				children := []layout.FlexChild{layout.Flexed(1, s.code(line))}
 				if a.canOpenNode(s, node) {
 					children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return a.nodeClicks[idx].Layout(gtx, s.frame, s.env, "Open", Quiet)
+						return a.nodeClicks[idx].Button(gtx, s.frame.Focusable, s.env, "Open", chrome.ButtonQuiet)
 					}))
 				}
 				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx, children...)
@@ -640,7 +646,7 @@ func formatWaveLaneLine(wave int, branch string, n rpc.TopologyNode) string {
 		parts = append(parts, dur)
 	}
 	if len(n.Needs) > 0 {
-		parts = append(parts, "needs "+strings.Join(n.Needs, ", "))
+		parts = append(parts, messages.PanelAgentNeeds(strings.Join(n.Needs, ", ")))
 	}
 	return strings.Join(parts, " · ")
 }
@@ -658,7 +664,7 @@ func agentStateStyle(p theme.Palette, status uilanguage.State) chrome.TextStyle 
 	case uilanguage.Failed:
 		st.Color = p.FailedText
 		st.Weight = theme.WeightStrong
-	case uilanguage.Working:
+	case uilanguage.Working, uilanguage.Stopping:
 		st.Color = p.AccentText
 		st.Weight = theme.WeightTitle
 	case uilanguage.Offline:
@@ -685,12 +691,12 @@ func formatNodeSpecLine(n rpc.TopologyNode) string {
 func formatNodeScopeLine(n rpc.TopologyNode) string {
 	var parts []string
 	if len(n.Needs) > 0 {
-		parts = append(parts, "needs "+strings.Join(n.Needs, ", "))
+		parts = append(parts, messages.PanelAgentNeeds(strings.Join(n.Needs, ", ")))
 	} else {
 		parts = append(parts, "no dependencies")
 	}
 	if len(n.Writes) > 0 {
-		parts = append(parts, "writes "+strings.Join(n.Writes, ", "))
+		parts = append(parts, messages.PanelAgentWrites(strings.Join(n.Writes, ", ")))
 	} else {
 		parts = append(parts, "read-only")
 	}

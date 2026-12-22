@@ -301,12 +301,13 @@ func (m *model) interruptCurrentTurn(threadID, turnID string) (tea.Cmd, bool) {
 	if threadID != m.thread.id || turnID != m.thread.turnID {
 		return nil, false
 	}
-	if m.thread.interruptSent && m.thread.interruptSentTurn == turnID {
+	params := rpc.TurnInterruptParams{ThreadID: threadID, TurnID: turnID}
+	if m.thread.interruptSent == params {
 		return nil, true
 	}
 	m.thread.interruptPending = true
-	m.thread.interruptSent = true
-	m.thread.interruptSentTurn = turnID
+	m.thread.interruptSent = params
+	m.thread.interruptAcked = false
 	return m.callInterrupt(threadID, turnID), true
 }
 
@@ -317,8 +318,8 @@ func (m *model) callInterrupt(threadID, turnID string) tea.Cmd {
 
 func (m *model) clearPendingInterrupt() {
 	m.thread.interruptPending = false
-	m.thread.interruptSent = false
-	m.thread.interruptSentTurn = ""
+	m.thread.interruptAcked = false
+	m.thread.interruptSent = rpc.TurnInterruptParams{}
 }
 
 func (m *model) clearOtherInterruptFailure(msg resultMsg) bool {
@@ -602,6 +603,8 @@ func (m *model) applyDataResult(msg resultMsg) tea.Cmd {
 
 func (m *model) applyConfirmation(msg resultMsg) tea.Cmd {
 	switch msg.op {
+	case "interrupt":
+		m.acknowledgeInterrupt(msg)
 	case "review":
 		m.finishReview()
 	case "compact":
@@ -805,8 +808,15 @@ func (m *model) applyResultError(msg resultMsg) tea.Cmd {
 	return m.promptFailure(msg)
 }
 
+func (m *model) acknowledgeInterrupt(msg resultMsg) {
+	params := rpc.TurnInterruptParams{ThreadID: msg.text, TurnID: msg.turnID}
+	if params.TurnID != "" && params == m.thread.interruptSent {
+		m.thread.interruptAcked = true
+	}
+}
+
 func (m *model) applyInterruptFailure(msg resultMsg) {
-	if m.clearOtherInterruptFailure(msg) {
+	if m.clearOtherInterruptFailure(msg) || m.thread.interruptAcked {
 		return
 	}
 	if msg.turnID == "" || msg.turnID != m.thread.turnID || !m.turnActiveState() {

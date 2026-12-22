@@ -5,6 +5,10 @@ package panel
 import (
 	"strings"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -17,21 +21,21 @@ import (
 
 type btwPanel struct {
 	thread   state.ThreadKey
-	question field
+	question form.Field
 	call     pending
 	answer   string
 	model    string
 	askErr   string
 	copied   bool
-	askBtn   Button
-	copyBtn  Button
-	quoteBtn Button
+	askBtn   form.Control
+	copyBtn  form.Control
+	quoteBtn form.Control
 }
 
 func (b *btwPanel) open(r shell.Route) {
 	*b = btwPanel{
 		thread:   r.Thread,
-		question: newField("Side question", linePolicy),
+		question: form.Field{Label: "Side question", Policy: linePolicy},
 	}
 }
 
@@ -40,11 +44,11 @@ func (b *btwPanel) release(out *[]state.Intent) {
 }
 
 func (b *btwPanel) textInputFocused(gtx layout.Context) bool {
-	return b.question.focused(gtx)
+	return b.question.Focused(gtx)
 }
 
 func (b *btwPanel) ask(s *scene) {
-	q := strings.TrimSpace(b.question.text())
+	q := strings.TrimSpace(b.question.Text())
 	if q == "" {
 		b.askErr = "Enter a question first."
 		return
@@ -71,8 +75,8 @@ func (b *btwPanel) settle(s *scene) {
 }
 
 func (b *btwPanel) handleClicks(gtx layout.Context, s *scene) {
-	ev := b.question.update(gtx, s.frame)
-	if (ev.submit || b.askBtn.Clicked(gtx)) && !b.call.running() {
+	ev := b.question.Update(gtx, s.frame.RequestDismiss)
+	if (ev.Submit || b.askBtn.Clicked(gtx)) && !b.call.running() {
 		b.ask(s)
 	}
 	b.handleAnswerClicks(gtx, s)
@@ -108,16 +112,18 @@ func (b *btwPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 		b.askBtn.Busy = "Asking"
 	}
 	actions := []layout.Widget{
-		func(gtx layout.Context) layout.Dimensions { return b.askBtn.Layout(gtx, s.frame, s.env, "Ask", Point) },
+		func(gtx layout.Context) layout.Dimensions {
+			return b.askBtn.Button(gtx, s.frame.Focusable, s.env, "Ask", chrome.ButtonPoint)
+		},
 	}
 	if b.answer != "" {
 		actions = append(actions,
 			func(gtx layout.Context) layout.Dimensions {
-				return b.copyBtn.Layout(gtx, s.frame, s.env, "Copy answer", Secondary)
+				return b.copyBtn.Button(gtx, s.frame.Focusable, s.env, "Copy answer", chrome.ButtonSecondary)
 			},
 			func(gtx layout.Context) layout.Dimensions {
 				b.quoteBtn.Disabled = s.env.Quote == nil
-				return b.quoteBtn.Layout(gtx, s.frame, s.env, "Quote", Quiet)
+				return b.quoteBtn.Button(gtx, s.frame.Focusable, s.env, "Quote", chrome.ButtonQuiet)
 			},
 		)
 	}
@@ -136,18 +142,18 @@ func (b *btwPanel) body(s *scene) []layout.Widget {
 		func(gtx layout.Context) layout.Dimensions {
 			return chrome.FrostedBar(gtx, chrome.BarStyle{Theme: s.env.Theme, Edge: chrome.BarBottom, Opaque: s.env.Opaque}, func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Top: dpUnit(theme.Space2), Bottom: dpUnit(theme.Space2), Left: dpUnit(theme.Space3), Right: dpUnit(theme.Space3)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return b.question.layout(gtx, s)
+					return b.question.Layout(gtx, s.frame.Focusable, s.env)
 				})
 			})
 		},
-		s.note("Answers stay outside the thread journal."),
+		s.note("Answers stay out of the thread history."),
 	}
 	if b.askErr != "" {
 		out = append(out, s.alert(b.askErr))
 	}
 	if b.answer != "" {
 		if b.model != "" {
-			out = append(out, s.note("Answered by "+b.model))
+			out = append(out, s.note(messages.PanelAnsweredBy(b.model)))
 		}
 		out = append(out, s.para(b.answer))
 		if b.copied {

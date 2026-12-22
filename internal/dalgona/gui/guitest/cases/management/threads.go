@@ -22,7 +22,7 @@ func renameCases() []cases.Case {
 	rename := panel{44, "rename", "Rename thread"}
 	return []cases.Case{
 		rename.at("disabled", "unchanged", "The title is unchanged.", nil, func(t *testing.T, r *guitest.Rig) {
-			field := r.Access.Find(t, "New title", platform.RoleTextField)
+			field := control(t, r, "New title", platform.RoleTextField)
 			if field.Value != "Polish desktop chrome surfaces" || !button(t, r, "Rename").Disabled {
 				t.Fatalf("unchanged title offered a rename or lost its original value: %q", field.Value)
 			}
@@ -37,15 +37,15 @@ func renameCases() []cases.Case {
 		rename.at("offline", "retain-title", "connect it to rename this thread", nil, func(t *testing.T, r *guitest.Rig) {
 			proposeTitle(t, r)
 			offline(t, r)
-			if !button(t, r, "Rename").Disabled || r.Access.Find(t, "New title", platform.RoleTextField).Value != proposedTitle {
+			if !button(t, r, "Rename").Disabled || control(t, r, "New title", platform.RoleTextField).Value != proposedTitle {
 				t.Fatal("disconnect must prevent renaming without discarding the proposed title")
 			}
 		}),
 		rename.at("failed", "retain-title", "The daemon rejected the input", rejectRename, func(t *testing.T, r *guitest.Rig) {
 			proposeTitle(t, r)
-			must(t, r.Click("Rename"))
-			must(t, r.Wait("The daemon rejected the input"))
-			if r.Access.Find(t, "New title", platform.RoleTextField).Value != proposedTitle || button(t, r, "Rename").Disabled {
+			click(t, r, "Rename")
+			show(t, r, "The daemon rejected the input")
+			if control(t, r, "New title", platform.RoleTextField).Value != proposedTitle || button(t, r, "Rename").Disabled {
 				t.Fatal("rename failure did not keep the proposed title available for retry")
 			}
 		}),
@@ -56,26 +56,26 @@ func archiveCases() []cases.Case {
 	archive := panel{44, "archive", "Archive thread"}
 	return []cases.Case{
 		archive.at("ready", "confirm", "archiving destroys no workspace", nil, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("archiving destroys no workspace", "The daemon keeps its journal"))
+			show(t, r, "archiving destroys no workspace", "The daemon keeps its thread history")
 			if button(t, r, "Archive").Disabled {
 				t.Fatal("archive stayed disabled after the workspace check")
 			}
 		}),
 		archive.at("last-box", "offer-pull", "last thread bound to box ci-17", boundRunner, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Pull files", "every file in it that was not pulled"))
+			show(t, r, "Pull files", "every file in it that was not pulled")
 			if button(t, r, "Pull files").Disabled {
 				t.Fatal("last-box confirmation blocks the protective pull")
 			}
 		}),
-		archive.at("shared-box", "confirm", "Box ci-17 stays for 1 other threads.", sharedBox, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Box ci-17 stays for 1 other threads."))
-			if r.HasLabel("Pull files") || button(t, r, "Archive").Disabled {
+		archive.at("shared-box", "confirm", "Box ci-17 stays for 1 other thread.", sharedBox, func(t *testing.T, r *guitest.Rig) {
+			show(t, r, "Box ci-17 stays for 1 other thread.")
+			if has(t, r, "Pull files") || button(t, r, "Archive").Disabled {
 				t.Fatal("shared box incorrectly treated as the last binding")
 			}
 		}),
 		archive.at("disabled", "working-turn", "Interrupt turn", nil, runningTurn),
 		archive.at("failed", "check-again", "Check again", failedStatus, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Check again", "A required service is unreachable"))
+			show(t, r, "Check again", "A required service is unreachable")
 			if !button(t, r, "Archive").Disabled || button(t, r, "Check again").Disabled {
 				t.Fatal("unknown workspace risk must block archive and permit retry")
 			}
@@ -88,15 +88,15 @@ func archivedCases() []cases.Case {
 	archived := panel{44, "archived", "Archived threads"}
 	return []cases.Case{
 		archived.at("ready", "list", "Unarchive Previous release", nil, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Unarchive Previous release"))
+			show(t, r, "Unarchive Previous release")
 			if button(t, r, "Unarchive Previous release").Disabled || !button(t, r, "Load more").Disabled {
 				t.Fatal("last archived page must offer restore but not another page")
 			}
 		}),
 		archived.at("filtered-empty", "filter", "No loaded archived thread matches", nil, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Unarchive Previous release"))
+			show(t, r, "Unarchive Previous release")
 			edit(t, r, "Filter archived threads", "changelog")
-			if r.HasLabel("Unarchive Previous release") {
+			if has(t, r, "Unarchive Previous release") {
 				t.Fatal("filtered-out thread still has a restore action")
 			}
 		}),
@@ -106,17 +106,17 @@ func archivedCases() []cases.Case {
 		archived.at("failed", "reload", "Archived threads did not load: A required service is unreachable", archivedList(unavailable), nil),
 		archived.at("loading", "list", "Loading archived threads", archivedList(pending), nil),
 		archived.at("offline", "connect", "connect it to list its archived threads", nil, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Unarchive Previous release"))
+			show(t, r, "Unarchive Previous release")
 			offline(t, r)
 			if !button(t, r, "Reload").Disabled || button(t, r, "Connect local").Disabled {
 				t.Fatal("offline archived list must require a connection before reloading")
 			}
 		}),
-		archived.at("resolved", "unarchive", "Restored 1 thread(s) on local.", restoreThread, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Unarchive Previous release"))
-			must(t, r.Click("Unarchive Previous release"))
-			must(t, r.Wait("No archived threads on local."))
-			if r.HasLabel("Unarchive Previous release") {
+		archived.at("resolved", "unarchive", "Restored 1 thread on local.", restoreThread, func(t *testing.T, r *guitest.Rig) {
+			show(t, r, "Unarchive Previous release")
+			click(t, r, "Unarchive Previous release")
+			show(t, r, "No archived threads on local.")
+			if has(t, r, "Unarchive Previous release") {
 				t.Fatal("restored thread still offers unarchive")
 			}
 		}),
@@ -125,7 +125,7 @@ func archivedCases() []cases.Case {
 
 func proposeTitle(t *testing.T, r *guitest.Rig) {
 	edit(t, r, "New title", proposedTitle)
-	if button(t, r, "Rename").Disabled || r.HasLabel("The title is unchanged.") {
+	if button(t, r, "Rename").Disabled || has(t, r, "The title is unchanged.") {
 		t.Fatal("the changed title did not enable rename")
 	}
 }
@@ -158,7 +158,7 @@ func sharedBox(f *guitest.Fixture) error {
 }
 
 func runningTurn(t *testing.T, r *guitest.Rig) {
-	must(t, r.Wait("archiving destroys no workspace"))
+	show(t, r, "archiving destroys no workspace")
 	must(t, r.Fixture.Notify("turn/started", rpc.TurnStartedNotification{
 		ThreadID: guitest.ThreadID, Turn: rpc.Turn{ID: "turn-2", Status: rpc.StatusInProgress, StartedAt: guitest.BaseUnix},
 	}))

@@ -11,6 +11,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const (
@@ -170,7 +171,7 @@ func (m *machine) open(ep *endpointState, ts *threadState) {
 		return
 	}
 	if ts.subscribedAt.IsZero() {
-		ts.subscribedAt = time.Now()
+		ts.subscribedAt = m.now()
 	}
 	params := openParams{ThreadID: ts.key.Thread}
 	if ts.proj != nil && !ts.proj.retired && ts.proj.stream == ep.stream && ts.cut.phase == cutKnown {
@@ -232,7 +233,7 @@ func (m *machine) openFailed(ep *endpointState, ts *threadState, err error) {
 	m.touch(ts)
 	data, _ := rpc.ErrorDataOf(err)
 	if data.Kind == rpc.ErrorLimitExceeded {
-		m.notify(Notice{Endpoint: ep.id, Thread: ts.key.Thread, Text: fmt.Sprintf("%s has no free history slot; close another thread view and try again", ep.id)})
+		m.notify(Notice{Endpoint: ep.id, Thread: ts.key.Thread, Text: messages.EndpointHistoryFull(string(ep.id))})
 		return
 	}
 	ts.err = err

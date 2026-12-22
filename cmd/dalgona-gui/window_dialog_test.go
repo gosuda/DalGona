@@ -5,6 +5,9 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -98,8 +101,11 @@ func TestNewViewEndsTheChooserAndDropsItsLateOutcome(t *testing.T) {
 func awaitOwnOutcome(t *testing.T, win *window, second <-chan chosen) {
 	t.Helper()
 	deadline := time.After(10 * time.Second)
+	poll := time.NewTimer(5 * time.Millisecond)
+	defer poll.Stop()
 	for {
 		win.dialogs.drain(nil)
+		poll.Reset(5 * time.Millisecond)
 		select {
 		case got := <-second:
 			if got.err == nil || strings.Contains(got.err.Error(), "stale") || !strings.Contains(got.err.Error(), "current") {
@@ -108,7 +114,7 @@ func awaitOwnOutcome(t *testing.T, win *window, second <-chan chosen) {
 			return
 		case <-deadline:
 			t.Fatal("the chooser of the current view never got its outcome")
-		case <-time.After(5 * time.Millisecond):
+		case <-poll.C:
 		}
 	}
 }
@@ -150,5 +156,62 @@ func TestClosedWindowReleasesTheChooser(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("closing the window did not release the chooser")
+	}
+}
+
+func holdViewAttachment(t *testing.T, win *window) func() {
+	t.Helper()
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	port := listener.Addr().(*net.TCPAddr).Port
+	t.Setenv("DISPLAY", fmt.Sprintf("127.0.0.1:%d", port-6000))
+	t.Setenv("XAUTHORITY", filepath.Join(t.TempDir(), "absent"))
+	if err = listener.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = win.handle(app.X11ViewEvent{Window: 0x4a00009})
+	}()
+	conn, err := listener.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = listener.Close()
+	t.Cleanup(func() { _ = conn.Close() })
+	return func() {
+		_ = conn.Close()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the view did not finish attaching after the display closed")
+		}
+	}
+}
+
+func TestViewHandoffBackgroundChooserUsesReplacementView(t *testing.T) {
+	win := dialogWindow(t)
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/dalgona-test/current")
+	changeView(t, win, app.X11ViewEvent{Window: 0x4a00007})
+	changeView(t, win, app.X11ViewEvent{})
+	finish := holdViewAttachment(t, win)
+	admissionOpen := win.dialogs.mu.TryLock()
+	if admissionOpen {
+		win.dialogs.mu.Unlock()
+	}
+	result := win.chooseInBackground(t.Context())
+	if admissionOpen {
+		waitUntil(t, "the request enters the open router", func() bool {
+			return len(result) != 0 || win.dialogOwner() == chooserDialog
+		})
+	}
+	finish()
+	awaitOwnOutcome(t, win, result)
+	if owner := win.dialogOwner(); owner != noDialog {
+		t.Fatalf("the replacement chooser left a stale owner: %d", owner)
 	}
 }

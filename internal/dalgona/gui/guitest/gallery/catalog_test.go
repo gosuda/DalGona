@@ -74,7 +74,7 @@ func checkCoverage(covered [componentCount + 1]bool, routes map[string]bool) err
 			gaps = append(gaps, fmt.Sprintf("C%02d", i))
 		}
 	}
-	for _, route := range strings.Fields(expectedRoutes) {
+	for route := range strings.FieldsSeq(expectedRoutes) {
 		if !routes[route] {
 			gaps = append(gaps, route)
 		}
@@ -106,7 +106,7 @@ func TestGalleryRejectsMissingRoute(t *testing.T) {
 
 func TestGalleryCoversEveryRegisteredPanel(t *testing.T) {
 	expected := make(map[string]bool)
-	for _, route := range strings.Fields(expectedRoutes) {
+	for route := range strings.FieldsSeq(expectedRoutes) {
 		expected[route] = true
 	}
 	for _, route := range panel.RouteNames() {

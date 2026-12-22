@@ -12,15 +12,16 @@ import (
 
 	"gioui.org/io/clipboard"
 	"gioui.org/layout"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/panel"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
-	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
 type diagnosticRun struct {
@@ -38,14 +39,14 @@ type diagnosticRun struct {
 type Diagnostics struct {
 	base
 	endpoint client.EndpointID
-	pick     choice
+	pick     []form.Control
 	run      diagnosticRun
 	serial   uint64
-	offline  widget.Clickable
-	online   widget.Clickable
-	cancel   widget.Clickable
-	copyBtn  widget.Clickable
-	export   widget.Clickable
+	offline  form.Control
+	online   form.Control
+	cancel   form.Control
+	copyBtn  form.Control
+	export   form.Control
 	copied   string
 	exported string
 	expErr   error
@@ -70,10 +71,10 @@ func (d *Diagnostics) Layout(gtx layout.Context, host shell.Env) layout.Dimensio
 	d.chooseEndpoint(gtx, env)
 	b := bind(env.View, d.endpoint)
 	if clicked(gtx, &d.offline, d.run.running || d.blocked(env, b) != "") {
-		d.start(env, b, false)
+		d.start(b, false)
 	}
 	if clicked(gtx, &d.online, d.run.running || d.blocked(env, b) != "") {
-		d.start(env, b, true)
+		d.start(b, true)
 	}
 	if clicked(gtx, &d.cancel, !d.run.running) {
 		d.run.stop()
@@ -103,7 +104,8 @@ func (d *Diagnostics) chooseEndpoint(gtx layout.Context, env scene) {
 	if d.endpoint == "" && len(eps) > 0 {
 		d.endpoint = cmpEndpoint(env.Thread.Endpoint, eps[0].ID)
 	}
-	if at := d.pick.picked(gtx, len(eps)); at >= 0 && eps[at].ID != d.endpoint && !d.run.running {
+	at := pickedControl(gtx, d.pick, len(eps))
+	if at >= 0 && eps[at].ID != d.endpoint && !d.run.running {
 		d.endpoint, d.run = eps[at].ID, diagnosticRun{}
 	}
 }
@@ -120,10 +122,10 @@ func (d *Diagnostics) blocked(env scene, b binding) string {
 	case d.local(env):
 		return ""
 	}
-	return fmt.Sprintf("%s is %s. Remote diagnostics need that endpoint connected; local results never stand in for it.", d.endpoint, state.PhaseName(b.phase))
+	return messages.ManageDiagnosticsBlocked(string(d.endpoint), state.PhaseName(b.phase))
 }
 
-func (d *Diagnostics) start(env scene, b binding, online bool) {
+func (d *Diagnostics) start(b binding, online bool) {
 	d.serial++
 	ctx, stop := context.WithTimeout(d.hub.ctx, pageDeadline)
 	d.run = diagnosticRun{endpoint: d.endpoint, online: online, local: !b.live, running: true, stop: stop, serial: d.serial}
@@ -136,7 +138,7 @@ func (d *Diagnostics) start(env scene, b binding, online bool) {
 				return
 			}
 			d.run.running, d.run.rows, d.run.exit, d.run.err = false, rows, exit, err
-			d.announce(platform.AnnounceCompletion, "Diagnostics finished for "+string(endpoint))
+			d.announce(platform.AnnounceCompletion, messages.ManageDiagnosticsFinished(string(endpoint)))
 		}
 	})
 }
@@ -167,8 +169,8 @@ func localExitCode(rows []DiagnosticRow) int {
 func (d *Diagnostics) footer(env scene, b binding) []action {
 	off := d.run.running || d.blocked(env, b) != ""
 	return []action{
-		{click: &d.offline, label: "Run local checks", variant: pointed, off: off},
-		{click: &d.online, label: "Run online checks", variant: secondary, off: off},
+		{ctl: &d.offline, label: "Run local checks", kind: chrome.ButtonPoint, off: off},
+		{ctl: &d.online, label: "Run online checks", kind: chrome.ButtonSecondary, off: off},
 	}
 }
 
@@ -185,45 +187,36 @@ func (d *Diagnostics) body(env scene, b binding) []layout.Widget {
 }
 
 func (d *Diagnostics) endpointChoice(env scene) layout.Widget {
-	eps := env.View.Endpoints()
-	d.pick.grow(len(eps))
-	return func(gtx layout.Context) layout.Dimensions {
-		items := make([]layout.Widget, len(eps))
-		for i, e := range eps {
-			label := fmt.Sprintf("Diagnose %s · %s", e.ID, state.PhaseName(e.Phase))
-			items[i] = func(gtx layout.Context) layout.Dimensions {
-				return option(gtx, env, optionSpec{click: &d.pick.clicks[i], label: label, selected: e.ID == d.endpoint, content: sayer(env, toneBody, label)})
-			}
-		}
-		return flow(gtx, theme.Space2, items...)
-	}
+	return endpointChoiceWidget(env, &d.pick, d.endpoint, func(e state.EndpointView) string {
+		return messages.ManageDiagnose(string(e.ID), state.PhaseName(e.Phase))
+	})
 }
 
 func (d *Diagnostics) results(env scene) []layout.Widget {
 	r := d.run
 	switch {
 	case r.running:
-		return []layout.Widget{sayer(env, toneDim, fmt.Sprintf("Running %s checks for %s…", modeWord(r.online), r.endpoint)), buttons(env, action{click: &d.cancel, label: "Stop checks", variant: quiet})}
+		return []layout.Widget{sayer(env, toneDim, messages.ManageRunningChecks(modeWord(r.online), string(r.endpoint))), buttons(env, action{ctl: &d.cancel, label: "Stop checks", kind: chrome.ButtonQuiet})}
 	case errors.Is(r.err, context.Canceled) || kindOf(r.err) == "cancelled":
 		return []layout.Widget{sayer(env, toneWarning, "Checks stopped; no result is shown as complete.")}
 	case r.err != nil:
-		return []layout.Widget{sayer(env, toneFailed, "Checks failed for "+string(r.endpoint)+": "+explain(r.err))}
+		return []layout.Widget{sayer(env, toneFailed, messages.ManageChecksFailed(string(r.endpoint), explain(r.err)))}
 	case r.rows == nil:
 		return nil
 	}
-	out := []layout.Widget{sayer(env, toneHeading, fmt.Sprintf("%s checks for %s%s", modeWord(r.online), r.endpoint, sourceNote(r.local)))}
+	out := []layout.Widget{sayer(env, toneHeading, messages.ManageChecks(modeWord(r.online), string(r.endpoint), r.local))}
 	for _, row := range r.rows {
 		out = append(out, sayer(env, rowTone(row.Status), fmt.Sprintf("%s · %s · %s", statusLabel(row.Status), row.Check, row.Detail)))
 	}
-	out = append(out, sayer(env, exitTone(r.exit), fmt.Sprintf("Exit code %d", r.exit)))
+	out = append(out, sayer(env, exitTone(r.exit), messages.ManageExitCode(r.exit)))
 	out = append(out, buttons(env,
-		action{click: &d.copyBtn, label: "Copy diagnostics", variant: quiet},
-		action{click: &d.export, label: "Export diagnostics", variant: quiet}))
+		action{ctl: &d.copyBtn, label: "Copy diagnostics", kind: chrome.ButtonQuiet},
+		action{ctl: &d.export, label: "Export diagnostics", kind: chrome.ButtonQuiet}))
 	if d.exported != "" {
 		out = append(out, sayer(env, toneAdded, d.exported))
 	}
 	if d.expErr != nil {
-		out = append(out, sayer(env, toneFailed, "Export failed: "+d.expErr.Error()))
+		out = append(out, sayer(env, toneFailed, messages.ManageExportFailed(d.expErr.Error())))
 	}
 	return out
 }
@@ -233,13 +226,6 @@ func modeWord(online bool) string {
 		return "Online"
 	}
 	return "Local"
-}
-
-func sourceNote(local bool) string {
-	if local {
-		return " (run on this computer while the daemon is not connected)"
-	}
-	return ""
 }
 
 func rowTone(status string) tone {
@@ -273,11 +259,12 @@ func statusLabel(status string) string {
 
 func (d *Diagnostics) report() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "dalgona diagnostics for %s (%s)\n", d.run.endpoint, strings.ToLower(modeWord(d.run.online)))
+	b.WriteString(messages.ManageDiagnosticsHeading(string(d.run.endpoint), strings.ToLower(modeWord(d.run.online))))
 	for _, row := range d.run.rows {
 		fmt.Fprintf(&b, "%s\t%s\t%s\n", row.Status, row.Check, row.Detail)
 	}
-	fmt.Fprintf(&b, "exit code %d\n", d.run.exit)
+	b.WriteString(strings.ToLower(messages.ManageExitCode(d.run.exit)))
+	b.WriteByte('\n')
 	return b.String()
 }
 

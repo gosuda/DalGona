@@ -413,8 +413,7 @@ func (m *model) trackTurn(threadID, turnID string) {
 func (m *model) promoteInterrupt(turnID string) {
 	if m.thread.interruptOthers[m.thread.id] == turnID {
 		m.thread.interruptPending = true
-		m.thread.interruptSent = true
-		m.thread.interruptSentTurn = turnID
+		m.thread.interruptSent = rpc.TurnInterruptParams{ThreadID: m.thread.id, TurnID: turnID}
 		delete(m.thread.interruptOthers, m.thread.id)
 	}
 }

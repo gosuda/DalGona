@@ -2,12 +2,12 @@ package state
 
 import (
 	"encoding/json/jsontext"
-	"fmt"
 	"maps"
 	"slices"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 type Intent interface{ message }
@@ -90,6 +90,10 @@ func (i OpenView) apply(m *machine) {
 	ep := m.endpoint(i.Thread.Endpoint)
 	ts := m.watch(ep, i.Window, i.Thread)
 	if ts == nil {
+		if _, registered := m.windows[i.Window]; !registered {
+			m.windows[i.Window] = nil
+		}
+		m.refusals[i.Window] = OpenRefusal{ID: m.next(), Thread: i.Thread}
 		return
 	}
 	m.use(ep)
@@ -102,7 +106,7 @@ func (m *machine) watch(ep *endpointState, window WindowID, key ThreadKey) *thre
 	ts, ok := ep.threads[key.Thread]
 	if !ok {
 		if len(ep.threads) >= subscriptionLimit(ep) {
-			m.notify(Notice{Endpoint: ep.id, Thread: key.Thread, Text: fmt.Sprintf("%s already shows %d threads; close one before opening another", m.label(ep.id), len(ep.threads))})
+			m.notify(Notice{Endpoint: ep.id, Thread: key.Thread, Text: messages.EndpointWatchFull(m.label(ep.id), len(ep.threads))})
 			return nil
 		}
 		ts = &threadState{key: key, interest: map[WindowID]int{}}
@@ -166,6 +170,7 @@ func (i CloseWindow) apply(m *machine) {
 	maps.DeleteFunc(m.drafts, func(key DraftKey, _ Draft) bool { return key.Window == i.Window })
 	m.reapWindowCalls(i.Window)
 	delete(m.windows, i.Window)
+	delete(m.refusals, i.Window)
 	delete(m.started, i.Window)
 	delete(m.frames, i.Window)
 	m.dirty = true
@@ -258,7 +263,7 @@ func (i Send) apply(m *machine) {
 func (i Steer) apply(m *machine) {
 	turn := m.activeTurn(i.Key.thread())
 	if turn == "" {
-		m.notify(Notice{Endpoint: i.Key.Endpoint, Thread: i.Key.Thread, Text: "No turn is running to steer; send the message instead"})
+		m.notify(Notice{Endpoint: i.Key.Endpoint, Thread: i.Key.Thread, Text: messages.EndpointNoTurnToSteer})
 		m.keep(i.Key, i.Draft)
 		return
 	}
@@ -289,7 +294,7 @@ func (i Interrupt) apply(m *machine) {
 		return
 	}
 	if i.Turn != "" && i.Turn != turn {
-		m.notify(Notice{Endpoint: i.Thread.Endpoint, Thread: i.Thread.Thread, Text: "That turn is no longer running; nothing was interrupted"})
+		m.notify(Notice{Endpoint: i.Thread.Endpoint, Thread: i.Thread.Thread, Text: messages.EndpointTurnEnded})
 		return
 	}
 	key := DraftKey{Endpoint: i.Thread.Endpoint, Window: i.Window, Thread: i.Thread.Thread}
@@ -316,13 +321,13 @@ func (m *machine) pendingRequest(key RequestKey) (*endpointState, *threadState, 
 func (i Answer) apply(m *machine) {
 	ep, ts, rq := m.pendingRequest(i.Request)
 	if rq == nil || !ep.connectedOn(i.Link) || rq.arrival != i.Arrival {
-		m.notify(Notice{Endpoint: i.Request.Thread.Endpoint, Thread: i.Request.Thread.Thread, Text: "This request can no longer be answered from here"})
+		m.notify(Notice{Endpoint: i.Request.Thread.Endpoint, Thread: i.Request.Thread.Thread, Text: messages.EndpointAnswerUnavailable})
 		return
 	}
 	to := ep.recipient(i.Request.Thread.Thread, rq)
 	switch {
 	case rq.params == nil || to == nil || rq.answeredBy(to):
-		m.notify(Notice{Endpoint: ep.id, Thread: i.Request.Thread.Thread, Text: "This request is no longer waiting for an answer"})
+		m.notify(Notice{Endpoint: ep.id, Thread: i.Request.Thread.Thread, Text: messages.EndpointRequestEnded})
 		return
 	case to.answered:
 		m.emit(respondEffect{link: ep.link, thread: i.Request.Thread, request: rq.id, arrival: i.Arrival, result: i.Result})
@@ -342,11 +347,11 @@ func (m *machine) responded(msg respondedMsg) {
 	if !rq.answered || rq.warning != nil || ep.recipient(msg.thread.Thread, rq) == nil {
 		return
 	}
-	text := "Could not send the corrected answer"
+	text := messages.EndpointCorrectionFailed
 	if !rq.structured {
 		rq.answered, rq.warning = false, &AnswerWarning{Message: msg.err.Error()}
 		m.touch(ts)
-		text += ": " + msg.err.Error()
+		text = messages.EndpointCorrectionFailure(rq.warning.Message)
 	}
 	m.notify(Notice{Endpoint: msg.thread.Endpoint, Thread: msg.thread.Thread, Text: text})
 }
@@ -406,5 +411,12 @@ func (i Restore) apply(m *machine) {
 }
 
 func (i DismissNotice) apply(m *machine) {
-	m.notices = slices.DeleteFunc(m.notices, func(n Notice) bool { return n.ID == i.ID })
+	at := slices.IndexFunc(m.notices, func(n Notice) bool { return n.ID == i.ID })
+	if at < 0 {
+		return
+	}
+	text := m.notices[at].Text
+	m.notices = slices.DeleteFunc(m.notices, func(n Notice) bool {
+		return n.ID <= i.ID && n.Text == text
+	})
 }

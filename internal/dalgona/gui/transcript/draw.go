@@ -3,27 +3,24 @@
 package transcript
 
 import (
-	"image"
 	"image/color"
 
 	giofont "gioui.org/font"
-	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/text"
 	"gioui.org/unit"
-	"gioui.org/widget"
 
-	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document/code"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
 type quietButtonSpec struct {
-	click      *widget.Clickable
+	click      *form.Control
 	label      string
 	semantic   string
 	tooltip    string
@@ -53,27 +50,24 @@ type control struct {
 	still   bool
 }
 
-func (c control) button(gtx layout.Context, click *widget.Clickable, name string, busy bool) layout.Dimensions {
-	return chrome.Clickable(gtx, click, c.palette.Text, chrome.Dp(gtx, theme.RadiusControl), func(gtx layout.Context) layout.Dimensions {
-		semantic.Button.Add(gtx.Ops)
-		semantic.LabelOp(name).Add(gtx.Ops)
-		if busy {
-			semantic.DescriptionOp("busy").Add(gtx.Ops)
-		}
-		dims := chrome.TextButtonFace(gtx, c.shaper, chrome.TextButton{
-			Click:    click,
-			Label:    name,
-			Kind:     chrome.ButtonSecondary,
-			Disabled: busy,
-			Still:    c.still,
-			Palette:  c.palette,
-			Size:     theme.SizeSmall,
-			Height:   theme.TargetMin,
-			Inline:   theme.Space2,
-		})
-		access.Add(gtx, image.Rectangle{Max: dims.Size}, platform.SemanticNode{Role: platform.RoleButton, Name: name, Disabled: busy, Action: "activate"}, access.Actions{Click: click})
-		return dims
-	})
+func (c control) button(gtx layout.Context, click *form.Control, name string, busy bool) layout.Dimensions {
+	return c.formButton(gtx, click, name, busy)
+}
+
+func (c control) formButton(gtx layout.Context, ctl *form.Control, name string, busy bool) layout.Dimensions {
+	ctl.Disabled = busy
+	ctl.Reason = ""
+	if busy {
+		ctl.Reason = "Busy"
+	}
+	return c.actionFace(gtx, ctl, name)
+}
+
+func (c control) actionFace(gtx layout.Context, ctl *form.Control, name string) layout.Dimensions {
+	return ctl.ButtonFace(gtx, c.shaper, chrome.TextButton{
+		Label: name, Kind: chrome.ButtonSecondary, Still: c.still, Palette: c.palette,
+		Size: theme.SizeSmall, Height: theme.TargetMin, Inline: theme.Space2,
+	}, "")
 }
 
 func (c control) quietButton(gtx layout.Context, spec quietButtonSpec) layout.Dimensions {
@@ -85,54 +79,58 @@ func (c control) quietButton(gtx layout.Context, spec quietButtonSpec) layout.Di
 	if spec.ink.A > 0 {
 		pal.Dim, pal.Text = spec.ink, spec.ink
 	}
-	draw := func(gtx layout.Context) layout.Dimensions {
-		return c.drawQuietButton(gtx, spec, semName, pal)
-	}
-	if spec.tip == nil || spec.tooltip == "" || spec.hidden {
-		return draw(gtx)
-	}
-	return spec.tip.Layout(gtx, chrome.TooltipSpec{
-		Shaper:     c.shaper,
-		Palette:    c.palette,
-		Text:       spec.tooltip,
-		Hovered:    !spec.disabled && spec.click.Hovered(),
-		Focused:    !spec.disabled && gtx.Focused(spec.click),
-		Above:      spec.above,
-		AlignRight: spec.alignRight,
-	}, draw)
+	return c.drawQuietButton(gtx, spec, semName, pal)
 }
 
 func (c control) drawQuietButton(gtx layout.Context, spec quietButtonSpec, semName string, pal theme.Palette) layout.Dimensions {
-	dims := spec.click.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-		semantic.Button.Add(gtx.Ops)
-		semantic.LabelOp(semName).Add(gtx.Ops)
-		macro := op.Record(gtx.Ops)
-		dims := chrome.TextButtonFace(gtx, c.shaper, chrome.TextButton{
-			Click:    spec.click,
-			Label:    spec.label,
-			Kind:     chrome.ButtonQuiet,
-			Disabled: spec.disabled,
-			Still:    c.still || spec.hidden,
-			Palette:  pal,
-			Size:     theme.SizeCaption,
-			Height:   theme.TargetMin,
-			Radius:   theme.RadiusEdit,
-			Inline:   theme.Space2,
-		})
-		call := macro.Stop()
-		if !spec.hidden {
-			call.Add(gtx.Ops)
-		}
-		access.Add(gtx, image.Rectangle{Max: dims.Size}, platform.SemanticNode{Role: platform.RoleButton, Name: semName, Disabled: spec.disabled, Action: "activate"}, access.Actions{Click: spec.click})
-		return dims
-	})
-	if !spec.hidden && gtx.Focused(spec.click) {
-		chrome.FocusRing(gtx, pal.Text, dims.Size, chrome.Dp(gtx, theme.RadiusEdit))
+	ctl := spec.click
+	ctl.Disabled = spec.disabled
+	ctl.Reason = ""
+	ring := pal.Text
+	if spec.hidden {
+		ring = color.NRGBA{}
 	}
+	dims := ctl.Custom(gtx, form.CustomFace{
+		Ring:   ring,
+		Radius: chrome.Dp(gtx, theme.RadiusEdit),
+		Node:   platform.SemanticNode{Role: platform.RoleButton, Name: semName, Disabled: spec.disabled, Action: "activate"},
+	}, func(gtx layout.Context, hovered bool) layout.Dimensions {
+		face := func(gtx layout.Context) layout.Dimensions {
+			macro := op.Record(gtx.Ops)
+			dims := ctl.TextFace(gtx, c.shaper, chrome.TextButton{
+				Label:    spec.label,
+				Kind:     chrome.ButtonQuiet,
+				Disabled: spec.disabled,
+				Still:    c.still || spec.hidden,
+				Palette:  pal,
+				Size:     theme.SizeCaption,
+				Height:   theme.TargetMin,
+				Radius:   theme.RadiusEdit,
+				Inline:   theme.Space2,
+			})
+			call := macro.Stop()
+			if !spec.hidden {
+				call.Add(gtx.Ops)
+			}
+			return dims
+		}
+		if spec.tip == nil || spec.tooltip == "" || spec.hidden {
+			return face(gtx)
+		}
+		return spec.tip.Layout(gtx, chrome.TooltipSpec{
+			Shaper:     c.shaper,
+			Palette:    c.palette,
+			Text:       spec.tooltip,
+			Hovered:    hovered,
+			Focused:    !spec.disabled && gtx.Focused(ctl.Tag()),
+			Above:      spec.above,
+			AlignRight: spec.alignRight,
+		}, face)
+	})
 	return dims
 }
 
-func typography(scale float32) document.Typography {
+func typography() document.Typography {
 	return document.Typography{
 		Body:              giofont.Font{Typeface: platform.ProseFace},
 		Heading:           giofont.Font{Typeface: platform.TitleFace, Weight: platform.FontWeight(theme.WeightTitle)},
@@ -140,12 +138,28 @@ func typography(scale float32) document.Typography {
 		Size:              unit.Sp(theme.SizeBody),
 		CodeSize:          unit.Sp(theme.SizeSmall),
 		Headings:          [6]unit.Sp{unit.Sp(theme.SizeHeading), unit.Sp((theme.SizeHeading + theme.InputTextSize) / 2), unit.Sp(theme.InputTextSize), unit.Sp(theme.SizeBody), unit.Sp(theme.SizeBody), unit.Sp(theme.SizeBody)},
-		LineHeight:        theme.LeadingBody * scale,
-		HeadingLineHeight: theme.LeadingQuestion * scale,
+		LineHeight:        theme.LeadingBody,
+		HeadingLineHeight: theme.LeadingQuestion,
 		TabSpaces:         4,
 		Indent:            unit.Dp(theme.Space5),
 		NoWrapCode:        true,
 	}
+}
+
+func proseSize(b document.Block) unit.Sp {
+	typo := typography()
+	if b.Kind == document.KindHeading && b.Level >= 1 && b.Level <= len(typo.Headings) {
+		return typo.Headings[b.Level-1]
+	}
+	return typo.Size
+}
+
+func proseEmPx(gtx layout.Context, b document.Block) float32 {
+	return float32(proseSize(b)) * gtx.Metric.PxPerSp
+}
+
+func proseInsetPx(gtx layout.Context, b document.Block) float32 {
+	return float32(len(b.Containers) * gtx.Dp(typography().Indent))
 }
 
 func documentPalette(p theme.Palette, text color.NRGBA) document.Palette {

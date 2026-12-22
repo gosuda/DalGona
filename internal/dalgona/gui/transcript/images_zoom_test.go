@@ -14,9 +14,9 @@ import (
 
 func wideImage(t *testing.T) []byte {
 	t.Helper()
-	img := image.NewNRGBA(image.Rect(0, 0, 3000, 200))
-	for x := range 3000 {
-		for y := range 200 {
+	img := image.NewNRGBA(image.Rect(0, 0, 3000, 32))
+	for y := range img.Rect.Dy() {
+		for x := range img.Rect.Dx() {
 			img.SetNRGBA(x, y, color.NRGBA{R: uint8(x / 12), G: uint8(y), B: 40, A: 255})
 		}
 	}
@@ -63,14 +63,7 @@ func TestFullSizeImageZoomReplacesPreviewTilesAndPans(t *testing.T) {
 func checkTopZoomPanAndFit(t *testing.T, h *harness, img *userImage, pixels *figure.PixelCache, column int) {
 	t.Helper()
 	top := img.fullPreview
-	if got, source := img.fullPicture.Size(), img.fullPicture.SourceSize(); got.X != 2048 || source != image.Pt(3000, 200) {
-		t.Fatalf("top zoom preview = %v of source %v, want 2048 wide of 3000 by 200", got, source)
-	}
-	h.click("Zoom in image 1")
-	h.frame()
-	if img.fullPreview != top || img.fullPicture == nil {
-		t.Fatalf("Zoom in past the tile bound requested side %d", img.fullPreview.Side)
-	}
+	checkMaximumImageZoom(t, h, img)
 	h.click("Pan right image 1")
 	if want := column * 3 / 4; img.zoom.pan != want {
 		t.Fatalf("pan after Pan right = %d, want %d: three quarters of the column", img.zoom.pan, want)
@@ -82,5 +75,21 @@ func checkTopZoomPanAndFit(t *testing.T, h *harness, img *userImage, pixels *fig
 	}
 	if _, ok := pixels.Preview(figure.PreviewKey{Image: top.Image, Side: column}); !ok {
 		t.Fatal("the fitted preview is not in the shared pixel cache")
+	}
+}
+
+func checkMaximumImageZoom(t *testing.T, h *harness, img *userImage) {
+	t.Helper()
+	top := img.fullPreview
+	if got, source := img.fullPicture.Size(), img.fullPicture.SourceSize(); got.X != 2048 || source != image.Pt(3000, 32) {
+		t.Fatalf("top zoom preview = %v of source %v, want 2048 wide of 3000 by 32", got, source)
+	}
+	if zoom, ok := h.button("Zoom in image 1"); !ok || !zoom.Desc.Disabled || zoom.Desc.Bounds.Empty() {
+		t.Fatalf("tile limit must expose a visible disabled zoom control, got %+v", zoom.Desc)
+	}
+	h.click("Zoom in image 1")
+	h.frame()
+	if img.fullPreview != top || img.fullPicture == nil {
+		t.Fatalf("Zoom in past the tile bound requested side %d", img.fullPreview.Side)
 	}
 }

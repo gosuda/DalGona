@@ -19,6 +19,8 @@ const (
 	ActionSelectText
 	ActionScrollIntoView
 	ActionLoadText
+	ActionIncrement
+	ActionDecrement
 )
 
 type AccessibilityIntent struct {
@@ -121,6 +123,9 @@ func (t *AccessibilityTree) Request(i AccessibilityIntent) error {
 	n, err := s.Lookup(i.Node, i.Revision)
 	if err != nil {
 		return err
+	}
+	if !n.acceptsAdjustment(i) {
+		return ErrElementUnavailable
 	}
 	if i.SelectionEnd != "" && !s.acceptsRange(n, i) {
 		return ErrElementUnavailable

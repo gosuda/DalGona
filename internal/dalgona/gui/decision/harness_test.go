@@ -100,19 +100,39 @@ func TestMinimumWindowLargeTextApprovalScrollbar(t *testing.T) {
 	h := newHarness(t)
 	h.size, h.textScale, h.still = image.Pt(320, 320), 2, true
 	sc := sceneWith(thread(request("r1", methodCommand, 1, commandParams)))
+	h.frame(sc)
 	dims := h.frame(sc)
 	before := h.must("Accept", semantic.Button).Desc.Bounds
-	x := float32(dims.Size.X - 4)
-	h.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(x, 12)})
+	body := h.must(detailsLabel, semantic.Unknown).Desc.Bounds
+	if before.Empty() || !before.In(image.Rectangle{Max: dims.Size}) || body.Empty() || body.Overlaps(before) {
+		t.Fatalf("evidence %v and primary action %v do not fit %v", body, before, dims.Size)
+	}
+	command := h.mustInitialCommandEvidence(body)
+	x := float32(body.Max.X - 4)
+	start, end := f32.Pt(x, float32(body.Min.Y+8)), f32.Pt(x, float32(body.Max.Y-4))
+	h.router.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: start})
 	h.frame(sc)
-	h.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: f32.Pt(x, 290)})
+	h.router.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: end})
 	h.frame(sc)
-	h.router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: f32.Pt(x, 290)})
+	h.router.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: end})
 	h.frame(sc)
 	after := h.must("Accept", semantic.Button).Desc.Bounds
-	if after.Min.Y >= before.Min.Y {
-		t.Fatalf("dragging approval scrollbar did not reveal actions: %v to %v", before, after)
+	grant := h.must(commandGrantNote, semantic.Unknown).Desc.Bounds.Intersect(body)
+	if after != before || grant.Empty() || len(h.answers()) != 0 {
+		t.Fatalf("evidence moved %v to %v, primary action %v to %v, answers %v", command, grant, before, after, h.answers())
 	}
+}
+
+func (h *harness) mustInitialCommandEvidence(body image.Rectangle) image.Rectangle {
+	h.t.Helper()
+	command := h.must(`git  commit -m "fix: a  b" && rm -rf build`, semantic.Unknown).Desc.Bounds.Intersect(body)
+	if command.Empty() {
+		h.t.Fatalf("command not visible in %v", body)
+	}
+	if grant, ok := h.node(commandGrantNote, semantic.Unknown); ok && grant.Desc.Bounds.Overlaps(body) {
+		h.t.Fatal("grant already visible before drag")
+	}
+	return command
 }
 
 func (h *harness) node(label string, class semantic.ClassOp) (input.SemanticNode, bool) {

@@ -2,11 +2,11 @@ package state
 
 import (
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 type Span struct {
@@ -46,5 +46,5 @@ func Label(words []string) string {
 	if len(unique) == 0 {
 		return ""
 	}
-	return "Keywords: " + strings.Join(unique, ", ")
+	return messages.EndpointKeywords(unique)
 }

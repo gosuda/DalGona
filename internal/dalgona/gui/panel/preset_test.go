@@ -167,7 +167,7 @@ func assertRoleSaveRoundTrip(t *testing.T, h *harness) {
 	t.Helper()
 	h.take()
 	h.click("Edit advisor")
-	h.panels.preset.roleModel.clear()
+	h.panels.preset.roleModel.Clear()
 	h.typeInto(&h.panels.preset.roleModel, "openai/gpt-6.1-sol")
 	h.click("max")
 	h.click("Save role")
@@ -231,7 +231,7 @@ func openDecider(t *testing.T, selected string) *harness {
 func TestDeciderKeyboardRecheckDoesNotPinAutomaticToTheResolvedModel(t *testing.T) {
 	h := openDecider(t, "")
 	h.want("Automatic · Smol · Not checked")
-	h.focus(&h.panels.frame.dismiss.Clickable)
+	h.focus(h.panels.frame.dismiss.Tag())
 	h.press(key.NameTab, 0)
 	h.press(key.NameReturn, 0)
 	check := h.call(rpc.MethodDeciderCheck)
@@ -242,7 +242,7 @@ func TestDeciderKeyboardRecheckDoesNotPinAutomaticToTheResolvedModel(t *testing.
 	h.answer(check, rpc.DeciderCheckResponse{OK: true, Model: "local/tiny"})
 	h.answer(h.call(rpc.MethodDeciderList), deciderOptions(""))
 	h.want("Automatic · Smol · Ready")
-	h.focus(&h.panels.preset.decider.row.Clickable)
+	h.focus(h.panels.preset.decider.row.Tag())
 	h.take()
 	h.press(key.NameTab, 0)
 	h.press(key.NameReturn, 0)
@@ -265,7 +265,7 @@ func TestDeciderKeyboardRecheckDoesNotPinAutomaticToTheResolvedModel(t *testing.
 func TestDeciderUnauthenticatedChoiceOpensProviderLoginWithoutSaving(t *testing.T) {
 	h := openDecider(t, "")
 	h.click("Change decider")
-	h.choose("Luna · Sign in with /login openai")
+	h.choose("Luna · Log in with /login openai")
 	if len(h.opened) != 1 || h.opened[0] != (shell.Route{Panel: "login", Thread: threadB, Context: "openai"}) {
 		t.Fatalf("login lost the vendor or endpoint: %+v", h.opened)
 	}
@@ -326,7 +326,7 @@ func TestDeciderFailedCheckCanRetryWithoutRewritingAndRoutesExpiredLogin(t *test
 	h.take()
 	h.click("Decider · OpenRouter Jev · Unavailable")
 	h.answer(h.call(rpc.MethodDeciderCheck), rpc.DeciderCheckResponse{Model: "openrouter/typesafe/jev-1.14", Error: &rpc.DeciderCheckError{Kind: "signin", Message: "credential expired"}})
-	h.click("Decider · OpenRouter Jev · Sign in with /login openrouter")
+	h.click("Decider · OpenRouter Jev · Log in with /login openrouter")
 	if len(h.opened) != 1 || h.opened[0].Context != "openrouter" || slices.Contains(h.methods(), rpc.MethodDeciderSet) {
 		t.Fatalf("expired login sent %v and opened %+v", h.intents, h.opened)
 	}
@@ -357,7 +357,7 @@ func TestPresetRoleReplacementOmitsUndeclaredNone(t *testing.T) {
 	h.answer(h.call(rpc.MethodPresetList), samplePresetResult())
 	h.click("Edit slow")
 	f := &h.panels.preset.roleModel
-	f.clear()
+	f.Clear()
 	h.typeInto(f, "vendor/plain")
 	h.click("Save role")
 	if got := params[rpc.RoleSetParams](t, h.call(rpc.MethodRoleSet)); got.Model != "vendor/plain" || got.Effort != "" {
@@ -373,7 +373,7 @@ func TestPresetRoleReplacementSavesDeclaredDefault(t *testing.T) {
 	h.answer(h.call(rpc.MethodPresetList), samplePresetResult())
 	h.click("Edit slow")
 	f := &h.panels.preset.roleModel
-	f.clear()
+	f.Clear()
 	h.typeInto(f, "vendor/new")
 	if got := h.panels.preset.roleEffort; got != "low" {
 		t.Errorf("editor effort = %q, want low", got)

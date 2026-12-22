@@ -1,6 +1,6 @@
 package document
 
-import "fmt"
+import "github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 
 const (
 	MaxMarkdownBytes     = 4 << 20
@@ -34,45 +34,40 @@ type Diagnostic struct {
 
 func markdownSizeDiagnostic(size int) Diagnostic {
 	return Diagnostic{
-		Span:  Span{Start: 0, End: size},
-		Limit: LimitMarkdownBytes,
-		Message: fmt.Sprintf("This message has %d bytes, above the %d byte Markdown limit, so it shows as literal source.",
-			size, MaxMarkdownBytes),
+		Span:    Span{Start: 0, End: size},
+		Limit:   LimitMarkdownBytes,
+		Message: messages.DocumentMarkdownSize(size, MaxMarkdownBytes),
 	}
 }
 
 func markdownLineDiagnostic(line Span) Diagnostic {
 	return Diagnostic{
-		Span:  line,
-		Limit: LimitMarkdownLine,
-		Message: fmt.Sprintf("Line at byte %d has %d bytes, above the %d byte Markdown line limit, so this message shows as literal source.",
-			line.Start, line.End-line.Start, MaxMarkdownLineBytes),
+		Span:    line,
+		Limit:   LimitMarkdownLine,
+		Message: messages.DocumentMarkdownLine(line.Start, line.End-line.Start, MaxMarkdownLineBytes),
 	}
 }
 
 func nestingDiagnostic(at Span) Diagnostic {
 	return Diagnostic{
-		Span:  at,
-		Limit: LimitNesting,
-		Message: fmt.Sprintf("Markdown at byte %d nests deeper than %d levels, so its deeper levels show at level %d.",
-			at.Start, MaxNesting, MaxNesting),
+		Span:    at,
+		Limit:   LimitNesting,
+		Message: messages.DocumentNesting(at.Start, MaxNesting),
 	}
 }
 
 func inlineNestingDiagnostic(at Span) Diagnostic {
 	return Diagnostic{
-		Span:  at,
-		Limit: LimitNesting,
-		Message: fmt.Sprintf("Inline Markdown at byte %d nests deeper than %d levels, so this block shows as literal source.",
-			at.Start, MaxNesting),
+		Span:    at,
+		Limit:   LimitNesting,
+		Message: messages.DocumentInlineNesting(at.Start, MaxNesting),
 	}
 }
 
 func rowDiagnostic(at Span) Diagnostic {
 	return Diagnostic{
-		Span:  at,
-		Limit: LimitRow,
-		Message: fmt.Sprintf("Text at byte %d runs longer than %d bytes without a break, so it wraps at a character boundary.",
-			at.Start, MaxRowBytes),
+		Span:    at,
+		Limit:   LimitRow,
+		Message: messages.DocumentRow(at.Start, MaxRowBytes),
 	}
 }

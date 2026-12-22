@@ -166,76 +166,10 @@ func (d *Document) finish(from int) {
 	}
 	tail := d.tailBlock()
 	for i := from; i < len(d.blocks); i++ {
-		provisional := d.header.Open && i >= tail && !d.closedFigure(i)
-		d.blocks[i].Key = d.key(d.blocks[i], provisional)
+		b := &d.blocks[i]
+		provisional := d.header.Open && i >= tail && (b.Kind != KindFigure || b.Key.Provisional)
+		b.Key = d.key(*b, provisional)
 	}
-}
-
-func (d *Document) closedFigure(i int) bool {
-	b := d.blocks[i]
-	if b.Kind != KindFigure {
-		return false
-	}
-	return fenceClosed(d.source, b.Span.Start, b.Span.End)
-}
-
-func fenceClosed(source string, start, end int) bool {
-	if start < 0 || end > len(source) || start >= end {
-		return false
-	}
-	lines := strings.Split(source[start:end], "\n")
-	mark, length := openingFence(lines[0])
-	if length == 0 {
-		return false
-	}
-	for _, line := range lines[1:] {
-		if closingFence(line, mark, length) {
-			return true
-		}
-	}
-	return false
-}
-
-func stripFenceIndent(line string) (string, bool) {
-	indent := 0
-	for indent < len(line) && line[indent] == ' ' {
-		indent++
-	}
-	if indent > 3 {
-		return "", false
-	}
-	return line[indent:], true
-}
-
-func openingFence(line string) (byte, int) {
-	stripped, ok := stripFenceIndent(line)
-	if !ok || stripped == "" {
-		return 0, 0
-	}
-	mark := stripped[0]
-	if mark != '`' && mark != '~' {
-		return 0, 0
-	}
-	length := 0
-	for length < len(stripped) && stripped[length] == mark {
-		length++
-	}
-	if length < 3 {
-		return 0, 0
-	}
-	return mark, length
-}
-
-func closingFence(line string, mark byte, length int) bool {
-	stripped, ok := stripFenceIndent(line)
-	if !ok {
-		return false
-	}
-	count := 0
-	for count < len(stripped) && stripped[count] == mark {
-		count++
-	}
-	return count >= length && strings.Trim(stripped[count:], " \t") == ""
 }
 
 func (d *Document) blockLimit(i int) int {

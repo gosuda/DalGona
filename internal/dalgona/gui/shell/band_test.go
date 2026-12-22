@@ -54,7 +54,7 @@ func TestBandShowsEveryRegisteredValueWithTextNames(t *testing.T) {
 	usage := &rpc.ThreadTokenUsage{ModelContextWindow: 1000, Last: rpc.TokenUsageBreakdown{InputTokens: 900}, EstimatedContextTokens: &zero}
 	snap, _ := bandSnapshot(nil, []string{"low", "medium", "high"}, usage)
 	h, _ := openBand(t, snap, image.Pt(1600, 800))
-	for _, want := range []string{"gpt-test", "Effort medium", "Approval ask", "Sandbox off", "dalgona", "2 follow-ups queued", "Context 0% used", markDescription} {
+	for _, want := range []string{"gpt-test", "Effort medium", "Approval Ask", "Sandbox Off", "dalgona", "2 follow-ups queued", "Context 0% used", markDescription} {
 		if _, ok := h.button(want); !ok {
 			t.Errorf("band lacks %q: %v", want, h.labels())
 		}
@@ -142,7 +142,7 @@ func TestNarrowBandDropsFolderAndQueueButKeepsTheRest(t *testing.T) {
 			t.Errorf("%q survives a 400 dp band", gone)
 		}
 	}
-	for _, kept := range []string{"gpt-test", "Approval ask", "Sandbox off", "Context 50% used"} {
+	for _, kept := range []string{"gpt-test", "Approval Ask", "Sandbox Off", "Context 50% used"} {
 		if _, ok := h.button(kept); !ok {
 			t.Errorf("%q dropped from a 400 dp band: %v", kept, h.labels())
 		}
@@ -155,7 +155,7 @@ func TestWideBandAtTheDefaultWindowKeepsFolderAndQueue(t *testing.T) {
 	size := image.Pt(1280, 800)
 	h, _ := openBand(t, snap, size)
 	workspace := image.Rect(int(theme.RailDefault), 0, size.X, size.Y)
-	for _, want := range []string{"gpt-test", "Effort medium", "Approval ask", "Sandbox off", "dalgona", "2 follow-ups queued", "Context 50% used", markDescription} {
+	for _, want := range []string{"gpt-test", "Effort medium", "Approval Ask", "Sandbox Off", "dalgona", "2 follow-ups queued", "Context 50% used", markDescription} {
 		n, ok := h.button(want)
 		if !ok {
 			t.Errorf("the three-row band at %v lacks %q: %v", size, want, h.labels())
@@ -201,14 +201,14 @@ func TestBandActivationOpensModelPanelOrDetails(t *testing.T) {
 	}
 	h.click(v, "Close model")
 	h.settle(v)
-	h.click(v, "Approval ask")
-	for _, want := range []string{"approval ask", "sandbox off", "folder /home/u/work/dalgona", "2 follow-ups queued"} {
+	h.click(v, "Approval Ask")
+	for _, want := range []string{"approval Ask", "sandbox Off", "folder /home/u/work/dalgona", "2 follow-ups queued"} {
 		if !h.has(want) {
 			t.Errorf("details lack %q: %v", want, h.labels())
 		}
 	}
 	h.click(v, closeLabel)
-	if h.has("approval ask") {
+	if h.has("approval Ask") {
 		t.Error("details stayed open after Close")
 	}
 }
@@ -251,11 +251,11 @@ func TestBandReportsOnlyEffectiveSandbox(t *testing.T) {
 	tv.Sandbox = "read-only"
 	tv.OuterSandbox = true
 	h, v := openBand(t, snap, image.Pt(1280, 800))
-	if _, ok := h.button("Sandbox off · outer sandbox"); !ok {
+	if _, ok := h.button("Sandbox Off · outer sandbox"); !ok {
 		t.Fatalf("the band does not show the reported fallback: %v", h.labels())
 	}
-	h.click(v, "Approval ask")
-	if !h.has("sandbox off · outer sandbox") {
+	h.click(v, "Approval Ask")
+	if !h.has("sandbox Off · outer sandbox") {
 		t.Fatalf("status details do not show the reported fallback: %v", h.labels())
 	}
 
@@ -375,19 +375,91 @@ func TestSandboxItemGlyphsAndOuterIndicator(t *testing.T) {
 		wantLabel string
 		wantCount string
 	}{
-		{"read-only", false, glyphReadOnly, "Sandbox read-only", ""},
-		{"workspace-write", false, glyphSandbox, "Sandbox workspace-write", ""},
-		{"off", false, glyphNoBox, "Sandbox off", ""},
-		{"accept", false, glyphNoBox, "Sandbox off", ""},
-		{"dangerously_accept", false, glyphNoBox, "Sandbox off", ""},
-		{"dangerouslyAccept", false, glyphNoBox, "Sandbox off", ""},
-		{"read-only", true, glyphReadOnly, "Sandbox read-only · outer sandbox", "outer"},
+		{"read-only", false, glyphReadOnly, "Sandbox Read-only", ""},
+		{"workspace-write", false, glyphSandbox, "Sandbox Workspace write", ""},
+		{"off", false, glyphNoBox, "Sandbox Off", ""},
+		{"accept", false, glyphNoBox, "Sandbox Off", ""},
+		{"dangerously_accept", false, glyphNoBox, "Sandbox Off", ""},
+		{"dangerouslyAccept", false, glyphNoBox, "Sandbox Off", ""},
+		{"read-only", true, glyphReadOnly, "Sandbox Read-only · outer sandbox", "outer"},
 	}
 	for _, tc := range cases {
-		got := sandboxItem(tc.mode, tc.outer)
-		if got.glyph != tc.wantGlyph || got.label != tc.wantLabel || got.count != tc.wantCount {
+		got, ok := sandboxItem(tc.mode, tc.outer)
+		if !ok || got.glyph != tc.wantGlyph || got.label != tc.wantLabel || got.count != tc.wantCount {
 			t.Errorf("sandboxItem(%q, %v) = {glyph:%q label:%q count:%q}, want {glyph:%q label:%q count:%q}",
 				tc.mode, tc.outer, got.glyph, got.label, got.count, tc.wantGlyph, tc.wantLabel, tc.wantCount)
 		}
 	}
+}
+
+func forbidBandFragments(t *testing.T, h *harness, fragments ...string) {
+	t.Helper()
+	labels := h.labels()
+	for _, label := range labels {
+		for _, fragment := range fragments {
+			if strings.Contains(label, fragment) {
+				t.Errorf("band label %q contains forbidden fragment %q: %v", label, fragment, labels)
+			}
+		}
+	}
+}
+
+func TestBandUnknownPolicyNeverFabricatesOff(t *testing.T) {
+	snap, _ := bandSnapshot(nil, nil, nil)
+	tv := snap.Threads[0]
+	tv.EffectiveSandbox = "future-sandbox-mode"
+	tv.Approval = "future-approval-mode"
+	tv.Sandbox = "workspace-write"
+	h, v := openBand(t, snap, image.Pt(1600, 800))
+	if _, ok := h.button("Approval Unknown"); !ok {
+		t.Fatalf("band lacks %q: %v", "Approval Unknown", h.labels())
+	}
+	forbidBandFragments(t, h,
+		"future-sandbox-mode", "future-approval-mode", "workspace-write",
+		"Sandbox Off", "Sandbox Unknown", "Sandbox ",
+		"sandbox Off", "sandbox Unknown", "sandbox ")
+	h.click(v, "Approval Unknown")
+	if !h.has("approval Unknown") {
+		t.Fatalf("status details lack %q: %v", "approval Unknown", h.labels())
+	}
+	forbidBandFragments(t, h,
+		"future-sandbox-mode", "future-approval-mode", "workspace-write",
+		"Sandbox Off", "Sandbox Unknown", "Sandbox ",
+		"sandbox Off", "sandbox Unknown", "sandbox ")
+
+	snap, _ = bandSnapshot(nil, nil, nil)
+	tv = snap.Threads[0]
+	tv.Approval = "yolo"
+	tv.EffectiveSandbox = "workspace"
+	h, v = openBand(t, snap, image.Pt(1600, 800))
+	for _, want := range []string{"Approval No prompts", "Sandbox Workspace write"} {
+		if _, ok := h.button(want); !ok {
+			t.Errorf("band lacks %q: %v", want, h.labels())
+		}
+	}
+	forbidBandFragments(t, h, "yolo", "workspace", "Sandbox Off", "Approval Unknown")
+	h.click(v, "Approval No prompts")
+	for _, want := range []string{"approval No prompts", "sandbox Workspace write"} {
+		if !h.has(want) {
+			t.Errorf("status details lack %q: %v", want, h.labels())
+		}
+	}
+	forbidBandFragments(t, h, "yolo", "workspace", "Sandbox Off", "sandbox Off", "Approval Unknown", "approval Unknown")
+
+	snap, _ = bandSnapshot([]string{"approval", "sandbox"}, nil, nil)
+	tv = snap.Threads[0]
+	tv.Approval = "yolo"
+	tv.EffectiveSandbox = "workspace-write"
+	h, v = openBand(t, snap, image.Pt(1600, 800))
+	forbidBandFragments(t, h,
+		"Approval No prompts", "Sandbox Workspace write",
+		"Approval Unknown", "Sandbox Unknown", "Sandbox Off",
+		"Approval ", "Sandbox ", "yolo", "workspace-write")
+	h.click(v, "2 follow-ups queued")
+	if !h.has("2 follow-ups queued") {
+		t.Fatalf("status details lack %q: %v", "2 follow-ups queued", h.labels())
+	}
+	forbidBandFragments(t, h,
+		"Approval ", "Sandbox ", "approval ", "sandbox ",
+		"yolo", "workspace-write")
 }

@@ -14,6 +14,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
@@ -97,7 +98,6 @@ func LayoutDiff(gtx layout.Context, v View, file File, keep int) layout.Dimensio
 			return v.label(gtx, mats, Comment, header)
 		}))
 		for _, row := range hunkRows(h, keep) {
-			row := row
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layoutDiffRow(gtx, v, mats, width, row)
 			}))
@@ -163,19 +163,19 @@ func padNumber(n, width int) string {
 }
 
 func gapText(row Row) string {
-	return "… " + strconv.Itoa(row.GapOldCount) + " unchanged lines …"
+	return messages.CodeDiffGap(row.GapOldCount)
 }
 
 func fileStatus(file File) (string, bool) {
 	switch file.Kind {
 	case Omitted:
-		return "Diff omitted: " + file.Omitted, true
+		return messages.CodeDiffOmitted(file.Omitted), true
 	case Binary:
-		return "Binary files " + file.OldName + " and " + file.NewName + " differ", true
+		return messages.CodeDiffBinary(file.OldName, file.NewName), true
 	case Rename:
-		return "Renamed from " + file.OldName + " to " + file.NewName, true
+		return messages.CodeDiffRenamed(file.OldName, file.NewName), true
 	case Missing:
-		return "Content unavailable for " + file.NewName, true
+		return messages.CodeDiffUnavailable(file.NewName), true
 	case Modify, Add, Delete:
 		return "", false
 	default:

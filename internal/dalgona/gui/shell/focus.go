@@ -12,12 +12,13 @@ import (
 )
 
 type focusTrack struct {
-	seen        map[event.Tag]bool
-	focusedNow  event.Tag
-	focusedLast event.Tag
-	pending     event.Tag
-	opener      event.Tag
-	restoring   bool
+	seen         map[event.Tag]bool
+	focusedNow   event.Tag
+	focusedLast  event.Tag
+	pending      event.Tag
+	opener       event.Tag
+	restoring    bool
+	retryRestore bool
 }
 
 func newFocusTrack() focusTrack {
@@ -46,6 +47,7 @@ func (t *focusTrack) request(tag event.Tag) {
 
 func (t *focusTrack) restore(opener event.Tag) {
 	t.pending, t.opener, t.restoring = nil, opener, true
+	t.retryRestore = true
 }
 
 func (t *focusTrack) cancelRestore() {
@@ -56,22 +58,31 @@ func (t *focusTrack) usable(tag event.Tag) bool {
 	return tag != nil && t.seen[tag]
 }
 
-func (t *focusTrack) end(gtx layout.Context, fallback event.Tag, modal bool) {
-	if !modal {
-		if t.focusedLast != nil && !t.seen[t.focusedLast] && gtx.Focused(t.focusedLast) && fallback != nil {
+func (t *focusTrack) redirected() bool {
+	return t.focusedNow != nil && t.focusedNow != t.focusedLast
+}
+
+func (t *focusTrack) lostDrawnFocus(gtx layout.Context) bool {
+	return t.focusedLast != nil && !t.seen[t.focusedLast] && gtx.Focused(t.focusedLast)
+}
+
+func (t *focusTrack) end(gtx layout.Context, fallback event.Tag, blocked bool) {
+	if !blocked {
+		if t.lostDrawnFocus(gtx) && fallback != nil {
 			gtx.Execute(key.FocusCmd{Tag: fallback})
 		}
 		t.focusedLast = t.focusedNow
+		if t.restoring {
+			t.applyRestore(gtx, fallback)
+		}
 	}
-	if t.restoring {
-		t.applyRestore(gtx, fallback, modal)
-	}
-	if t.pending != nil {
+	if t.pending != nil || t.restoring && t.retryRestore {
+		t.retryRestore = false
 		gtx.Execute(op.InvalidateCmd{})
 	}
 }
 
-func (t *focusTrack) applyRestore(gtx layout.Context, fallback event.Tag, modal bool) {
+func (t *focusTrack) applyRestore(gtx layout.Context, fallback event.Tag) {
 	target := fallback
 	if t.usable(t.opener) {
 		target = t.opener
@@ -80,7 +91,7 @@ func (t *focusTrack) applyRestore(gtx layout.Context, fallback event.Tag, modal 
 	if target == nil {
 		return
 	}
-	if !modal && t.usable(target) {
+	if t.usable(target) {
 		gtx.Execute(key.FocusCmd{Tag: target})
 		t.pending = nil
 		return
@@ -89,12 +100,14 @@ func (t *focusTrack) applyRestore(gtx layout.Context, fallback event.Tag, modal 
 }
 
 type channels struct {
-	announcer platform.Announcer
-	status    string
-	alert     string
+	announcer     platform.Announcer
+	status        string
+	alert         string
+	pendingNotice string
 }
 
 func (s *Shell) announce(n platform.Announcement) {
+	s.channels.pendingNotice = ""
 	s.deliver(s.channels.announcer.Announce(s.now, n))
 }
 
@@ -106,6 +119,7 @@ func (s *Shell) deliver(n platform.Announcement, ok bool) {
 	if !ok {
 		return
 	}
+	s.channels.pendingNotice = ""
 	if n.Kind == platform.AnnounceFailure {
 		s.channels.alert = n.Text
 	} else {

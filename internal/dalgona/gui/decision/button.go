@@ -8,12 +8,10 @@ import (
 
 	"gioui.org/io/key"
 	"gioui.org/layout"
-	"gioui.org/op/clip"
 	"gioui.org/text"
-	"gioui.org/widget"
 
-	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
@@ -64,7 +62,7 @@ var (
 )
 
 type button struct {
-	click   *widget.Clickable
+	click   *form.Control
 	label   string
 	key     shortcut
 	variant variant
@@ -85,21 +83,12 @@ type paints struct {
 
 func (b button) layout(gtx layout.Context, ps paints) layout.Dimensions {
 	disabled := b.reason != ""
-	if disabled {
-		gtx = gtx.Disabled()
-	}
-	return chrome.Clickable(gtx, b.click, ps.palette.Text, chrome.Dp(gtx, theme.RadiusDecision), func(gtx layout.Context) layout.Dimensions {
-		n := platform.SemanticNode{Role: platform.RoleButton, Name: b.label, Description: b.key.about, Reason: b.reason, Disabled: disabled, Action: "activate"}
-		hovered := !disabled && b.click.Hovered()
+	b.click.Disabled = disabled
+	b.click.Reason = b.reason
+	n := platform.SemanticNode{Role: platform.RoleButton, Name: b.label, Description: b.key.about, Reason: b.reason, Disabled: disabled, Action: "activate"}
+	return b.click.Custom(gtx, form.CustomFace{Ring: ps.palette.Text, Radius: chrome.Dp(gtx, theme.RadiusDecision), Node: n}, func(gtx layout.Context, hovered bool) layout.Dimensions {
 		lk := chrome.ResolveButtonLook(kindOf(b.variant), disabled, hovered, ps.palette, ps.point)
-		dims := b.face(gtx, ps, lk, disabled)
-		bounds := image.Rectangle{Max: dims.Size}
-		if disabled {
-			defer clip.Rect(bounds).Push(gtx.Ops).Pop()
-		}
-		n.Add(gtx.Ops)
-		access.Add(gtx, bounds, n, access.Actions{Click: b.click})
-		return dims
+		return b.face(gtx, ps, lk, disabled)
 	})
 }
 
@@ -120,8 +109,8 @@ func (b button) face(gtx layout.Context, ps paints, lk chrome.ButtonLook, disabl
 		labelAt.X = (size.X - labelDims.Size.X - keySpan) / 2
 		keyAt.X = labelAt.X + labelDims.Size.X + gap
 	}
-	chrome.PaintButtonBox(gtx, chrome.ButtonBox{
-		Click: b.click, Look: lk,
+	b.click.PaintBox(gtx, chrome.ButtonBox{
+		Look: lk,
 		Size: size, Radius: chrome.Dp(gtx, theme.RadiusDecision), Disabled: disabled, Still: ps.still,
 	}, func(gtx layout.Context) {
 		if b.variant == variantQuiet {
@@ -178,7 +167,7 @@ func (b button) natural(gtx layout.Context, ps paints) int {
 	return width
 }
 
-func decision(click *widget.Clickable, name string, keys shortcut, v variant) button {
+func decision(click *form.Control, name string, keys shortcut, v variant) button {
 	b := button{click: click, label: name, key: keys, variant: v, height: theme.DecisionHeight, size: theme.SizeSmall}
 	switch v {
 	case variantPoint:

@@ -261,6 +261,19 @@ linters:
             - "github.com/gosuda/dalgona/internal/dal/svgrender$"
             - "github.com/gosuda/dalgona/internal/uilanguage$"
             - "github.com/gosuda/dalgona/internal/dalgona/gui"
+        native-form:
+          files:
+            - "**/internal/dalgona/gui/form/**"
+            - "!**/*_test.go"
+          deny:
+            - pkg: "github.com/gosuda/dalgona/internal/dalgona/gui/panel"
+              desc: shared fields accept focus registration without depending on the panel host
+            - pkg: "github.com/gosuda/dalgona/internal/dalgona/gui/manage"
+              desc: management routes consume shared fields, not the reverse
+            - pkg: "github.com/gosuda/dalgona/internal/dal/rpc"
+              desc: shared fields never perform transport operations
+            - pkg: "github.com/gosuda/dalgona/internal/dalgona/client"
+              desc: shared fields never control endpoint lifetimes
         editor-input:
           files:
             - "**/internal/dalgona/gui/editor/**"

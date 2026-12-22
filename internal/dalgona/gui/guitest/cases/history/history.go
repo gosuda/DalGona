@@ -24,8 +24,9 @@ import (
 )
 
 const (
-	draft      = "Keep these notes for the release."
-	treeMethod = "dalgona/thread/tree"
+	draft         = "Keep these notes for the release."
+	treeMethod    = "dalgona/thread/tree"
+	earlierPrompt = "Audit"
 )
 
 var source = state.ThreadKey{Endpoint: guitest.EndpointID, Thread: guitest.ThreadID}
@@ -64,7 +65,7 @@ func withQuestions(setup func(*guitest.Fixture) error) func(*guitest.Fixture) er
 		if len(f.Turns) != 2 {
 			return fmt.Errorf("history needs two source turns, got %d", len(f.Turns))
 		}
-		for j, prompt := range []string{"Polish", "Audit"} {
+		for j, prompt := range []string{"Polish", earlierPrompt} {
 			turn := &f.Turns[j]
 			item, err := f.Item("question-"+turn.TurnID, rpc.KindUser, nil, guitest.Field{Name: "text", Data: prompt})
 			if err != nil {

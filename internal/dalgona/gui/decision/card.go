@@ -5,13 +5,14 @@ package decision
 import (
 	"cmp"
 	"encoding/json/jsontext"
-	"fmt"
 
-	"gioui.org/widget"
+	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/editor"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
@@ -46,10 +47,14 @@ type card struct {
 	sentWarning   *state.AnswerWarning
 	announced     cardNotice
 	title         int
-	clicks        [4]widget.Clickable
-	retry         widget.Clickable
-	declineToggle widget.Clickable
-	declineSend   widget.Clickable
+	more, back    form.Control
+	showActions   bool
+	actionStatus  string
+	evidence      layout.Position
+	clicks        [4]form.Control
+	retry         form.Control
+	declineToggle form.Control
+	declineSend   form.Control
 	declineOpen   bool
 	declineEd     *editor.Editor
 	declineInput  *platform.EditorInput
@@ -144,7 +149,7 @@ func (c *card) dirty() bool {
 func (c *card) status(p pending) string {
 	switch {
 	case p.view.Err != nil:
-		return fmt.Sprintf("Request details failed to load: %v. Nothing was decided; retry to load them.", p.view.Err)
+		return messages.DecisionDetailsLoadFailed(p.view.Err)
 	case p.view.Params == nil:
 		return "Decisions stay disabled until the request details are loaded and verified."
 	case c.sent || p.view.Answered:
@@ -155,7 +160,7 @@ func (c *card) status(p pending) string {
 		if c.details.kind == kindQuestion {
 			return "The question could not be read. Dismiss it without answering."
 		}
-		return fmt.Sprintf("The request details could not be read: %v. Only choices that approve nothing remain available.", c.details.malformed)
+		return messages.DecisionDetailsUnreadable(c.details.malformed)
 	}
 	return ""
 }

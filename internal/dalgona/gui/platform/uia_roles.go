@@ -2,7 +2,9 @@ package platform
 
 import (
 	"image"
+	"math"
 	"slices"
+	"strconv"
 )
 
 const uiaAppendRuntimeID int32 = 3
@@ -26,11 +28,13 @@ const (
 	uiaPaneControlType        int32 = 50033
 	uiaHeaderItemControlType  int32 = 50035
 	uiaTableControlType       int32 = 50036
+	uiaSeparatorControlType   int32 = 50038
 )
 
 const (
 	uiaInvokePattern         int32 = 10000
 	uiaValuePattern          int32 = 10002
+	uiaRangeValuePattern     int32 = 10003
 	uiaExpandCollapsePattern int32 = 10005
 	uiaGridPattern           int32 = 10006
 	uiaGridItemPattern       int32 = 10007
@@ -43,25 +47,32 @@ const (
 )
 
 const (
-	uiaControlTypeProperty         int32 = 30003
-	uiaNameProperty                int32 = 30005
-	uiaHasKeyboardFocusProperty    int32 = 30008
-	uiaIsKeyboardFocusableProperty int32 = 30009
-	uiaIsEnabledProperty           int32 = 30010
-	uiaAutomationIDProperty        int32 = 30011
-	uiaHelpTextProperty            int32 = 30013
-	uiaIsPasswordProperty          int32 = 30019
-	uiaIsOffscreenProperty         int32 = 30022
-	uiaValueValueProperty          int32 = 30045
-	uiaExpandCollapseStateProperty int32 = 30070
-	uiaIsSelectedProperty          int32 = 30079
-	uiaToggleStateProperty         int32 = 30086
-	uiaIsDataValidForFormProperty  int32 = 30103
-	uiaDescribedByProperty         int32 = 30105
-	uiaPositionInSetProperty       int32 = 30152
-	uiaSizeOfSetProperty           int32 = 30153
-	uiaHeadingLevelProperty        int32 = 30173
-	uiaIsDialogProperty            int32 = 30174
+	uiaControlTypeProperty           int32 = 30003
+	uiaNameProperty                  int32 = 30005
+	uiaHasKeyboardFocusProperty      int32 = 30008
+	uiaIsKeyboardFocusableProperty   int32 = 30009
+	uiaIsEnabledProperty             int32 = 30010
+	uiaAutomationIDProperty          int32 = 30011
+	uiaHelpTextProperty              int32 = 30013
+	uiaIsPasswordProperty            int32 = 30019
+	uiaIsOffscreenProperty           int32 = 30022
+	uiaValueValueProperty            int32 = 30045
+	uiaRangeValueValueProperty       int32 = 30047
+	uiaRangeValueIsReadOnlyProperty  int32 = 30048
+	uiaRangeValueMinimumProperty     int32 = 30049
+	uiaRangeValueMaximumProperty     int32 = 30050
+	uiaRangeValueLargeChangeProperty int32 = 30051
+	uiaRangeValueSmallChangeProperty int32 = 30052
+	uiaExpandCollapseStateProperty   int32 = 30070
+	uiaIsSelectedProperty            int32 = 30079
+	uiaToggleStateProperty           int32 = 30086
+	uiaIsDataValidForFormProperty    int32 = 30103
+	uiaDescribedByProperty           int32 = 30105
+	uiaPositionInSetProperty         int32 = 30152
+	uiaSizeOfSetProperty             int32 = 30153
+	uiaHeadingLevelProperty          int32 = 30173
+	uiaIsDialogProperty              int32 = 30174
+	uiaLiveSettingProperty           int32 = 30135
 )
 
 const (
@@ -87,6 +98,9 @@ const (
 	uiaCollapsed        int32 = 0
 	uiaExpanded         int32 = 1
 	uiaLeaf             int32 = 3
+	uiaLiveOff          int32 = 0
+	uiaLivePolite       int32 = 1
+	uiaLiveAssertive    int32 = 2
 )
 
 const (
@@ -112,6 +126,7 @@ const (
 	uiaGrids
 	uiaGridItems
 	uiaExpands
+	uiaRanges
 )
 
 type uiaRoleMapping struct {
@@ -144,8 +159,9 @@ var uiaRoles = [...]uiaRoleMapping{
 	RoleTerminal:     {uiaDocumentControlType, uiaHoldsText},
 	RoleDialog:       {uiaPaneControlType, 0},
 	RoleMenu:         {uiaMenuControlType, 0},
-	RoleStatus:       {uiaStatusBarControlType, 0},
-	RoleSeparator:    {50038, 0},
+	RoleStatus:       {uiaStatusBarControlType, uiaHoldsText},
+	RoleSeparator:    {uiaSeparatorControlType, 0},
+	RoleAlert:        {uiaTextControlType, uiaHoldsText},
 	RoleError:        {uiaTextControlType, 0},
 }
 
@@ -161,6 +177,7 @@ var uiaPatternIDs = map[int32]uiaPatternSet{
 	uiaTablePattern:          uiaGrids,
 	uiaGridItemPattern:       uiaGridItems,
 	uiaTableItemPattern:      uiaGridItems,
+	uiaRangeValuePattern:     uiaRanges,
 }
 
 func uiaRole(r Role) uiaRoleMapping {
@@ -189,12 +206,29 @@ func uiaHasPattern(n SemanticNode, patterns uiaPatternSet) bool {
 	if n.Expandable {
 		offered |= uiaExpands
 	}
+	if _, _, ok := uiaRangeOf(n); ok {
+		offered |= uiaRanges
+	}
 	return m.controlType != 0 && offered&patterns == patterns
 }
 
 func uiaSupportsPattern(n SemanticNode, pattern int32) bool {
 	set, ok := uiaPatternIDs[pattern]
 	return ok && uiaHasPattern(n, set)
+}
+
+func uiaSupportsTextSelection(s *SemanticSnapshot, n SemanticNode) bool {
+	if n.Role == RoleStatus || n.Role == RoleAlert {
+		return false
+	}
+	if n.TextContainer {
+		return n.TextSelectable
+	}
+	if n.TextGroup != "" {
+		root, ok := uiaNodeIn(s, n.TextGroup)
+		return ok && root.TextSelectable
+	}
+	return true
 }
 
 type uiaValueKind uint8
@@ -205,6 +239,7 @@ const (
 	uiaBool
 	uiaInt
 	uiaElements
+	uiaDouble
 )
 
 type uiaValue struct {
@@ -212,6 +247,7 @@ type uiaValue struct {
 	text   string
 	flag   bool
 	number int32
+	amount float64
 	nodes  []NodeID
 }
 
@@ -221,8 +257,10 @@ func uiaFlag(b bool) uiaValue { return uiaValue{kind: uiaBool, flag: b} }
 
 func uiaNumber(i int32) uiaValue { return uiaValue{kind: uiaInt, number: i} }
 
+func uiaAmount(f float64) uiaValue { return uiaValue{kind: uiaDouble, amount: f} }
+
 func (v uiaValue) same(w uiaValue) bool {
-	return v.kind == w.kind && v.text == w.text && v.flag == w.flag && v.number == w.number && slices.Equal(v.nodes, w.nodes)
+	return v.kind == w.kind && v.text == w.text && v.flag == w.flag && v.number == w.number && v.amount == w.amount && slices.Equal(v.nodes, w.nodes)
 }
 
 type uiaPropertyRule func(s *SemanticSnapshot, n SemanticNode) uiaValue
@@ -267,6 +305,13 @@ var uiaProperties = map[int32]uiaPropertyRule{
 		_, size, ok := uiaSetPlace(s, n)
 		return uiaSetMember(size, ok)
 	},
+	uiaRangeValueValueProperty:       uiaRangeValueRule,
+	uiaRangeValueIsReadOnlyProperty:  uiaRangeReadOnlyRule,
+	uiaRangeValueMinimumProperty:     uiaRangeMinimumRule,
+	uiaRangeValueMaximumProperty:     uiaRangeMaximumRule,
+	uiaRangeValueLargeChangeProperty: uiaRangeStepRule,
+	uiaRangeValueSmallChangeProperty: uiaRangeStepRule,
+	uiaLiveSettingProperty:           uiaLiveSettingRule,
 }
 
 func uiaProperty(s *SemanticSnapshot, n SemanticNode, property int32) uiaValue {
@@ -509,6 +554,25 @@ func uiaNotification(k AnnouncementKind) uiaNotice {
 	return uiaNotice{uiaNotifyOther, uiaProcessImportantAll, "dalgona.notice"}
 }
 
+const uiaNoticeLimit = 32
+
+type uiaNoticeQueue struct {
+	pending []Announcement
+}
+
+func (q *uiaNoticeQueue) push(a Announcement) {
+	if len(q.pending) == uiaNoticeLimit {
+		q.pending = slices.Delete(q.pending, 0, 1)
+	}
+	q.pending = append(q.pending, a)
+}
+
+func (q *uiaNoticeQueue) drain() []Announcement {
+	pending := q.pending
+	q.pending = nil
+	return pending
+}
+
 type uiaEventKind uint8
 
 const (
@@ -541,6 +605,12 @@ var uiaTrackedProperties = []uiaTrackedProperty{
 	{uiaToggleStateProperty, uiaToggles, func(n SemanticNode) uiaValue { return uiaNumber(uiaToggleState(n)) }},
 	{uiaIsSelectedProperty, uiaSelects, func(n SemanticNode) uiaValue { return uiaFlag(n.selected()) }},
 	{uiaExpandCollapseStateProperty, uiaExpands, func(n SemanticNode) uiaValue { return uiaNumber(uiaExpandState(n)) }},
+	{uiaRangeValueValueProperty, uiaRanges, uiaRangeValueAmount},
+	{uiaRangeValueIsReadOnlyProperty, uiaRanges, uiaRangeReadOnlyAmount},
+	{uiaRangeValueMinimumProperty, uiaRanges, uiaRangeMinimumAmount},
+	{uiaRangeValueMaximumProperty, uiaRanges, uiaRangeMaximumAmount},
+	{uiaRangeValueLargeChangeProperty, uiaRanges, uiaRangeStepAmount},
+	{uiaRangeValueSmallChangeProperty, uiaRanges, uiaRangeStepAmount},
 }
 
 func uiaValueText(n SemanticNode) string {
@@ -644,4 +714,96 @@ func uiaFocusChange(events []uiaEvent, previous, next *SemanticSnapshot) []uiaEv
 		return events
 	}
 	return append(events, uiaEvent{kind: uiaRaise, node: focused.ID, role: focused.Role, id: uiaFocusChangedEvent})
+}
+
+func uiaRangeOf(n SemanticNode) (ValueRange, int, bool) {
+	if n.Role != RoleSeparator {
+		return ValueRange{}, 0, false
+	}
+	value, ok := n.RangeValue()
+	return n.Range, value, ok
+}
+
+func uiaRangeValueAmount(n SemanticNode) uiaValue {
+	_, value, ok := uiaRangeOf(n)
+	if !ok {
+		return uiaValue{}
+	}
+	return uiaAmount(float64(value))
+}
+
+func uiaRangeReadOnlyAmount(n SemanticNode) uiaValue {
+	if _, _, ok := uiaRangeOf(n); !ok {
+		return uiaValue{}
+	}
+	return uiaFlag(n.Disabled)
+}
+
+func uiaRangeStepAmount(n SemanticNode) uiaValue {
+	r, _, ok := uiaRangeOf(n)
+	if !ok {
+		return uiaValue{}
+	}
+	return uiaAmount(float64(r.Step))
+}
+
+func uiaRangeMinimumAmount(n SemanticNode) uiaValue {
+	r, _, ok := uiaRangeOf(n)
+	if !ok {
+		return uiaValue{}
+	}
+	return uiaAmount(float64(r.Minimum))
+}
+
+func uiaRangeMaximumAmount(n SemanticNode) uiaValue {
+	r, _, ok := uiaRangeOf(n)
+	if !ok {
+		return uiaValue{}
+	}
+	return uiaAmount(float64(r.Maximum))
+}
+
+func uiaRangeValueRule(_ *SemanticSnapshot, n SemanticNode) uiaValue {
+	return uiaRangeValueAmount(n)
+}
+
+func uiaRangeReadOnlyRule(_ *SemanticSnapshot, n SemanticNode) uiaValue {
+	return uiaRangeReadOnlyAmount(n)
+}
+
+func uiaRangeMinimumRule(_ *SemanticSnapshot, n SemanticNode) uiaValue {
+	return uiaRangeMinimumAmount(n)
+}
+
+func uiaRangeMaximumRule(_ *SemanticSnapshot, n SemanticNode) uiaValue {
+	return uiaRangeMaximumAmount(n)
+}
+
+func uiaRangeStepRule(_ *SemanticSnapshot, n SemanticNode) uiaValue {
+	return uiaRangeStepAmount(n)
+}
+
+var uiaLiveSettings = map[Role]int32{
+	RoleStatus: uiaLivePolite,
+	RoleAlert:  uiaLiveAssertive,
+	RoleError:  uiaLiveAssertive,
+}
+
+func uiaLiveSettingRule(_ *SemanticSnapshot, n SemanticNode) uiaValue {
+	setting, ok := uiaLiveSettings[n.Role]
+	if !ok {
+		return uiaValue{}
+	}
+	return uiaNumber(setting)
+}
+
+func uiaRangeIntentText(n SemanticNode, val float64) (string, bool) {
+	r, _, ok := uiaRangeOf(n)
+	if !ok || math.IsNaN(val) || math.IsInf(val, 0) || val != math.Trunc(val) {
+		return "", false
+	}
+	if val < float64(r.Minimum) || val > float64(r.Maximum) {
+		return "", false
+	}
+	return strconv.Itoa(int(val)), true
 }

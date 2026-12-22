@@ -143,55 +143,55 @@ func (files *fileSet) write(_ context.Context, raw jsontext.Value) (any, error) 
 }
 
 func accessPrompt(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Wait("Open this thread's workspace"))
+	observe(t, r, "Open this thread's workspace")
 	return button(t, r, "Open workspace", enabled)
 }
 
 func blockedFiles(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Wait("does not offer workspace files"))
+	observe(t, r, "does not offer workspace files")
 	return button(t, r, "Open workspace", disabled)
 }
 
 func openingFiles(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Click("Open workspace"))
-	require(t, r.Wait("Waiting for your workspace decision on local"))
+	click(t, r, "Open workspace")
+	observe(t, r, "Waiting for your workspace decision on local")
 	return button(t, r, "Open workspace", disabled)
 }
 
 func deniedFiles(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Click("Open workspace"))
-	require(t, r.Wait("Denied: the workspace was not authorized"))
+	click(t, r, "Open workspace")
+	observe(t, r, "Denied: the workspace was not authorized")
 	return button(t, r, "Open workspace", enabled)
 }
 
 func retryFiles(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	deniedFiles(t, r)
-	require(t, r.Click("Open workspace"))
-	require(t, r.Wait("Folder internal", "Refresh"))
+	click(t, r, "Open workspace")
+	observe(t, r, "Folder internal", "Refresh")
 	return button(t, r, "Folder internal", enabled)
 }
 
 func browse(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Click("Open workspace"))
-	require(t, r.Wait("Folder docs", "File guide.txt", "File archive.txt", "Local: /workspace/dalgona"))
+	click(t, r, "Open workspace")
+	observe(t, r, "Folder docs", "File guide.txt", "File archive.txt", "Local: /workspace/dalgona")
 	button(t, r, "Parent folder", disabled)
 	return button(t, r, "Folder docs", enabled)
 }
 
 func failedFolder(t *testing.T, r *guitest.Rig) platform.SemanticNode {
-	require(t, r.Click("Open workspace"))
-	require(t, r.Wait("The folder did not list:", "Local: /workspace/dalgona"))
+	click(t, r, "Open workspace")
+	observe(t, r, "The folder did not list:", "Local: /workspace/dalgona")
 	if r.HasLabel("This folder is empty.") || r.HasLabel("Folder docs") {
 		t.Fatal("failed folder request exposed an inventory")
 	}
 	button(t, r, "Refresh", enabled)
-	return r.Access.Find(t, "Filter names", platform.RoleTextField)
+	return reveal(t, r, "Filter names", platform.RoleTextField)
 }
 
 func refreshFolder(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	failedFolder(t, r)
-	require(t, r.Click("Refresh"))
-	require(t, r.Wait("Folder docs", "File guide.txt", "File archive.txt"))
+	click(t, r, "Refresh")
+	observe(t, r, "Folder docs", "File guide.txt", "File archive.txt")
 	if r.HasLabel("The folder did not list:") {
 		t.Fatal("the successful refresh retained the listing error")
 	}
@@ -200,18 +200,24 @@ func refreshFolder(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 
 func emptyFolder(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	browse(t, r)
-	require(t, r.Click("Folder docs"))
-	require(t, r.Wait("This folder is empty.", "Rename this folder", "Local: /workspace/dalgona/docs"))
+	click(t, r, "Folder docs")
+	wheel(t, r, viewport(t, r), -r.Size.Y*16)
+	require(t, r.Until("docs folder listed with stat-backed actions", func() bool {
+		_, rename := r.Button("Rename this folder")
+		return rename && r.HasLabel("Local: /workspace/dalgona/docs")
+	}))
+	observe(t, r, "This folder is empty.", "Rename this folder", "Local: /workspace/dalgona/docs")
 	return button(t, r, "Parent folder", enabled)
 }
 
 func setField(t *testing.T, r *guitest.Rig, field platform.SemanticNode, text string) platform.SemanticNode {
 	t.Helper()
+	field = reveal(t, r, field.Name, platform.RoleTextField)
 	require(t, r.Access.Tree.Request(platform.AccessibilityIntent{
 		Node: field.ID, Revision: r.Access.Tree.Snapshot().Revision(), Action: platform.ActionSetValue, Value: text,
 	}))
 	require(t, r.Advance(0))
-	n := r.Access.Find(t, field.Name, platform.RoleTextField)
+	n := reveal(t, r, field.Name, platform.RoleTextField)
 	if n.Value != text {
 		t.Fatalf("%s = %q, want %q", n.Name, n.Value, text)
 	}
@@ -220,7 +226,7 @@ func setField(t *testing.T, r *guitest.Rig, field platform.SemanticNode, text st
 
 func noMatch(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	browse(t, r)
-	n := setField(t, r, r.Access.Find(t, "Filter names", platform.RoleTextField), "missing")
+	n := setField(t, r, reveal(t, r, "Filter names", platform.RoleTextField), "missing")
 	if r.HasLabel("Folder docs") || r.HasLabel("File guide.txt") || r.HasLabel("File archive.txt") || r.HasLabel("This folder is empty.") {
 		t.Fatal("name filter left a row visible or misreported an empty directory")
 	}
@@ -230,9 +236,9 @@ func noMatch(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 func selectFile(t *testing.T, r *guitest.Rig, name string) platform.SemanticNode {
 	t.Helper()
 	browse(t, r)
-	require(t, r.Click("File "+name))
-	require(t, r.Wait("File text", "revision rev-1"))
-	n := r.Access.Find(t, "File text", platform.RoleTextField)
+	click(t, r, "File "+name)
+	observe(t, r, "File text", "revision rev-1")
+	n := reveal(t, r, "File text", platform.RoleTextField)
 	if n.Value != original || !button(t, r, "File "+name, enabled).Selected {
 		t.Fatalf("wrong file selection or contents for %s: %+v", name, n)
 	}
@@ -250,6 +256,7 @@ func editable(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 
 func viewOnly(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	n := selectFile(t, r, "archive.txt")
+	observe(t, r, "Read-only:")
 	if !n.Disabled || !r.HasLabel("Read-only:") {
 		t.Fatal("non-writable file lacks the read-only editor and warning")
 	}
@@ -266,7 +273,7 @@ func dirty(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 func leaveGuard(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	dirty(t, r)
 	r.Shell.OpenDrawer("terminal")
-	require(t, r.Wait("guide.txt has unsaved changes", "Keep editing"))
+	observe(t, r, "guide.txt has unsaved changes", "Keep editing")
 	button(t, r, "Discard changes", enabled)
 	button(t, r, "Save changes", enabled)
 	return button(t, r, "Keep editing", enabled)
@@ -274,8 +281,8 @@ func leaveGuard(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 
 func keepEditing(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	leaveGuard(t, r)
-	require(t, r.Click("Keep editing"))
-	n := r.Access.Find(t, "File text", platform.RoleTextField)
+	click(t, r, "Keep editing")
+	n := reveal(t, r, "File text", platform.RoleTextField)
 	if n.Value != edited || r.HasLabel("Discard changes") {
 		t.Fatal("cancelling navigation failed to preserve the edited document")
 	}
@@ -287,22 +294,24 @@ func stale(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	dirty(t, r)
 	const warning = "This file changed on its endpoint"
 	change := rpc.WorkspaceChangedNotification{WatchID: watchID, DirectoryRevision: dirRevision, Paths: []string{"guide.txt"}}
+	observe(t, r, "revision rev-1")
 	require(t, r.Until("watch conflict without replacing unsaved text", func() bool {
-		if r.HasLabel(warning) && r.HasLabel(modified+" · revision rev-1") {
+		if r.HasLabel(modified + " · revision rev-1") {
 			return true
 		}
 		require(t, r.Fixture.Notify(rpc.MethodWorkspaceChanged, change))
 		return false
 	}))
+	observe(t, r, warning)
 	require(t, r.Fixture.Notify(rpc.MethodWorkspaceChanged, change))
-	require(t, r.Wait(warning, modified+" · revision rev-1"))
+	observe(t, r, modified+" · revision rev-1", warning)
 	warnings := 0
 	for _, node := range r.Nodes {
 		if strings.HasPrefix(node.Desc.Label, warning) {
 			warnings++
 		}
 	}
-	if warnings != 1 || r.Access.Find(t, "File text", platform.RoleTextField).Value != edited {
+	if warnings != 1 || reveal(t, r, "File text", platform.RoleTextField).Value != edited {
 		t.Fatalf("replaying a watch revision replaced the draft or produced %d warnings", warnings)
 	}
 	button(t, r, "Save", enabled)
@@ -312,8 +321,8 @@ func stale(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 func conflict(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	dirty(t, r)
 	r.Access.Request(t, button(t, r, "Save", enabled), platform.ActionActivate)
-	require(t, r.Wait("Keep my version", "Use their version", newer))
-	if r.Access.Find(t, "File text", platform.RoleTextField).Value != edited {
+	observe(t, r, "Keep my version", "Use their version", newer)
+	if reveal(t, r, "File text", platform.RoleTextField).Value != edited {
 		t.Fatal("stale save replaced the unsaved version")
 	}
 	button(t, r, "Keep my version", enabled)
@@ -322,8 +331,8 @@ func conflict(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 
 func resolve(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	conflict(t, r)
-	require(t, r.Click("Use their version"))
-	n := r.Access.Find(t, "File text", platform.RoleTextField)
+	click(t, r, "Use their version")
+	n := reveal(t, r, "File text", platform.RoleTextField)
 	if n.Value != newer || r.HasLabel("Keep my version") {
 		t.Fatal("explicit resolution did not adopt the endpoint version")
 	}

@@ -43,24 +43,24 @@ func reviewCases() []cases.Case {
 	} {
 		out = append(out, review.screen(tc.state, tc.step, tc.detail, tc.submit, func(t *testing.T, r *guitest.Rig) {
 			if tc.field != "" {
-				r.Access.Request(t, r.Access.Find(t, tc.option, platform.RoleRadioButton), platform.ActionActivate)
-				must(t, r.Wait(tc.field))
+				r.Access.Request(t, control(t, r, tc.option, platform.RoleRadioButton), platform.ActionActivate)
+				readPanel(t, r, tc.field)
 				edit(t, r, tc.field, tc.text)
 			}
 			button(t, r, start, enabled)
 			switch tc.step {
 			case "open", "edit":
 			case "start-branch":
-				must(t, r.Click(start))
-				must(t, r.Wait(tc.detail))
-				button(t, r, "Starting", disabled)
+				click(t, r, start)
+				readPanel(t, r, tc.detail)
+				must(t, r.WaitBusy(start, "Starting"))
 			default:
-				must(t, r.Click(start))
+				click(t, r, start)
 				panelError(t, r, tc.detail)
 				button(t, r, start, enabled)
 			}
 			checkReviewSelection(t, r, tc.option)
-			if tc.field != "" && r.Access.Find(t, tc.field, platform.RoleTextField).Value != tc.text {
+			if tc.field != "" && control(t, r, tc.field, platform.RoleTextField).Value != tc.text {
 				t.Fatalf("lost the original %q value after %s", tc.field, tc.step)
 			}
 		}))
@@ -72,7 +72,7 @@ func followReview(start, failed string) cases.Case {
 	const destination = "desktop-review"
 	return cases.Case{
 		Component: review.component, Route: review.route, State: "started", Step: "follow-thread",
-		Scene: guitest.Scene{Panel: review.route, Label: start, Setup: func(f *guitest.Fixture) error {
+		Scene: guitest.Scene{Panel: review.route, Label: "Close", Setup: func(f *guitest.Fixture) error {
 			thread := f.Threads[0]
 			thread.ID, thread.Name, thread.SessionID = destination, "Review desktop changes", "review-session"
 			f.Threads = append(f.Threads, thread)
@@ -83,20 +83,27 @@ func followReview(start, failed string) cases.Case {
 			)(f)
 		}},
 		Exercise: func(t *testing.T, r *guitest.Rig) {
-			height := r.Size.Y
-			r.Size.Y = max(height, int(800*r.Metric.PxPerSp))
-			must(t, r.Wait(start))
-			must(t, r.Click(start))
+			readPanel(t, r, start)
+			click(t, r, start)
 			panelError(t, r, failed)
-			must(t, r.Click(start))
-			r.Size.Y = height
 			target := state.ThreadKey{Endpoint: guitest.EndpointID, Thread: destination}
+			followReviewHistory(t, r, start, target)
 			must(t, r.Until("review thread with rendered answer", func() bool {
 				return r.Shell.Open() == target && !r.HasLabel(start) && reviewTranscriptReady(r, target)
 			}))
 			r.Access.Find(t, "Offscreen chrome verification", platform.RoleHeading)
 		},
 	}
+}
+
+func followReviewHistory(t *testing.T, r *guitest.Rig, start string, target state.ThreadKey) {
+	t.Helper()
+	release := r.HoldLatestReply(target)
+	if release == nil {
+		t.Fatal("the review needs a prompt and an answer")
+	}
+	click(t, r, start)
+	must(t, release())
 }
 
 func reviewTranscriptReady(r *guitest.Rig, target state.ThreadKey) bool {
@@ -115,7 +122,7 @@ func reviewTranscriptReady(r *guitest.Rig, target state.ThreadKey) bool {
 func checkReviewSelection(t *testing.T, r *guitest.Rig, option string) {
 	t.Helper()
 	for _, name := range []string{"Uncommitted changes", "Base branch", "Commit", "Custom"} {
-		choice := r.Access.Find(t, name, platform.RoleRadioButton)
+		choice := control(t, r, name, platform.RoleRadioButton)
 		if choice.Checked != (option == name) || choice.Bounds.Empty() {
 			t.Fatalf("want only %q selected, got %+v", option, choice)
 		}

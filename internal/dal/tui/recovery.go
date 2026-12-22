@@ -134,7 +134,7 @@ func (m *model) stalePromptTurn(msg resultMsg) bool {
 }
 
 func (m *model) reportUnknownPrompt(msg resultMsg) {
-	interruptUnsent := msg.op != "steer" && m.thread.interruptPending && !m.thread.interruptSent
+	interruptUnsent := msg.op != "steer" && m.thread.interruptPending && m.thread.interruptSent.TurnID == ""
 	if msg.op != "steer" && m.thread.turnID == "" {
 		m.thread.lastTurnStatus = stateUnknown
 		m.setState(stateUnknown)

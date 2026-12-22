@@ -7,7 +7,10 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"image"
 	"testing"
+
+	"gioui.org/io/input"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest"
@@ -24,7 +27,7 @@ func serverCases() []cases.Case {
 		}, gatedServers),
 		mcp.at("upgrade", "inventory", "upgrade that daemon to MCP configuration", without(rpc.FeatureMCPConfig), gatedServers),
 		mcp.at("offline", "disconnect", "local is Offline; connect it to MCP configuration", nil, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Connected with 0 tools."))
+			show(t, r, "Connected with 0 tools.")
 			offline(t, r)
 			gatedServers(t, r)
 		}),
@@ -39,7 +42,7 @@ func serverCases() []cases.Case {
 			f.Handlers[rpc.MethodMCPConfigRead] = unavailable
 			return nil
 		}, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("MCP configuration did not load"))
+			show(t, r, "MCP configuration did not load")
 			if !button(t, r, "Add user server").Disabled || button(t, r, "Reload").Disabled {
 				t.Fatal("failed inventory must allow retry, not adding to an unknown configuration")
 			}
@@ -50,7 +53,7 @@ func serverCases() []cases.Case {
 			}}})
 			return nil
 		}, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Tools: read, search", "user configuration, editable", "stdio workspace-mcp"))
+			show(t, r, "Tools: read, search", "user configuration, editable", "stdio workspace-mcp")
 			if button(t, r, "Edit workspace").Disabled || button(t, r, "Remove workspace").Disabled {
 				t.Fatal("editable user configuration lost its actions")
 			}
@@ -67,40 +70,51 @@ func serverCases() []cases.Case {
 		mcp.at("dirty", "edit-command", "Edit user server workspace", nil, editServer),
 		mcp.at("conflict", "retain-edits", "Your edits are kept below", conflictingWrite, retainServerEdits),
 		mcp.at("authentication-required", "inspect", "Authentication required.", signInServer, func(t *testing.T, r *guitest.Rig) {
-			must(t, r.Wait("Authentication required.", "HTTP https://docs.example.invalid · OAuth"))
-			if button(t, r, "Sign-in for docs").Disabled {
+			awaitMCPStatus(t, r)
+			show(t, r, "Authentication required.", "HTTP https://docs.example.invalid · OAuth")
+			if button(t, r, "Log in to docs").Disabled {
 				t.Fatal("server requires authentication but offers no sign-in")
 			}
 		}),
 		mcp.at("awaiting-input", "sign-in", "Waiting for your input.", signInServer, startSignIn),
-		mcp.at("cancelled", "stop-sign-in", "Sign-in stopped; no credential changed.", signInServer, cancelSignIn),
+		mcp.at("cancelled", "stop-sign-in", "Login stopped; no credential changed.", signInServer, cancelSignIn),
 	}
 }
 
 func emptyServerInventory(t *testing.T, r *guitest.Rig) {
+	show(t, r, "No MCP servers are configured")
 	must(t, r.Until("empty inventory and completed runtime lookup", func() bool {
 		return r.HasLabel("No MCP servers are configured") && !r.HasLabel("Loading runtime status")
 	}))
-	if button(t, r, "Add user server").Disabled || r.HasLabel("Runtime status did not load") {
+	if button(t, r, "Add user server").Disabled || has(t, r, "Runtime status did not load") {
 		t.Fatal("empty inventory must be distinct from failed discovery")
 	}
 }
 
 func inspectProjectServer(t *testing.T, r *guitest.Rig) {
-	must(t, r.Wait("This workspace is not trusted.", "Not started."))
-	if r.HasLabel("Edit project-docs") || r.HasLabel("Remove project-docs") || r.HasLabel("Connected with") {
+	show(t, r, "This workspace is not trusted.", "Not started.")
+	if has(t, r, "Edit project-docs") || has(t, r, "Remove project-docs") || has(t, r, "Connected with") {
 		t.Fatal("untrusted project server acquired user actions or an unrelated runtime")
 	}
 }
 
 func checkEffectiveServer(t *testing.T, r *guitest.Rig) {
-	must(t, r.Wait("Connected with 0 tools.", "discovered configuration, read-only here", "Shadowed by an earlier entry"))
+	show(t, r, "Connected with 0 tools.", "discovered configuration, read-only here", "Shadowed by an earlier entry")
 	connected := 0
-	for _, n := range r.Nodes {
-		if n.Desc.Label == "Connected with 0 tools." {
-			connected++
+	var previous image.Rectangle
+	scan(t, r, func(panel input.SemanticNode) bool {
+		var current image.Rectangle
+		for _, n := range panel.Children {
+			if n.Desc.Label == "Connected with 0 tools." && n.Desc.Bounds.Overlaps(panel.Desc.Bounds) {
+				if previous.Empty() || n.Desc.Bounds.Min.Y > previous.Min.Y {
+					connected++
+				}
+				current = n.Desc.Bounds
+			}
 		}
-	}
+		previous = current
+		return false
+	})
 	if connected != 1 {
 		t.Fatalf("runtime status appeared on %d entries; want only the effective user server", connected)
 	}
@@ -108,18 +122,22 @@ func checkEffectiveServer(t *testing.T, r *guitest.Rig) {
 
 func retainServerEdits(t *testing.T, r *guitest.Rig) {
 	editServer(t, r)
-	must(t, r.Click("Save server"))
-	must(t, r.Wait("Your edits are kept below"))
-	if r.Access.Find(t, "Command", platform.RoleTextField).Value != "workspace-index" || button(t, r, "Reload").Disabled {
+	click(t, r, "Save server")
+	show(t, r, "Your edits are kept below")
+	if control(t, r, "Command", platform.RoleTextField).Value != "workspace-index" || button(t, r, "Reload").Disabled {
 		t.Fatal("conflict did not preserve the command and offer reload")
 	}
 }
 
 func cancelSignIn(t *testing.T, r *guitest.Rig) {
 	startSignIn(t, r)
-	must(t, r.Click("Stop sign-in"))
-	must(t, r.Wait("Retry Paste the redirect or code"))
-	if r.HasLabel("Stop sign-in") || r.HasLabel("Redirect URL or authorization code") {
+	click(t, r, "Stop login")
+	must(t, r.Until("cancelled sign-in offers retry", func() bool { return has(t, r, "Login stopped; no credential changed.") }))
+	show(t, r, "Try again with a redirect URL or code")
+	if button(t, r, "Try again with a redirect URL or code").Disabled {
+		t.Fatal("cancelled sign-in offers no enabled retry")
+	}
+	if has(t, r, "Stop login") || has(t, r, "Redirect URL or authorization code") {
 		t.Fatal("cancelled sign-in kept the active challenge")
 	}
 }
@@ -132,10 +150,10 @@ func gatedServers(t *testing.T, r *guitest.Rig) {
 }
 
 func editServer(t *testing.T, r *guitest.Rig) {
-	must(t, r.Wait("Connected with 0 tools."))
-	must(t, r.Click("Edit workspace"))
+	show(t, r, "Connected with 0 tools.")
+	click(t, r, "Edit workspace")
 	edit(t, r, "Command", "workspace-index")
-	if !r.Access.Find(t, "Server name", platform.RoleTextField).Disabled || !button(t, r, "Add user server").Disabled {
+	if !control(t, r, "Server name", platform.RoleTextField).Disabled || !button(t, r, "Add user server").Disabled {
 		t.Fatal("editing a server must lock its identity and prevent adding a second server")
 	}
 }
@@ -161,8 +179,9 @@ func runtimeState(row rpc.MCPServerRuntime) func(*guitest.Fixture) error {
 }
 
 func unknownRuntime(t *testing.T, r *guitest.Rig) {
-	must(t, r.Wait("Runtime status did not load", "Runtime state unknown."))
-	if r.HasLabel("Connected with") || r.HasLabel("Not started.") || button(t, r, "Reload").Disabled {
+	must(t, r.Until("failed runtime lookup after inventory refresh", func() bool { return has(t, r, "Runtime status did not load") }))
+	show(t, r, "Runtime status did not load", "Runtime state unknown.")
+	if has(t, r, "Connected with") || has(t, r, "Not started.") || button(t, r, "Reload").Disabled {
 		t.Fatal("invalid status page must not be treated as a known runtime state")
 	}
 }
@@ -233,13 +252,19 @@ func signInServer(f *guitest.Fixture) error {
 	return runtimeState(rpc.MCPServerRuntime{Name: "docs", Source: "user", AuthStatus: "notLoggedIn"})(f)
 }
 
+func awaitMCPStatus(t *testing.T, r *guitest.Rig) {
+	must(t, r.Until("MCP authentication required", func() bool { return has(t, r, "Authentication required.") }))
+}
+
 func startSignIn(t *testing.T, r *guitest.Rig) {
-	must(t, r.Wait("Authentication required."))
-	must(t, r.Click("Sign-in for docs"))
-	must(t, r.Wait("Sign in with Paste the redirect or code"))
-	must(t, r.Click("Sign in with Paste the redirect or code"))
-	must(t, r.Wait("Stop sign-in", "Waiting for your input."))
-	if button(t, r, "Stop sign-in").Disabled || !button(t, r, "Sign in with Paste the redirect or code").Disabled {
+	awaitMCPStatus(t, r)
+	show(t, r, "Authentication required.")
+	click(t, r, "Log in to docs")
+	show(t, r, "Log in with a redirect URL or code")
+	click(t, r, "Log in with a redirect URL or code")
+	must(t, r.Until("MCP sign-in awaiting input", func() bool { return has(t, r, "Waiting for your input.") }))
+	show(t, r, "Stop login", "Waiting for your input.")
+	if button(t, r, "Stop login").Disabled || !button(t, r, "Log in with a redirect URL or code").Disabled {
 		t.Fatal("pending sign-in must offer cancellation, not a second transaction")
 	}
 }

@@ -3,6 +3,7 @@ package state
 import (
 	"cmp"
 	"encoding/json/jsontext"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const (
@@ -22,6 +24,7 @@ const (
 )
 
 type machine struct {
+	now        func() time.Time
 	endpoints  map[client.EndpointID]*endpointState
 	drafts     map[DraftKey]Draft
 	queues     map[DraftKey][]FollowUp
@@ -32,6 +35,7 @@ type machine struct {
 	effects    []effect
 	cache      map[ThreadKey]cachedThread
 	windows    map[WindowID][]ThreadKey
+	refusals   map[WindowID]OpenRefusal
 	arrivals   map[RequestKey]uint64
 	slots      map[CallID]*callSlot
 	keywords   map[DraftKey]*keywordState
@@ -98,12 +102,14 @@ type threadState struct {
 
 func newMachine() *machine {
 	return &machine{
+		now:        time.Now,
 		endpoints:  map[client.EndpointID]*endpointState{},
 		drafts:     map[DraftKey]Draft{},
 		queues:     map[DraftKey][]FollowUp{},
 		calls:      map[uint64]continuation{},
 		cache:      map[ThreadKey]cachedThread{},
 		windows:    map[WindowID][]ThreadKey{},
+		refusals:   map[WindowID]OpenRefusal{},
 		arrivals:   map[RequestKey]uint64{},
 		slots:      map[CallID]*callSlot{},
 		keywords:   map[DraftKey]*keywordState{},
@@ -185,7 +191,7 @@ func (m *machine) phase(c client.PhaseChange) {
 	ep.phase, ep.err = c.Phase, c.Err
 	ep.lost = ep.lost || lostPhase(c.Phase)
 	if refusesSend(c.Phase) {
-		cause := fmt.Errorf("%s is %s; reconnect to send", m.label(ep.id), c.Phase)
+		cause := errors.New(messages.EndpointSendAbandoned(m.label(ep.id), c.Phase.String()))
 		m.abandonWaiting(ep, cause)
 		m.abandonSlots(ep, cause)
 	}
@@ -238,7 +244,7 @@ func (m *machine) retire(ep *endpointState) {
 func (m *machine) resync(ep *endpointState, cause error) {
 	m.retire(ep)
 	ep.err, ep.lost = cause, true
-	m.notify(Notice{Endpoint: ep.id, Text: fmt.Sprintf("%s restarted its event stream: %v", m.label(ep.id), cause)})
+	m.notify(Notice{Endpoint: ep.id, Text: messages.EndpointStreamRestarted(m.label(ep.id), cause)})
 	m.emit(resyncEffect{endpoint: ep.id})
 }
 
@@ -246,7 +252,7 @@ func (m *machine) connectFailed(msg connectFailedMsg) {
 	ep := m.endpoint(msg.endpoint)
 	ep.connecting, ep.err = false, msg.err
 	m.touchEndpoint(ep)
-	m.notify(Notice{Endpoint: ep.id, Text: fmt.Sprintf("Could not connect to %s: %v", m.label(ep.id), msg.err)})
+	m.notify(Notice{Endpoint: ep.id, Text: messages.EndpointConnectFailed(m.label(ep.id), msg.err)})
 }
 
 func (m *machine) use(ep *endpointState) {
@@ -545,25 +551,14 @@ func (m *machine) announceResolution(ep *endpointState, ts *threadState) {
 	m.cancelCall(r.read)
 	switch {
 	case r.unattributed:
-		m.notify(Notice{Endpoint: ep.id, Thread: r.thread, Text: cmp.Or(questionResolution[r.resolution], "Question closed"), Tone: NoticeStatus})
+		m.notify(Notice{Endpoint: ep.id, Thread: r.thread, Text: messages.EndpointQuestionClosed(r.resolution), Tone: NoticeStatus})
 	case r.resolution == resolutionTimedOut && r.method == methodQuestion:
-		m.notify(Notice{Endpoint: ep.id, Thread: r.thread, Text: "Question timed out", Tone: NoticeStatus})
+		m.notify(Notice{Endpoint: ep.id, Thread: r.thread, Text: messages.EndpointQuestionTimedOut, Tone: NoticeStatus})
 	case r.resolution == resolutionTimedOut:
-		m.notify(Notice{Endpoint: ep.id, Thread: r.thread, Text: "Request timed out", Tone: NoticeStatus})
+		m.notify(Notice{Endpoint: ep.id, Thread: r.thread, Text: messages.EndpointRequestTimedOut, Tone: NoticeStatus})
 	case !r.answeredHere:
-		closed := cmp.Or(closedElsewhere[r.resolution], "Another client closed")
-		m.notify(Notice{Endpoint: ep.id, Thread: r.thread, Text: fmt.Sprintf("%s a request on %s", closed, m.label(ep.id)), Tone: NoticeStatus})
+		m.notify(Notice{Endpoint: ep.id, Thread: r.thread, Text: messages.EndpointRequestClosed(m.label(ep.id), r.resolution), Tone: NoticeStatus})
 	}
-}
-
-var questionResolution = map[string]string{
-	resolutionAnswered: "Question answered", resolutionTimedOut: "Question timed out",
-	"cancelled": "Question dismissed", "interrupted": "Question interrupted", "declined": "Question closed without an answer",
-}
-
-var closedElsewhere = map[string]string{
-	resolutionAnswered: "Another client answered", "declined": "Another client declined",
-	"cancelled": "Another client cancelled", "interrupted": "An interrupt closed",
 }
 
 func (m *machine) wantAttach(ep *endpointState) {
@@ -587,7 +582,7 @@ func (m *machine) attached(msg attachedMsg) {
 	ep.attach.pending = false
 	switch {
 	case msg.err != nil:
-		m.notify(Notice{Endpoint: ep.id, Text: fmt.Sprintf("Could not keep %s connected: %v", m.label(ep.id), msg.err)})
+		m.notify(Notice{Endpoint: ep.id, Text: messages.EndpointAttachFailed(m.label(ep.id), msg.err)})
 	case ep.attach.wanted:
 		ep.attach.detach = msg.detach
 	default:

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -210,6 +211,123 @@ func TestResizeAcrossAReconnectKeepsTheFrameAndCatchesUp(t *testing.T) {
 	}
 	assertAnswerRows(t, view)
 	assertStormFrame(t, view, 90, 26)
+}
+
+type interruptRecorder struct {
+	Machines
+	links []Link
+	err   error
+}
+
+func (r *interruptRecorder) Call(_ context.Context, link Link, method string, params, _ any) error {
+	if method != "turn/interrupt" {
+		return nil
+	}
+	if params != (rpc.TurnInterruptParams{ThreadID: "t1", TurnID: "turn-1"}) {
+		return fmt.Errorf("unexpected interrupt target: %+v", params)
+	}
+	r.links = append(r.links, link)
+	return r.err
+}
+
+func (r *interruptRecorder) requireInterrupt(t *testing.T, replies []tea.Msg, want ...Link) {
+	t.Helper()
+	if !slices.Equal(r.links, want) || !hasMsg[machineMsg](replies) {
+		t.Fatalf("interrupt links = %v, want %v and a reply", r.links, want)
+	}
+}
+
+func (r *interruptRecorder) requireNoStop(t *testing.T, phase, row string) {
+	t.Helper()
+	if len(r.links) != 1 || strings.Contains(stripANSI(row), "Stopping") {
+		t.Fatalf("%s turn inherited a stop: links %v, row %q", phase, r.links, row)
+	}
+}
+
+func (r *interruptRecorder) requirePendingRetry(t *testing.T, state string) {
+	t.Helper()
+	if len(r.links) != 2 || state != stateRunning {
+		t.Fatalf("pending retry disturbed: links %v, state %q", r.links, state)
+	}
+}
+
+type interruptReplyTiming string
+
+const (
+	interruptBeforeDisconnect interruptReplyTiming = "acknowledged before disconnect"
+	interruptWhileOffline     interruptReplyTiming = "success while offline"
+	interruptAfterReconnect   interruptReplyTiming = "late success"
+	interruptAfterRetry       interruptReplyTiming = "late failure"
+)
+
+func TestReconnectAllowsInterruptOfTheSameRunningTurn(t *testing.T) {
+	t.Parallel()
+	for _, timing := range []interruptReplyTiming{
+		interruptBeforeDisconnect, interruptWhileOffline, interruptAfterReconnect, interruptAfterRetry,
+	} {
+		t.Run(string(timing), func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, timing.checkReconnect)
+		})
+	}
+}
+
+func (timing interruptReplyTiming) checkReconnect(t *testing.T) {
+	calls := new(interruptRecorder)
+	if timing == interruptAfterRetry {
+		calls.err = errors.New("old link closed")
+	}
+	m := labeledModel(t, &labeledCatalog{Machines: calls}, "proof")
+	connect := func(link Link) {
+		m.Update(MachinePhase{Link: link, Phase: "connected", Initialized: rpc.InitializeResult{UserAgent: "dalgona/test"}})
+		_, cmd := m.Update(machineMsg{link: link, body: resultMsg{op: "resumed", value: resumedTurn()}})
+		commandMsgs(cmd)
+	}
+	stop := func() []tea.Msg {
+		m.Update(press(tea.KeyEscape, 0, ""))
+		_, cmd := m.Update(press(tea.KeyEscape, 0, ""))
+		return commandMsgs(cmd)
+	}
+	deliver := func(msgs []tea.Msg) {
+		for _, msg := range msgs {
+			m.Update(msg)
+		}
+	}
+	first, second := Link{Endpoint: "proof", Generation: 1}, Link{Endpoint: "proof", Generation: 2}
+	connect(first)
+	old := stop()
+	calls.requireInterrupt(t, old, first)
+	if timing == interruptBeforeDisconnect {
+		deliver(old)
+		assertContains(t, stripANSI(m.active.model.liveRow()), "Stopping")
+	}
+	m.Update(MachinePhase{Link: first, Phase: "offline", Err: io.EOF})
+	if timing == interruptWhileOffline {
+		deliver(old)
+		row := m.active.model.liveRow()
+		assertContains(t, stripANSI(row), "Offline")
+		calls.requireNoStop(t, "offline", row)
+	}
+	calls.err = nil
+	connect(second)
+	if timing == interruptAfterReconnect {
+		deliver(old)
+	}
+	calls.requireNoStop(t, "restored", m.active.model.liveRow())
+	fresh := stop()
+	calls.requireInterrupt(t, fresh, first, second)
+	if timing == interruptAfterRetry {
+		deliver(old)
+	}
+	assertContains(t, stripANSI(m.active.model.liveRow()), "Stopping")
+	stop()
+	calls.requirePendingRetry(t, m.active.model.thread.state)
+	deliver(fresh)
+	assertContains(t, stripANSI(m.active.model.liveRow()), "Stopping")
+	m.Update(machineMsg{link: second, body: turnCompletedMsg()})
+	if m.active.model.thread.state != stateIdle {
+		t.Fatalf("completed turn left state %q, want idle", m.active.model.thread.state)
+	}
 }
 
 type frameClock struct {

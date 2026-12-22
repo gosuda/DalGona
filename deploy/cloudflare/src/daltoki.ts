@@ -655,8 +655,8 @@ export async function handleDaltokiWebhook(
 			status: 413,
 		});
 	}
-	const raw = await request.arrayBuffer();
-	if (raw.byteLength > MAX_WEBHOOK_BYTES) {
+	const raw = await readCappedBody(request, MAX_WEBHOOK_BYTES);
+	if (raw === null) {
 		return new Response("daltoki: webhook exceeds 1048576 bytes", {
 			status: 413,
 		});
@@ -692,6 +692,37 @@ export async function handleDaltokiWebhook(
 		return new Response("daltoki: relay queue is full", { status: 503 });
 	}
 	return new Response(null, { status: 202 });
+}
+
+async function readCappedBody(
+	request: Request,
+	cap: number,
+): Promise<ArrayBuffer | null> {
+	if (request.body === null) {
+		return new ArrayBuffer(0);
+	}
+	const reader = request.body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) {
+			break;
+		}
+		total += value.byteLength;
+		if (total > cap) {
+			await reader.cancel();
+			return null;
+		}
+		chunks.push(value);
+	}
+	const raw = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		raw.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return raw.buffer;
 }
 
 function relayUnauthorized(request: Request, env: DaltokiEnv): boolean {

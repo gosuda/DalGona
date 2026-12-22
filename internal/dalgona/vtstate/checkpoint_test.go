@@ -244,6 +244,33 @@ func TestChunkedWritesMatchOneWrite(t *testing.T) {
 	}
 }
 
+func TestCheckpointHorizontalMarginWrap(t *testing.T) {
+	const prefix = "\x1b[?69h\x1b[3;6s\x1b[1;3Habcd"
+	for _, tc := range []struct {
+		name, split, suffix string
+	}{
+		{"active", "e", "f\r"},
+		{"saved", "\x1b7\r", "\x1b8ef\r"},
+		{"changed", "\x1b7\x1b[2;8s", "\x1b8ef\r"},
+		{"reset", "\x1b[?69l", "ef\r"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := New(10, 3)
+			feed(t, before, prefix+tc.split)
+			restored, err := Restore(checkpoint(t, before))
+			if err != nil {
+				t.Fatal(err)
+			}
+			feed(t, restored, tc.suffix)
+			reference := New(10, 3)
+			feed(t, reference, prefix+tc.split+tc.suffix)
+			if err := sameObservation(observe(reference), observe(restored)); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestSplitUTF8SequenceSurvivesCheckpoint(t *testing.T) {
 	stream := "a한b"
 	reference := New(10, 2)
@@ -308,6 +335,18 @@ func TestRestoreRejectsVersionMismatch(t *testing.T) {
 		if _, err := Restore([]byte(mutated)); !errors.Is(err, ErrIncompatible) {
 			t.Fatalf("%s: Restore error = %v, want ErrIncompatible", name, err)
 		}
+	}
+}
+
+func TestRestoreRejectsQuotedNumber(t *testing.T) {
+	term := New(10, 3)
+	body := string(checkpoint(t, term))
+	mutated := strings.Replace(body, `"version":1`, `"version":"1"`, 1)
+	if mutated == body {
+		t.Fatal("mutation did not apply")
+	}
+	if _, err := Restore([]byte(mutated)); err == nil {
+		t.Fatal("Restore accepted a quoted version number")
 	}
 }
 

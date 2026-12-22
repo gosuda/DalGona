@@ -65,7 +65,7 @@ func Cases() []cases.Case {
 			expect(t, r, "Catalog record", "Open full text")
 			click(t, r, "Open full text")
 			expect(t, r, "Full text")
-			r.Access.Find(t, "Full text", platform.RoleDialog)
+			cases.RequireFullText(t, r)
 		}}, `{"title":"**Index**","rows":24}`, "Close"),
 	}
 	out = append(out, operations()...)

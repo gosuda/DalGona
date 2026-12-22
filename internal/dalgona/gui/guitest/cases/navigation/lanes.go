@@ -8,8 +8,11 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"image"
 	"testing"
 	"time"
+
+	"gioui.org/io/semantic"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
@@ -24,7 +27,52 @@ func emptyLane(t *testing.T, r *guitest.Rig) {
 	if !lane.Loaded || lane.Loading || lane.Err != nil || len(lane.Rows) != 0 || !r.View.Endpoints()[0].Live {
 		t.Fatalf("empty lane: %+v", lane)
 	}
-	visible(t, r, "Start thread", platform.RoleButton)
+	requireLaneCreation(t, r, "on Local")
+}
+
+func laneCreationButtons(r *guitest.Rig, description string) []platform.SemanticNode {
+	var buttons []platform.SemanticNode
+	for _, node := range r.Access.Nodes {
+		if node.Role == platform.RoleButton && node.Name == "New thread" && node.Description == description {
+			buttons = append(buttons, node)
+		}
+	}
+	return buttons
+}
+
+func gioLaneCreationCount(r *guitest.Rig, description string) int {
+	count := 0
+	for _, node := range r.Nodes {
+		if node.Desc.Class == semantic.Button && node.Desc.Label == "New thread" && node.Desc.Description == description && !node.Desc.Disabled {
+			count++
+		}
+	}
+	return count
+}
+
+func laneCreationVisible(node platform.SemanticNode, nav, window image.Rectangle) bool {
+	return !node.Disabled && !node.Bounds.Empty() && node.Bounds.In(window) && node.Bounds.In(nav)
+}
+
+func requireLaneCreation(t *testing.T, r *guitest.Rig, description string) {
+	t.Helper()
+	window := image.Rectangle{Max: r.Size}
+	buttons := laneCreationButtons(r, description)
+	if len(buttons) == 1 && (buttons[0].Bounds.Empty() || !buttons[0].Bounds.In(window)) {
+		r.Access.Request(t, buttons[0], platform.ActionScrollIntoView)
+		require(t, r.Advance(0))
+		buttons = laneCreationButtons(r, description)
+	}
+	nav := visible(t, r, "Thread navigation", platform.RoleList)
+	if len(buttons) != 1 {
+		t.Fatalf("lane creation buttons for %q: %d", description, len(buttons))
+	}
+	if !laneCreationVisible(buttons[0], nav.Bounds, window) {
+		t.Fatalf("lane creation button for %q not visible in navigation: %+v bounds=%v nav=%v window=%v", description, buttons[0].Name, buttons[0].Bounds, nav.Bounds, window)
+	}
+	if count := gioLaneCreationCount(r, description); count != 1 {
+		t.Fatalf("gio lane creation buttons for %q: %d", description, count)
+	}
 }
 
 func holdPage(ctx context.Context, _ jsontext.Value) (any, error) {

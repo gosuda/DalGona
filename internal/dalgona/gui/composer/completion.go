@@ -16,6 +16,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
@@ -439,7 +440,7 @@ func searchStatus(fs state.FileSearch, query string) string {
 	case state.SearchSearching:
 		return "Searching files…"
 	case state.SearchFailed:
-		return fmt.Sprintf("File search failed: %v. Type the file path instead.", fs.Err)
+		return messages.ComposerSearchFailed(fmt.Sprint(fs.Err))
 	case state.SearchDone:
 	}
 	return resultStatus(fs, query)
@@ -448,9 +449,9 @@ func searchStatus(fs state.FileSearch, query string) string {
 func resultStatus(fs state.FileSearch, query string) string {
 	switch {
 	case len(fs.Paths) == 0 && fs.Incomplete:
-		return fmt.Sprintf("No files match @%s so far; the search stopped before checking every file", query)
+		return messages.ComposerNoFilesYet(query)
 	case len(fs.Paths) == 0:
-		return fmt.Sprintf("No files match @%s in %s", query, fs.Root)
+		return messages.ComposerNoFiles(query, fs.Root)
 	case fs.Incomplete:
 		return "Partial results; the search stopped before checking every file"
 	}

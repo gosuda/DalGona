@@ -61,6 +61,7 @@ This section lists the modules that `go.mod` requires directly, and the four too
 |golang.org/x/sync|v0.25.0|2026-10-15|errgroup and singleflight|none|
 |golang.org/x/sys|v0.51.0|2026-12-02|OS calls|none|
 |golang.org/x/text|v0.45.0|2026-12-09|Unicode normalization in advisor guard, and East Asian width data in the TUI test `internal/dal/tui/band_test.go`|none|
+|google.golang.org/grpc|v1.84.0|2026-09-17|Detect missing Modal sandboxes from the gRPC NotFound status|not in batch|
 |google.golang.org/protobuf|v1.36.12|2026-08-10|encoding/protowire only|none|
 |modernc.org/quickjs|v0.28.0|2026-12-06|js eval cells and desktop figure scripts in `internal/dalgona/gui/figure`, pure Go QuickJS|none|
 |github.com/d2lang/d2|v0.11.0|2026-12-09|D2 diagram compilation, Dagre layout, Unicode ASCII art, and SVG rendering. Licence MPL-2.0. Grounded from `v0.11.0.info` (`2026-12-09T15:44:22Z`). Zero `dop251/goja` dependency. OSV clean via `govulncheck`.|none|

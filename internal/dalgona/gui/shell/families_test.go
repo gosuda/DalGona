@@ -53,24 +53,21 @@ func mirroredRequests() state.Snapshot {
 
 func pressNextFamily(t *testing.T, h *harness, v *state.View, want state.ThreadKey, title string) {
 	t.Helper()
-	from := h.shell.Open()
 	h.press(v, "A", key.ModShortcut|key.ModShift)
 	h.settle(v)
-	got := h.take()
-	count := 1
-	if from.Thread != "" {
-		count++
-		if !containsIntent(got, state.CloseView{Window: testWindow, Thread: from}) {
-			t.Fatalf("moving from %v to %v did not close the previous view: %v", from, want, got)
-		}
-	}
-	if len(got) != count || !containsIntent(got, state.OpenView{Window: testWindow, Thread: want}) {
-		t.Fatalf("one shortcut from %v must only navigate to %v, got %v", from, want, got)
-	}
+	requireOnlyOpen(t, h, want)
 	row, ok := h.button(title)
 	if h.shell.Open() != want || !ok || !row.Desc.Selected {
 		t.Fatalf("open %v, want %v with %q selected among %v", h.shell.Open(), want, title, h.labels())
 	}
+}
+
+func switchFamily(t *testing.T, h *harness, s state.Snapshot, want state.ThreadKey, title string) {
+	t.Helper()
+	from := h.shell.Open()
+	s.Windows = []state.WindowView{{ID: testWindow, Threads: []state.ThreadKey{from}}}
+	pressNextFamily(t, h, s.View(), want, title)
+	admitSwitch(t, h, s, from, want)
 }
 
 func TestNextRequestShortcutCyclesOncePerFamilyByArrivalAcrossLaneReorder(t *testing.T) {
@@ -98,9 +95,9 @@ func TestNextRequestShortcutCyclesOncePerFamilyByArrivalAcrossLaneReorder(t *tes
 	slices.Reverse(reordered.Threads)
 	v = reordered.View()
 	h.settle(v)
-	pressNextFamily(t, h, v, notes, "Publish notes")
-	pressNextFamily(t, h, v, desktopBuild, "Desktop build")
-	pressNextFamily(t, h, v, labBuild, "Release build")
+	switchFamily(t, h, reordered, notes, "Publish notes")
+	switchFamily(t, h, reordered, desktopBuild, "Desktop build")
+	switchFamily(t, h, reordered, labBuild, "Release build")
 
 	source := state.ThreadKey{Endpoint: remote, Thread: "worker"}
 	if !h.shell.Closing(v, CloseScope{Elsewhere: func(k state.ThreadKey) bool { return k != source }}) {
@@ -122,15 +119,15 @@ func TestNextRequestShortcutSkipsRetiredGenerationWithoutLosingItsLiveTwin(t *te
 	s.Endpoints[1].Link.Generation++
 	v = s.View()
 	h.settle(v)
-	pressNextFamily(t, h, v, state.ThreadKey{Endpoint: local, Thread: "publish"}, "Publish notes")
-	pressNextFamily(t, h, v, state.ThreadKey{Endpoint: local, Thread: "build"}, "Desktop build")
+	switchFamily(t, h, s, state.ThreadKey{Endpoint: local, Thread: "publish"}, "Publish notes")
+	switchFamily(t, h, s, state.ThreadKey{Endpoint: local, Thread: "build"}, "Desktop build")
 	assertButtonDescription(t, h, waitingFilterLabel, "2")
 	if !h.has("1 request") {
 		t.Fatalf("retired connection still contributes to the request count: %v", h.labels())
 	}
 }
 
-func siblingRequests(warning *state.AnswerWarning) *state.View {
+func siblingRequests(warning *state.AnswerWarning) state.Snapshot {
 	s := requestLanes()
 	here := addRequestThread(&s, s.Endpoints[0].Link, "worker", "Desktop checks")
 	here.Requests = []state.RequestView{{Key: state.RequestKey{Thread: here.Key, Request: "shared"}, Method: "item/tool/requestUserInput", Arrival: 20, Actionable: true}}
@@ -144,26 +141,27 @@ func siblingRequests(warning *state.AnswerWarning) *state.View {
 		Key: state.RequestKey{Thread: first.Key, Request: "shared"}, Method: "item/tool/requestUserInput", Arrival: 10,
 		Answered: warning == nil, Actionable: warning != nil, Warning: warning,
 	}}
-	return s.View()
+	return s
 }
 
 func TestNextRequestShortcutCannotPassASentHeadAndReopensItsCorrection(t *testing.T) {
 	h := newHarness(t)
 	worker := state.ThreadKey{Endpoint: remote, Thread: "worker"}
 	scope := CloseScope{Elsewhere: func(k state.ThreadKey) bool { return k != worker }}
-	v := siblingRequests(nil)
+	v := siblingRequests(nil).View()
 	h.settle(v)
 	pressNextFamily(t, h, v, state.ThreadKey{Endpoint: local, Thread: "worker"}, "Desktop checks")
 	assertButtonDescription(t, h, waitingFilterLabel, "3")
 	if h.shell.Closing(v, scope) {
 		t.Fatal("a sent question was offered as a decision before a correction")
 	}
-	v = siblingRequests(&state.AnswerWarning{Field: "answers.q1.answers[0]", Message: "Choose a listed value"})
+	s := siblingRequests(&state.AnswerWarning{Field: "answers.q1.answers[0]", Message: "Choose a listed value"})
+	v = s.View()
 	h.settle(v)
 	if !h.has("2 requests") {
 		t.Fatalf("the correction must reopen the same question without adding a request: %v", h.labels())
 	}
-	pressNextFamily(t, h, v, worker, "Release checks")
+	switchFamily(t, h, s, worker, "Release checks")
 	assertButtonDescription(t, h, "Release checks", "needs an answer")
 	if !h.shell.Closing(v, scope) {
 		t.Fatal("the corrected question did not reopen on its original source")

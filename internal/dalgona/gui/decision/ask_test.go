@@ -419,7 +419,7 @@ func TestAskNativeIMEAndEscapeKeepMultilineDraftPrivate(t *testing.T) {
 	h.press(key.NameEscape)
 	h.press(key.NameReturn)
 	h.frame(h.last)
-	h.ime.result("한")
+	h.ime.commitHangul()
 	h.frame(h.last)
 	h.press(key.NameReturn)
 	h.frame(h.last)
@@ -454,7 +454,11 @@ func TestAskNativeQueuedHeadingAtLargeText(t *testing.T) {
 	h.last = sceneWith(thread(r, request("second", methodPermission, 2, permissionParams)))
 	h.frame(h.last)
 	h.frame(h.last)
+	h.press(key.NameEnd)
+	h.frame(h.last)
 	h.assertTime("4:12")
+	h.press(key.NameHome)
+	h.frame(h.last)
 	const kicker = "Question required · 1 of 2 · on box"
 	const progress = "1 of 1 · 4:12 left"
 	heading := h.ax.Find(t, "Storage", platform.RoleHeading)
@@ -572,6 +576,42 @@ func TestAskNativeCompactDockKeepsMultilineValueInsideFocusedField(t *testing.T)
 	}
 	if value.Empty() || !value.In(field.Bounds) || value.Max.Y >= field.Bounds.Max.Y {
 		t.Fatalf("the visible field %v cuts off the editor %v", field.Bounds, value)
+	}
+}
+
+func TestAskNativeCompactActionsStayVisibleThroughDismissal(t *testing.T) {
+	h := newHarness(t)
+	h.size, h.textScale, h.still = image.Pt(288, 264), 2, true
+	offer := clientBatch(t)
+	offer.Questions = offer.Questions[:1]
+	h.offer(offer)
+	h.frame(h.last)
+	h.frame(h.last)
+	h.tabUntil("Note for Disk")
+	h.ime.insert("draft")
+	h.frame(h.last)
+	h.tabUntil("Skip")
+	skip := h.ax.Find(t, "Skip", platform.RoleButton)
+	h.tabUntil("Dismiss")
+	dismiss := h.ax.Find(t, "Dismiss", platform.RoleButton)
+	review := h.ax.Find(t, "Review", platform.RoleButton)
+	for _, n := range []platform.SemanticNode{skip, dismiss, review} {
+		if n.Disabled || n.Bounds.Dy() < 36 || !n.Bounds.In(image.Rectangle{Max: h.size}) {
+			t.Fatalf("action outside compact request: %+v", n)
+		}
+	}
+	if skip.Bounds.Overlaps(dismiss.Bounds) || max(skip.Bounds.Max.Y, dismiss.Bounds.Max.Y) >= review.Bounds.Min.Y {
+		t.Fatal("compact navigation overlaps the primary")
+	}
+	h.press(key.NameReturn)
+	h.frame(h.last)
+	h.tabUntil("Keep editing")
+	h.press(key.NameReturn)
+	h.frame(h.last)
+	h.frame(h.last)
+	h.tabUntil("Note for Disk")
+	if h.ax.Find(t, "Note for Disk", platform.RoleTextField).Value != "draft" || len(h.answers()) != 0 {
+		t.Fatal("cancelling dismissal lost or sent the draft")
 	}
 }
 

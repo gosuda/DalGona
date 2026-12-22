@@ -2,18 +2,18 @@ package state
 
 import (
 	"cmp"
-	"fmt"
 	"maps"
 	"slices"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const (
 	followUpLimit = 32
 	followUpBytes = 256 << 10
-	noticeLimit   = 5
+	NoticeLimit   = 5
 )
 
 type AttachmentKind uint8
@@ -90,7 +90,7 @@ func (m *machine) fresh(key DraftKey, d Draft) bool {
 	if d.Revision >= m.drafts[key].Revision {
 		return true
 	}
-	m.notify(Notice{Endpoint: key.Endpoint, Thread: key.Thread, Text: "The message changed before it was sent; send it again"})
+	m.notify(Notice{Endpoint: key.Endpoint, Thread: key.Thread, Text: messages.EndpointDraftChanged})
 	return false
 }
 
@@ -109,7 +109,7 @@ func (m *machine) keep(key DraftKey, d Draft) {
 func (m *machine) place(key DraftKey, d Draft) bool {
 	current := m.drafts[key]
 	if !current.empty() {
-		m.notify(Notice{Endpoint: key.Endpoint, Thread: key.Thread, Text: "Clear the composer before restoring a message into it"})
+		m.notify(Notice{Endpoint: key.Endpoint, Thread: key.Thread, Text: messages.EndpointComposerOccupied})
 		return false
 	}
 	d.Revision = current.Revision + 1
@@ -148,7 +148,7 @@ func (m *machine) enqueue(key DraftKey, d Draft) {
 	}
 	if len(queue) >= followUpLimit || used > followUpBytes {
 		m.keep(key, d)
-		m.notify(Notice{Endpoint: key.Endpoint, Thread: key.Thread, Text: fmt.Sprintf("The follow-up queue is full (%d messages or %d KiB)", followUpLimit, followUpBytes>>10)})
+		m.notify(Notice{Endpoint: key.Endpoint, Thread: key.Thread, Text: messages.EndpointQueueFull(followUpLimit, followUpBytes>>10)})
 		return
 	}
 	m.queues[key] = append(queue, FollowUp{ID: m.next(), Text: d.Text, Attachments: d.Attachments})
@@ -203,10 +203,23 @@ func (m *machine) dropFollowUp(key DraftKey, id uint64) {
 }
 
 func (m *machine) notify(n Notice) {
-	m.notices = slices.DeleteFunc(m.notices, func(old Notice) bool { return old.Text == n.Text })
 	n.ID = m.next()
-	m.notices = append(m.notices, n)
-	if over := len(m.notices) - noticeLimit; over > 0 {
-		m.notices = slices.Delete(m.notices, 0, over)
+	m.notices = AppendNotice(m.notices, n, func(n Notice) string { return n.Text })
+}
+
+func AppendNotice[T any](events []T, next T, text func(T) string) []T {
+	events = append(events, next)
+	if len(events) <= NoticeLimit {
+		return events
 	}
+	seen := make(map[string]bool, NoticeLimit)
+	discard := 0
+	for i, e := range slices.Backward(events) {
+		key := text(e)
+		if seen[key] {
+			discard = i
+		}
+		seen[key] = true
+	}
+	return slices.Delete(events, discard, discard+1)
 }

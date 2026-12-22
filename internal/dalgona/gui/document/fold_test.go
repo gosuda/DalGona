@@ -27,7 +27,7 @@ type expectedFold struct {
 func checkFold(t *testing.T, d *Document, f Fold, want expectedFold) {
 	t.Helper()
 	first, last := d.Block(want.blocks.Start), d.Block(want.blocks.End-1)
-	if f.Kind != want.kind || f.Blocks != want.blocks || f.Rows != want.rows || f.Key != first.Key {
+	if f.Kind != want.kind || f.Blocks != want.blocks || f.Rows != want.rows || f.Key != foldKey(want.kind, first) {
 		t.Fatalf("fold %+v, want %+v", f, want)
 	}
 	if f.Start.Offset != strings.Index(d.Source(), want.start) || f.Source != (Span{Start: first.Span.Start, End: last.Span.End}) {
@@ -195,5 +195,75 @@ func TestFoldFollowsItsBlockWhenTheStreamCloses(t *testing.T) {
 	final := closed.Folds()[0]
 	if final.Key == fold.Key || !scope.Folded(final.Key) || scope.Folded(fold.Key) {
 		t.Fatalf("fold stayed on %+v after the block closed as %+v", fold.Key, final.Key)
+	}
+}
+
+func TestFoldedQuotedCodeAndQuotationStaySeparate(t *testing.T) {
+	var source strings.Builder
+	source.WriteString("> ```go\n")
+	for range 12 {
+		source.WriteString("> x\n")
+	}
+	source.WriteString("> ```\n> \n> tail\n")
+	d := markdown(t, "quoted-code", source.String())
+	quote, code := quoteAndCodeFolds(t, d)
+	scope := NewScope("local", "thread-1")
+	if _, err := scope.Put(d); err != nil {
+		t.Fatal(err)
+	}
+	st := NewState(scope)
+	v := NewViewport()
+	v.Sync(scope, fixedRows)
+	v.Resize(60)
+	st.ToggleFold(v, code)
+	v.Sync(scope, fixedRows)
+	checkOnlyCodeFolded(t, v, scope, code, quote)
+	st.ToggleFold(v, code)
+	v.Sync(scope, fixedRows)
+	st.ToggleFold(v, quote)
+	v.Sync(scope, fixedRows)
+	checkOnlyQuoteFolded(t, v, scope, quote, code)
+}
+
+func quoteAndCodeFolds(t *testing.T, d *Document) (quote, code Fold) {
+	t.Helper()
+	hasQuote, hasCode := false, false
+	for _, f := range d.Folds() {
+		switch f.Kind {
+		case FoldQuote:
+			quote, hasQuote = f, true
+		case FoldCode:
+			code, hasCode = f, true
+		case FoldDiff:
+		}
+	}
+	if !hasQuote || !hasCode || quote.Key == code.Key {
+		t.Fatalf("folds %+v, want a quotation fold and a code fold with separate keys", d.Folds())
+	}
+	return quote, code
+}
+
+func checkOnlyCodeFolded(t *testing.T, v *Viewport, scope *Scope, code, quote Fold) {
+	t.Helper()
+	if v.Rows() != 2 || !scope.Folded(code.Key) || scope.Folded(quote.Key) {
+		t.Fatalf("folding the code block left %d rows, folded code %v, folded quotation %v; want 2 rows with only the code block folded",
+			v.Rows(), scope.Folded(code.Key), scope.Folded(quote.Key))
+	}
+	if head := v.Row(0); head.Block != code.Blocks.Start || head.Hidden != code.Rows-1 {
+		t.Fatalf("first row %+v, want the folded code header", head)
+	}
+	if tail := v.Row(1); tail.Block != quote.Blocks.End-1 || tail.Hidden != 0 {
+		t.Fatalf("second row %+v, want the quotation tail", tail)
+	}
+}
+
+func checkOnlyQuoteFolded(t *testing.T, v *Viewport, scope *Scope, quote, code Fold) {
+	t.Helper()
+	if v.Rows() != 1 || !scope.Folded(quote.Key) || scope.Folded(code.Key) {
+		t.Fatalf("folding the quotation left %d rows, folded quotation %v, folded code %v; want 1 row with only the quotation folded",
+			v.Rows(), scope.Folded(quote.Key), scope.Folded(code.Key))
+	}
+	if head := v.Row(0); head.Block != quote.Blocks.Start || head.Hidden != quote.Rows-1 {
+		t.Fatalf("folded quotation row %+v, want its header hiding %d rows", head, quote.Rows-1)
 	}
 }

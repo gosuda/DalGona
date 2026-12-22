@@ -3,8 +3,14 @@
 package panel
 
 import (
-	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 
 	"gioui.org/layout"
 
@@ -19,10 +25,10 @@ type copyPanel struct {
 	export   pending
 	status   string
 	errText  string
-	replyBtn Button
-	diffBtn  Button
-	mdBtn    Button
-	jsonBtn  Button
+	replyBtn form.Control
+	diffBtn  form.Control
+	mdBtn    form.Control
+	jsonBtn  form.Control
 }
 
 func (c *copyPanel) open(r shell.Route) {
@@ -63,7 +69,7 @@ func (c *copyPanel) writeClipboard(gtx layout.Context, s *scene, text, label str
 		return
 	}
 	c.errText = ""
-	c.status = fmt.Sprintf("Copied %s (%d bytes).", label, len(text))
+	c.status = messages.PanelCopied(label, len(text))
 	s.announce(platform.AnnounceCompletion, c.status)
 }
 
@@ -106,20 +112,20 @@ func (c *copyPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	content := []layout.Widget{
 		s.note("Choose what to copy from this thread to the system clipboard."),
 		func(gtx layout.Context) layout.Dimensions {
-			return flow(gtx, []layout.Widget{
+			return form.Flow(gtx, theme.Space3,
 				func(gtx layout.Context) layout.Dimensions {
-					return c.replyBtn.Layout(gtx, s.frame, s.env, "Copy latest reply", Point)
+					return c.replyBtn.Button(gtx, s.frame.Focusable, s.env, "Copy latest reply", chrome.ButtonPoint)
 				},
 				func(gtx layout.Context) layout.Dimensions {
-					return c.diffBtn.Layout(gtx, s.frame, s.env, "Copy latest diff", Secondary)
+					return c.diffBtn.Button(gtx, s.frame.Focusable, s.env, "Copy latest diff", chrome.ButtonSecondary)
 				},
 				func(gtx layout.Context) layout.Dimensions {
-					return c.mdBtn.Layout(gtx, s.frame, s.env, "Copy Markdown", Secondary)
+					return c.mdBtn.Button(gtx, s.frame.Focusable, s.env, "Copy Markdown", chrome.ButtonSecondary)
 				},
 				func(gtx layout.Context) layout.Dimensions {
-					return c.jsonBtn.Layout(gtx, s.frame, s.env, "Copy JSON", Quiet)
+					return c.jsonBtn.Button(gtx, s.frame.Focusable, s.env, "Copy JSON", chrome.ButtonQuiet)
 				},
-			})
+			)
 		},
 	}
 	if c.errText != "" {
@@ -141,10 +147,8 @@ func latestAssistantText(tv *state.ThreadView) string {
 	if tv == nil {
 		return ""
 	}
-	for ti := len(tv.Turns) - 1; ti >= 0; ti-- {
-		items := tv.Turns[ti].Items
-		for ii := len(items) - 1; ii >= 0; ii-- {
-			item := items[ii]
+	for i := range slices.Backward(tv.Turns) {
+		for _, item := range slices.Backward(tv.Turns[i].Items) {
 			if item.Header.Type != rpc.KindAgent {
 				continue
 			}
@@ -176,10 +180,9 @@ func latestChangeDiff(tv *state.ThreadView) string {
 	if tv == nil {
 		return ""
 	}
-	for ti := len(tv.Turns) - 1; ti >= 0; ti-- {
-		items := tv.Turns[ti].Items
-		for ii := len(items) - 1; ii >= 0; ii-- {
-			if diff := itemDiffText(items[ii]); diff != "" {
+	for i := range slices.Backward(tv.Turns) {
+		for _, item := range slices.Backward(tv.Turns[i].Items) {
+			if diff := itemDiffText(item); diff != "" {
 				return diff
 			}
 		}

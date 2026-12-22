@@ -15,6 +15,8 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
 	"modernc.org/quickjs"
 )
 
@@ -205,7 +207,7 @@ func newScriptVM() (*quickjs.VM, error) {
 
 func closeOnFailure(vm *quickjs.VM, failure *Failure) *Failure {
 	if err := vm.Close(); err != nil {
-		failure.Message += fmt.Sprintf("; closing the engine runtime also failed: %v", err)
+		failure.Message += messages.FigureEngineCloseFailed(err)
 	}
 	return failure
 }
@@ -432,7 +434,7 @@ func shiftFailure(err error) error {
 	var line, column int
 	if n, _ := fmt.Sscanf(f.Message, "the engine rejected the figure: Parse error at line %d column %d", &line, &column); n == 2 && line > nomnomlThemeLines {
 		f.Span = Span{Line: line - nomnomlThemeLines, Column: column, EndLine: line - nomnomlThemeLines, EndColumn: column}
-		f.Message = strings.Replace(f.Message, fmt.Sprintf("line %d", line), fmt.Sprintf("line %d", line-nomnomlThemeLines), 1)
+		f.Message = strings.Replace(f.Message, messages.FigureLine(line), messages.FigureLine(line-nomnomlThemeLines), 1)
 	}
 	return f
 }

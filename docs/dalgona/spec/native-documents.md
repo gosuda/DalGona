@@ -120,7 +120,7 @@ The native renderer MUST use the [web Markdown contract](web.md#markdown) as its
 | Quotations | Support nested quotations and their block children. |
 | Rules | Render a semantic separator using the shared line role. |
 | Links | Support explicit links, reference links, and GFM autolinks. |
-| Tables | Preserve header cells, alignment, escaped pipes, inline content, and accessible row and column relationships. |
+| Tables | Preserve header cells, alignment, escaped pipes, inline content, and accessible row and column relationships. Accessible text and link bounds MUST stay inside the painted cell. Clipping MUST preserve the full selectable text. |
 | Fences | Support backtick and tilde fences, language aliases, partial fences, and arbitrary literal content. |
 | Raw HTML | Display literal source. Never execute or interpret it as interface markup. |
 | Markdown images | Preserve the web rule `image: <alternative text>`. Do not fetch arbitrary image URLs. |
@@ -223,7 +223,7 @@ Copy and Find page unloaded documents and return an error instead of partial tex
 The viewer shows the match count and the section count.
 In the thread transcript, Ctrl+F opens a find field. `Scope.Find` searches every document of the thread scope.
 Enter in the field selects the next match after the selection and wraps to the first match.
-A match in a folded block opens the fold. The transcript scrolls to show the match.
+Find MUST open every fold enclosing a match before scrolling the transcript to show it.
 The status line and an announcement give the match number, the match count, and the item count before the selection moves.
 The status line also gives the count of items that the transcript holds only in part.
 It tells the user to open Full text to search those items.
@@ -261,6 +261,8 @@ Cache keys MUST include source revision, width, scale, font digest, shaping vers
 Color-only changes MUST reuse geometry where the geometry is unchanged.
 Eviction MUST discard derived data before authoritative source.
 Source pages MUST remain recoverable through the client protocol.
+A suspended review MUST count its retained pages and field buffers against the same window limits as the active reader.
+Reclaiming those pages MUST preserve the source identity, selection, search and reading position for Back. Suspending a review MUST cancel pending code highlights. Back MUST load older history until it finds the source turn or exhausts history. If loading fails, the review MUST close so the user can recover in the transcript.
 
 | Cache or bound | Required ceiling |
 |---|---|
@@ -288,7 +290,7 @@ Windows MUST share immutable pixel allocations through the application LRU rathe
 Full-image previews MUST use bounded viewport tiles and release obsolete tiles before admitting replacements.
 These ceilings are design limits, not measured performance claims.
 
-The user MUST be able to fold a code block of ten or more lines. The user MUST be able to fold a diff file section of more than one line and a top-level quotation.
+The user MUST be able to fold a code block of ten or more lines. The user MUST be able to fold a diff file section of more than one line and a top-level quotation. When a quotation starts with a foldable code block, the quotation and code block MUST have separate fold controls.
 A folded block MUST show one header row.
 The header row MUST show the first row of the block and the count of hidden rows.
 The header row MUST give the user an action to expand the block.
@@ -768,7 +770,10 @@ Reader attachments MUST never generate terminal replies or acquire input authori
 
 The renderer MUST draw changed cells and preserve wide-cell and combining-sequence boundaries.
 Visible terminal cells MUST retain 4.5:1 text contrast after attribute resolution without revealing concealed cells or altering terminal data.
+The contrast check MUST include reversed, faint, selected and block-cursor cells.
+Copy, search and screen readers MUST treat each concealed column as a space, including both columns of a wide character.
 Selection MUST support character, word, line, and rectangular modes.
+Rectangle highlighting and copy MUST include each intersected visible wide character in full.
 Copy MUST remove terminal control sequences and preserve the selected visible text.
 Search MUST include retained scrollback and identify its bounded scope.
 

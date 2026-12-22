@@ -40,6 +40,7 @@ const (
 	RoleMenu
 	RoleStatus
 	RoleSeparator
+	RoleAlert
 	RoleError
 )
 
@@ -66,6 +67,7 @@ type SemanticNode struct {
 	Description  string
 	Placeholder  string
 	Value        string
+	Range        ValueRange
 	Action       string
 	Target       NodeID
 	Reason       string
@@ -136,6 +138,11 @@ var semanticRules = []semanticRule{
 }
 
 func (n SemanticNode) check(ids map[NodeID]bool) error {
+	if n.Range != (ValueRange{}) {
+		if _, ok := n.RangeValue(); !ok {
+			return errors.New("the divider value or its range is invalid")
+		}
+	}
 	for _, rule := range semanticRules {
 		if rule.broken(n, ids) {
 			return errors.New(rule.problem)
@@ -308,8 +315,10 @@ func (a *Announcer) Flush(now time.Time) (Announcement, bool) {
 	return n, true
 }
 
+func (a *Announcer) DiscardProgress() { a.pending = Announcement{} }
+
 func (a *Announcer) Due() time.Time {
-	if a.lastProgress.IsZero() {
+	if a.pending.Kind == 0 || a.lastProgress.IsZero() {
 		return time.Time{}
 	}
 	return a.lastProgress.Add(progressInterval)

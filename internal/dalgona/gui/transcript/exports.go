@@ -9,11 +9,11 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
@@ -103,7 +103,7 @@ func pngScales(density float32) (platform.DialogChoice, []float32) {
 	for i, s := range scales {
 		choice.Options[i] = strconv.FormatFloat(math.Round(float64(s)*100)/100, 'f', -1, 64) + "×"
 		if s == density {
-			choice.Options[i] += " (this display)"
+			choice.Options[i] = messages.ReaderDisplayScale(choice.Options[i])
 			choice.Default = i
 		}
 	}
@@ -128,7 +128,7 @@ func (r *saveRequest) releaseSource() {
 func (t *Transcript) beginSave(req saveRequest) {
 	if t.deps.Save == nil {
 		req.releaseSource()
-		t.notice = "Export failed: " + errNoSave.Error()
+		t.notice = messages.ReaderExportFailed(errNoSave.Error())
 		return
 	}
 	ctx, ok := t.exports.claim()
@@ -137,7 +137,7 @@ func (t *Transcript) beginSave(req saveRequest) {
 		t.notice = "An export is still running; wait for it to finish."
 		return
 	}
-	t.notice = "Choose where to save the " + req.title + "."
+	t.notice = messages.ReaderChooseDestination(req.title)
 	save, wake := saver(t.deps.Save), t.deps.Wake
 	go func() {
 		status := saveTo(ctx, save, req)
@@ -150,7 +150,7 @@ func (t *Transcript) beginSave(req saveRequest) {
 }
 
 func saveTo(ctx context.Context, save saver, req saveRequest) string {
-	answer, err := save(ctx, platform.DialogRequest{Kind: platform.DialogSaveFile, Title: "Save " + req.title, SuggestedName: req.filename, Choice: req.choice})
+	answer, err := save(ctx, platform.DialogRequest{Kind: platform.DialogSaveFile, Title: messages.ReaderSave(req.title), SuggestedName: req.filename, Choice: req.choice})
 	if err != nil || answer.Cancelled || len(answer.Files) != 1 {
 		return exportOutcome(err, answer)
 	}
@@ -162,39 +162,39 @@ func saveTo(ctx context.Context, save saver, req saveRequest) string {
 		return exportOutcome(err, platform.DialogResult{})
 	}
 	if err := document.SaveFile(ctx, answer.Files[0], func(w io.Writer) error { return req.write(w, picked) }); err != nil {
-		return "Export failed; the destination was not replaced: " + err.Error()
+		return messages.ReaderDestinationUnchanged(err.Error())
 	}
-	saved := "Saved the " + req.title
+	var scale string
 	if len(req.choice.Options) > 0 {
-		saved += " at " + strings.TrimSuffix(req.choice.Options[picked], " (this display)")
+		scale = req.choice.Options[picked]
 	}
-	return saved + " to " + answer.Files[0]
+	return messages.ReaderSaved(req.title, answer.Files[0], scale)
 }
 
 func (t *Transcript) saveFormula(source, ext string, scale float32) {
 	l, err := t.mathLayout(source, float32(theme.SizeBody)*1.2, true)
 	if err != nil {
-		t.notice = "Export failed: " + err.Error()
+		t.notice = messages.ReaderExportFailed(err.Error())
 		return
 	}
 	if ext == ".png" {
-		t.startPNGSave("formula as png", "formula.png", scale, l.WritePNG)
+		t.startPNGSave(messages.ReaderFormulaExport("png"), "formula.png", scale, l.WritePNG)
 		return
 	}
-	t.startSave("formula as "+ext[1:], "formula"+ext, l.WriteSVG)
+	t.startSave(messages.ReaderFormulaExport(ext[1:]), "formula"+ext, l.WriteSVG)
 }
 
 func (t *Transcript) saveDiagram(list *figure.List, ext string, scale float32) {
 	faces := t.deps.FigureText
 	if faces == nil {
-		t.notice = "Export failed: " + errNoFaces.Error()
+		t.notice = messages.ReaderExportFailed(errNoFaces.Error())
 		return
 	}
 	if ext == ".png" {
-		t.startPNGSave("figure as png", "figure.png", scale, func(w io.Writer, s float32) error {
+		t.startPNGSave(messages.ReaderFigureExport("png"), "figure.png", scale, func(w io.Writer, s float32) error {
 			return figure.WritePNG(w, list, faces, s)
 		})
 		return
 	}
-	t.startSave("figure as "+ext[1:], "figure"+ext, func(w io.Writer) error { return figure.WriteSVG(w, list, faces) })
+	t.startSave(messages.ReaderFigureExport(ext[1:]), "figure"+ext, func(w io.Writer) error { return figure.WriteSVG(w, list, faces) })
 }

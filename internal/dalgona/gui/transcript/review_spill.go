@@ -14,6 +14,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -26,7 +27,7 @@ func (t *Transcript) copySpilledSelection(gtx layout.Context, p *pane) bool {
 	}
 	tv, ok := t.env.View.Thread(p.key)
 	if !ok {
-		t.notice = "Copy failed: " + errThreadClosed.Error()
+		t.notice = messages.ReaderCopyFailed(errThreadClosed.Error())
 		return true
 	}
 	if t.review == nil {
@@ -38,12 +39,12 @@ func (t *Transcript) copySpilledSelection(gtx layout.Context, p *pane) bool {
 	}
 	l, err := span.capture(t, p)
 	if err != nil {
-		t.notice = "Copy failed: " + err.Error()
+		t.notice = messages.ReaderCopyFailed(err.Error())
 		return true
 	}
 	r.spill, r.link = p, tv.Link
 	t.pendingCopy = &pendingCopy{pane: p, all: coversAll(p, p.sel.Selection)}
-	t.notice = "Loading the full selection for copy."
+	t.notice = messages.ReaderLoadingSelection
 	r.stageCopy(l, func(ctx context.Context, pager document.Pager, out io.Writer) error {
 		return l.writeSelection(ctx, r, pager, out)
 	})
@@ -310,7 +311,7 @@ func (r *reviewer) settleSpill(gtx layout.Context, env shell.Env, tv *state.Thre
 	if tv == nil || r.spill.key != env.Thread || tv.Link != r.link {
 		r.cancelJobs()
 		r.spill, r.t.pendingCopy = nil, nil
-		r.t.notice = "Copy stopped because the thread changed. Reopen the original thread to copy its text."
+		r.t.notice = messages.ReaderCopyThreadChanged
 		return
 	}
 	if !env.Modal {

@@ -67,6 +67,13 @@ func (s *screen) fullWidth() bool {
 	return s.scroll.left == 0 && s.scroll.right == s.columns()
 }
 
+func (s *screen) lineBounds() (left, right int) {
+	if s.cursor.x >= s.scroll.left && s.cursor.x < s.scroll.right {
+		return s.scroll.left, s.scroll.right
+	}
+	return 0, s.columns()
+}
+
 func (s *screen) clear() {
 	for y := range s.rows {
 		s.rows[y].fill(0, s.columns(), blankCell(Color{}))
@@ -142,7 +149,7 @@ func (s *screen) scrollDown(n int, blank Cell) {
 
 func (s *screen) removeLines(y, n int, blank Cell) {
 	n = min(n, s.scroll.bottom-y)
-	if s.history != nil && y == s.scroll.top && s.fullWidth() {
+	if s.history != nil && y == 0 && s.scroll.top == 0 && s.fullWidth() {
 		for i := y; i < y+n; i++ {
 			s.history.push(s.rows[i])
 		}

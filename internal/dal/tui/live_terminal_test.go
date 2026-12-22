@@ -182,13 +182,15 @@ func TestInterruptedExecAfterApprovalFillsTheFreedRows(t *testing.T) {
 		time.Sleep(150 * time.Millisecond)
 		synctest.Wait()
 		run.send(press(tea.KeyEscape, 0, ""))
-		run.waitFor(t, "stopping shown", func(_, s string) bool { return strings.Contains(s, "Stopping") })
+		run.waitFor(t, "interrupt pending", func(_, s string) bool {
+			return strings.Contains(s, "Stopping") && !strings.Contains(s, "Stopped")
+		})
 		time.Sleep(500 * time.Millisecond)
 		synctest.Wait()
 		run.send(newNotification("item/completed", []byte(`{"threadId":"t1","turnId":"turn-1","completedAtMs":4,"item":{"type":"commandExecution","id":"c-sleep","command":"sleep 6","commandActions":[],"cwd":"/work","status":"failed","aggregatedOutput":"interrupted: the turn was interrupted","exitCode":null}}`)))
 		run.send(turnCompleted("interrupted"))
+		run.waitFor(t, "interrupted turn stopped", func(_, s string) bool { return strings.Contains(s, "Stopped") })
 		run.waitFor(t, "exec row printed", func(h, s string) bool { return rowCount(h, s, "the turn was interrupted") == 1 })
-		run.waitFor(t, "stopped shown", func(_, s string) bool { return strings.Contains(s, "Stopped") })
 		if history, screen := run.history(), run.screen(); strings.Contains(history+screen, "interrupt requested") {
 			t.Fatalf("history plus screen contains %q:\nhistory:\n%s\nscreen:\n%s", "interrupt requested", history, screen)
 		}

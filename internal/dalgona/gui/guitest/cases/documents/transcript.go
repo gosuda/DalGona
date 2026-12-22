@@ -3,7 +3,6 @@
 package documents
 
 import (
-	"cmp"
 	"fmt"
 	"image"
 	"strings"
@@ -64,20 +63,17 @@ func thread(t *testing.T, r *guitest.Rig) *state.ThreadView {
 func focusTranscript(t *testing.T, r *guitest.Rig) {
 	t.Helper()
 	tag := r.Transcript.FocusTag()
-	r.Router.Source().Execute(key.FocusCmd{Tag: tag})
+	r.Access.Request(t, r.Access.Find(t, "Transcript", platform.RoleDocument), platform.ActionFocus)
 	require(t, r.Until("transcript keyboard focus", func() bool { return r.Router.Source().Focused(tag) }))
 }
 
-func roomForControls(t *testing.T, r *guitest.Rig) func() {
+func visibleInTranscript(t *testing.T, r *guitest.Rig, node platform.SemanticNode) platform.SemanticNode {
 	t.Helper()
-	size := r.Size
-	r.Size = image.Pt(max(size.X, 1280), max(size.Y, int(800*r.Metric.PxPerSp)))
-	require(t, r.Advance(0))
-	return func() {
-		r.Size = size
-		require(t, r.Advance(0))
-		require(t, r.Advance(0))
+	viewport := r.Access.Find(t, "Transcript", platform.RoleDocument).Bounds
+	if node.Bounds.Empty() || !node.Bounds.In(viewport) {
+		t.Fatalf("%q %q bounds %v not visible in Transcript %v at %v", node.Name, node.Description, node.Bounds, viewport, r.Size)
 	}
+	return node
 }
 
 func transcripts() []cases.Case {
@@ -201,21 +197,33 @@ func detached(t *testing.T, r *guitest.Rig) {
 }
 
 func jump(t *testing.T, r *guitest.Rig) {
-	restore := roomForControls(t, r)
 	detached(t, r)
 	require(t, r.Click(jumpLabel))
-	require(t, r.Until("latest message revealed", func() bool {
-		for _, n := range r.Access.Nodes {
-			if n.Role == platform.RoleDocument && n.Value == liveText && !n.Bounds.Empty() {
-				return true
-			}
-		}
-		return false
-	}))
-	restore()
+	require(t, r.Until("last row revealed", func() bool { return visibleDocument(r, "Working · new output appears here") }))
 	if r.HasLabel("Jump to latest") || r.Router.Source().Focused(r.Transcript.FocusTag()) {
 		t.Fatal("jump left unread output or kept focus on the transcript container")
 	}
+	if visibleDocument(r, liveText) {
+		return
+	}
+	focusTranscript(t, r)
+	for range 16 {
+		require(t, r.Key(key.NameUpArrow, 0))
+		if visibleDocument(r, liveText) {
+			require(t, r.Key(key.NameEnd, 0))
+			return
+		}
+	}
+	t.Fatal("latest message unreachable above the active turn status")
+}
+
+func visibleDocument(r *guitest.Rig, value string) bool {
+	for _, n := range r.Access.Nodes {
+		if n.Role == platform.RoleDocument && n.Value == value && !n.Bounds.Empty() {
+			return true
+		}
+	}
+	return false
 }
 
 func find(t *testing.T, r *guitest.Rig) {
@@ -242,11 +250,9 @@ func checkFindField(t *testing.T, r *guitest.Rig) {
 	if field.Value != "needle" || r.Access.Tree.Snapshot().Focus() != field.ID {
 		t.Fatalf("Find lost query or focus: %+v", field)
 	}
-	if r.Size.X == 320 && r.Metric.PxPerSp == 2 && !field.Bounds.Empty() {
-		t.Fatalf("expected clipped Find field at minimum size, got %v", field.Bounds)
-	}
-	if r.Size.X >= 900 && field.Bounds.Empty() {
-		t.Fatal("Find field disappeared at desktop width")
+	reader := r.Access.Find(t, "Transcript", platform.RoleDocument).Bounds
+	if field.Bounds.Empty() || !field.Bounds.In(image.Rectangle{Max: r.Size}) || reader.Empty() || field.Bounds.Overlaps(reader) {
+		t.Fatalf("Find editor %v must leave the reader %v visible at %v", field.Bounds, reader, r.Size)
 	}
 }
 
@@ -331,91 +337,156 @@ func toolNodes(t *testing.T, r *guitest.Rig, readOpen, commandOpen bool) toolPai
 	return pair
 }
 
-func stagedTools(t *testing.T, r *guitest.Rig, readOpen, commandOpen bool) toolPair {
+func (p toolPair) checkOrder(t *testing.T, viewport image.Rectangle) {
 	t.Helper()
-	pair := toolNodes(t, r, readOpen, commandOpen)
-	if pair.read == nil || pair.command == nil || pair.read.ID == pair.command.ID {
-		t.Fatalf("expected distinct Details controls for read_file and the command, got %+v and %+v", pair.read, pair.command)
-	}
-	viewport := r.Access.Find(t, "Transcript", platform.RoleDocument).Bounds
 	bottom := viewport.Min.Y
-	for _, n := range [...]*platform.SemanticNode{pair.read, pair.readCode, pair.command, pair.commandCode} {
-		if n == nil {
+	for _, n := range [...]*platform.SemanticNode{p.read, p.readCode, p.command, p.commandCode} {
+		if n == nil || n.Bounds.Empty() {
 			continue
 		}
-		if n.Bounds.Empty() || !n.Bounds.In(viewport) || n.Bounds.Min.Y < bottom {
+		if !n.Bounds.In(viewport) || n.Bounds.Min.Y < bottom {
 			t.Fatalf("expected %q %q below y=%d inside Transcript %v, got %v", n.Description, n.Value, bottom, viewport, n.Bounds)
 		}
 		bottom = n.Bounds.Max.Y
 	}
-	return pair
+}
+
+func toolLinesContained(n *platform.SemanticNode) bool {
+	for _, line := range n.Lines {
+		if !line.Bounds.In(n.Bounds) {
+			return false
+		}
+	}
+	return len(n.Lines) > 0
+}
+
+func completeTool(r *guitest.Rig, n *platform.SemanticNode) bool {
+	if n == nil || n.Bounds.Empty() {
+		return false
+	}
+	if n.Role == platform.RoleCode {
+		return toolLinesContained(n)
+	}
+	for _, raw := range r.Nodes {
+		if raw.Desc.Label == n.Name && raw.Desc.Bounds == n.Bounds && !raw.Desc.Disabled {
+			return true
+		}
+	}
+	return false
+}
+
+func checkJumpClearOfFullText(t *testing.T, r *guitest.Rig, viewport image.Rectangle) bool {
+	t.Helper()
+	jump, ok := r.Button("Jump to latest")
+	if !ok {
+		return false
+	}
+	if jump.Desc.Disabled || jump.Desc.Bounds.Empty() || !jump.Desc.Bounds.In(image.Rectangle{Max: r.Size}) || jump.Desc.Bounds.Min.Y < viewport.Max.Y {
+		t.Fatalf("Jump to latest %v is not below Transcript %v inside %v", jump.Desc.Bounds, viewport, r.Size)
+	}
+	return checkFullTextButtons(t, r, jump.Desc.Bounds)
+}
+
+func checkFullTextButtons(t *testing.T, r *guitest.Rig, jumpBounds image.Rectangle) bool {
+	t.Helper()
+	var full bool
+	for _, n := range r.Access.Nodes {
+		if n.Role != platform.RoleButton || n.Name != "Open full text" {
+			continue
+		}
+		if jumpBounds.Overlaps(n.Bounds) {
+			t.Fatalf("Jump to latest %v overlaps Open full text %v", jumpBounds, n.Bounds)
+		}
+		full = full || completeTool(r, &n)
+	}
+	return full
 }
 
 func closedTools(t *testing.T, r *guitest.Rig) platform.SemanticNode {
 	t.Helper()
-	require(t, r.Wait("read_file", "120 ms", layoutCommand, "exit 0", "300 ms", "1 line"))
-	pair := stagedTools(t, r, false, false)
-	if r.HasLabel(readOutput) || r.HasLabel(testOutput) {
-		t.Fatal("a closed call exposed its output")
+	focusTranscript(t, r)
+	require(t, r.Key(key.NameEnd, 0))
+	require(t, r.Wait("300 ms", "exit 0", layoutCommand, "1 line"))
+	end := toolNodes(t, r, false, false)
+	end.checkOrder(t, transcriptViewport(t, r))
+	command := end.command
+	if !completeTool(r, command) {
+		t.Fatal("End did not reveal the folded command")
 	}
-	return *pair.read
+	commandID := command.ID
+	require(t, r.Key(key.NameHome, 0))
+	require(t, r.Wait("read_file", "120 ms"))
+	for range 48 {
+		pair := toolNodes(t, r, false, false)
+		pair.checkOrder(t, transcriptViewport(t, r))
+		if r.HasLabel(readOutput) || r.HasLabel(testOutput) {
+			t.Fatal("a closed call exposed its output")
+		}
+		if completeTool(r, pair.read) && pair.read.ID != commandID {
+			return *pair.read
+		}
+		require(t, r.Key(key.NameDownArrow, 0))
+	}
+	t.Fatal("could not reveal a distinct folded read_file control")
+	return platform.SemanticNode{}
 }
 
-func (p toolPair) visibleTargets(t *testing.T, viewport image.Rectangle) (bool, bool) {
+func folded(t *testing.T, r *guitest.Rig) { closedTools(t, r) }
+
+func openTool(t *testing.T, r *guitest.Rig, n platform.SemanticNode, output string) {
 	t.Helper()
-	read := cmp.Or(p.readCode, p.read)
-	command := cmp.Or(p.commandCode, p.command)
-	readVisible := read != nil && read.Bounds.Overlaps(viewport)
-	commandVisible := command != nil && command.Bounds.Overlaps(viewport)
-	if readVisible && commandVisible && read.Bounds.Max.Y > command.Bounds.Min.Y {
-		t.Fatalf("read_file %v must precede the command %v in Transcript %v", read.Bounds, command.Bounds, viewport)
+	r.Access.Request(t, visibleInTranscript(t, r, n), platform.ActionActivate)
+	if err := r.Until("expanded tool output", func() bool {
+		for _, row := range r.Access.Nodes {
+			if row.Role == platform.RoleCode && strings.TrimSpace(row.Value) == output {
+				return true
+			}
+		}
+		return false
+	}); err != nil {
+		t.Fatalf("opening %q: %v", n.Description, err)
 	}
-	return readVisible, commandVisible
-}
-
-func checkCapturedTools(t *testing.T, r *guitest.Rig, open bool) {
-	t.Helper()
-	var sawCommand bool
-	for step := range 48 {
-		viewport := r.Access.Find(t, "Transcript", platform.RoleDocument).Bounds
-		if viewport.Empty() || !viewport.In(image.Rectangle{Max: r.Size}) {
-			t.Fatalf("Transcript %v is not visible at %v", viewport, r.Size)
-		}
-		pair := toolNodes(t, r, open, open)
-		read, command := pair.visibleTargets(t, viewport)
-		sawCommand = sawCommand || command
-		if sawCommand && read {
-			return
-		}
-		if step == 0 {
-			focusTranscript(t, r)
-			require(t, r.Key(key.NameUpArrow, 0))
-			continue
-		}
-		require(t, r.Key(key.NamePageUp, 0))
-	}
-	t.Fatalf("could not reveal both calls at %v with expanded=%t (saw command=%t)", r.Size, open, sawCommand)
-}
-
-func folded(t *testing.T, r *guitest.Rig) {
-	restore := roomForControls(t, r)
-	closedTools(t, r)
-	restore()
-	checkCapturedTools(t, r, false)
 }
 
 func expanded(t *testing.T, r *guitest.Rig) {
-	restore := roomForControls(t, r)
 	read := closedTools(t, r)
-	r.Access.Request(t, read, platform.ActionActivate)
-	require(t, r.Wait(readOutput))
-	pair := stagedTools(t, r, true, false)
-	if r.HasLabel(testOutput) {
-		t.Fatal("opening read_file also exposed the command output")
+	openTool(t, r, read, readOutput)
+	focusTranscript(t, r)
+	require(t, r.Key(key.NameEnd, 0))
+	pair := toolNodes(t, r, true, false)
+	pair.checkOrder(t, transcriptViewport(t, r))
+	if r.HasLabel(testOutput) || !completeTool(r, pair.command) || pair.command.ID == read.ID {
+		t.Fatal("opening read_file did not leave a distinct folded command")
 	}
-	r.Access.Request(t, *pair.command, platform.ActionActivate)
-	require(t, r.Wait(readOutput, testOutput))
-	stagedTools(t, r, true, true)
-	restore()
-	checkCapturedTools(t, r, true)
+	openTool(t, r, *pair.command, testOutput)
+	checkExpandedTools(t, r)
+}
+
+func transcriptViewport(t *testing.T, r *guitest.Rig) image.Rectangle {
+	t.Helper()
+	viewport := r.Access.Find(t, "Transcript", platform.RoleDocument).Bounds
+	if viewport.Empty() || !viewport.In(image.Rectangle{Max: r.Size}) {
+		t.Fatalf("Transcript %v is not visible at %v", viewport, r.Size)
+	}
+	return viewport
+}
+
+func checkExpandedTools(t *testing.T, r *guitest.Rig) {
+	t.Helper()
+	focusTranscript(t, r)
+	require(t, r.Key(key.NameEnd, 0))
+	var readSeen, commandSeen, fullSeen bool
+	for range 80 {
+		viewport := transcriptViewport(t, r)
+		current := toolNodes(t, r, true, true)
+		current.checkOrder(t, viewport)
+		readSeen = readSeen || completeTool(r, current.readCode)
+		commandSeen = commandSeen || completeTool(r, current.commandCode)
+		fullSeen = checkJumpClearOfFullText(t, r, viewport) || fullSeen
+		if readSeen && commandSeen && (fullSeen || !r.HasLabel("Jump to latest")) {
+			return
+		}
+		require(t, r.Key(key.NameUpArrow, 0))
+	}
+	t.Fatalf("incomplete expanded tools: read=%t command=%t full text=%t", readSeen, commandSeen, fullSeen)
 }

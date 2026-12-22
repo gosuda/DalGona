@@ -91,7 +91,9 @@ func (d *Dock) handleEvent(gtx layout.Context, env frame, ev editor.Event) {
 	switch ev.Kind {
 	case editor.Submit:
 		d.observeText(env)
-		d.enter(gtx, env, ev.Modifiers)
+		if !d.listTakesEnter(env) {
+			d.act(env, ev.Modifiers.Contain(key.ModAlt))
+		}
 	case editor.Cancel:
 		d.escape(gtx, env)
 	case editor.Key:
@@ -100,12 +102,6 @@ func (d *Dock) handleEvent(gtx layout.Context, env frame, ev editor.Event) {
 	case editor.Rejected:
 		d.notice.reject(rejectionText(ev.Err), d.editor.TakeRejected())
 	case editor.Change:
-	}
-}
-
-func (d *Dock) enter(gtx layout.Context, env frame, mods key.Modifiers) {
-	if !d.listTakesEnter(env) {
-		d.act(env, mods.Contain(key.ModAlt))
 	}
 }
 
@@ -122,16 +118,21 @@ func (d *Dock) act(env frame, alt bool) {
 }
 
 func (d *Dock) listTakesEnter(env frame) bool {
-	switch {
-	case d.palette.open(d):
+	switch d.popupOwner() {
+	case selectorPopup:
+		return true
+	case commandPopup:
 		d.openSelected(env)
-	case d.files.open(d):
+		return true
+	case filePopup:
+		if !d.files.open(d) {
+			return d.files.pending(env)
+		}
 		d.files.insert(d, env)
-	case d.files.pending(env):
-	default:
-		return false
+		return true
+	case noPopup:
 	}
-	return true
+	return false
 }
 
 func (d *Dock) escape(gtx layout.Context, env frame) {
@@ -180,15 +181,25 @@ func (d *Dock) arrow(env frame, up bool) {
 	if up {
 		step = -1
 	}
-	switch {
-	case d.palette.open(d):
+	switch d.popupOwner() {
+	case selectorPopup:
+		return
+	case commandPopup:
 		d.palette.move(step)
-	case d.files.open(d):
-		d.files.move(step)
-	case d.files.pending(env):
-	case up:
+		return
+	case filePopup:
+		if d.files.open(d) {
+			d.files.move(step)
+			return
+		}
+		if d.files.pending(env) {
+			return
+		}
+	case noPopup:
+	}
+	if up {
 		d.recallOlder(env)
-	default:
+	} else {
 		d.recallNewer(env)
 	}
 }
@@ -198,7 +209,7 @@ func (d *Dock) history(env frame) []string {
 	if env.Thread != (state.ThreadKey{}) {
 		prompts = env.view.Prompts(env.Thread)
 	}
-	return recallHistory(prompts, d.sent[env.Thread])
+	return recallHistory(prompts, d.sent[d.key])
 }
 
 func (d *Dock) recallOlder(env frame) {
@@ -229,7 +240,7 @@ func (d *Dock) showRecall(next textinput.Draft) {
 
 func (d *Dock) claim() {
 	names := []key.Name{pasteKey}
-	if d.palette.open(d) || d.files.open(d) || d.files.requested() {
+	if d.popupOwner() != noPopup {
 		d.editor.Claim(append(names, key.NameUpArrow, key.NameDownArrow, key.NameTab)...)
 		return
 	}

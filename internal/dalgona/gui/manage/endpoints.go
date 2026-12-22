@@ -9,11 +9,13 @@ import (
 	"fmt"
 
 	"gioui.org/layout"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -58,22 +60,23 @@ type cloudRun struct {
 }
 
 type endpointRow struct {
-	connect    widget.Clickable
-	disconnect widget.Clickable
-	edit       widget.Clickable
-	up         widget.Clickable
-	pull       widget.Clickable
-	down       widget.Clickable
-	confirm    widget.Clickable
-	keep       widget.Clickable
-	folder     widget.Clickable
-	cancel     widget.Clickable
-	login      widget.Clickable
-	restart    widget.Clickable
-	retire     widget.Clickable
-	spare      widget.Clickable
+	connect    form.Control
+	disconnect form.Control
+	edit       form.Control
+	up         form.Control
+	pull       form.Control
+	down       form.Control
+	confirm    form.Control
+	keep       form.Control
+	folder     form.Control
+	cancel     form.Control
+	login      form.Control
+	restart    form.Control
+	retire     form.Control
+	spare      form.Control
 	again      restartRun
-	copyAuth   toggle
+	copyAuth   form.Control
+	copyAuthOn bool
 	asking     cloudKind
 	chosen     string
 	spec       client.RemoteSpec
@@ -96,49 +99,50 @@ type restartRun struct {
 type remoteForm struct {
 	open      bool
 	editing   string
-	name      *field
-	daemon    toggle
-	url       *field
-	tokenFile *field
-	service   *field
-	image     *field
-	template  *field
-	save      widget.Clickable
-	discard   widget.Clickable
+	name      form.Field
+	daemon    form.Control
+	daemonOn  bool
+	url       form.Field
+	tokenFile form.Field
+	service   form.Field
+	image     form.Field
+	template  form.Field
+	save      form.Control
+	discard   form.Control
 	saving    bool
 	err       error
 }
 
 func newRemoteForm() remoteForm {
 	return remoteForm{
-		name: newField(remoteFieldPolicy, false), url: newField(remoteFieldPolicy, false), tokenFile: newField(remoteFieldPolicy, false),
-		service: newField(remoteFieldPolicy, false), image: newField(remoteFieldPolicy, false), template: newField(remoteFieldPolicy, false),
+		name: form.Field{Policy: remoteFieldPolicy}, url: form.Field{Policy: remoteFieldPolicy}, tokenFile: form.Field{Policy: remoteFieldPolicy},
+		service: form.Field{Policy: remoteFieldPolicy}, image: form.Field{Policy: remoteFieldPolicy}, template: form.Field{Policy: remoteFieldPolicy},
 	}
 }
 
 func (f *remoteForm) fill(name string, spec client.RemoteSpec) {
 	f.open, f.editing, f.err = true, name, nil
-	f.name.set(name)
-	f.daemon.on = spec.Kind == client.RemoteDaemon
-	f.url.set(spec.URL)
-	f.tokenFile.set(spec.TokenFile)
-	f.service.set(spec.Service)
-	f.image.set(spec.Image)
-	f.template.set(spec.Template)
+	f.name.Set(name)
+	f.daemonOn = spec.Kind == client.RemoteDaemon
+	f.url.Set(spec.URL)
+	f.tokenFile.Set(spec.TokenFile)
+	f.service.Set(spec.Service)
+	f.image.Set(spec.Image)
+	f.template.Set(spec.Template)
 }
 
 func (f *remoteForm) spec(previous client.RemoteSpec) client.RemoteSpec {
-	if f.daemon.on {
-		return client.RemoteSpec{Kind: client.RemoteDaemon, URL: f.url.text(), TokenFile: f.tokenFile.text()}
+	if f.daemonOn {
+		return client.RemoteSpec{Kind: client.RemoteDaemon, URL: f.url.Text(), TokenFile: f.tokenFile.Text()}
 	}
-	return client.RemoteSpec{Kind: client.RemoteBox, Service: f.service.text(), Image: f.image.text(), Template: f.template.text(), BoxID: previous.BoxID}
+	return client.RemoteSpec{Kind: client.RemoteBox, Service: f.service.Text(), Image: f.image.Text(), Template: f.template.Text(), BoxID: previous.BoxID}
 }
 
 type Endpoints struct {
 	base
 	rows    map[client.EndpointID]*endpointRow
 	form    remoteForm
-	add     widget.Clickable
+	add     form.Control
 	saved   string
 	listing []client.EndpointStatus
 }
@@ -178,7 +182,7 @@ func (e *Endpoints) Layout(gtx layout.Context, host shell.Env) layout.Dimensions
 	e.flush(env)
 	return e.show(gtx, env, page{
 		title:   "Endpoints",
-		context: fmt.Sprintf("%d of %d configured", len(e.listing), client.MaxEndpoints),
+		context: messages.ManageEndpointCount(len(e.listing), client.MaxEndpoints),
 		body:    e.body(env),
 		footer:  e.footer(),
 	})
@@ -186,16 +190,16 @@ func (e *Endpoints) Layout(gtx layout.Context, host shell.Env) layout.Dimensions
 
 func (e *Endpoints) footer() []action {
 	full := len(e.listing) >= client.MaxEndpoints
-	return []action{{click: &e.add, label: "Add remote", variant: secondary, off: e.form.open || full}}
+	return []action{{ctl: &e.add, label: "Add remote", kind: chrome.ButtonSecondary, off: e.form.open || full}}
 }
 
 func (e *Endpoints) body(env scene) []layout.Widget {
 	body := []layout.Widget{
-		sayer(env, toneDim, fmt.Sprintf("%d of %d endpoints configured; at most %d stay connected at once.", len(e.listing), client.MaxEndpoints, client.MaxLiveEndpoints)),
-		sayer(env, toneDim, "A remote daemon or daemon in a box keeps its own journal and threads. A remote execution runner only runs a local thread's tools; manage runners from a thread's Runner panel."),
+		sayer(env, toneDim, messages.ManageEndpointLimits(len(e.listing), client.MaxEndpoints, client.MaxLiveEndpoints)),
+		sayer(env, toneDim, "A remote daemon or daemon in a box keeps its own thread history. A remote execution runner only runs a local thread's tools; manage runners from a thread's Runner panel."),
 	}
 	if len(e.listing) >= client.MaxEndpoints {
-		body = append(body, sayer(env, toneWarning, fmt.Sprintf("The %d-endpoint limit is reached; remove a remote from settings before adding another.", client.MaxEndpoints)))
+		body = append(body, sayer(env, toneWarning, messages.ManageEndpointLimit(client.MaxEndpoints)))
 	}
 	if e.saved != "" {
 		body = append(body, sayer(env, toneAdded, e.saved))
@@ -292,10 +296,10 @@ func (e *Endpoints) restart(s client.EndpointStatus, run *restartRun) {
 		return func() {
 			*run = restartRun{done: err == nil, reconnect: err == nil, err: err}
 			if err != nil {
-				e.announce(platform.AnnounceFailure, fmt.Sprintf("Restart of the daemon at %s failed", s.ID))
+				e.announce(platform.AnnounceFailure, messages.ManageRestartFailed(string(s.ID)))
 				return
 			}
-			e.announce(platform.AnnounceCompletion, fmt.Sprintf("The daemon at %s restarted", s.ID))
+			e.announce(platform.AnnounceCompletion, messages.ManageRestarted(string(s.ID)))
 		}
 	})
 }
@@ -304,27 +308,27 @@ func (e *Endpoints) restartWidgets(env scene, s client.EndpointStatus, r *endpoi
 	run := r.again
 	switch {
 	case run.probing:
-		return []layout.Widget{sayer(env, toneDim, fmt.Sprintf("Reading the identity of the daemon at %s…", s.ID))}
+		return []layout.Widget{sayer(env, toneDim, messages.ManageReadingIdentity(string(s.ID)))}
 	case run.asking:
 		return []layout.Widget{
 			sayer(env, toneWarning, restartConsequences(s, run.daemon)),
-			buttons(env, action{click: &r.retire, label: fmt.Sprintf("Interrupt turns and restart %s", s.Label), variant: destructive}, action{click: &r.spare, label: "Keep the daemon running", variant: quiet}),
+			buttons(env, action{ctl: &r.retire, label: messages.ManageInterruptRestart(s.Label), kind: chrome.ButtonDestructive}, action{ctl: &r.spare, label: "Keep the daemon running", kind: chrome.ButtonQuiet}),
 		}
 	case run.running:
-		return []layout.Widget{sayer(env, toneDim, fmt.Sprintf("Restarting the daemon at %s…", s.ID))}
+		return []layout.Widget{sayer(env, toneDim, messages.ManageRestarting(string(s.ID)))}
 	case run.err != nil:
-		return []layout.Widget{sayer(env, toneFailed, "Restart failed: "+run.err.Error())}
+		return []layout.Widget{sayer(env, toneFailed, messages.ManageRestartError(run.err.Error()))}
 	case run.done:
-		return []layout.Widget{sayer(env, toneAdded, fmt.Sprintf("The daemon at %s restarted. %s reconnects now.", s.ID, s.Label))}
+		return []layout.Widget{sayer(env, toneAdded, messages.ManageReconnecting(string(s.ID), s.Label))}
 	}
 	return nil
 }
 
 func restartConsequences(s client.EndpointStatus, daemon client.Info) string {
 	if daemon.PID == 0 {
-		return fmt.Sprintf("No daemon answers at %s. Restart starts the selected backend there.", s.ID)
+		return messages.ManageStartBackend(string(s.ID))
 	}
-	return fmt.Sprintf("Restart the daemon at %s? It runs build %s as process %d. Running turns on %s stop and recover when the daemon starts again. Every window and client of this daemon reconnects.", s.ID, cmp.Or(daemon.Build, "unknown"), daemon.PID, s.Label)
+	return messages.ManageRestartConsequences(string(s.ID), cmp.Or(daemon.Build, "unknown"), daemon.PID, s.Label)
 }
 
 func (e *Endpoints) disconnect(id client.EndpointID, r *endpointRow) {
@@ -347,10 +351,12 @@ func (e *Endpoints) updateForm(gtx layout.Context) {
 	if !e.form.open {
 		return
 	}
-	for _, f := range []*field{e.form.name, e.form.url, e.form.tokenFile, e.form.service, e.form.image, e.form.template} {
-		f.update(gtx, &e.frame)
+	for _, f := range []*form.Field{&e.form.name, &e.form.url, &e.form.tokenFile, &e.form.service, &e.form.image, &e.form.template} {
+		f.Update(gtx, e.frame.RequestDismiss)
 	}
-	e.form.daemon.update(gtx, e.form.saving || e.form.editing != "")
+	if clicked(gtx, &e.form.daemon, e.form.saving || e.form.editing != "") {
+		e.form.daemonOn = !e.form.daemonOn
+	}
 	if clicked(gtx, &e.form.discard, e.form.saving) {
 		e.form.open = false
 	}
@@ -360,7 +366,7 @@ func (e *Endpoints) updateForm(gtx layout.Context) {
 }
 
 func (e *Endpoints) save() {
-	name := e.form.name.text()
+	name := e.form.name.Text()
 	var previous client.RemoteSpec
 	if r := e.rows[client.EndpointID(name)]; r != nil {
 		previous = r.spec
@@ -375,7 +381,7 @@ func (e *Endpoints) save() {
 				return
 			}
 			e.form.open = false
-			e.saved = fmt.Sprintf("Saved remote %s. It stays Idle until you connect it.", name)
+			e.saved = messages.ManageRemoteSaved(name)
 			e.announce(platform.AnnounceCompletion, e.saved)
 		}
 	})
@@ -386,43 +392,45 @@ func (e *Endpoints) formWidgets(env scene) []layout.Widget {
 	off := f.saving
 	title := "Add remote"
 	if f.editing != "" {
-		title = "Edit remote " + f.editing
+		title = messages.ManageEditRemote(f.editing)
 	}
 	out := []layout.Widget{
 		sayer(env, toneHeading, title),
 		func(gtx layout.Context) layout.Dimensions {
-			return f.name.layout(gtx, env, "Remote name", off || f.editing != "")
+			return layoutField(gtx, env, &f.name, "Remote name", off || f.editing != "")
 		},
 		func(gtx layout.Context) layout.Dimensions {
-			return f.daemon.layout(gtx, env, "Remote daemon (url and token file) instead of a daemon in a box", off || f.editing != "")
+			return f.daemon.Check(gtx, env.owner.frame.Focusable, env.Env, form.Option{Label: "Remote daemon (url and token file) instead of a daemon in a box", Selected: f.daemonOn, Disabled: off || f.editing != ""})
 		},
 	}
-	if f.daemon.on {
+	if f.daemonOn {
 		out = append(out,
 			func(gtx layout.Context) layout.Dimensions {
-				return f.url.layout(gtx, env, "Daemon URL (https or wss)", off)
+				return layoutField(gtx, env, &f.url, "Daemon URL (https or wss)", off)
 			},
 			func(gtx layout.Context) layout.Dimensions {
-				return f.tokenFile.layout(gtx, env, "Token file path", off)
+				return layoutField(gtx, env, &f.tokenFile, "Token file path", off)
 			},
 			sayer(env, toneDim, "The token stays in that file; dalgona never shows or copies its contents."))
 	} else {
 		out = append(out,
-			func(gtx layout.Context) layout.Dimensions { return f.service.layout(gtx, env, "Box service", off) },
 			func(gtx layout.Context) layout.Dimensions {
-				return f.image.layout(gtx, env, "Box image (optional)", off)
+				return layoutField(gtx, env, &f.service, "Box service", off)
 			},
 			func(gtx layout.Context) layout.Dimensions {
-				return f.template.layout(gtx, env, "Box template (optional)", off)
+				return layoutField(gtx, env, &f.image, "Box image (optional)", off)
+			},
+			func(gtx layout.Context) layout.Dimensions {
+				return layoutField(gtx, env, &f.template, "Box template (optional)", off)
 			})
 	}
-	out = append(out, sayer(env, toneDim, fmt.Sprintf("Save writes [remotes.%s] to this computer's settings; the endpoint starts Idle.", cmp.Or(f.name.text(), "<name>"))))
+	out = append(out, sayer(env, toneDim, messages.RemoteSaveHint(cmp.Or(f.name.Text(), "<name>"))))
 	if f.err != nil {
-		out = append(out, sayer(env, toneFailed, "Not saved: "+f.err.Error()))
+		out = append(out, sayer(env, toneFailed, messages.ManageNotSaved(f.err.Error())))
 	}
 	return append(out, buttons(env,
-		action{click: &f.save, label: "Save remote", variant: pointed, off: off},
-		action{click: &f.discard, label: "Discard changes", variant: quiet, off: off}))
+		action{ctl: &f.save, label: "Save remote", kind: chrome.ButtonPoint, off: off},
+		action{ctl: &f.discard, label: "Discard changes", kind: chrome.ButtonQuiet, off: off}))
 }
 
 func (e *Endpoints) rowWidget(env scene, s client.EndpointStatus) layout.Widget {
@@ -437,7 +445,7 @@ func (e *Endpoints) rowWidget(env scene, s client.EndpointStatus) layout.Widget 
 			items = append(items, sayer(env, toneFailed, cause.Error()))
 		}
 		if r.leaveErr != nil {
-			items = append(items, sayer(env, toneFailed, "Disconnect failed: "+r.leaveErr.Error()))
+			items = append(items, sayer(env, toneFailed, messages.ManageDisconnectFailed(r.leaveErr.Error())))
 		}
 		items = append(items, buttons(env, e.rowActions(s, r, phase)...))
 		items = append(items, e.restartWidgets(env, s, r)...)
@@ -461,14 +469,14 @@ func phaseTone(p client.Phase) tone {
 
 func (e *Endpoints) rowActions(s client.EndpointStatus, r *endpointRow, phase client.Phase) []action {
 	actions := []action{
-		{click: &r.connect, label: "Connect " + s.Label, variant: secondary, off: liveish(phase)},
-		{click: &r.disconnect, label: "Disconnect " + s.Label, variant: quiet, off: !liveish(phase) || r.leaving},
+		{ctl: &r.connect, label: messages.ManageConnect(s.Label), kind: chrome.ButtonSecondary, off: liveish(phase)},
+		{ctl: &r.disconnect, label: messages.ManageDisconnect(s.Label), kind: chrome.ButtonQuiet, off: !liveish(phase) || r.leaving},
 	}
 	if s.Kind != client.EndpointLocal {
-		return append(actions, action{click: &r.edit, label: "Edit " + s.Label, variant: quiet, off: e.form.open})
+		return append(actions, action{ctl: &r.edit, label: messages.ManageEdit(s.Label), kind: chrome.ButtonQuiet, off: e.form.open})
 	}
 	busy := r.again.probing || r.again.asking || r.again.running
-	return append(actions, action{click: &r.restart, label: "Restart " + s.Label, variant: quiet, off: busy})
+	return append(actions, action{ctl: &r.restart, label: messages.ManageRestart(s.Label), kind: chrome.ButtonQuiet, off: busy})
 }
 
 func (e *Endpoints) updateCloud(gtx layout.Context, env scene, s client.EndpointStatus, r *endpointRow) {
@@ -477,14 +485,16 @@ func (e *Endpoints) updateCloud(gtx layout.Context, env scene, s client.Endpoint
 	}
 	busy := r.cloud.running
 	e.updateCloudKind(gtx, s, r, busy)
-	r.copyAuth.update(gtx, busy)
+	if clicked(gtx, &r.copyAuth, busy) {
+		r.copyAuthOn = !r.copyAuthOn
+	}
 	e.updateCloudOps(gtx, env, s, r, busy)
 }
 
 func (e *Endpoints) updateCloudKind(gtx layout.Context, s client.EndpointStatus, r *endpointRow, busy bool) {
-	for kind, c := range map[cloudKind]*widget.Clickable{cloudUp: &r.up, cloudPull: &r.pull, cloudDown: &r.down} {
+	for kind, c := range map[cloudKind]*form.Control{cloudUp: &r.up, cloudPull: &r.pull, cloudDown: &r.down} {
 		if clicked(gtx, c, busy) {
-			r.asking, r.chosen, r.copyAuth.on = kind, "", false
+			r.asking, r.chosen, r.copyAuthOn = kind, "", false
 			e.loadSpec(s.ID, r, false)
 		}
 	}
@@ -544,7 +554,7 @@ func (e *Endpoints) confirmable(r *endpointRow) bool {
 func (e *Endpoints) runCloud(id client.EndpointID, r *endpointRow) {
 	ctx, stop := context.WithTimeout(e.hub.ctx, longDeadline)
 	op := rpc.NewOperationID()
-	r.cloud = cloudRun{kind: r.asking, id: op, running: true, stop: stop, folder: r.chosen, copied: r.asking == cloudUp && r.copyAuth.on}
+	r.cloud = cloudRun{kind: r.asking, id: op, running: true, stop: stop, folder: r.chosen, copied: r.asking == cloudUp && r.copyAuthOn}
 	life := e.hub.deps.Lifecycle
 	progress := func(p client.Progress) {
 		e.work.post(func() {
@@ -554,7 +564,7 @@ func (e *Endpoints) runCloud(id client.EndpointID, r *endpointRow) {
 		})
 	}
 	req := client.CloudRequest{Endpoint: id, OperationID: op, Progress: progress}
-	kind, folder, copyAuth, box := r.asking, r.chosen, r.copyAuth.on, r.spec.BoxID
+	kind, folder, copyAuth, box := r.asking, r.chosen, r.copyAuthOn, r.spec.BoxID
 	r.asking = 0
 	e.work.spawn(func() func() {
 		defer stop()
@@ -579,18 +589,18 @@ func (e *Endpoints) runCloud(id client.EndpointID, r *endpointRow) {
 
 func (e *Endpoints) announceCloud(id client.EndpointID, c cloudRun) {
 	if c.err != nil {
-		e.announce(platform.AnnounceFailure, fmt.Sprintf("%s for %s failed", c.kind.verb(), id))
+		e.announce(platform.AnnounceFailure, messages.ManageCloudFailed(c.kind.verb(), string(id)))
 		return
 	}
-	e.announce(platform.AnnounceCompletion, fmt.Sprintf("%s for %s finished", c.kind.verb(), id))
+	e.announce(platform.AnnounceCompletion, messages.ManageCloudFinished(c.kind.verb(), string(id)))
 }
 
 func (e *Endpoints) cloudWidgets(env scene, s client.EndpointStatus, r *endpointRow) []layout.Widget {
 	busy := r.cloud.running
 	out := []layout.Widget{buttons(env,
-		action{click: &r.up, label: "Cloud up " + s.Label, variant: quiet, off: busy},
-		action{click: &r.pull, label: "Cloud pull " + s.Label, variant: quiet, off: busy},
-		action{click: &r.down, label: "Remove box of " + s.Label, variant: destructive, off: busy})}
+		action{ctl: &r.up, label: messages.ManageCloudUp(s.Label), kind: chrome.ButtonQuiet, off: busy},
+		action{ctl: &r.pull, label: messages.ManageCloudPull(s.Label), kind: chrome.ButtonQuiet, off: busy},
+		action{ctl: &r.down, label: messages.ManageRemoveRemoteBox(s.Label), kind: chrome.ButtonDestructive, off: busy})}
 	if r.asking != 0 {
 		out = append(out, e.confirmation(env, s, r)...)
 	}
@@ -599,24 +609,24 @@ func (e *Endpoints) cloudWidgets(env scene, s client.EndpointStatus, r *endpoint
 
 func (e *Endpoints) confirmation(env scene, s client.EndpointStatus, r *endpointRow) []layout.Widget {
 	if r.specErr != nil {
-		return []layout.Widget{sayer(env, toneFailed, "The remote configuration could not be read: "+r.specErr.Error())}
+		return []layout.Widget{sayer(env, toneFailed, messages.ManageRemoteReadFailed(r.specErr.Error()))}
 	}
 	if r.spec.Service == "cloudflare" {
-		return []layout.Widget{sayer(env, toneFailed, cloudflareRefusal), buttons(env, action{click: &r.keep, label: "Back", variant: quiet})}
+		return []layout.Widget{sayer(env, toneFailed, cloudflareRefusal), buttons(env, action{ctl: &r.keep, label: "Back", kind: chrome.ButtonQuiet})}
 	}
 	switch r.asking {
 	case cloudUp:
 		return e.upConfirmation(env, s, r)
 	case cloudPull:
 		return []layout.Widget{
-			sayer(env, toneBody, fmt.Sprintf("Cloud pull reads the changes in box %s on %s and applies them to the folder you choose on this computer. Applying them changes that folder.", cmp.Or(r.spec.BoxID, "(none recorded)"), r.spec.Service)),
+			sayer(env, toneBody, messages.ManageCloudPullConfirmation(cmp.Or(r.spec.BoxID, "(none recorded)"), r.spec.Service)),
 			e.folderLine(env, r),
-			buttons(env, action{click: &r.confirm, label: "Pull into folder", variant: secondary, off: !e.confirmable(r)}, action{click: &r.keep, label: "Back", variant: quiet}),
+			buttons(env, action{ctl: &r.confirm, label: "Pull into folder", kind: chrome.ButtonSecondary, off: !e.confirmable(r)}, action{ctl: &r.keep, label: "Back", kind: chrome.ButtonQuiet}),
 		}
 	case cloudDown:
 		return []layout.Widget{
-			sayer(env, toneWarning, fmt.Sprintf("Remove box %s on %s for %s? Removal destroys the remote daemon's journal and every thread stored in that box. Pull first to keep its files.", cmp.Or(r.spec.BoxID, "(none recorded)"), r.spec.Service, s.Label)),
-			buttons(env, action{click: &r.confirm, label: "Remove box " + r.spec.BoxID, variant: destructive, off: !e.confirmable(r)}, action{click: &r.keep, label: "Keep box", variant: quiet}),
+			sayer(env, toneWarning, messages.ManageRemoveBoxConfirmation(cmp.Or(r.spec.BoxID, "(none recorded)"), r.spec.Service, s.Label)),
+			buttons(env, action{ctl: &r.confirm, label: messages.ManageRemoveBox(r.spec.BoxID), kind: chrome.ButtonDestructive, off: !e.confirmable(r)}, action{ctl: &r.keep, label: "Keep box", kind: chrome.ButtonQuiet}),
 		}
 	}
 	return nil
@@ -624,22 +634,22 @@ func (e *Endpoints) confirmation(env scene, s client.EndpointStatus, r *endpoint
 
 func (e *Endpoints) upConfirmation(env scene, s client.EndpointStatus, r *endpointRow) []layout.Widget {
 	return []layout.Widget{
-		sayer(env, toneBody, fmt.Sprintf("Cloud up creates or reuses the box for %s on %s and seeds it from the folder you choose. The daemon then runs inside that box.", s.Label, r.spec.Service)),
+		sayer(env, toneBody, messages.ManageCloudUpConfirmation(s.Label, r.spec.Service)),
 		e.folderLine(env, r),
 		func(gtx layout.Context) layout.Dimensions {
-			return r.copyAuth.layout(gtx, env, "Copy this computer's provider credentials into the box", r.cloud.running)
+			return r.copyAuth.Check(gtx, env.owner.frame.Focusable, env.Env, form.Option{Label: "Copy this computer's provider credentials into the box", Selected: r.copyAuthOn, Disabled: r.cloud.running})
 		},
-		buttons(env, action{click: &r.confirm, label: "Start box", variant: secondary, off: !e.confirmable(r)}, action{click: &r.keep, label: "Back", variant: quiet}),
+		buttons(env, action{ctl: &r.confirm, label: "Start box", kind: chrome.ButtonSecondary, off: !e.confirmable(r)}, action{ctl: &r.keep, label: "Back", kind: chrome.ButtonQuiet}),
 	}
 }
 
 func (e *Endpoints) folderLine(env scene, r *endpointRow) layout.Widget {
 	label := "No folder chosen"
 	if r.chosen != "" {
-		label = "Folder: " + r.chosen
+		label = messages.ManageFolder(r.chosen)
 	}
 	return func(gtx layout.Context) layout.Dimensions {
-		return flow(gtx, theme.Space3, sayer(env, toneCode, label), buttons(env, action{click: &r.folder, label: "Choose folder", variant: secondary}))
+		return form.Flow(gtx, theme.Space3, sayer(env, toneCode, label), buttons(env, action{ctl: &r.folder, label: "Choose folder", kind: chrome.ButtonSecondary}))
 	}
 }
 
@@ -647,17 +657,17 @@ func (e *Endpoints) cloudStatus(env scene, s client.EndpointStatus, r *endpointR
 	c := r.cloud
 	switch {
 	case c.running:
-		text := c.kind.verb() + " is starting"
+		text := messages.ManageCloudStarting(c.kind.verb())
 		if c.progress != nil {
-			text = fmt.Sprintf("%s: %s (%d of %d)", c.kind.verb(), c.progress.Phase, c.progress.Done, c.progress.Total)
+			text = messages.ManageCloudProgress(c.kind.verb(), string(c.progress.Phase), c.progress.Done, c.progress.Total)
 		}
-		return []layout.Widget{sayer(env, toneDim, text), buttons(env, action{click: &r.cancel, label: fmt.Sprintf("Stop %s", c.kind.verb()), variant: quiet})}
+		return []layout.Widget{sayer(env, toneDim, text), buttons(env, action{ctl: &r.cancel, label: messages.ManageCloudStop(c.kind.verb()), kind: chrome.ButtonQuiet})}
 	case c.err != nil:
 		return []layout.Widget{sayer(env, toneFailed, cloudFailure(c))}
 	case c.kind == cloudUp:
 		return e.upResult(env, s, r)
 	case c.kind == cloudPull && c.changed:
-		return []layout.Widget{sayer(env, toneAdded, "Cloud pull applied the box's changes to "+c.folder+".")}
+		return []layout.Widget{sayer(env, toneAdded, messages.ManageCloudApplied(c.folder))}
 	case c.kind == cloudPull:
 		return []layout.Widget{sayer(env, toneBody, "Cloud pull found no changes in the box.")}
 	case c.kind == cloudDown:
@@ -671,17 +681,17 @@ func cloudFailure(c cloudRun) string {
 	case errors.Is(c.err, client.ErrBoxChanged):
 		return "The box changed after you confirmed; nothing was removed. Review the new box and confirm again."
 	case errors.Is(c.err, context.Canceled):
-		return c.kind.verb() + " stopped on request. Steps that already finished stay done; check the box before retrying."
+		return messages.ManageCloudStopped(c.kind.verb())
 	}
-	return c.kind.verb() + " failed: " + c.err.Error()
+	return messages.ManageCloudError(c.kind.verb(), c.err.Error())
 }
 
 func (e *Endpoints) upResult(env scene, s client.EndpointStatus, r *endpointRow) []layout.Widget {
-	out := []layout.Widget{sayer(env, toneAdded, fmt.Sprintf("Box %s on %s is ready for %s.", r.cloud.box.BoxID, r.cloud.box.Service, s.Label))}
+	out := []layout.Widget{sayer(env, toneAdded, messages.ManageBoxReady(r.cloud.box.BoxID, r.cloud.box.Service, s.Label))}
 	if !r.cloud.copied {
 		out = append(out,
-			sayer(env, toneBody, "No credentials were copied. Sign in to a provider on that endpoint to start turns there."),
-			buttons(env, action{click: &r.login, label: "Sign in on " + s.Label, variant: secondary}))
+			sayer(env, toneBody, "No credentials were copied. Log in to a provider on that endpoint to start turns there."),
+			buttons(env, action{ctl: &r.login, label: messages.ManageSignInOn(s.Label), kind: chrome.ButtonSecondary}))
 	}
 	return out
 }

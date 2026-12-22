@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/uilanguage"
 )
@@ -162,5 +163,5 @@ func formatDuration(d time.Duration) string {
 
 func formatRetry(d time.Duration) string {
 	ms := max(0, d.Milliseconds())
-	return fmt.Sprintf("rate limited · retrying in %dm %02ds · esc stops", ms/60000, ms/1000%60)
+	return messages.WindowRetry(ms/60000, ms/1000%60)
 }

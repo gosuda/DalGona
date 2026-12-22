@@ -32,15 +32,17 @@ func (c *card) supportsDeclineNote() bool {
 	return c.details.approval() || c.details.kind == kindPermission
 }
 
+func (c *card) declineEditorActive() bool { return c.declineOpen && c.declineEd != nil }
+
 func (c *card) declineNote() string {
-	if !c.declineOpen || c.declineEd == nil {
+	if !c.declineEditorActive() {
 		return ""
 	}
 	return strings.TrimSpace(c.declineEd.Draft().Text)
 }
 
 func (c *card) declineFieldFocused(gtx layout.Context) bool {
-	return c.declineOpen && c.declineEd != nil && gtx.Focused(c.declineEd.Tag())
+	return c.declineEditorActive() && gtx.Focused(c.declineEd.Tag())
 }
 
 func (c *card) ensureDeclineEditor() {
@@ -60,8 +62,11 @@ func (d *Dock) updateDecline(gtx layout.Context, env shell.Env, p pending, c *ca
 	}
 	if c.declineToggle.Clicked(gtx) && c.open(p) {
 		c.toggleDecline(gtx)
+		if c.showActions && c.declineOpen {
+			d.details.ScrollTo(d.items - 1)
+		}
 	}
-	if !c.declineOpen || c.declineEd == nil {
+	if !c.declineEditorActive() {
 		return
 	}
 	c.declineInput.Clipboard, c.declineInput.Wake = env.Clipboard, env.Wake
@@ -130,6 +135,7 @@ func (d *Dock) declineSection(ps paints, f frame) layout.Widget {
 	}
 	if !c.declineOpen {
 		b := button{click: &c.declineToggle, label: declineToggleLabel, variant: variantQuiet, height: theme.TagHeight, size: theme.SizeCaption}
+		b.wrap, b.stretch = f.narrow, f.narrow
 		return func(gtx layout.Context) layout.Dimensions { return b.layout(sized(gtx), ps) }
 	}
 	c.ensureDeclineEditor()
@@ -141,6 +147,10 @@ func (d *Dock) declineSection(ps paints, f frame) layout.Widget {
 
 func (d *Dock) declineEditorRow(gtx layout.Context, ps paints, c *card) layout.Dimensions {
 	send := button{click: &c.declineSend, label: declineSubmitLabel, variant: variantSecondary, height: theme.FieldActionHeight, size: theme.SizeSmall}
+	if send.natural(gtx, ps)+chrome.Dp(gtx, theme.QuestionActionWidth) > gtx.Constraints.Max.X {
+		send.wrap, send.stretch = true, true
+		return column(gtx, theme.Space2, func(gtx layout.Context) layout.Dimensions { return d.declineField(gtx, ps, c) }, func(gtx layout.Context) layout.Dimensions { return send.layout(gtx, ps) })
+	}
 	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return d.declineField(gtx, ps, c) }),
 		layout.Rigid(layout.Spacer{Width: unit.Dp(theme.Space2)}.Layout),
@@ -155,6 +165,10 @@ func (d *Dock) declineField(gtx layout.Context, ps paints, c *card) layout.Dimen
 	inner := sized(gtx)
 	inner.Constraints.Min.X = max(0, width-2*padX)
 	inner.Constraints.Max.X = inner.Constraints.Min.X
+	if c.showActions {
+		height := chrome.Dp(gtx, theme.RequestEvidenceHeight)
+		inner.Constraints.Min.Y, inner.Constraints.Max.Y = height, height
+	}
 	call, dims := chrome.Record(inner, func(gtx layout.Context) layout.Dimensions {
 		return c.declineEd.Layout(gtx, editor.Style{
 			Shaper:          ps.shaper,

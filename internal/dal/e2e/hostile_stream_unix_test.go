@@ -47,17 +47,7 @@ func TestPTYHostileStreamKeepsControlsOffScreenAndSourceInExport(t *testing.T) {
 	s.waitUntil(t, "live text before unterminated OSC", ptyWaitTimeout, func(_, screen, _ string) bool {
 		return strings.Contains(screen, "LiveWitness") && ptyDockRowCount(s) == 4
 	})
-	s.resize(t, 90, 27)
-	s.waitUntil(t, "live dock at minimum storm size", ptyWaitTimeout, func(_, screen, _ string) bool {
-		return strings.Contains(screen, "LiveWitness") && ptyDockRowCount(s) == 4
-	})
-	for i := range uint16(40) {
-		s.resize(t, 90+i%17, 27+i%7)
-	}
-	s.resize(t, 120, 36)
-	s.waitUntil(t, "live dock after resize storm", ptyWaitTimeout, func(_, screen, _ string) bool {
-		return strings.Contains(screen, "LiveWitness") && ptyDockRowCount(s) == 4
-	})
+	resizeDuringHostileStream(t, s)
 	close(resume)
 	assertHostileStreamDisplay(t, s)
 	assertHostileStreamExport(t, s, prompt, opening+closing+body+end)
@@ -75,6 +65,26 @@ func assertHostileStreamExport(t *testing.T, s *ptySession, prompt, want string)
 	if gotPrompt != prompt || gotAnswer != want {
 		t.Fatalf("export changed source: prompt=%q answer=%d bytes (want %d), prefix=%q", gotPrompt, len(gotAnswer), len(want), gotAnswer[:min(len(gotAnswer), 100)])
 	}
+}
+
+func resizeDuringHostileStream(t *testing.T, s *ptySession) {
+	t.Helper()
+	const minCols, minRows = 90, 27
+	deadline := time.Now().Add(ptyWaitTimeout)
+	waitForFrame := func(label string, cols, rows int) {
+		t.Helper()
+		s.waitUntil(t, label, time.Until(deadline), func(_, screen, _ string) bool {
+			return s.cols == cols && s.rows == rows && strings.Contains(screen, "LiveWitness") &&
+				ptyDockRowCount(s) == 4 && findHairlineRow(s, cols, rows) == rows-4
+		})
+	}
+	s.resize(t, minCols, minRows)
+	waitForFrame("live dock at minimum storm size", minCols, minRows)
+	for i := uint16(1); i <= 40; i++ {
+		s.resize(t, minCols+i%17, minRows+i%7)
+	}
+	s.resize(t, 120, 36)
+	waitForFrame("live dock after resize storm", 120, 36)
 }
 
 func hostileMarkdown(t *testing.T) string {

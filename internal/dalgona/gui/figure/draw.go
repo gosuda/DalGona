@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"slices"
 
 	"gioui.org/f32"
 	giofont "gioui.org/font"
@@ -80,8 +81,8 @@ func (c *Canvas) recordCache(gtx layout.Context, factor float32, size image.Poin
 			stack = append(stack, pop)
 		}
 	}
-	for i := len(stack) - 1; i >= 0; i-- {
-		stack[i]()
+	for _, pop := range slices.Backward(stack) {
+		pop()
 	}
 	scaleStack.Pop()
 	clipStack.Pop()
@@ -235,8 +236,7 @@ func periodStrips(g Gradient, middle []gradientStrip, shift float32, mirror bool
 	if g.Spread == SpreadReflect && mirror {
 		out := make([]gradientStrip, 0, len(middle)+2)
 		out = append(out, edgeBand(shift, shift+1-last.Offset, last)...)
-		for i := len(middle) - 1; i >= 0; i-- {
-			m := middle[i]
+		for _, m := range slices.Backward(middle) {
 			out = append(out, gradientStrip{from: shift + 1 - m.to, to: shift + 1 - m.from, start: m.end, end: m.start})
 		}
 		out = append(out, edgeBand(shift+1-first.Offset, shift+1, first)...)

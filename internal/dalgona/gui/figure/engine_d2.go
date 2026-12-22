@@ -17,6 +17,7 @@ import (
 	"github.com/d2lang/d2/d2renderers/d2svg"
 	"github.com/d2lang/d2/d2target"
 	"github.com/d2lang/d2/d2themes/d2themescatalog"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 type Theme struct {
@@ -210,9 +211,7 @@ var d2ValueRefusals = []d2KeyRule{
 	{
 		key: "layout-engine", code: FailureForbidden,
 		refuses: func(v string) bool { return v != "dagre" },
-		message: func(v string) string {
-			return fmt.Sprintf("D2 layout engine %q is refused; native D2 figures use the bundled dagre layout", v)
-		},
+		message: messages.FigureD2LayoutEngineRefused,
 	},
 }
 

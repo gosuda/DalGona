@@ -284,8 +284,12 @@ Unsupported platform formats MUST produce a clear paste error without modifying 
 
 The implementation MUST provide Open files, Choose workspace folder, and Save file on every supported desktop.
 Dialogs MUST be parented to the initiating window and cancelled when that window generation ends.
+A dialog MUST use the parent of the fully attached view.
+If a Linux portal returns a request handle after the window closes, the client MUST close that request.
+The client MUST NOT deliver a late selection to another window generation.
+A pending dialog from an earlier generation MUST NOT block a new dialog in the current generation.
 On Wayland, a dialog has no parent window, because the client has no xdg-foreign bridge.
-They MUST not block the Gio frame owner.
+Dialogs MUST NOT block the Gio frame owner.
 
 | Platform | Selected API |
 |---|---|
@@ -416,7 +420,7 @@ The semantic model in `internal/dalgona/gui/platform` maps each role to one Gio 
 | Radio button | `RadioButton` |
 | Switch | `Switch` |
 | Text field and secure field | `Editor` |
-| Document, heading, list, list item, table, row, column header, row header, cell, code, math, figure, image, terminal, dialog, menu, status, and error | `Unknown` |
+| Document, heading, list, list item, table, row, column header, row header, cell, code, math, figure, image, terminal, dialog, menu, status, separator, alert, and error | `Unknown` |
 
 Only check boxes, radio buttons, and switches send a checked state to Gio.
 A disabled control adds its reason to the Gio description.
@@ -426,6 +430,15 @@ A secure field sends its name to Gio and never its value.
 
 Every control MUST expose its name, role, enabled state, and operation.
 Every error MUST associate with the affected field or action.
+Each adjustable divider MUST expose its current width, inclusive limits, and step in logical dp.
+During a slide, the limits MUST use the visible pane width, not its final width.
+AT-SPI Value, UI Automation RangeValue, and AppKit splitters MUST accept only whole widths within those limits.
+Increment and decrement MUST change the reported width, regardless of the pane's side.
+At a limit the bridge MUST reject the direction that cannot move the divider.
+The next frame MUST recheck pane visibility and width limits before persisting an adjustment.
+The window MUST apply accepted changes through the keyboard and pointer sizing rules.
+A disabled, hidden, or stale divider MUST NOT change a saved width.
+A static separator MUST NOT offer adjustment.
 Pending approvals MUST expose command, workspace, reason, and each decision independently.
 Keyboard focus and accessibility focus MUST remain synchronized through dialogs, overlays, thread changes, and disappearing controls.
 
@@ -459,9 +472,14 @@ Figures MUST expose title, caption, source access, and semantic labels in meanin
 Images MUST expose their attachment names, alternative text when provided, and preview controls.
 The terminal MUST expose its current readable screen and retained scrollback with explicit region boundaries.
 
+The window MUST publish separate status and alert regions before the first notice. Neither region takes keyboard focus.
+An alert MUST NOT mark an unrelated field as invalid.
+Assistive clients MUST be able to retrieve the latest announcement text from its region.
+UI Automation MUST expose this text without offering selection.
 Streaming MUST not announce every token.
 Status announcements MUST coalesce ordinary progress to at most one update per second.
 Pending decisions, completion, and failures MUST remain timely and distinct.
+If a decision completes when a progress update is due, the window MUST discard the obsolete update.
 A user reading earlier text MUST not lose accessibility focus when new output arrives.
 
 The client MUST honor system high-contrast preferences and reduced motion.

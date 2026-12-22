@@ -127,9 +127,7 @@ func (m *model) clearActiveTimers() {
 	m.live.retryUntil = time.Time{}
 	m.thread.turnStartedAt = time.Time{}
 	m.thread.turnSent = false
-	m.thread.interruptPending = false
-	m.thread.interruptSent = false
-	m.thread.interruptSentTurn = ""
+	m.clearPendingInterrupt()
 	m.resetSteering()
 	if !m.needsTick() {
 		m.screen.stopTick()

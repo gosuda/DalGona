@@ -9,6 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dal/completion"
@@ -34,33 +38,33 @@ type loginPanel struct {
 	endpoint    client.EndpointID
 	thread      string
 	picker      endpointPicker
-	filter      field
+	filter      form.Field
 	list        pending
 	targets     []rpc.AuthDescriptor
 	loaded      bool
 	listErr     string
 	recheck     bool
 	rechecked   bool
-	retry       Button
-	choices     []Choice
+	retry       form.Control
+	choices     []form.Control
 	picked      string
 	deciderKey  string
-	signInBtn   Button
-	apiKeyBtn   Button
-	flowChoices []Choice
+	signInBtn   form.Control
+	apiKeyBtn   form.Control
+	flowChoices []form.Control
 	flowName    string
-	key         field
-	paste       field
+	key         form.Field
+	paste       form.Field
 	flow        authFlow
 	handled     bool
-	begin       Button
-	cancel      Button
-	send        Button
-	copyLink    Button
-	copyCode    Button
-	openLink    Button
-	addSlotBtn  Button
-	slotRemoves []Button
+	begin       form.Control
+	cancel      form.Control
+	send        form.Control
+	copyLink    form.Control
+	copyCode    form.Control
+	openLink    form.Control
+	addSlotBtn  form.Control
+	slotRemoves []form.Control
 	addingSlot  bool
 	logout      operation
 	done        string
@@ -81,24 +85,22 @@ func (l *loginPanel) open(r shell.Route) {
 		l.picked = targetKey(rpc.AuthTarget{Kind: rpc.AuthKindProvider, ID: r.Context})
 		l.deciderKey = l.picked
 	}
-	l.filter = newField("Filter providers", linePolicy)
-	l.key = newField("API key", keyPolicy)
-	l.key.secret = true
-	l.paste = newField("Redirect URL or authorization code", pastePolicy)
-	l.paste.secret = true
+	l.filter = form.Field{Label: "Filter providers", Policy: linePolicy}
+	l.key = form.Field{Label: "API key", Policy: keyPolicy, Secret: true}
+	l.paste = form.Field{Label: "Redirect URL or authorization code", Policy: pastePolicy, Secret: true}
 }
 
 func (l *loginPanel) textInputFocused(gtx layout.Context) bool {
-	return l.filter.focused(gtx) || l.key.focused(gtx) || l.paste.focused(gtx)
+	return l.filter.Focused(gtx) || l.key.Focused(gtx) || l.paste.Focused(gtx)
 }
 
 func (l *loginPanel) release(out *[]state.Intent) {
 	l.flow.abandon(out, &l.orphans)
 	l.list.release(out)
 	l.logout.call.release(out)
-	l.filter.clear()
-	l.key.clear()
-	l.paste.clear()
+	l.filter.Clear()
+	l.key.Clear()
+	l.paste.Clear()
 }
 
 func (l *loginPanel) settle(s *scene) {
@@ -166,14 +168,14 @@ func (l *loginPanel) currentFlow(v *state.View, d rpc.AuthDescriptor) string {
 }
 
 func (l *loginPanel) groupedTargets() []authGroup {
-	query := strings.TrimSpace(l.filter.text())
+	query := strings.TrimSpace(l.filter.Text())
 	buckets := map[string][]rpc.AuthDescriptor{}
 	for _, d := range l.targets {
 		g := descriptorGroup(d)
 		buckets[g] = append(buckets[g], d)
 	}
 	specs := []struct{ key, title string }{
-		{rpc.AuthGroupSignedIn, "Signed in"},
+		{rpc.AuthGroupSignedIn, "Logged in"},
 		{rpc.AuthGroupProviders, "Providers"},
 		{rpc.AuthGroupRunners, "Runners"},
 	}
@@ -252,7 +254,7 @@ func (l *loginPanel) update(gtx layout.Context, s *scene) {
 	l.settleList(s)
 	l.flow.update(gtx, s)
 	l.finish(s)
-	l.filter.update(gtx, s.frame)
+	l.filter.Update(gtx, s.frame.RequestDismiss)
 	l.pick(gtx, s, flattenAuthGroups(l.groupedTargets()))
 	l.fields(gtx, s)
 	l.buttons(gtx, s)
@@ -271,19 +273,16 @@ func (l *loginPanel) finish(s *scene) {
 	d, _ := l.chosen()
 	switch l.flow.status.State {
 	case rpc.AuthStateSucceeded:
-		l.done = "Logged in to " + d.DisplayName + "."
-		if l.deciderKey != "" && l.picked == l.deciderKey {
-			l.done += " Open Presets, select Decider and choose " + d.DisplayName + "."
-		}
+		l.done = messages.PanelLoggedIn(d.DisplayName, l.deciderKey != "" && l.picked == l.deciderKey)
 		l.addingSlot = false
-		l.key.clear()
-		l.paste.clear()
+		l.key.Clear()
+		l.paste.Clear()
 		s.announce(platform.AnnounceCompletion, l.done)
 		s.env.Submit(state.RefreshEndpoint{Endpoint: l.endpoint})
 		l.reload(s)
 	case rpc.AuthStateCancelled, rpc.AuthStateExpired:
-		l.key.clear()
-		l.paste.clear()
+		l.key.Clear()
+		l.paste.Clear()
 	}
 }
 
@@ -293,8 +292,8 @@ func (l *loginPanel) pick(gtx layout.Context, s *scene, visible []rpc.AuthDescri
 		if l.choices[i].Clicked(gtx) && key != l.picked {
 			l.flow.abandon(s.out, &l.orphans)
 			l.picked, l.flowName, l.done, l.logout.err, l.addingSlot = key, "", "", "", false
-			l.key.clear()
-			l.paste.clear()
+			l.key.Clear()
+			l.paste.Clear()
 		}
 	}
 	d, ok := l.chosen()
@@ -311,7 +310,7 @@ func (l *loginPanel) pickFlow(gtx layout.Context, s *scene, d rpc.AuthDescriptor
 	offered := l.offered(s.env.View, d)
 	signInFlows := signInFlowsOf(offered)
 	if l.signInBtn.Clicked(gtx) && len(signInFlows) > 0 {
-		l.flowName, l.key.fault = signInFlows[0], ""
+		l.flowName, l.key.Fault = signInFlows[0], ""
 	}
 	if l.apiKeyBtn.Clicked(gtx) && slices.Contains(offered, rpc.AuthFlowAPIKey) {
 		l.flowName = rpc.AuthFlowAPIKey
@@ -328,12 +327,12 @@ func (l *loginPanel) pickSignInSubFlow(gtx layout.Context, signInFlows []string)
 }
 
 func (l *loginPanel) fields(gtx layout.Context, s *scene) {
-	key := l.key.update(gtx, s.frame)
-	paste := l.paste.update(gtx, s.frame)
-	if key.submit {
+	key := l.key.Update(gtx, s.frame.RequestDismiss)
+	paste := l.paste.Update(gtx, s.frame.RequestDismiss)
+	if key.Submit {
 		l.login(s)
 	}
-	if paste.submit {
+	if paste.Submit {
 		l.sendPaste(s)
 	}
 }
@@ -355,7 +354,7 @@ func (l *loginPanel) buttons(gtx layout.Context, s *scene) {
 	}
 	if _, ok := l.logout.settle(s); ok {
 		d, _ := l.chosen()
-		l.done = "Logged out of " + d.DisplayName + ". Models from it are no longer available; your drafts are kept."
+		l.done = messages.PanelLoggedOut(d.DisplayName)
 		s.announce(platform.AnnounceCompletion, l.done)
 		s.env.Submit(state.RefreshEndpoint{Endpoint: l.endpoint})
 		l.reload(s)
@@ -395,9 +394,9 @@ func (l *loginPanel) login(s *scene) {
 		}
 		return
 	}
-	key := l.key.text()
+	key := l.key.Text()
 	if problem := keyProblem(key); problem != "" {
-		l.key.fault = problem
+		l.key.Fault = problem
 		return
 	}
 	if l.flow.live() && l.flow.flow == rpc.AuthFlowAPIKey && l.flow.status.State == rpc.AuthStateAwaitingInput {
@@ -410,7 +409,7 @@ func (l *loginPanel) login(s *scene) {
 
 func keyProblem(key string) string {
 	if err := keyPolicy.Check(key); err != nil {
-		return faultNotice(err, keyPolicy)
+		return form.FaultNotice(err, keyPolicy)
 	}
 	if textinput.VisuallyBlank(key) {
 		return "Enter the API key."
@@ -424,16 +423,16 @@ func (l *loginPanel) start(s *scene, d rpc.AuthDescriptor, flow string) {
 }
 
 func (l *loginPanel) sendPaste(s *scene) {
-	value := l.paste.text()
+	value := l.paste.Text()
 	if !l.flow.live() || l.flow.flow != rpc.AuthFlowManualCode || l.flow.id == "" || l.blocked() {
 		return
 	}
 	if err := pastePolicy.Check(value); err != nil {
-		l.paste.fault = faultNotice(err, pastePolicy)
+		l.paste.Fault = form.FaultNotice(err, pastePolicy)
 		return
 	}
 	if textinput.VisuallyBlank(value) {
-		l.paste.fault = "Paste the redirect URL or the authorization code."
+		l.paste.Fault = "Paste the redirect URL or the authorization code."
 		return
 	}
 	l.flow.send(s, rpc.AuthResponse{Kind: pasteKind(value), Value: value})
@@ -489,7 +488,7 @@ func (l *loginPanel) settleOpen() {
 	case err := <-l.opened:
 		l.opening = false
 		if err != nil {
-			l.openErr = "Unable to open the link: " + err.Error() + ". Copy it into a browser instead."
+			l.openErr = messages.PanelLoginLinkFailed(err.Error())
 		}
 	default:
 	}
@@ -498,7 +497,7 @@ func (l *loginPanel) settleOpen() {
 func (l *loginPanel) copied(err error) {
 	l.openErr = ""
 	if err != nil {
-		l.openErr = "Unable to copy: " + err.Error()
+		l.openErr = messages.PanelLoginCopyFailed(err.Error())
 	}
 }
 

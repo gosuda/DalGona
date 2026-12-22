@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const (
@@ -107,7 +108,7 @@ func (msg savedMsg) apply(m *machine) {
 		m.unsaved[key] = true
 	}
 	if msg.err != nil {
-		m.notify(Notice{Text: fmt.Sprintf("Could not save open windows and drafts: %v", msg.err)})
+		m.notify(Notice{Text: messages.EndpointWindowsSaveFailed(msg.err)})
 	}
 }
 
@@ -137,7 +138,7 @@ func loadRestore(dir string) (restoredMsg, map[string]draftDigest) {
 		return msg, written
 	}
 	if err != nil {
-		msg.problems = append(msg.problems, fmt.Sprintf("Could not restore the saved windows: %v", err))
+		msg.problems = append(msg.problems, messages.EndpointWindowsRestoreFailed(err))
 		return msg, written
 	}
 	msg.windows = saved.Windows
@@ -148,7 +149,7 @@ func loadRestore(dir string) (restoredMsg, map[string]draftDigest) {
 			err = fmt.Errorf("the saved drafts exceed %d MiB", draftBudget>>20)
 		}
 		if err != nil {
-			msg.problems = append(msg.problems, fmt.Sprintf("Could not restore a saved draft for thread %s on %s (%s): %v", ref.Thread, ref.Endpoint, ref.File, err))
+			msg.problems = append(msg.problems, messages.EndpointDraftRestoreFailed(ref.Thread, ref.Endpoint, ref.File, err))
 			continue
 		}
 		budget -= len(data)

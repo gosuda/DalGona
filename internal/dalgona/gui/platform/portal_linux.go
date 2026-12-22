@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/godbus/dbus/v5"
@@ -20,6 +21,7 @@ const (
 	portalObject      = "/org/freedesktop/portal/desktop"
 	portalFileChooser = "org.freedesktop.portal.FileChooser"
 	portalRequest     = "org.freedesktop.portal.Request"
+	portalCallTimeout = 10 * time.Second
 )
 
 const (
@@ -90,16 +92,20 @@ func askPortal(ctx context.Context, conn *dbus.Conn, call portalCall) (portalAns
 	conn.Signal(responses)
 	defer conn.RemoveSignal(responses)
 	expected := portalRequestPath(conn, token)
-	if err = watchPortalRequest(conn, expected); err != nil {
+	if err = watchPortalRequest(ctx, conn, expected); err != nil {
 		return portalAnswer{}, err
 	}
 	defer unwatchPortalRequest(conn, expected)
 	handle, err := callPortal(ctx, conn, call)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			closePortalRequest(conn, expected)
+		}
 		return portalAnswer{}, err
 	}
 	if handle != expected {
-		if err := watchPortalRequest(conn, handle); err != nil {
+		if err := watchPortalRequest(ctx, conn, handle); err != nil {
+			closePortalRequest(conn, handle)
 			return portalAnswer{}, err
 		}
 		defer unwatchPortalRequest(conn, handle)
@@ -120,8 +126,10 @@ func portalRequestPath(conn *dbus.Conn, token string) dbus.ObjectPath {
 	return dbus.ObjectPath(portalObject + "/request/" + sender + "/" + token)
 }
 
-func watchPortalRequest(conn *dbus.Conn, path dbus.ObjectPath) error {
-	err := conn.AddMatchSignal(dbus.WithMatchObjectPath(path), dbus.WithMatchInterface(portalRequest), dbus.WithMatchMember("Response"))
+func watchPortalRequest(ctx context.Context, conn *dbus.Conn, path dbus.ObjectPath) error {
+	ctx, cancel := context.WithTimeout(ctx, portalCallTimeout)
+	defer cancel()
+	err := conn.AddMatchSignalContext(ctx, dbus.WithMatchObjectPath(path), dbus.WithMatchInterface(portalRequest), dbus.WithMatchMember("Response"))
 	if err != nil {
 		return fmt.Errorf("subscribe to the portal answer: %w", err)
 	}
@@ -129,7 +137,9 @@ func watchPortalRequest(conn *dbus.Conn, path dbus.ObjectPath) error {
 }
 
 func unwatchPortalRequest(conn *dbus.Conn, path dbus.ObjectPath) {
-	_ = conn.RemoveMatchSignal(dbus.WithMatchObjectPath(path), dbus.WithMatchInterface(portalRequest), dbus.WithMatchMember("Response"))
+	ctx, cancel := context.WithTimeout(conn.Context(), portalCallTimeout)
+	defer cancel()
+	_ = conn.RemoveMatchSignalContext(ctx, dbus.WithMatchObjectPath(path), dbus.WithMatchInterface(portalRequest), dbus.WithMatchMember("Response"))
 }
 
 func callPortal(ctx context.Context, conn *dbus.Conn, call portalCall) (dbus.ObjectPath, error) {
@@ -137,7 +147,12 @@ func callPortal(ctx context.Context, conn *dbus.Conn, call portalCall) (dbus.Obj
 	args := make([]any, 0, len(call.args)+1)
 	args = append(args, call.args...)
 	args = append(args, call.options)
-	err := conn.Object(portalService, portalObject).CallWithContext(ctx, call.method, 0, args...).Store(&handle)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	handshake, cancel := context.WithTimeout(conn.Context(), portalCallTimeout)
+	defer cancel()
+	err := conn.Object(portalService, portalObject).CallWithContext(handshake, call.method, 0, args...).Store(&handle)
 	var dbusErr dbus.Error
 	if errors.As(err, &dbusErr) && portalMissing(dbusErr.Name) {
 		return "", ErrPortalUnavailable
@@ -232,25 +247,32 @@ func anyCaseGlob(ext string) string {
 	return glob.String()
 }
 
+func closePortalRequest(conn *dbus.Conn, handle dbus.ObjectPath) {
+	conn.Object(portalService, handle).Call(portalRequest+".Close", dbus.FlagNoReplyExpected)
+}
+
 func awaitPortalResponse(ctx context.Context, conn *dbus.Conn, handle dbus.ObjectPath, responses <-chan *dbus.Signal) (portalAnswer, error) {
 	for {
+		var signal *dbus.Signal
 		select {
 		case <-ctx.Done():
-			conn.Object(portalService, handle).Call(portalRequest+".Close", 0)
-			return portalAnswer{}, ctx.Err()
-		case s, ok := <-responses:
-			if !ok {
-				return portalAnswer{}, fmt.Errorf("the file chooser closed while the dialog waited: %w", errPortalEnded)
-			}
-			if s.Path != handle || s.Name != portalRequest+".Response" {
-				continue
-			}
-			var answer portalAnswer
-			if err := dbus.Store(s.Body, &answer.code, &answer.results); err != nil {
-				return portalAnswer{}, fmt.Errorf("read the portal answer: %w", err)
-			}
-			return answer, nil
+		case signal = <-responses:
 		}
+		if err := ctx.Err(); err != nil {
+			closePortalRequest(conn, handle)
+			return portalAnswer{}, err
+		}
+		if signal == nil {
+			return portalAnswer{}, fmt.Errorf("the file chooser closed while the dialog waited: %w", errPortalEnded)
+		}
+		if signal.Path != handle || signal.Name != portalRequest+".Response" {
+			continue
+		}
+		var answer portalAnswer
+		if err := dbus.Store(signal.Body, &answer.code, &answer.results); err != nil {
+			return portalAnswer{}, fmt.Errorf("read the portal answer: %w", err)
+		}
+		return answer, nil
 	}
 }
 

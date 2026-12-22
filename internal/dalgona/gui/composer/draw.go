@@ -12,10 +12,9 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/text"
 	"gioui.org/unit"
-	"gioui.org/widget"
 
-	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
@@ -51,7 +50,7 @@ func (v variant) chromeKind() chrome.ButtonKind {
 }
 
 type control struct {
-	click    *widget.Clickable
+	ctl      *form.Control
 	label    string
 	describe string
 	reason   string
@@ -66,6 +65,7 @@ type dockLook struct {
 	palette theme.Palette
 	point   theme.Hue
 	still   bool
+	compact bool
 }
 
 func region(gtx layout.Context, label string, call op.CallOp, dims layout.Dimensions) {
@@ -75,27 +75,22 @@ func region(gtx layout.Context, label string, call op.CallOp, dims layout.Dimens
 }
 
 func (c control) layout(gtx layout.Context, look dockLook) layout.Dimensions {
-	radius := c.radius
-	if radius == 0 {
-		radius = theme.RadiusControl
+	c.ctl.Disabled = c.reason != ""
+	c.ctl.Reason = c.reason
+	face := chrome.TextButton{
+		Label:   c.label,
+		Kind:    c.variant.chromeKind(),
+		Height:  c.height,
+		Radius:  c.radius,
+		Palette: look.palette,
+		Hue:     look.point,
+		Still:   look.still,
 	}
-	return chrome.Clickable(gtx, c.click, look.palette.Text, chrome.Dp(gtx, radius), func(gtx layout.Context) layout.Dimensions {
-		n := platform.SemanticNode{Role: platform.RoleButton, Name: c.label, Description: c.describe, Reason: c.reason, Disabled: c.reason != "", Action: "activate"}
-		n.Add(gtx.Ops)
-		dims := chrome.TextButtonFace(gtx, look.shaper, chrome.TextButton{
-			Click:    c.click,
-			Label:    c.label,
-			Kind:     c.variant.chromeKind(),
-			Disabled: c.reason != "",
-			Still:    look.still,
-			Palette:  look.palette,
-			Hue:      look.point,
-			Height:   c.height,
-			Radius:   c.radius,
-		})
-		access.Add(gtx, image.Rectangle{Max: dims.Size}, n, access.Actions{Click: c.click})
-		return dims
-	})
+	if look.compact {
+		face.Inline = theme.Space2
+		face.Size = theme.SizeCaption
+	}
+	return c.ctl.ButtonFace(gtx, look.shaper, face, c.describe)
 }
 
 func flow(gtx layout.Context, gap theme.Dp, items ...layout.Widget) layout.Dimensions {

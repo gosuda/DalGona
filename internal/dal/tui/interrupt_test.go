@@ -304,3 +304,59 @@ func TestDisconnectClearsPendingStop(t *testing.T) {
 		t.Fatalf("Esc after the disconnect sent %+v, want no new stop", calls)
 	}
 }
+
+func assertLiveState(t *testing.T, m model, want string) {
+	t.Helper()
+	row := stripANSI(m.liveRow())
+	if fields := strings.Fields(row); len(fields) < 2 || fields[1] != want {
+		t.Fatalf("live row = %q, want state %q", row, want)
+	}
+}
+
+func TestEarlyInterruptShowsStoppingUntilTurnOutcome(t *testing.T) {
+	t.Parallel()
+	for status, word := range map[string]string{"completed": "Done", "failed": "Failed"} {
+		t.Run(status, func(t *testing.T) {
+			t.Parallel()
+			m, reply := interruptBeforeStartReply(t, new(fakeCaller))
+			assertLiveState(t, m, "Stopping")
+			m, cmd := drive(t, m, reply)
+			m.noticef("another notice")
+			assertLiveState(t, m, "Stopping")
+			m = runCommand(t, m, cmd, "missing deferred interrupt")
+			assertLiveState(t, m, "Stopping")
+			event := `{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"` + status + `"}}`
+			m, _ = drive(t, m, newNotification("turn/completed", []byte(event)))
+			assertLiveState(t, m, word)
+		})
+	}
+}
+
+func TestIdleDuringKnownInterruptWaitsForCompletion(t *testing.T) {
+	t.Parallel()
+	m := liveTurnModel(t, new(fakeCaller))
+	cmd := m.stopTurn()
+	m, _ = drive(t, m, newNotification("thread/status/changed", []byte(`{"threadId":"t1","status":{"type":"idle"},"seq":3}`)))
+	assertLiveState(t, m, "Stopping")
+	m = runCommand(t, m, cmd, "missing interrupt")
+	assertLiveState(t, m, "Stopping")
+	m, _ = drive(t, m, turnCompletedMsg())
+	assertLiveState(t, m, "Done")
+}
+
+func TestRepeatedInterruptCannotUndoAcknowledgement(t *testing.T) {
+	t.Parallel()
+	m := liveTurnModel(t, new(fakeCaller))
+	cmd := m.stopTurn()
+	if m.stopTurn() != nil {
+		t.Error("sent a second interrupt before the first reply")
+	}
+	m = runCommand(t, m, cmd, "missing interrupt")
+	m, _ = drive(t, m, resultMsg{op: "interrupt", text: "t1", turnID: "turn-1", err: errors.New("already stopping")})
+	assertLiveState(t, m, "Stopping")
+	if m.noticeError {
+		t.Fatalf("late failure replaced acknowledgement: %q", m.notice)
+	}
+	m, _ = drive(t, m, newNotification("turn/completed", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"interrupted"}}`)))
+	assertLiveState(t, m, "Stopped")
+}

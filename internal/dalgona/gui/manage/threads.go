@@ -13,11 +13,13 @@ import (
 	"time"
 
 	"gioui.org/layout"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/panel"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
@@ -50,14 +52,14 @@ func displayTitle(t state.ThreadSummary) string { return cmp.Or(t.Name, t.Previe
 type Rename struct {
 	base
 	target state.ThreadKey
-	name   *field
-	save   widget.Clickable
+	name   form.Field
+	save   form.Control
 	op     mutation
 	seeded bool
 }
 
 func newRename(h *Hub) *Rename {
-	r := &Rename{name: newField(titlePolicy, false)}
+	r := &Rename{name: form.Field{Policy: titlePolicy}}
 	r.init(h)
 	return r
 }
@@ -74,37 +76,41 @@ func (r *Rename) Layout(gtx layout.Context, host shell.Env) layout.Dimensions {
 	b := bind(env.View, r.target.Endpoint)
 	current := threadTitle(env.View, r.target)
 	if !r.seeded {
-		r.name.set(current)
+		r.name.Set(current)
 		r.seeded = true
 	}
-	_, submitted := r.name.update(gtx, &r.frame)
+	submitted := r.name.Update(gtx, r.frame.RequestDismiss).Submit
 	hint := r.blocked(b, current)
 	if (clicked(gtx, &r.save, hint != "") || submitted && hint == "") && !r.op.running() {
 		r.submit(b)
 	}
 	r.hub.checkOutcome(gtx, &r.work, env.View, &r.op, func(jsontext.Value) { r.done() })
+	r.save.Busy = ""
+	if r.op.running() {
+		r.save.Busy = "Renaming"
+	}
 	r.flush(env)
 	return r.show(gtx, env, page{
 		title:        "Rename thread",
 		context:      panel.ThreadContext(env.View, r.target),
 		dismissLabel: "Close",
 		body: []layout.Widget{
-			sayer(env, toneBody, "Current title: "+current),
+			sayer(env, toneBody, messages.ManageCurrentTitle(current)),
 			func(gtx layout.Context) layout.Dimensions {
-				return r.name.layout(gtx, env, "New title", r.op.running())
+				return layoutField(gtx, env, &r.name, "New title", r.op.running())
 			},
 			sayer(env, toneDim, hint),
 			r.op.line(env),
 		},
-		footer: []action{{click: &r.save, label: "Rename", variant: pointed, off: hint != "" || r.op.running()}},
+		footer: []action{{ctl: &r.save, label: "Rename", kind: chrome.ButtonPoint, off: hint != ""}},
 	})
 }
 
 func (r *Rename) blocked(b binding, current string) string {
-	proposed := r.name.text()
+	proposed := r.name.Text()
 	switch {
 	case !b.live:
-		return fmt.Sprintf("%s is %s; connect it to rename this thread.", b.endpoint, state.PhaseName(b.phase))
+		return messages.ManageRenameBlocked(string(b.endpoint), state.PhaseName(b.phase))
 	case textinput.VisuallyBlank(proposed):
 		return "Enter a title."
 	case proposed == current:
@@ -115,7 +121,7 @@ func (r *Rename) blocked(b binding, current string) string {
 
 func (r *Rename) submit(b binding) {
 	id := r.op.begin(rpc.MethodThreadNameSet, b, false)
-	params := rpc.ThreadNameSetParams{ThreadID: r.target.Thread, Name: r.name.text()}
+	params := rpc.ThreadNameSetParams{ThreadID: r.target.Thread, Name: r.name.Text()}
 	r.work.spawn(func() func() {
 		err := r.hub.mutate(operationRequest{binding: b, deadline: metadataDeadline, method: rpc.MethodThreadNameSet, operationID: id, params: params, result: nil})
 		return func() {
@@ -131,7 +137,7 @@ func (r *Rename) submit(b binding) {
 }
 
 func (r *Rename) done() {
-	r.announce(platform.AnnounceCompletion, "Thread renamed to "+r.name.text())
+	r.announce(platform.AnnounceCompletion, messages.ThreadRenamed(r.name.Text()))
 	r.finish = true
 }
 
@@ -140,7 +146,7 @@ type boxRisk struct {
 	loaded  bool
 	err     error
 	bound   *rpc.RemoteBinding
-	retry   widget.Clickable
+	retry   form.Control
 	gen     uint64
 	thread  string
 }
@@ -176,11 +182,11 @@ func (k *boxRisk) text(b binding) (tone, string) {
 	case k.loading:
 		return toneDim, "Checking the thread's runner binding…"
 	case k.err != nil:
-		return toneWarning, "Could not check whether archiving destroys a remote box: " + explain(k.err)
+		return toneWarning, messages.ManageBoxCheckFailed(explain(k.err))
 	case k.lastBox():
-		return toneWarning, fmt.Sprintf("This is the last thread bound to box %s on runner %s. Archiving destroys that box and every file in it that was not pulled. Pull first to keep its changes.", k.bound.BoxID, k.bound.RunnerID)
+		return toneWarning, messages.ManageLastThread(k.bound.BoxID, k.bound.RunnerID)
 	case k.bound != nil && k.bound.BoxID != "":
-		return toneBody, fmt.Sprintf("Box %s stays for %d other threads.", k.bound.BoxID, len(k.bound.SharedThreadIDs))
+		return toneBody, messages.ManageSharedBox(k.bound.BoxID, len(k.bound.SharedThreadIDs))
 	case k.loaded:
 		return toneBody, "This thread runs without a remote box; archiving destroys no workspace."
 	}
@@ -190,8 +196,8 @@ func (k *boxRisk) text(b binding) (tone, string) {
 type Archive struct {
 	base
 	target  state.ThreadKey
-	stop    widget.Clickable
-	archive widget.Clickable
+	stop    form.Control
+	archive form.Control
 	risk    boxRisk
 	riskGen uint64
 	pull    pullRun
@@ -247,11 +253,11 @@ func (a *Archive) body(env scene, b binding, running bool) []layout.Widget {
 	riskTone, riskText := a.risk.text(b)
 	body := []layout.Widget{
 		sayer(env, toneHeading, threadTitle(env.View, a.target)),
-		sayer(env, toneBody, "Archiving hides this thread from the active list. The daemon keeps its journal, and you can restore it from Archived threads."),
+		sayer(env, toneBody, "Archiving hides this thread from the active list. The daemon keeps its thread history, and you can restore it from Archived threads."),
 		sayer(env, riskTone, riskText),
 	}
 	if a.risk.err != nil {
-		body = append(body, buttons(env, action{click: &a.risk.retry, label: "Check again", variant: secondary}))
+		body = append(body, buttons(env, action{ctl: &a.risk.retry, label: "Check again", kind: chrome.ButtonSecondary}))
 	}
 	if a.risk.lastBox() {
 		body = append(body, a.pull.widgets(env, b, threadCwd(env.View, a.target))...)
@@ -265,15 +271,15 @@ func (a *Archive) body(env scene, b binding, running bool) []layout.Widget {
 func (a *Archive) footer(b binding, running bool) []action {
 	actions := []action{}
 	if running {
-		actions = append(actions, action{click: &a.stop, label: "Interrupt turn", variant: secondary})
+		actions = append(actions, action{ctl: &a.stop, label: "Interrupt turn", kind: chrome.ButtonSecondary})
 	}
-	return append(actions, action{click: &a.archive, label: "Archive", variant: pointed, off: a.blocked(b, running) != ""})
+	return append(actions, action{ctl: &a.archive, label: "Archive", kind: chrome.ButtonPoint, off: a.blocked(b, running) != ""})
 }
 
 func (a *Archive) blocked(b binding, running bool) string {
 	switch {
 	case !b.live:
-		return fmt.Sprintf("%s is %s; connect it to archive this thread.", b.endpoint, state.PhaseName(b.phase))
+		return messages.ManageArchiveBlocked(string(b.endpoint), state.PhaseName(b.phase))
 	case running:
 		return "Archive waits until the running turn finishes."
 	case a.op.running() || a.pull.op.running():
@@ -330,8 +336,8 @@ func threadCwd(v *state.View, key state.ThreadKey) string {
 
 type pullRun struct {
 	op       mutation
-	start    widget.Clickable
-	cancel   widget.Clickable
+	start    form.Control
+	cancel   form.Control
 	stop     context.CancelFunc
 	unlisten func()
 	progress *rpc.RemoteProgressNotification
@@ -406,10 +412,10 @@ func (p *pullRun) run(h *Hub, work *tasks, b binding, thread string) {
 func (p *pullRun) widgets(env scene, b binding, cwd string) []layout.Widget {
 	dest := cmp.Or(cwd, "the thread's working directory")
 	out := []layout.Widget{
-		sayer(env, toneBody, fmt.Sprintf("Pull applies the box's changes to %s on the %s host. Applying that diff changes the destination workspace. Conflicts stay as three-way conflict markers; nothing is rolled back.", dest, b.endpoint)),
+		sayer(env, toneBody, messages.ManagePullConfirmation(dest, string(b.endpoint))),
 		buttons(env,
-			action{click: &p.start, label: "Pull files", variant: secondary, off: p.op.running() || !b.live},
-			action{click: p.cancelClick(), label: "Stop pull", variant: quiet}),
+			action{ctl: &p.start, label: "Pull files", kind: chrome.ButtonSecondary, off: p.op.running() || !b.live},
+			action{ctl: p.cancelClick(), label: "Stop pull", kind: chrome.ButtonQuiet}),
 	}
 	if p.progress != nil && p.op.running() {
 		out = append(out, sayer(env, toneDim, progressText(p.progress.Phase, p.progress.Completed, p.progress.Total)))
@@ -421,7 +427,7 @@ func (p *pullRun) widgets(env scene, b binding, cwd string) []layout.Widget {
 	return out
 }
 
-func (p *pullRun) cancelClick() *widget.Clickable {
+func (p *pullRun) cancelClick() *form.Control {
 	if !p.op.running() || p.stop == nil {
 		return nil
 	}
@@ -430,18 +436,18 @@ func (p *pullRun) cancelClick() *widget.Clickable {
 
 func progressText(phase, completed, total string) string {
 	if total == "" {
-		return fmt.Sprintf("Pull: %s, %s done", phase, completed)
+		return messages.ManagePullDone(phase, completed)
 	}
-	return fmt.Sprintf("Pull: %s, %s of %s", phase, completed, total)
+	return messages.ManagePullProgress(phase, completed, total)
 }
 
 func pullResult(env scene, r rpc.RemotePullResult) []layout.Widget {
-	out := []layout.Widget{sayer(env, toneBody, fmt.Sprintf("Pull finished with exit code %d: %d changed paths, %d conflicted paths.", r.ExitCode, len(r.ChangedPaths), len(r.ConflictPaths)))}
+	out := []layout.Widget{sayer(env, toneBody, messages.ManagePullResult(r.ExitCode, len(r.ChangedPaths), len(r.ConflictPaths)))}
 	if len(r.ChangedPaths) > 0 {
-		out = append(out, sayer(env, toneCode, "Changed:\n"+strings.Join(r.ChangedPaths, "\n")))
+		out = append(out, sayer(env, toneCode, messages.ManageChangedPaths(strings.Join(r.ChangedPaths, "\n"))))
 	}
 	if len(r.ConflictPaths) > 0 {
-		out = append(out, sayer(env, toneFailed, "Conflicts left in the workspace; resolve them by hand:\n"+strings.Join(r.ConflictPaths, "\n")))
+		out = append(out, sayer(env, toneFailed, messages.ManageConflicts(strings.Join(r.ConflictPaths, "\n"))))
 	}
 	if r.Truncated {
 		out = append(out, sayer(env, toneWarning, "The path lists are truncated at 1000 entries; the outcome above covers every path."))
@@ -455,24 +461,24 @@ func pullResult(env scene, r rpc.RemotePullResult) []layout.Widget {
 type Archived struct {
 	base
 	endpoint  client.EndpointID
-	pick      choice
-	filter    *field
+	pick      []form.Control
+	filter    form.Field
 	rows      []state.ThreadSummary
 	cursor    string
 	loading   bool
 	loaded    bool
 	err       error
 	epoch     uint64
-	more      widget.Clickable
-	reload    widget.Clickable
-	restore   choice
+	more      form.Control
+	reload    form.Control
+	restore   []form.Control
 	ops       map[string]*mutation
 	restored  []string
-	connectTo widget.Clickable
+	connectTo form.Control
 }
 
 func newArchived(h *Hub) *Archived {
-	a := &Archived{filter: newField(textinput.Policy{Lines: textinput.SingleLine, Limit: textinput.Limit{Unit: textinput.Bytes, Max: 1024}}, false)}
+	a := &Archived{filter: form.Field{Policy: textinput.Policy{Lines: textinput.SingleLine, Limit: textinput.Limit{Unit: textinput.Bytes, Max: 1024}}}}
 	a.init(h)
 	return a
 }
@@ -495,7 +501,7 @@ func (a *Archived) Layout(gtx layout.Context, host shell.Env) layout.Dimensions 
 	a.work.settle()
 	a.chooseEndpoint(gtx, env)
 	b := bind(env.View, a.endpoint)
-	a.filter.update(gtx, &a.frame)
+	a.filter.Update(gtx, a.frame.RequestDismiss)
 	a.updateList(gtx, b)
 	if clicked(gtx, &a.connectTo, b.live) {
 		env.Submit(state.Connect{Endpoint: a.endpoint})
@@ -528,7 +534,8 @@ func (a *Archived) updateList(gtx layout.Context, b binding) {
 }
 
 func (a *Archived) updateRestore(gtx layout.Context, b binding, visible []state.ThreadSummary) {
-	if at := a.restore.picked(gtx, len(visible)); at >= 0 {
+	at := pickedControl(gtx, a.restore, len(visible))
+	if at >= 0 {
 		a.unarchive(b, visible[at].ID)
 	}
 }
@@ -538,7 +545,8 @@ func (a *Archived) chooseEndpoint(gtx layout.Context, env scene) {
 	if a.endpoint == "" && len(eps) > 0 {
 		a.endpoint = cmpEndpoint(env.Thread.Endpoint, eps[0].ID)
 	}
-	if at := a.pick.picked(gtx, len(eps)); at >= 0 && eps[at].ID != a.endpoint {
+	at := pickedControl(gtx, a.pick, len(eps))
+	if at >= 0 && eps[at].ID != a.endpoint {
 		a.endpoint = eps[at].ID
 		a.restart()
 	}
@@ -599,7 +607,7 @@ func (a *Archived) appendPage(rows []state.ThreadSummary) {
 }
 
 func (a *Archived) visible() []state.ThreadSummary {
-	query := strings.ToLower(a.filter.text())
+	query := strings.ToLower(a.filter.Text())
 	if query == "" {
 		return a.rows
 	}
@@ -644,17 +652,17 @@ func (a *Archived) body(env scene, b binding, visible []state.ThreadSummary) []l
 	body := []layout.Widget{
 		a.endpointChoice(env),
 		func(gtx layout.Context) layout.Dimensions {
-			return a.filter.layout(gtx, env, "Filter archived threads", false)
+			return layoutField(gtx, env, &a.filter, "Filter archived threads", false)
 		},
 		sayer(env, toneDim, "Unarchive restores the thread to navigation. A remote box destroyed by archiving, and files that were never pulled from it, are not restored."),
 	}
 	if len(a.restored) > 0 {
-		body = append(body, sayer(env, toneAdded, fmt.Sprintf("Restored %d thread(s) on %s.", len(a.restored), a.endpoint)))
+		body = append(body, sayer(env, toneAdded, messages.ManageRestored(len(a.restored), string(a.endpoint))))
 	}
 	body = append(body, a.status(env, b, len(visible))...)
-	a.restore.grow(len(visible))
+	a.restore = fitControls(a.restore, len(visible))
 	for i, t := range visible {
-		body = append(body, a.row(env, t, &a.restore.clicks[i]))
+		body = append(body, a.row(env, t, &a.restore[i]))
 	}
 	return body
 }
@@ -663,30 +671,30 @@ func (a *Archived) status(env scene, b binding, shown int) []layout.Widget {
 	switch {
 	case !b.live:
 		return []layout.Widget{
-			sayer(env, toneWarning, fmt.Sprintf("%s is %s; connect it to list its archived threads.", a.endpoint, state.PhaseName(b.phase))),
-			buttons(env, action{click: &a.connectTo, label: "Connect " + string(a.endpoint), variant: secondary}),
+			sayer(env, toneWarning, messages.ManageListArchivedBlocked(string(a.endpoint), state.PhaseName(b.phase))),
+			buttons(env, action{ctl: &a.connectTo, label: messages.ManageConnect(string(a.endpoint)), kind: chrome.ButtonSecondary}),
 		}
 	case a.err != nil:
-		return []layout.Widget{sayer(env, toneFailed, "Archived threads did not load: "+explain(a.err))}
+		return []layout.Widget{sayer(env, toneFailed, messages.ManageArchivedFailed(explain(a.err)))}
 	case a.loading && len(a.rows) == 0:
 		return []layout.Widget{sayer(env, toneDim, "Loading archived threads…")}
 	case a.loaded && len(a.rows) == 0:
-		return []layout.Widget{sayer(env, toneBody, "No archived threads on "+string(a.endpoint)+".")}
+		return []layout.Widget{sayer(env, toneBody, messages.ManageNoArchived(string(a.endpoint)))}
 	case len(a.rows) > 0 && shown == 0:
 		return []layout.Widget{sayer(env, toneBody, "No loaded archived thread matches the filter.")}
 	}
 	return nil
 }
 
-func (a *Archived) row(env scene, t state.ThreadSummary, restore *widget.Clickable) layout.Widget {
+func (a *Archived) row(env scene, t state.ThreadSummary, restore *form.Control) layout.Widget {
 	m := a.ops[t.ID]
 	running := m != nil && m.running()
 	title := displayTitle(t)
 	return func(gtx layout.Context) layout.Dimensions {
 		items := []layout.Widget{
 			sayer(env, toneHeading, title),
-			sayer(env, toneDim, fmt.Sprintf("%s · %s · updated %s", t.ID, cmp.Or(t.Cwd, "no working directory"), unixTime(t.UpdatedAt))),
-			buttons(env, action{click: restore, label: "Unarchive " + title, variant: secondary, off: running}),
+			sayer(env, toneDim, messages.ManageArchivedThread(t.ID, cmp.Or(t.Cwd, "no working directory"), unixTime(t.UpdatedAt))),
+			buttons(env, action{ctl: restore, label: messages.ManageUnarchive(title), kind: chrome.ButtonSecondary, off: running}),
 		}
 		if m != nil {
 			items = append(items, m.line(env))
@@ -696,24 +704,15 @@ func (a *Archived) row(env scene, t state.ThreadSummary, restore *widget.Clickab
 }
 
 func (a *Archived) endpointChoice(env scene) layout.Widget {
-	eps := env.View.Endpoints()
-	a.pick.grow(len(eps))
-	return func(gtx layout.Context) layout.Dimensions {
-		items := make([]layout.Widget, len(eps))
-		for i, e := range eps {
-			label := fmt.Sprintf("%s · %s", e.ID, state.PhaseName(e.Phase))
-			items[i] = func(gtx layout.Context) layout.Dimensions {
-				return option(gtx, env, optionSpec{click: &a.pick.clicks[i], label: label, selected: e.ID == a.endpoint, content: sayer(env, toneBody, label)})
-			}
-		}
-		return flow(gtx, theme.Space2, items...)
-	}
+	return endpointChoiceWidget(env, &a.pick, a.endpoint, func(e state.EndpointView) string {
+		return fmt.Sprintf("%s · %s", e.ID, state.PhaseName(e.Phase))
+	})
 }
 
 func (a *Archived) footer(b binding) []action {
 	return []action{
-		{click: &a.more, label: "Load more", variant: secondary, off: a.loading || a.cursor == ""},
-		{click: &a.reload, label: "Reload", variant: quiet, off: a.loading || !b.live},
+		{ctl: &a.more, label: "Load more", kind: chrome.ButtonSecondary, off: a.loading || a.cursor == ""},
+		{ctl: &a.reload, label: "Reload", kind: chrome.ButtonQuiet, off: a.loading || !b.live},
 	}
 }
 

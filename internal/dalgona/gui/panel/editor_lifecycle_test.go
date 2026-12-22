@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
+
 	"gioui.org/io/key"
 	"gioui.org/io/transfer"
 
@@ -19,17 +21,17 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
-func (h *harness) wantCommittedField(f *field, text string, selection textinput.Range) platform.SemanticNode {
+func (h *harness) wantCommittedField(f *form.Field, text string, selection textinput.Range) platform.SemanticNode {
 	h.t.Helper()
 	if h.closed+len(h.opened)+len(h.navigated) != 0 || len(h.intents) != 0 {
-		h.t.Fatalf("editing %s closed %d, opened %v, navigated %v, submitted %v", f.label, h.closed, h.opened, h.navigated, h.intents)
+		h.t.Fatalf("editing %s closed %d, opened %v, navigated %v, submitted %v", f.Label, h.closed, h.opened, h.navigated, h.intents)
 	}
-	n := h.ax.Find(h.t, f.label, platform.RoleTextField)
-	if !h.focused(f.editor.Tag()) || h.ax.Tree.Snapshot().Focus() != n.ID {
-		h.t.Fatalf("%s lost input or accessibility focus", f.label)
+	n := h.ax.Find(h.t, f.Label, platform.RoleTextField)
+	if !h.focused(f.Ensure().Tag()) || h.ax.Tree.Snapshot().Focus() != n.ID {
+		h.t.Fatalf("%s lost input or accessibility focus", f.Label)
 	}
-	if got := f.text(); got != text || n.Value != text || n.Selection != selection {
-		h.t.Fatalf("%s committed %q, accessible %q at %v; want %q at byte range %v", f.label, got, n.Value, n.Selection, text, selection)
+	if got := f.Text(); got != text || n.Value != text || n.Selection != selection {
+		h.t.Fatalf("%s committed %q, accessible %q at %v; want %q at byte range %v", f.Label, got, n.Value, n.Selection, text, selection)
 	}
 	return n
 }
@@ -41,7 +43,7 @@ func TestSideQuestionCompositionCommitsOnceWithoutSubmitting(t *testing.T) {
 	h.snap.Threads = []*state.ThreadView{idleThread(threadA, "Main")}
 	h.open(shell.Route{Panel: "btw", Thread: threadA})
 	question := &h.panels.btw.question
-	h.focus(question.editor.Tag())
+	h.focus(question.Ensure().Tag())
 	h.router.Queue(key.EditEvent{Text: "왜?"}, key.SelectionEvent{Start: 1, End: 1})
 	h.frame()
 	before := textinput.Range{Start: 3, End: 3}
@@ -70,7 +72,7 @@ func TestResumeFilterCancelAndRejectionPreserveSelectionForPaste(t *testing.T) {
 	h := resumeHarness(t)
 	h.ax = accesstest.New()
 	filter := &h.panels.resume.filter
-	h.focus(filter.editor.Tag())
+	h.focus(filter.Ensure().Tag())
 	h.take()
 	h.router.Queue(key.EditEvent{Text: "box"}, key.SelectionEvent{Start: 1, End: 3})
 	h.frame()

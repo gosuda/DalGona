@@ -13,6 +13,9 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
+	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
@@ -32,6 +35,74 @@ const samplePatchB = "--- a/cmd/dalgona/main.go\n" +
 	" package main\n" +
 	"+// added\n" +
 	" func main() {}\n"
+
+func TestChangesSelectedHunkReadOnly(t *testing.T) {
+	for _, size := range []image.Point{image.Pt(320, 820), image.Pt(720, 820)} {
+		t.Run(size.String(), func(t *testing.T) {
+			const patch = "@@ -8 +8 @@\n-old\n+new\n@@ -42 +42 @@\n-before\n+after  \n"
+			h := newHarness(t)
+			h.docked, h.size, h.thread = true, size, threadA
+			tv := idleThread(threadA, "Parser work")
+			tv.Turns = []state.TurnView{{ID: "turn", Items: []state.ItemView{{
+				Key:    state.ItemKey{Turn: "turn", Item: "item"},
+				Header: rpc.ItemHeader{ID: "item", Type: rpc.KindFileChange},
+				Changes: []rpc.FileChange{
+					{Path: "a/main.go", Kind: rpc.KindUpdate, Diff: samplePatchB},
+					{Path: "b/main.go", Kind: rpc.KindUpdate, Diff: patch},
+				},
+			}}}}
+			h.snap.Threads = []*state.ThreadView{tv}
+			h.open(shell.Route{Panel: "changes", Thread: threadA})
+			h.want("package main")
+			h.click("b/main.go")
+			for _, mode := range []string{"Split", "Unified"} {
+				h.click(mode)
+				h.want("2/2", "@@ -8 +8 @@", "@@ -42 +42 @@", "before", "after")
+				h.reject("package main")
+			}
+			h.click("Quote")
+			if len(h.quotes) != 1 || h.quotes[0] != "`b/main.go`\n```diff\n"+patch+"```" {
+				t.Errorf("selected patch quoted as %q", h.quotes)
+			}
+			if len(h.intents) != 0 || len(h.opened) != 0 {
+				t.Fatalf("reading changes dispatched %v or opened %v", h.intents, h.opened)
+			}
+		})
+	}
+}
+
+func TestReviewStartOnceOnOriginAndIgnoreReplacedResult(t *testing.T) {
+	h := newHarness(t, endpointOf(local, "local", client.PhaseConnected), endpointOf(box, "box", client.PhaseConnected))
+	h.thread = threadB
+	h.size = image.Pt(900, 600)
+	h.snap.Threads = []*state.ThreadView{idleThread(threadA, "Local"), idleThread(threadB, "Remote")}
+	h.open(shell.Route{Panel: "review", Thread: threadB})
+	h.choose("Commit")
+	h.typeInto(&h.panels.review.commit, "aBc123")
+	if len(h.intents) != 0 {
+		t.Fatalf("choosing a target dispatched %v", h.intents)
+	}
+	h.click("Start review")
+	call := h.call("review/start")
+	h.running(call)
+	h.click("Start review")
+	p := params[rpc.ReviewStartParams](t, call)
+	if len(h.methods()) != 1 || !call.Operation || call.Endpoint != box || p.ThreadID != threadB.Thread || p.Target.Type != reviewCommit || p.Target.SHA != "aBc123" {
+		t.Fatalf("review calls %v, origin %v, params %+v", h.methods(), call.Endpoint, p)
+	}
+	requireReplacementReviewSurvives(t, h, call)
+}
+
+func requireReplacementReviewSurvives(t *testing.T, h *harness, call state.Call) {
+	t.Helper()
+	h.open(shell.Route{Panel: "review", Thread: threadA})
+	h.choose("Base branch")
+	h.typeInto(&h.panels.review.branch, "topic")
+	h.answer(call, rpc.ReviewStartResponse{ReviewThreadID: "stale"})
+	if h.closed != 0 || len(h.navigated) != 0 || !h.focused(h.panels.review.branch.Ensure().Tag()) || h.panels.review.branch.Text() != "topic" {
+		t.Fatal("obsolete review completion disturbed the replacement review")
+	}
+}
 
 func TestChangesPanelEmptyState(t *testing.T) {
 	h := newHarness(t)
@@ -100,7 +171,7 @@ func TestChangesPanelAggregatesFiltersCyclesSplitsAndQuotes(t *testing.T) {
 		t.Fatalf("Quote emitted %+v, want fenced diff for cmd/dalgona/main.go", h.quotes)
 	}
 
-	ed := h.changes.panel.ensureFilter()
+	ed := h.changes.panel.filter.Ensure()
 	h.focus(ed.Tag())
 	if !h.changes.TextInputFocused(h.gtx(new(op.Ops))) {
 		t.Fatal("TextInputFocused returned false while Changes filter editor held focus")
@@ -242,7 +313,7 @@ func TestDockedChangesArrowsRequireFocusInsideDrawer(t *testing.T) {
 	h.press(key.NameLeftArrow, 0)
 	h.want("1/2")
 
-	h.focus(&h.changes.panel.nextBtn.Clickable)
+	h.focus(h.changes.panel.nextBtn.Tag())
 	h.press(key.NameRightArrow, 0)
 	h.want("2/2")
 	h.press(key.NameLeftArrow, 0)
@@ -305,5 +376,350 @@ func TestFormatChangesASTHeaderPluralization(t *testing.T) {
 				t.Fatalf("formatChangesASTHeader() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+const (
+	targetPatchOne   = "@@ -1,2 +1,2 @@\n ctx-one\n-old-one\n+new-one\n"
+	targetPatchTwo   = "@@ -1,2 +1,2 @@\n ctx-two\n-old-two\n+new-two\n"
+	targetPatchThree = "@@ -1,2 +1,2 @@\n ctx-three\n-old-three\n+new-three\n"
+)
+
+func changesRouteFixture() *state.ThreadView {
+	tv := idleThread(threadA, "Parser work")
+	tv.Turns = []state.TurnView{
+		{ID: "turn-1", Items: []state.ItemView{{
+			Key:     state.ItemKey{Turn: "turn-1", Item: "item-1"},
+			Header:  rpc.ItemHeader{ID: "item-1", Type: rpc.KindFileChange},
+			Changes: []rpc.FileChange{{Path: "src/main.go", Kind: rpc.KindUpdate, Diff: targetPatchOne}},
+		}}},
+		{ID: "turn-2", Items: []state.ItemView{{
+			Key:    state.ItemKey{Turn: "turn-2", Item: "item-2"},
+			Header: rpc.ItemHeader{ID: "item-2", Type: rpc.KindFileChange},
+			Changes: []rpc.FileChange{
+				{Path: "src/main.go", Kind: rpc.KindUpdate, Diff: targetPatchTwo},
+				{Path: "src//main.go", Kind: rpc.KindUpdate, Diff: targetPatchThree},
+			},
+		}}},
+	}
+	return tv
+}
+
+func TestChangesRouteTurnAndPathSelectsExactOccurrenceAndBackRestoresList(t *testing.T) {
+	h := newHarness(t)
+	h.docked = true
+	h.size = image.Pt(480, 820)
+	h.thread = threadA
+	h.snap.Threads = []*state.ThreadView{changesRouteFixture()}
+	h.open(shell.Route{Panel: "changes", Thread: threadA, Turn: "turn-2", Context: "src/main.go"})
+	h.want("Back", "2/3", "new-two")
+	h.reject("new-one", "new-three")
+
+	h.click("Quote")
+	if len(h.quotes) != 1 || h.quotes[0] != "`src/main.go`\n```diff\n"+targetPatchTwo+"```" {
+		t.Fatalf("quote from exact route detail = %q", h.quotes)
+	}
+	requireNoReviewStart(t, h, "Quote in route detail")
+	if len(h.opened) != 0 {
+		t.Fatalf("route detail opened %v, want read-only subview only", h.opened)
+	}
+
+	h.click("Split")
+	h.docked = false
+	h.settle()
+	h.want("Back", "2/3", "new-two")
+	h.reject("new-one", "new-three")
+	h.docked = true
+	h.settle()
+	h.want("Back", "2/3", "new-two")
+	if !h.changes.panel.split {
+		t.Fatal("threshold switch lost split side")
+	}
+	requireNoReviewStart(t, h, "threshold switch in route detail")
+
+	h.click("Back")
+	h.want("2/3", "new-two", "src/main.go")
+	h.reject("Back", "new-one")
+	if !h.focused(h.changes.panel.fileClicks[1].Tag()) {
+		t.Fatal("Back did not restore keyboard focus to the selected file row")
+	}
+	if len(h.opened) != 0 {
+		t.Fatalf("Back opened %v", h.opened)
+	}
+	requireNoReviewStart(t, h, "Back from route detail")
+}
+
+func TestChangesRoutePathMatchingDoesNotMergeDistinctPaths(t *testing.T) {
+	h := newHarness(t)
+	h.docked, h.size, h.thread = true, image.Pt(480, 820), threadA
+	h.snap.Threads = []*state.ThreadView{changesRouteFixture()}
+	h.open(shell.Route{Panel: "changes", Thread: threadA, Turn: "turn-2", Context: "src//main.go"})
+	h.want("3/3", "new-three")
+	h.reject("new-one", "new-two")
+	requireNoReviewStart(t, h, "distinct raw path route")
+}
+
+func TestChangesRoutePagesUntilTarget(t *testing.T) {
+	h := newHarness(t)
+	tv := changesRouteFixture()
+	tv.Turns = tv.Turns[1:]
+	h.snap.Threads = []*state.ThreadView{tv}
+	h.open(shell.Route{Panel: "changes", Thread: threadA, Turn: "turn-1", Context: "src/main.go"})
+	if got := h.take(); len(got) != 1 || got[0] != (state.LoadOlder{Thread: threadA}) {
+		t.Fatalf("older history requests = %v, want one", got)
+	}
+	tv.LoadingOlder = true
+	h.settle()
+	if got := h.take(); len(got) != 0 {
+		t.Fatalf("requests during paging = %v", got)
+	}
+	h.snap.Threads = []*state.ThreadView{changesRouteFixture()}
+	h.settle()
+	h.want("Back", "new-one")
+	if got := h.take(); len(got) != 0 {
+		t.Fatalf("requests after resolution = %v", got)
+	}
+}
+
+func TestChangesInitialPreviewKeepsIdentity(t *testing.T) {
+	h := newHarness(t)
+	tv := changesRouteFixture()
+	tv.Turns = tv.Turns[1:]
+	h.snap.Threads = []*state.ThreadView{tv}
+	h.open(shell.Route{Panel: "changes", Thread: threadA})
+	h.want("new-two")
+	h.snap.Threads = []*state.ThreadView{changesRouteFixture()}
+	h.settle()
+	h.click("Quote")
+	if len(h.quotes) != 1 || !strings.Contains(h.quotes[0], "new-two") {
+		t.Fatalf("quote after earlier change arrived = %q", h.quotes)
+	}
+}
+
+func TestChangesRouteDetailWaitsForLateSource(t *testing.T) {
+	h := newHarness(t)
+	h.docked, h.size, h.thread = true, image.Pt(480, 820), threadA
+	partial := changesRouteFixture()
+	partial.Turns = partial.Turns[:1]
+	h.snap.Threads = []*state.ThreadView{partial}
+	h.open(shell.Route{Panel: "changes", Thread: threadA, Turn: "turn-2", Context: "src/main.go"})
+	h.want("Back")
+	h.reject("new-one", "new-two")
+	h.snap.Threads = []*state.ThreadView{changesRouteFixture()}
+	h.settle()
+	h.want("Back", "2/3", "new-two")
+	h.reject("new-one", "new-three")
+	requireNoReviewStart(t, h, "late route source")
+}
+
+func TestChangesRouteUnavailableTargetFallsBackToList(t *testing.T) {
+	h := newHarness(t)
+	h.docked, h.size, h.thread = true, image.Pt(480, 820), threadA
+	tv := changesRouteFixture()
+	tv.Turns = tv.Turns[:1]
+	tv.HistoryComplete = true
+	h.snap.Threads = []*state.ThreadView{tv}
+	h.open(shell.Route{Panel: "changes", Thread: threadA, Turn: "turn-9", Context: "src/main.go"})
+	h.want("1/1", "new-one")
+	h.reject("Back")
+	requireNoReviewStart(t, h, "unavailable route target")
+}
+
+func TestChangesFileRowDrillsIntoDetailAndBackKeepsFilterAndSide(t *testing.T) {
+	h := newHarness(t)
+	h.docked, h.size, h.thread = true, image.Pt(480, 820), threadA
+	tv := idleThread(threadA, "Parser work")
+	tv.Turns = []state.TurnView{
+		{ID: "turn-1", Items: []state.ItemView{{
+			Key:     state.ItemKey{Turn: "turn-1", Item: "item-1"},
+			Header:  rpc.ItemHeader{ID: "item-1", Type: rpc.KindFileChange},
+			Changes: []rpc.FileChange{{Path: "a/main.go", Kind: rpc.KindUpdate, Diff: targetPatchOne}},
+		}}},
+		{ID: "turn-2", Items: []state.ItemView{{
+			Key:     state.ItemKey{Turn: "turn-2", Item: "item-2"},
+			Header:  rpc.ItemHeader{ID: "item-2", Type: rpc.KindFileChange},
+			Changes: []rpc.FileChange{{Path: "b/main.go", Kind: rpc.KindUpdate, Diff: targetPatchTwo}},
+		}}},
+	}
+	h.snap.Threads = []*state.ThreadView{tv}
+	h.open(shell.Route{Panel: "changes", Thread: threadA})
+	ed := h.changes.panel.filter.Ensure()
+	if err := ed.SetDraft(textinput.Draft{Text: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	h.settle()
+	h.want("1/2", "a/main.go", "b/main.go")
+
+	h.click("b/main.go")
+	h.want("Back", "2/2", "new-two")
+	h.reject("new-one", "a/main.go")
+	if len(h.opened) != 0 {
+		t.Fatalf("file activation opened %v, want read-only subview", h.opened)
+	}
+	requireNoReviewStart(t, h, "file row drill-in")
+
+	h.click("Split")
+	h.click("Back")
+	h.want("2/2", "a/main.go", "b/main.go", "new-two")
+	h.reject("Back")
+	if got := h.changes.panel.filter.Text(); got != "main" {
+		t.Fatalf("Back lost grouped filter %q, want %q", got, "main")
+	}
+	if !h.changes.panel.split {
+		t.Fatal("Back lost split side")
+	}
+	if !h.focused(h.changes.panel.fileClicks[1].Tag()) {
+		t.Fatal("Back did not restore keyboard focus to the drilled file row")
+	}
+	requireNoReviewStart(t, h, "Back from drilled file")
+}
+
+func TestChangesBackRestoresFocusByKeyWhenFilesShiftBeforeDrilledRow(t *testing.T) {
+	h := newHarness(t)
+	h.docked, h.size, h.thread = true, image.Pt(480, 820), threadA
+	tv := idleThread(threadA, "Parser work")
+	tv.Turns = []state.TurnView{
+		{ID: "turn-1", Items: []state.ItemView{{
+			Key:     state.ItemKey{Turn: "turn-1", Item: "item-1"},
+			Header:  rpc.ItemHeader{ID: "item-1", Type: rpc.KindFileChange},
+			Changes: []rpc.FileChange{{Path: "a/main.go", Kind: rpc.KindUpdate, Diff: targetPatchOne}},
+		}}},
+		{ID: "turn-2", Items: []state.ItemView{{
+			Key:     state.ItemKey{Turn: "turn-2", Item: "item-2"},
+			Header:  rpc.ItemHeader{ID: "item-2", Type: rpc.KindFileChange},
+			Changes: []rpc.FileChange{{Path: "b/main.go", Kind: rpc.KindUpdate, Diff: targetPatchTwo}},
+		}}},
+	}
+	h.snap.Threads = []*state.ThreadView{tv}
+	h.open(shell.Route{Panel: "changes", Thread: threadA})
+	if err := h.changes.panel.filter.Ensure().SetDraft(textinput.Draft{Text: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	h.settle()
+	h.want("1/2", "a/main.go", "b/main.go")
+
+	h.click("b/main.go")
+	h.want("Back", "2/2", "new-two")
+
+	h.click("Split")
+	shifted := idleThread(threadA, "Parser work")
+	shifted.Turns = []state.TurnView{
+		{ID: "turn-0", Items: []state.ItemView{{
+			Key:     state.ItemKey{Turn: "turn-0", Item: "item-0"},
+			Header:  rpc.ItemHeader{ID: "item-0", Type: rpc.KindFileChange},
+			Changes: []rpc.FileChange{{Path: "0/main.go", Kind: rpc.KindUpdate, Diff: "@@ -1,2 +1,2 @@\n ctx-zero\n-old-zero\n+new-zero\n"}},
+		}}},
+		{ID: "turn-1", Items: []state.ItemView{{
+			Key:     state.ItemKey{Turn: "turn-1", Item: "item-1"},
+			Header:  rpc.ItemHeader{ID: "item-1", Type: rpc.KindFileChange},
+			Changes: []rpc.FileChange{{Path: "a/main.go", Kind: rpc.KindUpdate, Diff: targetPatchOne}},
+		}}},
+		{ID: "turn-2", Items: []state.ItemView{{
+			Key:     state.ItemKey{Turn: "turn-2", Item: "item-2"},
+			Header:  rpc.ItemHeader{ID: "item-2", Type: rpc.KindFileChange},
+			Changes: []rpc.FileChange{{Path: "b/main.go", Kind: rpc.KindUpdate, Diff: targetPatchTwo}},
+		}}},
+	}
+	h.snap.Threads = []*state.ThreadView{shifted}
+	h.settle()
+	h.want("3/3", "new-two")
+	h.reject("new-zero", "new-one")
+
+	h.click("Back")
+	h.want("3/3", "0/main.go", "a/main.go", "b/main.go", "new-two")
+	h.reject("Back", "new-zero")
+	if got := h.changes.panel.filter.Text(); got != "main" {
+		t.Fatalf("Back lost grouped filter %q, want %q", got, "main")
+	}
+	if !h.changes.panel.split {
+		t.Fatal("Back lost split side")
+	}
+	if !h.focused(h.changes.panel.fileClicks[2].Tag()) {
+		t.Fatal("Back did not restore keyboard focus to the drilled row after files shifted before it")
+	}
+	requireNoReviewStart(t, h, "Back after files shifted")
+}
+
+func TestChangesDetailSiblingInsertAndRemovalKeepsOrRetiresDrilledFile(t *testing.T) {
+	const (
+		diffFirst    = "@@ -1,2 +1,2 @@\n ctx-first\n-old-first\n+new-first\n"
+		diffMiddle   = "@@ -1,2 +1,2 @@\n ctx-middle\n-old-middle\n+new-middle\n"
+		diffLast     = "@@ -1,2 +1,2 @@\n ctx-last\n-old-last\n+new-last\n"
+		diffInserted = "@@ -1,2 +1,2 @@\n ctx-inserted\n-old-inserted\n+new-inserted\n"
+	)
+	first := rpc.FileChange{Path: "a/first.go", Kind: rpc.KindUpdate, Diff: diffFirst}
+	middle := rpc.FileChange{Path: "b/middle.go", Kind: rpc.KindUpdate, Diff: diffMiddle}
+	last := rpc.FileChange{Path: "c/last.go", Kind: rpc.KindUpdate, Diff: diffLast}
+	inserted := rpc.FileChange{Path: "x/inserted.go", Kind: rpc.KindUpdate, Diff: diffInserted}
+	withFiles := func(files ...rpc.FileChange) *state.ThreadView {
+		tv := idleThread(threadA, "Parser work")
+		tv.Turns = []state.TurnView{{
+			ID: "turn-1",
+			Items: []state.ItemView{{
+				Key:     state.ItemKey{Turn: "turn-1", Item: "item-1"},
+				Header:  rpc.ItemHeader{ID: "item-1", Type: rpc.KindFileChange},
+				Changes: files,
+			}},
+		}}
+		return tv
+	}
+
+	h := newHarness(t)
+	h.docked, h.size, h.thread = true, image.Pt(480, 820), threadA
+	h.snap.Threads = []*state.ThreadView{withFiles(first, middle, last)}
+	h.open(shell.Route{Panel: "changes", Thread: threadA})
+	h.click("b/middle.go")
+	h.want("Back", "2/3", "b/middle.go", "new-middle")
+	h.reject("a/first.go", "c/last.go", "new-first", "new-last")
+
+	h.snap.Threads = []*state.ThreadView{withFiles(first, inserted, middle, last)}
+	h.settle()
+	h.want("Back", "3/4", "b/middle.go", "new-middle")
+	h.reject("x/inserted.go", "a/first.go", "c/last.go", "new-inserted", "new-first", "new-last")
+
+	h.click("Quote")
+	if len(h.quotes) != 1 || h.quotes[0] != "`b/middle.go`\n```diff\n"+diffMiddle+"```" {
+		t.Fatalf("quote after sibling insertion = %q, want drilled middle diff", h.quotes)
+	}
+
+	h.snap.Threads = []*state.ThreadView{withFiles(first, last)}
+	h.settle()
+	requireRetiredChangesDetail(t, h)
+
+	h.click("Back")
+	h.want("1/2", "a/first.go", "c/last.go", "new-first")
+	h.reject("Back", "b/middle.go", "new-last", "This change is no longer available.")
+	if len(h.quotes) != 1 {
+		t.Fatalf("Back from retired detail emitted quotes %q", h.quotes)
+	}
+	if len(h.opened) != 0 {
+		t.Fatalf("Back from retired detail opened %v", h.opened)
+	}
+	requireNoReviewStart(t, h, "Back from retired detail")
+}
+
+func requireRetiredChangesDetail(t *testing.T, h *harness) {
+	t.Helper()
+	h.ax = accesstest.New()
+	h.frame()
+	status := h.ax.Find(t, "This change is no longer available.", platform.RoleStatus)
+	if status.Bounds.Empty() || status.Action != "" {
+		t.Fatalf("retired detail status %+v, want visible published status without action", status)
+	}
+	h.want("Back", "This change is no longer available.")
+	h.reject("a/first.go", "b/middle.go", "c/last.go", "x/inserted.go", "new-first", "new-middle", "new-last", "new-inserted", "Quote", "Callers")
+	for _, action := range []string{"Quote", "Callers"} {
+		if _, ok := h.button(action); ok {
+			t.Fatalf("retired detail still exposes a native %s button", action)
+		}
+	}
+	if len(h.quotes) != 1 {
+		t.Fatalf("retired detail emitted quotes %q, want only the earlier drilled quote", h.quotes)
+	}
+	if len(h.opened) != 0 {
+		t.Fatalf("retired detail opened %v", h.opened)
+	}
+	if got := h.take(); len(got) != 0 {
+		t.Fatalf("retired detail dispatched intents %v", got)
 	}
 }

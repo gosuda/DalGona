@@ -53,10 +53,10 @@ func (h *harness) textPoint(text string) f32.Point {
 	return f32.Pt(float32(pl.text.X)+caret.X, float32(pl.y+pl.text.Y)+caret.Y+height/2)
 }
 
-func (h *harness) tap(at f32.Point, mods key.Modifiers) {
+func (h *harness) tap(at f32.Point) {
 	h.router.Queue(
-		pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: at, Modifiers: mods},
-		pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: at, Modifiers: mods},
+		pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: at},
+		pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: at},
 	)
 	h.frame()
 }
@@ -89,7 +89,7 @@ func foldedCode() string {
 
 func TestFoldedCodeSurvivesNewRowsAndLineMovementSkipsIt(t *testing.T) {
 	withTranscript(t, assistantTurn(foldedCode()), func(t *testing.T, h *harness) {
-		h.tap(h.textPoint("Intro"), 0)
+		h.tap(h.textPoint("Intro"))
 		h.keyPress(key.NameDownArrow, key.ModShift)
 		h.keyPress(key.NameDownArrow, key.ModShift)
 		if b := h.focusBlock(); b != 1 {
@@ -107,7 +107,7 @@ func TestFoldedCodeSurvivesNewRowsAndLineMovementSkipsIt(t *testing.T) {
 		if h.has("code 2") {
 			t.Fatal("a new transcript row unfolded the code block")
 		}
-		h.tap(h.textPoint("Intro"), 0)
+		h.tap(h.textPoint("Intro"))
 		h.keyPress(key.NameDownArrow, key.ModShift)
 		h.keyPress(key.NameDownArrow, key.ModShift)
 		if b := h.focusBlock(); b != 2 {
@@ -148,7 +148,7 @@ func TestTripleClickSelectsOneVisualLine(t *testing.T) {
 	withTranscript(t, assistantTurn(paragraph), func(t *testing.T, h *harness) {
 		at := h.textPoint("word00")
 		for range 3 {
-			h.tap(at, 0)
+			h.tap(at)
 		}
 		h.keyPress("C", key.ModShortcut)
 		_, content, ok := h.router.WriteClipboard()
@@ -170,17 +170,17 @@ func TestLinksOpenThroughTheInjectedOpenerOnlyForAllowedSchemes(t *testing.T) {
 	}}
 	text := "Read [the docs](https://example.com/guide) or [this one](javascript:alert(1)) now."
 	withTranscriptDeps(t, "", deps, assistantTurn(text), func(t *testing.T, h *harness) {
-		h.tap(h.textPoint("Read"), 0)
+		h.tap(h.textPoint("Read"))
 		h.frame()
 		if len(opened) != 0 {
 			t.Fatalf("a click on plain text opened %v", opened)
 		}
-		h.tap(h.textPoint("the docs"), 0)
+		h.tap(h.textPoint("the docs"))
 		h.frame()
 		if !slices.Equal(opened, []string{"https://example.com/guide"}) || h.tr.notice != "Opened https://example.com/guide" {
 			t.Fatalf("the https link opened %v with notice %q", opened, h.tr.notice)
 		}
-		h.tap(h.textPoint("this one"), 0)
+		h.tap(h.textPoint("this one"))
 		h.frame()
 		if len(opened) != 1 || !strings.HasPrefix(h.tr.notice, "The link did not open: ") || !strings.Contains(h.tr.notice, "does not use https, http, or mailto") {
 			t.Fatalf("the javascript link opened %v with notice %q", opened, h.tr.notice)

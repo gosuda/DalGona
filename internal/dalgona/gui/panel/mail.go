@@ -4,8 +4,11 @@ package panel
 
 import (
 	"errors"
-	"fmt"
-	"strconv"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 
 	"gioui.org/layout"
 
@@ -30,7 +33,7 @@ type mailPanel struct {
 	phase   mailPhase
 	mail    rpc.MailStatus
 	readErr string
-	retry   Button
+	retry   form.Control
 	toggle  operation
 }
 
@@ -116,7 +119,7 @@ func (p *mailPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	n, row := rows(content)
 	return s.show(gtx, Content{
 		Title: titles["mail"], Context: ThreadContext(s.env.View, p.thread), Rows: n, Row: row,
-		Actions: []layout.Widget{p.toggle.button(s, label, "Changing", Point)},
+		Actions: []layout.Widget{p.toggle.button(s, label, "Changing", chrome.ButtonPoint)},
 	})
 }
 
@@ -125,12 +128,12 @@ func (p *mailPanel) state(s *scene) []layout.Widget {
 	case mailLoading:
 		return []layout.Widget{s.note("Reading mail status.")}
 	case mailUnavailable:
-		return []layout.Widget{s.para(fmt.Sprintf("Mail is unavailable on %s. Open the thread in dalgona to use mail.", endpointName(s.env.View, p.thread.Endpoint)))}
+		return []layout.Widget{s.para(messages.PanelMailUnavailable(endpointName(s.env.View, p.thread.Endpoint)))}
 	case mailUnreadable:
 		return []layout.Widget{
-			s.alert("The mail status could not be read: " + p.readErr),
+			s.alert(messages.PanelMailReadFailed(p.readErr)),
 			func(gtx layout.Context) layout.Dimensions {
-				return p.retry.Layout(gtx, s.frame, s.env, "Try again", Secondary)
+				return p.retry.Button(gtx, s.frame.Focusable, s.env, "Try again", chrome.ButtonSecondary)
 			},
 		}
 	case mailLoaded:
@@ -139,23 +142,9 @@ func (p *mailPanel) state(s *scene) []layout.Widget {
 	if p.mail.RunOnMail {
 		word = "Run-on-mail is on"
 	}
-	out := []layout.Widget{s.legend(word), s.note(countMail(p.mail.Pending) + " · " + countAutoTurns(p.mail.AutoTurns))}
+	out := []layout.Widget{s.legend(word), s.note(messages.PanelMailStatus(p.mail.Pending, p.mail.AutoTurns))}
 	if p.mail.HeldReason != "" {
 		out = append(out, s.para(p.mail.HeldReason))
 	}
 	return out
-}
-
-func countMail(n int) string {
-	if n == 1 {
-		return "1 message pending"
-	}
-	return strconv.Itoa(n) + " messages pending"
-}
-
-func countAutoTurns(n int) string {
-	if n == 1 {
-		return "1 automatic turn"
-	}
-	return strconv.Itoa(n) + " automatic turns"
 }

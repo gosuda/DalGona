@@ -118,7 +118,7 @@ func checkRefusedArgumentsBudget(t *testing.T, h *harness, f *viewField) *row {
 
 func focusRawArgumentsCopy(t *testing.T, h *harness, row *row) {
 	t.Helper()
-	tag := &row.sourceActions.rawCode
+	tag := row.sourceActions.rawCode.Tag()
 	for range len(h.tr.review.tags) {
 		h.keyPress(key.NameTab, 0)
 		if h.router.Source().Focused(tag) {
@@ -198,8 +198,8 @@ func checkVisibleArgumentProjection(t *testing.T, h *harness, oversize bool) {
 
 func makeArgumentsCold(t *testing.T, h *harness) {
 	t.Helper()
-	h.tr.panes[h.key].rows[identity(h.key, "tool", "call")].toggle.Click()
-	h.tr.panes[h.key].rows[identity(h.key, "last", "spill")].toggle.Click()
+	h.activateControl(&h.tr.panes[h.key].rows[identity(h.key, "tool", "call")].toggle)
+	h.activateControl(&h.tr.panes[h.key].rows[identity(h.key, "last", "spill")].toggle)
 	h.settle()
 	h.size = image.Pt(800, 120)
 	h.frame()

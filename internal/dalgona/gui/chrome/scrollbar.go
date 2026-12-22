@@ -16,7 +16,9 @@ import (
 )
 
 type Scrollbar struct {
-	bar widget.Scrollbar
+	bar          widget.Scrollbar
+	pending      *layout.List
+	pendingIndex int
 }
 
 func (s *Scrollbar) Dragging() bool {
@@ -45,6 +47,7 @@ func (s *Scrollbar) LayoutList(gtx layout.Context, p theme.Palette, list *layout
 	if dims.Size.X <= 0 || dims.Size.Y <= 0 {
 		return dims
 	}
+	s.correctPendingReveal(gtx, list, count)
 	start, end := listViewport(list.Position, count, dims.Size.Y)
 	if end-start >= 1 {
 		return dims
@@ -60,6 +63,45 @@ func (s *Scrollbar) LayoutList(gtx layout.Context, p theme.Palette, list *layout
 		gtx.Execute(op.InvalidateCmd{})
 	}
 	return dims
+}
+
+func (s *Scrollbar) correctPendingReveal(gtx layout.Context, list *layout.List, count int) {
+	if s.pending != list {
+		return
+	}
+	index := s.pendingIndex
+	s.pending = nil
+	if index < count && list.Position.First == index && list.Position.Offset > 0 {
+		list.ScrollTo(index)
+		gtx.Execute(op.InvalidateCmd{})
+	}
+}
+
+func (s *Scrollbar) RevealListItem(list *layout.List, index, count int) bool {
+	if index < 0 || index >= count {
+		return false
+	}
+	if s.pending == list && s.pendingIndex == index {
+		return false
+	}
+	s.pending = nil
+	pos := list.Position
+	last := pos.First + pos.Count - 1
+	if listItemOutside(pos, index) {
+		list.ScrollTo(index)
+		return true
+	}
+	if index != last || index == pos.First || pos.OffsetLast >= 0 {
+		return false
+	}
+	list.Position.Offset -= pos.OffsetLast
+	list.Position.BeforeEnd = true
+	s.pending, s.pendingIndex = list, index
+	return true
+}
+
+func listItemOutside(pos layout.Position, index int) bool {
+	return index < pos.First || index >= pos.First+pos.Count || index == pos.First && pos.Offset > 0
 }
 
 func (s *Scrollbar) paint(gtx layout.Context, p theme.Palette, size image.Point, start, end float32) {

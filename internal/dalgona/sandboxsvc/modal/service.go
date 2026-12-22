@@ -11,14 +11,18 @@ import (
 	"time"
 
 	sdk "github.com/modal-labs/modal-client/go"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dalgona/sandboxsvc"
 )
 
 func isModalGone(err error) bool {
-	_, ok := errors.AsType[sdk.NotFoundError](err)
-	return ok
+	if _, ok := errors.AsType[sdk.NotFoundError](err); ok {
+		return true
+	}
+	return status.Code(err) == codes.NotFound
 }
 
 const defaultImage = "docker.io/library/buildpack-deps:stable"

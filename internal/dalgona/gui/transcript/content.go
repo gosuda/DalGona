@@ -136,6 +136,7 @@ type loader struct {
 	projectionOwner *loader
 	projectionHolds []*byte
 	cachedSource    int
+	suspendedBytes  int
 }
 
 type sourceHold struct {
@@ -146,7 +147,7 @@ type sourceHold struct {
 func (l *loader) holdSource(backing *byte, size int) (func(), bool) {
 	l.holdMu.Lock()
 	defer l.holdMu.Unlock()
-	if !l.addSourceHold(backing, size, residentBudget-l.heldSourceBytes()) {
+	if !l.addSourceHold(backing, size, residentBudget-l.suspendedBytes-l.heldSourceBytes()) {
 		return nil, false
 	}
 	return sync.OnceFunc(func() { l.releaseSource(backing) }), true

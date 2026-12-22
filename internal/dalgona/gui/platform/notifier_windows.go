@@ -14,6 +14,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const (
@@ -549,7 +551,7 @@ func winrtFactory(class string, iid *winrtGUID) (*winrtObject, error) {
 	defer deleteWinrtString(name)
 	var factory *winrtObject
 	if hr, _, _ := procRoGetActivationFactory.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(iid)), uintptr(unsafe.Pointer(&factory))); winrtFailed(hr) { //nolint:gosec // RoGetActivationFactory reads the class name and IID and writes the factory
-		return nil, winrtError("load the Windows Runtime class "+class+"; update Windows", hr)
+		return nil, winrtError(messages.PlatformWinRTLoadClass(class), hr)
 	}
 	return factory, nil
 }
@@ -562,7 +564,7 @@ func winrtInstance(class string) (*winrtObject, error) {
 	defer deleteWinrtString(name)
 	var instance *winrtObject
 	if hr, _, _ := procRoActivateInstance.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&instance))); winrtFailed(hr) { //nolint:gosec // RoActivateInstance reads the class name and writes the instance
-		return nil, winrtError("create the Windows Runtime object "+class+"; update Windows", hr)
+		return nil, winrtError(messages.PlatformWinRTCreateObject(class), hr)
 	}
 	return instance, nil
 }

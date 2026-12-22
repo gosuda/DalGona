@@ -17,6 +17,7 @@ import (
 	"gioui.org/layout"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
@@ -172,7 +173,7 @@ func readImages(paths []string) ([]imageFile, []string) {
 	for _, p := range paths {
 		name := filepath.Base(p)
 		if len(images) >= imageLimit || total > imageTotalBytes {
-			failed = append(failed, skippedImage(name))
+			failed = append(failed, messages.ComposerSkippedImage(name, imageLimit, imageTotalBytes>>20))
 			continue
 		}
 		data, err := readImage(p)
@@ -184,10 +185,6 @@ func readImages(paths []string) ([]imageFile, []string) {
 		images = append(images, imageFile{name: name, data: data})
 	}
 	return images, failed
-}
-
-func skippedImage(name string) string {
-	return fmt.Sprintf("%s: skipped; attachments hold at most %d images and %d MiB per message", name, imageLimit, imageTotalBytes>>20)
 }
 
 func readImage(path string) ([]byte, error) {

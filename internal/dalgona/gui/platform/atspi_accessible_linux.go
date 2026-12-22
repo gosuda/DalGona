@@ -4,13 +4,14 @@ package platform
 
 import (
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 
 	"github.com/godbus/dbus/v5"
+
 	"github.com/gosuda/dalgona/internal/dal/textinput"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const (
@@ -66,6 +67,7 @@ var atspiRoles = [...]atspiRoleInfo{
 	RoleMenu:         {33, "menu", nil},
 	RoleStatus:       {54, "status bar", map[string]string{"live": "polite", "container-live": "polite", "container-live-role": "status"}},
 	RoleSeparator:    {50, "separator", nil},
+	RoleAlert:        {2, "alert", map[string]string{"live": "assertive", "container-live": "assertive", "container-live-role": "alert"}},
 	RoleError:        {2, "alert", nil},
 }
 
@@ -389,7 +391,7 @@ var atspiNodeInterfaces = []struct {
 	name    string
 	applies func(o *atspiObject) bool
 }{
-	{atspiAction, func(o *atspiObject) bool { return o.node.Action != "" }},
+	{atspiAction, func(o *atspiObject) bool { return o.node.Action != "" || o.adjustable() }},
 	{atspiText, func(o *atspiObject) bool { return atspiHasText(o.node) }},
 	{atspiEditableText, func(o *atspiObject) bool { return o.node.Role == RoleTextField }},
 	{atspiSelection, func(o *atspiObject) bool { return len(atspiSelectableChildren(o.snap, o.node)) > 0 }},
@@ -398,6 +400,7 @@ var atspiNodeInterfaces = []struct {
 		_, ok := o.cellPlace()
 		return ok
 	}},
+	{atspiValue, func(o *atspiObject) bool { return o.adjustable() }},
 }
 
 func (o *atspiObject) request(action AccessibilityAction, value string, selection textinput.Range) ([]any, error) {
@@ -405,7 +408,7 @@ func (o *atspiObject) request(action AccessibilityAction, value string, selectio
 		return nil, dbus.Error{Name: "org.freedesktop.DBus.Error.UnknownObject", Body: []any{ErrElementUnavailable.Error()}}
 	}
 	if o.node.Disabled && atspiChangesControl(action) {
-		return nil, dbus.Error{Name: "org.freedesktop.DBus.Error.AccessDenied", Body: []any{fmt.Sprintf("%q is disabled (%s); enable it in the application before acting on it", o.node.Name, o.node.Reason)}}
+		return nil, dbus.Error{Name: "org.freedesktop.DBus.Error.AccessDenied", Body: []any{messages.PlatformDisabled(o.node.Name, o.node.Reason)}}
 	}
 	intent := AccessibilityIntent{Node: o.node.ID, Revision: o.snap.Revision(), Action: action, Value: value, Selection: selection}
 	err := o.bridge.tree.Request(intent)
@@ -420,7 +423,7 @@ func (o *atspiObject) request(action AccessibilityAction, value string, selectio
 
 func atspiChangesControl(action AccessibilityAction) bool {
 	switch action {
-	case ActionActivate, ActionFocus, ActionSetValue:
+	case ActionActivate, ActionFocus, ActionSetValue, ActionIncrement, ActionDecrement:
 		return true
 	case ActionSelectText, ActionScrollIntoView, ActionLoadText:
 		return false
@@ -452,6 +455,7 @@ var atspiInterfaces = map[string]atspiInterface{
 	atspiSelection:    {members: atspiSelectionMembers, properties: atspiSelectionProperties},
 	atspiTable:        {members: atspiTableMembers, properties: atspiTableProperties},
 	atspiTableCell:    {members: atspiTableCellMembers, properties: atspiTableCellProperties},
+	atspiValue:        {members: atspiValueMembers, properties: atspiValueProperties},
 	atspiCache:        {members: atspiCacheMembers, properties: map[string]atspiProperty{"version": atspiConstant(uint32(2))}},
 }
 

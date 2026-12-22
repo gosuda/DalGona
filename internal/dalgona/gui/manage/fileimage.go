@@ -4,7 +4,6 @@ package manage
 
 import (
 	"errors"
-	"fmt"
 	"image"
 	"path"
 
@@ -12,6 +11,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
@@ -90,14 +90,14 @@ func (p *filePicture) release() {
 }
 
 func (p *filePicture) caption(hub *figure.Hub) (tone, string) {
-	size := fmt.Sprintf("Image %d × %d pixels", p.header.Width, p.header.Height)
+	size := messages.ManageImageSize(p.header.Width, p.header.Height)
 	switch {
 	case p.err != nil:
-		return toneFailed, "No preview: " + p.err.Error()
+		return toneFailed, messages.ManagePreviewFailed(p.err.Error())
 	case hub == nil:
-		return toneWarning, size + ". No preview: the figure renderer is not running in this window."
+		return toneWarning, messages.ManageRendererUnavailable(size)
 	case p.paint == nil:
-		return toneDim, size + ". Rendering the preview…"
+		return toneDim, messages.ManageRendering(size)
 	}
 	return toneDim, size
 }
@@ -109,7 +109,7 @@ func (d *document) imageView(hub *figure.Hub) layout.Widget {
 		if d.picture.paint == nil {
 			return layout.Dimensions{}
 		}
-		return d.picture.paint.Layout(gtx, box, "Image "+path.Base(d.path))
+		return d.picture.paint.Layout(gtx, box, messages.ManageImage(path.Base(d.path)))
 	}
 }
 

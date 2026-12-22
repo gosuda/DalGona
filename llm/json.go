@@ -90,6 +90,9 @@ func ReadInt(decoder *jsontext.Decoder) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("model: read integer: %w", err)
 	}
+	if token.Kind() != '0' {
+		return 0, errors.New("model: expected JSON number")
+	}
 	number, err := token.Int()
 	if err != nil {
 		return 0, fmt.Errorf("model: read integer: %w", err)

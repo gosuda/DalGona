@@ -133,7 +133,6 @@ func (t *Terminal) eraseDisplay(params ansi.Params) {
 	case 2:
 		t.clearToHistory()
 	case 3:
-		s.clear()
 		if s.history != nil {
 			s.history.clear()
 		}
@@ -149,7 +148,7 @@ func (t *Terminal) clearToHistory() {
 			}
 		}
 	}
-	s.clear()
+	s.fillArea(0, 0, s.columns(), s.height(), t.blank())
 }
 
 func (t *Terminal) eraseLine(params ansi.Params) {
