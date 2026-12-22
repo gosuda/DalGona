@@ -5,9 +5,14 @@ package runner
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -25,10 +30,11 @@ type runTarget struct {
 	pgid     int
 	runID    string
 	minStart uint64
+	adopts   bool
 }
 
-func enableSubreaper() {
-	_ = unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+func enableSubreaper() bool {
+	return unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == nil
 }
 
 func reapChildren() {
@@ -61,27 +67,161 @@ func scanProcPIDs(visit func(int) bool) bool {
 	return true
 }
 
+const treePasses = 8
+
+var treeLimit = 4096
+
+var readProcFile = os.ReadFile
+
+var signalPermission = syscall.Kill
+
+var procChildrenListed = sync.OnceValue(func() bool {
+	_, err := os.Stat("/proc/thread-self/children")
+	return err == nil
+})
+
+type procRef struct {
+	pid   int
+	start uint64
+}
+
+type descendantPass struct {
+	target   runTarget
+	verified map[int]uint64
+	climb    []procRef
+	walked   bool
+}
+
+func newDescendantPass(target runTarget) *descendantPass {
+	return &descendantPass{target: target, verified: map[int]uint64{}}
+}
+
+func scanRunCandidates(target runTarget, visit func(pid int, listed bool) bool) (complete bool, walked bool) {
+	pids, settled, ok := runTreePIDs(target)
+	if !ok {
+		return scanProcPIDs(func(pid int) bool { return visit(pid, false) }), false
+	}
+	for _, pid := range pids {
+		if !visit(pid, true) {
+			return false, true
+		}
+	}
+	return settled && rootListsOnly(target, pids), true
+}
+
+func runTreePIDs(target runTarget) (pids []int, settled bool, ok bool) {
+	if !target.adopts || !procChildrenListed() || !treeRootRuns(target) {
+		return nil, false, false
+	}
+	pids, settled, err := walkRunPasses(target.shimPID)
+	if err != nil || !treeRootRuns(target) {
+		return nil, false, false
+	}
+	return pids, settled, true
+}
+
+func walkRunPasses(root int) (pids []int, settled bool, err error) {
+	seen := map[int]bool{root: true}
+	for pass := range treePasses {
+		added, truncated, err := walkRunTree(root, seen)
+		if err != nil {
+			return nil, false, err
+		}
+		pids = append(pids, added...)
+		if truncated {
+			break
+		}
+		if pass > 0 && len(added) == 0 {
+			return pids, true, nil
+		}
+	}
+	return pids, false, nil
+}
+
+func rootListsOnly(target runTarget, pids []int) bool {
+	children, err := procChildren(target.shimPID)
+	if err != nil || len(children) > treeLimit {
+		return false
+	}
+	unknown := slices.ContainsFunc(children, func(child int) bool { return !slices.Contains(pids, child) })
+	return !unknown && treeRootRuns(target)
+}
+
+func treeRootRuns(target runTarget) bool {
+	stat, ok := readProcStat(target.shimPID)
+	return ok && stat.state != "Z" && stat.start == target.minStart
+}
+
+func walkRunTree(root int, seen map[int]bool) (added []int, truncated bool, err error) {
+	queue := []int{root}
+	walked := map[int]bool{root: true}
+	for next := 0; next < len(queue) && !truncated; next++ {
+		children, err := procChildren(queue[next])
+		if err != nil {
+			return nil, false, err
+		}
+		queue, truncated = enqueueChildren(queue, walked, children)
+	}
+	for _, pid := range queue[1:] {
+		if !seen[pid] {
+			seen[pid] = true
+			added = append(added, pid)
+		}
+	}
+	return added, truncated, nil
+}
+
+func enqueueChildren(queue []int, walked map[int]bool, children []int) (grown []int, truncated bool) {
+	for _, child := range children {
+		if walked[child] {
+			continue
+		}
+		if len(walked) > treeLimit {
+			return queue, true
+		}
+		walked[child] = true
+		queue = append(queue, child)
+	}
+	return queue, false
+}
+
+func procChildren(pid int) ([]int, error) {
+	dir := "/proc/" + strconv.Itoa(pid) + "/task"
+	tasks, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, ignoreExited(err)
+	}
+	var children []int
+	for _, task := range tasks {
+		if len(children) > treeLimit {
+			break
+		}
+		data, err := readProcFile(dir + "/" + task.Name() + "/children")
+		if err = ignoreExited(err); err != nil {
+			return nil, err
+		}
+		for field := range strings.FieldsSeq(string(data)) {
+			child, err := strconv.Atoi(field)
+			if err != nil {
+				return nil, fmt.Errorf("runner: read children: %w", err)
+			}
+			children = append(children, child)
+		}
+	}
+	return children, nil
+}
+
+func ignoreExited(err error) error {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ESRCH) {
+		return nil
+	}
+	return err
+}
+
 func processGroupDrained(pgid int) bool {
 	return scanProcPIDs(func(pid int) bool {
 		return !memberRunsGroup(pid, pgid)
 	})
-}
-
-func runDescendantsStopped(target runTarget) bool {
-	return scanProcPIDs(func(pid int) bool {
-		return !isRunDescendant(pid, target)
-	})
-}
-
-func runDescendantPIDs(target runTarget) []int {
-	var pids []int
-	_ = scanProcPIDs(func(pid int) bool {
-		if isEscapedDescendant(pid, target) {
-			pids = append(pids, pid)
-		}
-		return true
-	})
-	return pids
 }
 
 func memberRunsGroup(pid int, pgid int) bool {
@@ -91,6 +231,13 @@ func memberRunsGroup(pid int, pgid int) bool {
 
 func isProtectedCandidate(pid int, target runTarget) bool {
 	return pid <= 1 || pid == target.shimPID || pid == os.Getpid() || pid == os.Getppid()
+}
+
+func runStopped(target runTarget) bool {
+	complete, walked := scanRunCandidates(target, func(pid int, listed bool) bool {
+		return !isRunDescendant(pid, target, listed)
+	})
+	return complete && (walked || processGroupStopped(target.pgid))
 }
 
 func eligibleProcStat(pid int, target runTarget) (procStat, bool) {
@@ -107,7 +254,7 @@ func eligibleProcStat(pid int, target runTarget) (procStat, bool) {
 	return stat, true
 }
 
-func isRunDescendant(pid int, target runTarget) bool {
+func isRunDescendant(pid int, target runTarget, listed bool) bool {
 	stat, ok := eligibleProcStat(pid, target)
 	if !ok {
 		return false
@@ -115,10 +262,10 @@ func isRunDescendant(pid int, target runTarget) bool {
 	if target.pgid > 0 && stat.pgrp == target.pgid {
 		return true
 	}
-	return matchesEscapedTarget(pid, stat, target)
+	return listed && maySignal(pid) || matchesEscapedTarget(pid, stat, target)
 }
 
-func isEscapedDescendant(pid int, target runTarget) bool {
+func isEscapedDescendant(pid int, target runTarget, listed bool) bool {
 	stat, ok := eligibleProcStat(pid, target)
 	if !ok {
 		return false
@@ -126,7 +273,96 @@ func isEscapedDescendant(pid int, target runTarget) bool {
 	if target.pgid > 0 && stat.pgrp == target.pgid {
 		return false
 	}
-	return matchesEscapedTarget(pid, stat, target)
+	return listed && maySignal(pid) || matchesEscapedTarget(pid, stat, target)
+}
+
+func maySignal(pid int) bool {
+	return !errors.Is(signalPermission(pid, 0), syscall.EPERM)
+}
+
+func signalDescendantPIDs(target runTarget, signal Signal) error {
+	pass := newDescendantPass(target)
+	sig := unixSignal(signal)
+	var firstErr error
+	for _, pid := range pass.find() {
+		if err := signalDescendant(pid, pass, sig); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("runner: signal descendant %d: %w", pid, err)
+		}
+	}
+	return firstErr
+}
+
+func runDescendantPIDs(target runTarget) []int {
+	return newDescendantPass(target).find()
+}
+
+func (pass *descendantPass) find() []int {
+	var pids []int
+	_, pass.walked = scanRunCandidates(pass.target, func(pid int, listed bool) bool {
+		if isEscapedDescendant(pid, pass.target, listed) {
+			pids = append(pids, pid)
+		}
+		return true
+	})
+	return pids
+}
+
+func signalDescendant(pid int, pass *descendantPass, signal syscall.Signal) error {
+	process, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = process.Release() }()
+	if !pass.holds(pid) {
+		return nil
+	}
+	if err := process.Signal(signal); !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	return nil
+}
+
+func (pass *descendantPass) holds(pid int) bool {
+	if !pass.walked {
+		return isEscapedDescendant(pid, pass.target, false)
+	}
+	_, live := eligibleProcStat(pid, pass.target)
+	return live && pass.descendsFromShim(pid)
+}
+
+func (pass *descendantPass) descendsFromShim(pid int) bool {
+	if !pass.target.adopts {
+		return false
+	}
+	pass.climb = pass.climb[:0]
+	if !pass.climbToShim(pid) {
+		return false
+	}
+	for _, ref := range pass.climb {
+		pass.verified[ref.pid] = ref.start
+	}
+	return true
+}
+
+func (pass *descendantPass) climbToShim(pid int) bool {
+	for range treeLimit {
+		stat, ok := readProcStat(pid)
+		if !ok {
+			return false
+		}
+		if start, known := pass.verified[pid]; known && start == stat.start {
+			return true
+		}
+		pass.climb = append(pass.climb, procRef{pid: pid, start: stat.start})
+		if stat.ppid == pass.target.shimPID {
+			return treeRootRuns(pass.target)
+		}
+		if stat.ppid <= 1 {
+			return false
+		}
+		pid = stat.ppid
+	}
+	return false
 }
 
 func matchesEscapedTarget(pid int, stat procStat, target runTarget) bool {
@@ -140,7 +376,7 @@ func processHasRunID(pid int, runID string) bool {
 	if runID == "" {
 		return false
 	}
-	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/environ")
+	data, err := readProcFile("/proc/" + strconv.Itoa(pid) + "/environ")
 	if err != nil {
 		return false
 	}
@@ -154,7 +390,7 @@ func processHasRunID(pid int, runID string) bool {
 }
 
 func readProcStat(pid int) (procStat, bool) {
-	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	data, err := readProcFile("/proc/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
 		return procStat{}, false
 	}

@@ -11,12 +11,13 @@ type runTarget struct {
 	pgid     int
 	runID    string
 	minStart uint64
+	adopts   bool
 }
 
-func enableSubreaper() {}
+func enableSubreaper() bool { return false }
 
 func reapChildren() {}
 
-func runDescendantPIDs(runTarget) []int { return nil }
+func signalDescendantPIDs(runTarget, Signal) error { return nil }
 
-func runDescendantsStopped(runTarget) bool { return true }
+func runStopped(target runTarget) bool { return processGroupStopped(target.pgid) }

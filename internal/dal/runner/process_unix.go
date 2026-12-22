@@ -64,32 +64,18 @@ func processGroupStopped(pgid int) bool {
 	return processGroupGone(pgid) || processGroupDrained(pgid)
 }
 
-func newRunTarget(shimPID int, shimStart string, pgid int, runID string) runTarget {
-	minStart, _ := strconv.ParseUint(shimStart, 10, 64)
-	return runTarget{shimPID: shimPID, pgid: pgid, runID: runID, minStart: minStart}
+func newRunTarget(shim processIdentity, pgid int, runID string) runTarget {
+	minStart, _ := strconv.ParseUint(shim.start, 10, 64)
+	return runTarget{shimPID: shim.pid, pgid: pgid, runID: runID, minStart: minStart, adopts: shim.adopts}
 }
 
-func signalDescendantPIDs(target runTarget, signal Signal) error {
-	sig := unixSignal(signal)
-	var firstErr error
-	for _, pid := range runDescendantPIDs(target) {
-		if pid <= 1 {
-			continue
-		}
-		err := syscall.Kill(pid, sig)
-		if err == nil || errors.Is(err, syscall.ESRCH) {
-			continue
-		}
-		if firstErr == nil {
-			firstErr = fmt.Errorf("runner: signal descendant %d: %w", pid, err)
-		}
-	}
-	return firstErr
+func (t runTarget) shim() processIdentity {
+	return processIdentity{pid: t.shimPID, start: strconv.FormatUint(t.minStart, 10), adopts: t.adopts}
 }
 
 func signalRun(identity processIdentity, pgid int, runID string, signal Signal) error {
 	groupErr := signalProcess(identity.pid, pgid, signal)
-	target := newRunTarget(identity.pid, identity.start, pgid, runID)
+	target := newRunTarget(identity, pgid, runID)
 	descErr := signalDescendantPIDs(target, signal)
 	if groupErr != nil {
 		return groupErr
@@ -100,21 +86,16 @@ func signalRun(identity processIdentity, pgid int, runID string, signal Signal) 
 	return nil
 }
 
-func runStopped(target runTarget) bool {
-	return processGroupStopped(target.pgid) && runDescendantsStopped(target)
-}
-
 func ensureRunStopped(target runTarget, signal Signal) {
 	if target.pgid <= 0 && target.runID == "" {
 		return
 	}
-	identity := processIdentity{pid: target.shimPID, start: strconv.FormatUint(target.minStart, 10)}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		if runStopped(target) || time.Now().After(deadline) {
 			return
 		}
-		_ = signalRun(identity, target.pgid, target.runID, signal)
+		_ = signalRun(target.shim(), target.pgid, target.runID, signal)
 		time.Sleep(50 * time.Millisecond)
 	}
 }
@@ -125,8 +106,7 @@ func killRunOnExit(dir string, pgid int, runID string) {
 	}
 	defer reapChildren()
 	reapChildren()
-	shimPID := os.Getpid()
-	target := newRunTarget(shimPID, processStartTime(shimPID), pgid, runID)
+	target := newRunTarget(shimIdentity(dir), pgid, runID)
 	if runStopped(target) {
 		return
 	}
@@ -140,8 +120,7 @@ func killRunOnExit(dir string, pgid int, runID string) {
 }
 
 func settleRunTerm(dir string, target runTarget) {
-	identity := processIdentity{pid: target.shimPID, start: strconv.FormatUint(target.minStart, 10)}
-	_ = signalRun(identity, target.pgid, target.runID, SignalTerm)
+	_ = signalRun(target.shim(), target.pgid, target.runID, SignalTerm)
 	reapChildren()
 	deadline := time.Now().Add(groupExitSettle)
 	for !runStopped(target) {
@@ -157,7 +136,7 @@ func settleRunTerm(dir string, target runTarget) {
 }
 
 func escalateRunKill(target runTarget) {
-	identity := processIdentity{pid: target.shimPID, start: strconv.FormatUint(target.minStart, 10)}
+	identity := target.shim()
 	_ = signalRun(identity, target.pgid, target.runID, SignalKill)
 	reapChildren()
 	deadline := time.Now().Add(time.Second)
@@ -200,7 +179,7 @@ func stopSpawnGroup(string, int) bool { return false }
 
 func killSpawnRun(shimPID int, pgid int, runID string) bool {
 	identity := processIdentity{pid: shimPID, start: processStartTime(shimPID)}
-	target := newRunTarget(identity.pid, identity.start, pgid, runID)
+	target := newRunTarget(identity, pgid, runID)
 	_ = signalRun(identity, pgid, runID, SignalKill)
 	ensureRunStopped(target, SignalKill)
 	return runStopped(target)
@@ -210,9 +189,8 @@ func watchCancelWhileWaiting(dir string, pgid int, runID string, done <-chan str
 	if pgid <= 0 {
 		return
 	}
-	shimPID := os.Getpid()
-	identity := processIdentity{pid: shimPID, start: processStartTime(shimPID)}
-	target := newRunTarget(identity.pid, identity.start, pgid, runID)
+	identity := shimIdentity(dir)
+	target := newRunTarget(identity, pgid, runID)
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	var leaseTermAt time.Time

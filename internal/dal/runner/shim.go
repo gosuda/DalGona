@@ -30,6 +30,8 @@ const (
 	leaseKillGrace            = 5 * time.Second
 )
 
+var claimSubreaper = enableSubreaper
+
 func ShimMain(args []string) int {
 	dir, argv, err := parseShimArgs(args)
 	if err != nil {
@@ -56,14 +58,13 @@ func parseShimArgs(args []string) (string, []string, error) {
 }
 
 func runShim(dir string, argv []string) error {
-	enableSubreaper()
 	runID := runIDForShim(dir)
 	out, err := openShimOutput(dir)
 	if err != nil {
 		return err
 	}
 	pauseShim("pid")
-	if pidErr := writePID(dir); pidErr != nil {
+	if pidErr := errors.Join(recordSubreaper(dir), writePID(dir)); pidErr != nil {
 		return failShim(dir, out, pidErr)
 	}
 	if signal, canceled := readCancel(dir); canceled {
@@ -77,9 +78,9 @@ func runShim(dir string, argv []string) error {
 		return failShim(dir, out, err)
 	}
 	if signal, canceled := readCancel(dir); canceled {
-		stopCommand(cmd, signal, runID)
+		stopCommand(dir, cmd, signal, runID)
 	} else if leaseExpired(dir, time.Now()) {
-		stopCommand(cmd, SignalTerm, runID)
+		stopCommand(dir, cmd, SignalTerm, runID)
 	}
 	waitingDone := make(chan struct{})
 	watchDone := make(chan struct{})
@@ -157,9 +158,8 @@ func abandonCommand(dir string, cmd *exec.Cmd, runID string, cause error) error 
 	return cause
 }
 
-func stopCommand(cmd *exec.Cmd, signal Signal, runID string) {
-	identity := processIdentity{pid: os.Getpid(), start: processStartTime(os.Getpid())}
-	if err := signalRun(identity, cmd.Process.Pid, runID, signal); err != nil {
+func stopCommand(dir string, cmd *exec.Cmd, signal Signal, runID string) {
+	if err := signalRun(shimIdentity(dir), cmd.Process.Pid, runID, signal); err != nil {
 		_ = cmd.Process.Kill()
 	}
 }
@@ -241,6 +241,26 @@ func currentSandbox() (Sandbox, error) {
 		DeniedSockets: denied,
 		CacheDir:      os.Getenv(sandboxCacheEnvironment),
 	}, nil
+}
+
+func recordSubreaper(dir string) error {
+	if !claimSubreaper() {
+		return nil
+	}
+	if err := os.WriteFile(filepath.Join(dir, subreaperFile), nil, 0o600); err != nil {
+		return fmt.Errorf("runner: record subreaper: %w", err)
+	}
+	return nil
+}
+
+func hasSubreaper(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, subreaperFile))
+	return err == nil
+}
+
+func shimIdentity(dir string) processIdentity {
+	pid := os.Getpid()
+	return processIdentity{pid: pid, start: processStartTime(pid), adopts: hasSubreaper(dir)}
 }
 
 func writePID(dir string) error {

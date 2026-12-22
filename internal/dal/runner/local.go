@@ -26,6 +26,7 @@ const (
 	runIDEnvironment = "DALGONA_RUN_ID"
 	runIDFile        = "runid"
 	leaseFile        = "lease"
+	subreaperFile    = "subreaper"
 )
 
 var outputLimit int64 = 1 << 30
@@ -40,8 +41,9 @@ type Local struct {
 }
 
 type processIdentity struct {
-	pid   int
-	start string
+	pid    int
+	start  string
+	adopts bool
 }
 
 func NewLocal(dir string) (*Local, error) {
@@ -846,7 +848,7 @@ func readIdentity(path string) (processIdentity, error) {
 	if err != nil || pid <= 0 || parts[1] == "" {
 		return processIdentity{}, errors.New("runner: invalid pid file")
 	}
-	return processIdentity{pid: pid, start: parts[1]}, nil
+	return processIdentity{pid: pid, start: parts[1], adopts: hasSubreaper(filepath.Dir(path))}, nil
 }
 
 func processAlive(path string) bool {

@@ -69,7 +69,7 @@ func splitWindowsShellCommand(argv []string) (string, bool) {
 	return argv[2], true
 }
 
-func enableSubreaper() {}
+func enableSubreaper() bool { return false }
 
 func signalRun(identity processIdentity, pgid int, _ string, signal Signal) error {
 	return signalProcess(identity.pid, pgid, signal)
