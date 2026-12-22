@@ -5,11 +5,14 @@ package herdr
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -56,19 +59,137 @@ func TestWaitDelayStopsDescendantAfterLeaderExits(t *testing.T) {
 	binary, record := fakeExecutable(t, `exec 3>"$1" 4<"$2"
 	(read -r release <&4 && echo survived >&3) &
 	`)
-	result := openFIFO(t, record+".result", os.O_RDONLY|unix.O_NONBLOCK)
+	result := newFIFOReader(t, record+".result")
 	release := openFIFO(t, record+".release", os.O_RDWR)
-	_, err := execute(t.Context(), binary, []string{result.Name(), release.Name()})
-	if _, writeErr := release.WriteString("release\n"); writeErr != nil {
-		t.Fatal(writeErr)
-	}
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	_, err := execute(ctx, binary, []string{result.file.Name(), release.Name()})
 	if !errors.Is(err, exec.ErrWaitDelay) {
-		t.Fatalf("expected inherited stdout timeout: %v", err)
+		t.Errorf("expected inherited stdout timeout: %v", err)
 	}
-	data, err := readFIFOUntilEOF(t, result)
-	if err != nil || len(data) != 0 {
-		t.Fatalf("descendant survived inherited stdout timeout: %q, %v", data, err)
+	if _, err := release.WriteString("release\n"); err != nil {
+		t.Fatal(err)
 	}
+	if got := result.observe(t); !got.cleanEOF() {
+		t.Fatalf("expected descendant exit after inherited stdout timeout: %s", got)
+	}
+}
+
+func TestFIFOClosedWriterNeedsNoPoll(t *testing.T) {
+	result := newFIFOReader(t, filepath.Join(t.TempDir(), "result"))
+	writer, err := os.OpenFile(result.file.Name(), os.O_WRONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := result.observe(t); !got.cleanEOF() || got.polls != 0 {
+		t.Fatalf("expected immediate EOF: %s", got)
+	}
+}
+
+func TestFIFOReleaseMarkerSurvivesInterruptedReadAndPoll(t *testing.T) {
+	t.Parallel()
+	withFIFOWriter(t, func(result *fifoReader, release io.Writer) {
+		result.read = func(int, []byte) (int, error) {
+			result.read = unix.Read
+			return -1, unix.EINTR
+		}
+		result.poll = func([]unix.PollFd, int) (int, error) {
+			result.poll = unix.Poll
+			if _, err := io.WriteString(release, "release\n"); err != nil {
+				return -1, err
+			}
+			return -1, unix.EINTR
+		}
+		got := result.observe(t)
+		if got.cleanEOF() || got.err != nil || string(got.data) != "survived\n" {
+			t.Fatalf("expected released writer's marker: %s", got)
+		}
+	})
+}
+
+func TestFIFOInterruptedPollsKeepOriginalDeadline(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		const interruptions = 3
+		const interval = 7 * time.Millisecond
+		deadline := time.Now().Add(interruptions * interval)
+		reads, polls := 0, 0
+		reader := fifoReader{
+			read: func(int, []byte) (int, error) {
+				reads++
+				if reads > interruptions {
+					t.Fatal("FIFO kept retrying reads without making progress")
+				}
+				return -1, unix.EAGAIN
+			},
+			poll: func(_ []unix.PollFd, timeout int) (int, error) {
+				left := time.Until(deadline)
+				if left <= 0 || int64(timeout) != left.Milliseconds() {
+					t.Fatalf("poll timeout = %d ms with %v left until original deadline", timeout, left)
+				}
+				polls++
+				time.Sleep(interval)
+				return -1, unix.EINTR
+			},
+		}
+
+		got := reader.drain(-1, deadline)
+		if polls != interruptions || !time.Now().Equal(deadline) {
+			t.Fatalf("expected %d interruptions ending at deadline, got %d with %v left", interruptions, polls, time.Until(deadline))
+		}
+		if got.cleanEOF() || !errors.Is(got.err, os.ErrDeadlineExceeded) || len(got.data) != 0 {
+			t.Fatalf("expected timeout without bytes after interrupted polls: %s", got)
+		}
+	})
+}
+
+func TestFIFOSilentWriterIsNotEOF(t *testing.T) {
+	t.Parallel()
+	withFIFOWriter(t, func(result *fifoReader, _ io.Writer) {
+		got := result.observe(t)
+		if got.cleanEOF() || !errors.Is(got.err, os.ErrDeadlineExceeded) || len(got.data) != 0 || got.polls == 0 {
+			t.Fatalf("expected local deadline with writer still open: %s", got)
+		}
+	})
+}
+
+func withFIFOWriter(t *testing.T, observe func(*fifoReader, io.Writer)) {
+	t.Helper()
+	result := newFIFOReader(t, filepath.Join(t.TempDir(), "result"))
+	writer, err := os.OpenFile(result.file.Name(), os.O_WRONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "if read -r release; then echo survived; fi")
+	cmd.Stdout = writer
+	release, err := cmd.StdinPipe()
+	if err != nil {
+		_ = writer.Close()
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		_ = writer.Close()
+		_ = release.Close()
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = release.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("reap FIFO writer: %v", err)
+		}
+		if got := result.observe(t); !got.cleanEOF() {
+			t.Errorf("expected EOF after writer cleanup: %s", got)
+		}
+	}()
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	observe(result, release)
 }
 
 func openFIFO(t *testing.T, path string, flags int) *os.File {
@@ -84,48 +205,98 @@ func openFIFO(t *testing.T, path string, flags int) *os.File {
 	return file
 }
 
-func readFIFOUntilEOF(t *testing.T, file *os.File) ([]byte, error) {
+type fifoReader struct {
+	file *os.File
+	read func(int, []byte) (int, error)
+	poll func([]unix.PollFd, int) (int, error)
+}
+
+func newFIFOReader(t *testing.T, path string) *fifoReader {
 	t.Helper()
-	conn, err := file.SyscallConn()
+	return &fifoReader{
+		file: openFIFO(t, path, os.O_RDONLY|unix.O_NONBLOCK),
+		read: unix.Read,
+		poll: unix.Poll,
+	}
+}
+
+type fifoObservation struct {
+	data    []byte
+	polls   int
+	revents int16
+	err     error
+}
+
+func (o fifoObservation) cleanEOF() bool {
+	return o.err == nil && len(o.data) == 0
+}
+
+func (o fifoObservation) String() string {
+	return fmt.Sprintf("bytes=%q polls=%d revents=%#x err=%v", o.data, o.polls, o.revents, o.err)
+}
+
+func (r *fifoReader) observe(t *testing.T) fifoObservation {
+	t.Helper()
+	now := time.Now()
+	budget := 250 * time.Millisecond
+	if deadline, ok := t.Deadline(); ok {
+		budget = min(budget, deadline.Sub(now)/2)
+	}
+	conn, err := r.file.SyscallConn()
 	if err != nil {
-		return nil, err
+		return fifoObservation{err: err}
 	}
-	var data []byte
-	var readErr error
-	if err := conn.Control(func(fd uintptr) { data, readErr = drainFD(fdInt32(fd), pollTimeout(t)) }); err != nil {
-		return nil, err
+	var got fifoObservation
+	if err := conn.Control(func(fd uintptr) {
+		got = r.drain(fdInt32(fd), now.Add(budget))
+	}); err != nil {
+		got.err = err
 	}
-	return data, readErr
+	return got
 }
 
-func drainFD(fd int32, timeout int) ([]byte, error) {
-	var data []byte
-	buf := make([]byte, 512)
-	for {
-		ready, err := unix.Poll([]unix.PollFd{{Fd: fd, Events: unix.POLLIN}}, timeout)
-		if errors.Is(err, unix.EINTR) {
+func (r *fifoReader) drain(fd int32, deadline time.Time) (got fifoObservation) {
+	var buf [512]byte
+	fds := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
+	for time.Until(deadline) > 0 {
+		n, err := r.read(int(fd), buf[:])
+		switch {
+		case errors.Is(err, unix.EINTR):
 			continue
+		case errors.Is(err, unix.EAGAIN):
+			if pollErr := r.pollOnce(fds, deadline, &got); pollErr != nil {
+				got.err = pollErr
+				return got
+			}
+		case err != nil || n == 0:
+			got.err = err
+			return got
+		default:
+			got.data = append(got.data, buf[:n]...)
 		}
-		if err != nil || ready == 0 {
-			return data, errors.Join(err, os.ErrDeadlineExceeded)
-		}
-		n, err := unix.Read(int(fd), buf)
-		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
-			continue
-		}
-		if err != nil || n == 0 {
-			return data, err
-		}
-		data = append(data, buf[:n]...)
 	}
+	got.err = os.ErrDeadlineExceeded
+	return got
 }
 
-func pollTimeout(t *testing.T) int {
-	deadline, ok := t.Deadline()
-	if !ok {
-		return -1
+func (r *fifoReader) pollOnce(fds []unix.PollFd, deadline time.Time, got *fifoObservation) error {
+	left := time.Until(deadline)
+	if left <= 0 {
+		return os.ErrDeadlineExceeded
 	}
-	return int(max(time.Until(deadline).Milliseconds(), 1))
+	got.polls++
+	ready, err := r.poll(fds, int((left+time.Millisecond-1)/time.Millisecond))
+	got.revents = fds[0].Revents
+	if errors.Is(err, unix.EINTR) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if ready == 0 {
+		return os.ErrDeadlineExceeded
+	}
+	return nil
 }
 
 func fdInt32(fd uintptr) int32 {
