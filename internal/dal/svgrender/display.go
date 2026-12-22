@@ -197,12 +197,44 @@ func (l *List) Operations() int {
 	return total
 }
 
+type displayBudget struct {
+	paths, chunks, labels int
+	verbsAndRuns          int
+	textBytes             int
+}
+
+func (b *displayBudget) check(l *List) error {
+	for _, p := range l.Paths[b.paths:] {
+		b.verbsAndRuns += len(p.Verbs)
+	}
+	b.paths = len(l.Paths)
+	for _, c := range l.Chunks[b.chunks:] {
+		b.verbsAndRuns += len(c.Runs)
+		for _, r := range c.Runs {
+			b.textBytes += len(r.Text)
+		}
+	}
+	b.chunks = len(l.Chunks)
+	for _, label := range l.Labels[b.labels:] {
+		b.textBytes += len(label)
+	}
+	b.labels = len(l.Labels)
+	if n := len(l.Ops) + b.verbsAndRuns; n > OperationLimit {
+		return fail(FailureLimit, "figure has %d display operations; the limit is %d", n, OperationLimit)
+	}
+	if b.textBytes > EngineOutputLimit {
+		return fail(FailureLimit, "figure text and labels exceed %d bytes", EngineOutputLimit)
+	}
+	return nil
+}
+
 func (l *List) Validate() error {
 	if !finiteSize(l.Width) || !finiteSize(l.Height) {
 		return fail(FailureProtocol, "figure size %gx%g is outside the coordinate limit", l.Width, l.Height)
 	}
-	if n := l.Operations(); n > OperationLimit {
-		return fail(FailureLimit, "figure has %d display operations; the limit is %d", n, OperationLimit)
+	var budget displayBudget
+	if err := budget.check(l); err != nil {
+		return err
 	}
 	checks := []func() error{l.validatePaths, l.validateGradients, l.validateChunks, l.validateTiles, l.validateLabels, l.validateOps}
 	for _, check := range checks {

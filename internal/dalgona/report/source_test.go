@@ -235,3 +235,20 @@ func TestAppSourceReloadsCredential(t *testing.T) {
 		t.Fatalf("access = %q, want token-two", cred.Access)
 	}
 }
+
+func TestGHSourceRejectsChunkedOversizedOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script test")
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\nprintf '%s' \"$TEST_GH_HEAD\"\nsleep 0.2\nprintf '%s\\n' \"$TEST_GH_TAIL\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TEST_GH_HEAD", strings.Repeat("z", ghTokenMaxBytes-96))
+	t.Setenv("TEST_GH_TAIL", strings.Repeat("z", 200))
+	if cred, err := NewGHSource().Credential(context.Background()); err == nil {
+		t.Fatalf("oversized chunked gh stdout accepted as %d-byte token", len(cred.Access))
+	}
+}

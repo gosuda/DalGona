@@ -213,7 +213,7 @@ func (r *boxRunner) create(ctx context.Context, svc sandboxsvc.Service, cwd, par
 	}
 	l.cwd = cwd
 	bound := event.RunnerBound{Runner: r.name, Service: r.spec.Service, BoxID: current}
-	bound.Baseline, err = r.b.upload(ctx, newRedialRunner(l, svc, id), cwd)
+	bound.Baseline, err = r.b.upload(ctx, newRedialRunner(r.b, l, svc, r.spec.Service, current), cwd)
 	if err == nil {
 		err = r.b.record(ctx, r.thread, bound)
 	}
@@ -238,7 +238,7 @@ func (r *boxRunner) reattach(ctx context.Context, svc sandboxsvc.Service, cwd st
 		return nil, err
 	}
 	l.cwd = cwd
-	final, err := r.reconcile(ctx, newRedialRunner(l, svc, current), cwd, bound, current)
+	final, err := r.reconcile(ctx, newRedialRunner(r.b, l, svc, bound.Service, current), cwd, bound, current)
 	if err == nil && current != attachID {
 		err = r.b.replaced(ctx, r.thread, final, attachID)
 	}

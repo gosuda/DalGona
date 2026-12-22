@@ -32,7 +32,7 @@ func TestKeywordNoticeIsMaskedBeforeStore(t *testing.T) {
 
 func reviewHarness(t *testing.T, home, notice string) *harness {
 	t.Helper()
-	store, err := auth.NewWithPatterns(home, []string{`token-[a-z0-9]{8,}`})
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}

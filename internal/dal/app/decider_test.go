@@ -131,7 +131,7 @@ func TestDeciderRoutesConfiguredJudgeOnReadyHost(t *testing.T) {
 
 	roles := &roleResolver{}
 	roles.set(host)
-	store, err := auth.NewWithPatterns(cfg.Home, nil)
+	store, err := auth.NewWithPatterns(t.Context(), cfg.Home, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func fallbackJudges(t *testing.T, decider, smol string) (*judges, string) {
 	}
 	roles := &roleResolver{}
 	roles.set(host)
-	store, err := auth.NewWithPatterns(cfg.Home, nil)
+	store, err := auth.NewWithPatterns(t.Context(), cfg.Home, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

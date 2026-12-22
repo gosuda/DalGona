@@ -13,6 +13,22 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func publishSlotKey(temporary, path string) error {
+	source, err := windows.UTF16PtrFromString(temporary)
+	if err != nil {
+		return fmt.Errorf("encode temporary key path: %w", err)
+	}
+	destination, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return fmt.Errorf("encode key destination path: %w", err)
+	}
+	err = windows.MoveFileEx(source, destination, windows.MOVEFILE_WRITE_THROUGH)
+	if errors.Is(err, os.ErrExist) {
+		return os.Remove(temporary)
+	}
+	return err
+}
+
 func ProtectHomeTree(dir string) error {
 	acl, aclErr := homeRootACL(dir)
 	if aclErr != nil {

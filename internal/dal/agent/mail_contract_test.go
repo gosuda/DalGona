@@ -46,7 +46,7 @@ func assertJournalMasked(t *testing.T, records []event.Seqd, secret, owner strin
 
 func TestMailMaskBeforePersistence(t *testing.T) {
 	secret := "token-abcdefgh1234"
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{`token-[a-z0-9]{8,}`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,7 +305,7 @@ func TestMailPostRefusesUnknownReplyTo(t *testing.T) {
 func TestMailMaskingFailureRecordsNothing(t *testing.T) {
 	const secret = "token-abcdefgh1234"
 	authHome := filepath.Join(t.TempDir(), "auth")
-	store, err := auth.NewWithPatterns(authHome, []string{`token-[a-z0-9]{8,}`})
+	store, err := auth.NewWithPatterns(t.Context(), authHome, []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}

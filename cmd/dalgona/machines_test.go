@@ -24,7 +24,8 @@ import (
 const decisionArmWindow = 500 * time.Millisecond
 
 func TestTerminalMachinesIsolateDelayedWorkAndCollidingDecisions(t *testing.T) {
-	t.Parallel()
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("LC_ALL", "C.UTF-8")
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGINT)
 	signal.Stop(signals)
@@ -39,7 +40,7 @@ func TestTerminalMachinesIsolateDelayedWorkAndCollidingDecisions(t *testing.T) {
 		rig := launchMachineTest(ctx, east, west)
 		defer rig.keys.Close()
 		defer east.releaseShell()
-		rig.output.waitFor(t, ctx, "started East thread")
+		rig.output.waitFor(t, ctx, "New thread · East thread")
 		assertPrivatePairingEntry(t, ctx, rig)
 		eastConn := receive(t, ctx, east.dialed)
 		rig.typeKeys(t, "!echo delayed\r")

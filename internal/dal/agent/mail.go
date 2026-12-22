@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"slices"
 	"sort"
 	"strings"
@@ -716,63 +717,82 @@ func (a *actor) mailPrompt(pending []event.MailMessage) string {
 	return renderMailPrompt(pending, rendered)
 }
 
-func (a *actor) forkMailPrompts(path []event.Seqd) map[string]string {
-	items := make(map[string]string)
-	prompts := make(map[string]string)
+func (a *actor) forkMailPrompts(path []event.Seqd) (map[string]event.UserMessage, error) {
+	items := make(map[string]event.UserMessage)
+	prompts := make(map[string]event.UserMessage)
 	for _, record := range path {
 		switch value := record.Event.(type) {
 		case event.MailAutoStarted:
-			items[value.TurnID] = ""
+			items[value.TurnID] = event.UserMessage{}
 		case event.UserMessage:
-			if item, ok := items[value.TurnID]; ok && item == "" {
-				items[value.TurnID] = value.ItemID
+			if item, ok := items[value.TurnID]; ok && item.ItemID == "" {
+				items[value.TurnID] = value
 			}
 		case event.MailConsumed:
-			if item := items[value.TurnID]; item != "" {
-				messages := make([]event.MailMessage, 0, len(value.IDs))
-				for _, id := range value.IDs {
-					messages = append(messages, a.state.Mail.Messages[id].Message)
-				}
-				prompts[item] = renderMailPrompt(messages, nil)
+			item := items[value.TurnID]
+			if item.ItemID == "" {
+				continue
 			}
+			var err error
+			item.Text, item.TextBlob, err = a.forkMailPayload(value.IDs)
+			if err != nil {
+				return nil, err
+			}
+			prompts[item.ItemID] = item
 		}
 	}
-	return prompts
+	return prompts, nil
+}
+
+func (a *actor) forkMailPayload(ids []string) (string, *event.BlobRef, error) {
+	messages := make([]event.MailMessage, 0, len(ids))
+	for _, id := range ids {
+		messages = append(messages, a.state.Mail.Messages[id].Message)
+	}
+	return a.t.host.textPayload(renderMailPrompt(messages, nil))
 }
 
 func renderMailPrompt(pending []event.MailMessage, rendered map[string]bool) string {
 	var out strings.Builder
 	out.WriteString("mail from session peers:")
 	for _, message := range pending {
-		out.WriteString("\n\n<mail id=\"" + message.ID + "\" from=\"" + message.From.AgentID + "@" + message.From.SessionID + "\"")
+		out.WriteString("\n\n<mail id=\"" + html.EscapeString(message.ID) + "\" from=\"" + html.EscapeString(message.From.AgentID+"@"+message.From.SessionID) + "\"")
 		if rendered[message.ID] {
 			out.WriteString("/>")
 			continue
 		}
-		out.WriteString(">\n" + message.Text + "\n</mail>")
+		out.WriteString(">\n" + html.EscapeString(message.Text) + "\n</mail>")
 	}
 	return out.String()
 }
 
-func (a *actor) settleMailSenders(ctx context.Context, pending []event.MailMessage, turnID string) {
+func (a *actor) spawnMailTurn(turnID string, pending []event.MailMessage) {
+	t := a.t
+	a.spawn(func(ctx context.Context) {
+		t.settleMailSenders(ctx, pending, turnID)
+		(&worker{t: t, turnID: turnID}).runTurn(ctx)
+	})
+}
+
+func (t *Thread) settleMailSenders(ctx context.Context, pending []event.MailMessage, turnID string) {
 	done := make(map[string]bool, len(pending))
 	for _, message := range pending {
 		senderID := message.From.AgentID
 		if senderID == "main" {
 			senderID = message.From.SessionID
 		}
-		if senderID == "" || senderID == a.t.id || done[message.ID] {
+		if senderID == "" || senderID == t.id || done[message.ID] {
 			continue
 		}
 		done[message.ID] = true
-		sender, err := a.t.host.Resume(ctx, senderID)
+		sender, err := t.host.Resume(ctx, senderID)
 		if err != nil {
-			a.t.host.log.Debug("agent: settle mail sender unavailable", "thread", a.t.id, "sender", senderID, "error", err)
+			t.host.log.Debug("agent: settle mail sender unavailable", "thread", t.id, "sender", senderID, "error", err)
 			continue
 		}
 		settled := event.MailSettled{ID: message.ID, Outcome: event.MailOutcomeDelivered, RecipientTurnID: turnID}
-		if err := sender.MailSettle(ctx, settled); err != nil {
-			a.t.host.log.Debug("agent: settle mail sender failed", "thread", a.t.id, "sender", senderID, "error", err)
+		if err := sender.MailSettle(context.WithoutCancel(ctx), settled); err != nil {
+			t.host.log.Debug("agent: settle mail sender failed", "thread", t.id, "sender", senderID, "error", err)
 		}
 	}
 }
@@ -805,20 +825,24 @@ func (a *actor) mailAutoTurn(ctx context.Context) {
 	if len(pending) == 0 {
 		return
 	}
+	text, blob, err := a.t.host.textPayload(a.mailPrompt(pending))
+	if err != nil {
+		a.t.host.log.Error("agent: store mail prompt", "thread", a.t.id, "error", err)
+		return
+	}
 	hop := pendingMailHop(pending)
 	turnID := newID("turn-")
 	batch := []event.Event{
 		event.TurnStarted{TurnID: turnID, MailHop: hop},
 		event.MailAutoStarted{TurnID: turnID},
-		event.UserMessage{ItemID: newID("item-"), TurnID: turnID, Kind: string(InputPrompt), Text: a.mailPrompt(pending)},
+		event.UserMessage{ItemID: newID("item-"), TurnID: turnID, Kind: string(InputPrompt), Text: text, TextBlob: blob},
 		event.MailConsumed{IDs: pendingMailIDs(pending), TurnID: turnID, Hop: hop},
 	}
 	if _, err := a.append(ctx, batch...); err != nil {
 		a.t.host.log.Error("agent: journal mail turn", "thread", a.t.id, "error", err)
 		return
 	}
-	a.settleMailSenders(ctx, pending, turnID)
-	a.spawnTurn(turnID)
+	a.spawnMailTurn(turnID, pending)
 }
 
 func (t *Thread) RunMailTurn(ctx context.Context) error {

@@ -38,8 +38,10 @@ func seedCharterDir(t *testing.T) string {
 
 func TestIssueScopeGatekeeperVerdicts(t *testing.T) {
 	charterDir := seedCharterDir(t)
-	svc := newService(t, enabledConfig(), fakeDeps(t, t.TempDir()))
-	defer func() { _ = svc.Close(context.Background()) }()
+	charter, err := LoadCharter(charterDir)
+	if err != nil {
+		t.Fatalf("LoadCharter: %v", err)
+	}
 	repo := github.Repository{Owner: "octo", Name: "repo"}
 	cases := []struct {
 		name    string
@@ -100,9 +102,9 @@ func TestIssueScopeGatekeeperVerdicts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			eval, err := svc.EvaluateIssueScope(context.Background(), IssueScopeInput{
+			eval, err := EvaluateIssueScope(IssueScopeInput{
 				Repository: repo, Number: 10, Title: tc.title, Body: tc.body,
-			}, charterDir)
+			}, charter)
 			if err != nil {
 				t.Fatalf("EvaluateIssueScope: %v", err)
 			}
@@ -281,9 +283,37 @@ func (ts *tasteServer) routeIssueComments(r *http.Request, rest string) (int, an
 	ts.nextID++
 	comment := map[string]any{
 		"id": ts.nextID, "body": payload.Body, "html_url": "https://github.test/c/" + strconv.FormatInt(ts.nextID, 10),
+		"user": map[string]any{"login": testBotLogin, "type": "Bot"},
 	}
 	ts.comments[pr] = append(ts.comments[pr], comment)
 	return http.StatusCreated, comment, ""
+}
+
+func TestTasteCommentIgnoresForeignMarker(t *testing.T) {
+	ts, client := newTasteServer(t)
+	planted := "Planted by the author.\n\n<!-- daltoki:taste:42 -->"
+	ts.comments[42] = []map[string]any{{
+		"id": int64(500), "body": planted, "html_url": "https://github.test/c/500",
+		"user": map[string]any{"login": "alice", "type": "User"},
+	}}
+	deps := fakeDeps(t, t.TempDir())
+	deps.Client = client
+	svc := newService(t, enabledConfig(), deps)
+	defer func() { _ = svc.Close(context.Background()) }()
+	receipt, err := svc.UpsertTasteComment(context.Background(), TasteCommentRequest{
+		Repository: github.Repository{Owner: "octo", Name: "repo"}, PullRequest: 42, Body: "Taste pass.",
+	})
+	if err != nil || receipt.Updated || receipt.CommentID == 500 {
+		t.Fatalf("upsert = %+v, err=%v", receipt, err)
+	}
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.patchCount != 0 || ts.postCount != 1 {
+		t.Fatalf("patchCount=%d postCount=%d, want 0 and 1", ts.patchCount, ts.postCount)
+	}
+	if body, _ := ts.comments[42][0]["body"].(string); body != planted {
+		t.Fatalf("planted comment rewritten: %q", body)
+	}
 }
 
 func TestTasteGuardianIdempotentUpsertAndSpacing(t *testing.T) {
@@ -844,59 +874,16 @@ func assertBriefContainsRefs(t *testing.T, prompt, base, head, headSHA string) {
 	}
 }
 
-func TestReviewPullRequestTasteChecksOutPRHeadRef(t *testing.T) {
-	ctx := context.Background()
+func TestTasteWorktreeRejectsStaleHeadSHA(t *testing.T) {
 	remoteBase := t.TempDir() + string(filepath.Separator)
-	wantBody := "package pronly\nvar marker = 42\n"
-	mainSHA, prHeadSHA := seedPullHeadRef(t, remoteBase, 42, "pr_only.go", wantBody)
-	bare := filepath.Join(remoteBase, "octo", "repo.git")
-	if mainTree, err := runGit(ctx, bare, nil, "ls-tree", "refs/heads/main", "pr_only.go"); err != nil || strings.TrimSpace(mainTree) != "" {
-		t.Fatalf("pr_only.go unexpectedly exists on main: %q err=%v", mainTree, err)
-	}
-
-	ts, client := newTasteServer(t)
-	ts.pr[42] = map[string]any{
-		"id": 42, "number": 42, "state": "open", "draft": false, "title": "PR head audit", "body": "Adds pr_only.go",
-		"base": map[string]any{"ref": "main", "sha": mainSHA},
-		"head": map[string]any{"ref": "feat/pr-head", "sha": prHeadSHA},
-	}
-	graphs := &inspectingGraphs{
-		output: `{"verdict":"pass","summary":"Inspected pr_only.go on PR head."}`,
-		inspect: func(run GraphRun) error {
-			if !run.UntrustedWorkspace {
-				return errors.New("ReviewPullRequestTaste did not mark workspace untrusted")
-			}
-			return assertTasteWorkspaceFile(run.Workspace, "pr_only.go", wantBody, prHeadSHA)
-		},
-	}
-	deps := fakeDeps(t, t.TempDir())
-	deps.Client = client
-	deps.Worktrees = NewWorktrees(t.TempDir(), remoteBase, nil)
-	deps.Graphs = graphs
-	svc := newService(t, enabledConfig(), deps)
-	defer func() { _ = svc.Close(ctx) }()
-
-	repo := github.Repository{Owner: "octo", Name: "repo"}
-	receipt, err := svc.ReviewPullRequestTaste(ctx, TasteReviewRequest{Repository: repo, PullRequest: 42})
-	if err != nil || receipt.Marker != "<!-- daltoki:taste:42 -->" {
-		t.Fatalf("ReviewPullRequestTaste = %+v, err=%v", receipt, err)
-	}
-	inspected, prompt := graphs.snapshot()
-	if inspected != 1 {
-		t.Fatalf("inspected = %d, want 1", inspected)
-	}
-	assertBriefContainsRefs(t, prompt, "main", "feat/pr-head", prHeadSHA)
-
-	_, staleErr := svc.ReviewPullRequestTaste(ctx, TasteReviewRequest{
-		Repository: repo, PullRequest: 42, Base: "main", Head: "feat/pr-head", HeadSHA: mainSHA,
-	})
-	assertStaleRevisionError(t, staleErr, prHeadSHA)
-	ts.mu.Lock()
-	posts, patches := ts.postCount, ts.patchCount
-	ts.mu.Unlock()
-	if posts != 1 || patches != 0 {
-		t.Fatalf("posts=%d patches=%d after stale HeadSHA, want 1 and 0", posts, patches)
-	}
+	mainSHA, prHeadSHA := seedPullHeadRef(t, remoteBase, 42, "pr_only.go", "package pronly\nvar marker = 42\n")
+	trees := NewWorktrees(t.TempDir(), remoteBase, nil)
+	defer func() { _ = trees.Close() }()
+	_, err := trees.Prepare(context.Background(), tasteWorktreeRequest("taste-42", TasteReviewRequest{
+		Repository: github.Repository{Owner: "octo", Name: "repo"}, PullRequest: 42,
+		Base: "main", Head: "feat/pr-head", HeadSHA: mainSHA,
+	}))
+	assertStaleRevisionError(t, err, prHeadSHA)
 }
 
 func TestJobTasteWebhookChecksOutPRHeadRef(t *testing.T) {
@@ -1056,21 +1043,21 @@ func TestFormatTasteResultRejectsUnparsedModelOutput(t *testing.T) {
 		}
 	}
 	ts, client := newTasteServer(t)
+	ts.permissions["alice"] = "write"
 	ts.pr[42] = map[string]any{
 		"id": 42, "number": 42, "state": "open", "draft": false, "title": "PR",
+		"user": map[string]any{"login": "alice"},
 		"base": map[string]any{"ref": "main"}, "head": map[string]any{"ref": "feat", "sha": strings.Repeat("b", 40)},
 	}
 	deps := fakeDeps(t, t.TempDir())
 	deps.Client = client
 	deps.Graphs = &fakeGraphs{output: "Raw injected prose must never be published."}
 	svc := newService(t, enabledConfig(), deps)
-	defer func() { _ = svc.Close(context.Background()) }()
+	stop := startService(t, svc)
+	defer stop()
 
-	if _, err := svc.ReviewPullRequestTaste(context.Background(), TasteReviewRequest{
-		Repository: github.Repository{Owner: "octo", Name: "repo"}, PullRequest: 42,
-	}); err == nil {
-		t.Fatal("ReviewPullRequestTaste published raw unparsed output")
-	}
+	admitPREnvelope(t, svc, 42, false, nil)
+	waitFor(t, "taste job failed on unparsed output", func() bool { return jobsIn(svc, JobFailed) == 1 })
 	ts.mu.Lock()
 	posts, patches := ts.postCount, ts.patchCount
 	ts.mu.Unlock()
@@ -1118,9 +1105,6 @@ func assertTasteBlockedUntilResume(t *testing.T, svc *Service, ts *tasteServer, 
 	ctx := context.Background()
 	if _, err := svc.UpsertTasteComment(ctx, TasteCommentRequest{Repository: repo, PullRequest: pr, Body: "While paused"}); !errors.Is(err, errPublicationClosed) {
 		t.Fatalf("UpsertTasteComment while paused err = %v, want errPublicationClosed", err)
-	}
-	if _, err := svc.ReviewPullRequestTaste(ctx, TasteReviewRequest{Repository: repo, PullRequest: pr}); !errors.Is(err, errPublicationClosed) {
-		t.Fatalf("ReviewPullRequestTaste while paused err = %v, want errPublicationClosed", err)
 	}
 	outcome := svc.tasted(ctx, Job{ID: "j-direct", Kind: JobTaste, Repository: repo, Issue: pr}, GraphResult{
 		Final: `{"verdict":"pass","summary":"Direct tasted while paused."}`,

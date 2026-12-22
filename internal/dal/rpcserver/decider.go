@@ -65,7 +65,10 @@ func (s *server) deciderList(ctx context.Context, params jsontext.Value) (jsonte
 		return nil, err
 	}
 	cfg := s.host.Config()
-	ids := auth.AuthenticatedProviders(s.host.Auth())
+	ids, err := auth.AuthenticatedProviders(ctx, s.host.Auth())
+	if err != nil {
+		return nil, err
+	}
 	ready := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		ready[id] = true
@@ -77,6 +80,16 @@ func (s *server) deciderList(ctx context.Context, params jsontext.Value) (jsonte
 			Spec: v.Spec(), Label: v.Label + " · " + v.Model, Provider: v.ID, Authenticated: ready[v.ID],
 		})
 	}
+	ids = s.appendEnvProviders(cfg, ids, ready)
+	for _, id := range cfg.SmolTier(ids) {
+		provider, _, _ := strings.Cut(id, "/")
+		r.Candidates = append(r.Candidates, rpc.DeciderCandidate{Spec: "llm:" + id, Label: "Smol · " + id, Provider: strings.ToLower(provider), Authenticated: true})
+	}
+	r.Candidates = append(r.Candidates, s.smolCandidate(ctx, cfg, ids))
+	return rpc.Marshal(r)
+}
+
+func (s *server) appendEnvProviders(cfg config.Config, ids []string, ready map[string]bool) []string {
 	if store := s.host.Auth(); store != nil {
 		for id, provider := range cfg.Providers {
 			if _, ok := store.EnvCredential(id, provider.APIKeyEnv); ok && !ready[id] {
@@ -84,12 +97,7 @@ func (s *server) deciderList(ctx context.Context, params jsontext.Value) (jsonte
 			}
 		}
 	}
-	for _, id := range cfg.SmolTier(ids) {
-		provider, _, _ := strings.Cut(id, "/")
-		r.Candidates = append(r.Candidates, rpc.DeciderCandidate{Spec: "llm:" + id, Label: "Smol · " + id, Provider: strings.ToLower(provider), Authenticated: true})
-	}
-	r.Candidates = append(r.Candidates, s.smolCandidate(ctx, cfg, ids))
-	return rpc.Marshal(r)
+	return ids
 }
 
 func (s *server) smolCandidate(ctx context.Context, cfg config.Config, ids []string) rpc.DeciderCandidate {

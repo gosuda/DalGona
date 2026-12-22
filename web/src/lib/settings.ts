@@ -445,6 +445,37 @@ export function visibleSettingGroups(
 	return result;
 }
 
+export function settingValueLabel(key: string, value: string): string {
+	if (key === "edit_style" && value === "apply_patch") return "Apply patch";
+	return value;
+}
+
+export function settingTextMatchesQuery(text: string, query: string): boolean {
+	const tokens = query
+		.trim()
+		.toLowerCase()
+		.split(/\s+/)
+		.filter((token) => token !== "");
+	if (tokens.length === 0) return true;
+	const haystack = text.toLowerCase();
+	return tokens.every((token) => haystack.includes(token));
+}
+
+export function settingMatchesQuery(
+	spec: SettingSpec,
+	groupTitle: string,
+	query: string,
+	currentLabel: string,
+): boolean {
+	const parts = [groupTitle, spec.title, spec.description, currentLabel];
+	if (spec.kind === "multi") {
+		for (const option of spec.options) {
+			parts.push(option.label);
+		}
+	}
+	return settingTextMatchesQuery(parts.join("\n"), query);
+}
+
 function textSetting(values: readonly SettingValue[], key: string): string {
 	const value = values.find((entry) => entry.key === key)?.value;
 	return typeof value === "string" ? value : "";

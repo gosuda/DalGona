@@ -87,6 +87,7 @@ func requireNormalChange(t *testing.T, change wireChange) {
 }
 
 func TestFileChangeItemCarriesUnifiedDiff(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	editStyleTools(t, r)
 	writeWorkspaceFile(t, r, "a.txt", "one\ntwo\n")
@@ -195,6 +196,7 @@ func liveItem(t *testing.T, msgs []message, itemID string) wireItem {
 }
 
 func TestDiffOmittedOnTheWire(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	editStyleTools(t, r)
 	writeWorkspaceFile(t, r, "big.txt", strings.Repeat("a", textdiff.Limit)+"z")

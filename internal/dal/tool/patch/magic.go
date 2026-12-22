@@ -528,7 +528,7 @@ func spliceRawBytes(path string, raw []byte, dominantCRLF bool, step appliedRepl
 	if err != nil {
 		return nil, false
 	}
-	matches := exactMatches(string(curDoc.view), step.old)
+	matches := disjointMatches(string(curDoc.view), step.old)
 	if len(matches) == 0 || (!step.all && len(matches) != 1) {
 		return nil, false
 	}
@@ -546,6 +546,20 @@ func spliceRawBytes(path string, raw []byte, dominantCRLF bool, step appliedRepl
 	}
 	out = append(out, raw[cursor:]...)
 	return out, true
+}
+
+func disjointMatches(view, needle string) []textMatch {
+	var out []textMatch
+	for offset := 0; needle != ""; {
+		at := strings.Index(view[offset:], needle)
+		if at < 0 {
+			break
+		}
+		start := offset + at
+		offset = start + len(needle)
+		out = append(out, textMatch{start: start, end: offset})
+	}
+	return out
 }
 
 func (v *magicViewState) finishDraft(ctx context.Context) ([]byte, string, error) {

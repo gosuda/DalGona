@@ -80,7 +80,7 @@ func checkMousePTY(t *testing.T, mode string) {
 	defer cancel()
 	home := t.TempDir()
 	cmd := exec.CommandContext(ctx, "/proc/self/exe", "-test.run=^TestMousePTY$")
-	cmd.Env = []string{"TERM=xterm-256color", "HOME=" + home, "DAL_HOME=" + home, "DALGONA_HOME=" + home, "DAL_TEST_MOUSE_PTY=" + mode}
+	cmd.Env = []string{"TERM=xterm-256color", "LC_ALL=C.UTF-8", "HOME=" + home, "DAL_HOME=" + home, "DALGONA_HOME=" + home, "DAL_TEST_MOUSE_PTY=" + mode}
 	terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
 	if err != nil {
 		t.Fatal(err)

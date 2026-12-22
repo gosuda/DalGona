@@ -149,7 +149,7 @@ func (s *screenState) shortSelection(p panelView, rows, width int) []string {
 	return lines
 }
 
-func (icons *iconSet) compactWindow(p panelView, rows int) (int, []string, []string) {
+func (s *screenState) compactWindow(p panelView, rows int) (int, []string, []string) {
 	if rows <= 0 {
 		return 0, nil, nil
 	}
@@ -158,9 +158,26 @@ func (icons *iconSet) compactWindow(p panelView, rows int) (int, []string, []str
 		return start, p.body[start:end], nil
 	}
 	start, end = bodySpan(p, rows-1)
-	cue := fmt.Sprintf("%s %d more", icons.overflow, len(p.body)-end)
-	if p.layout == panelLogin && p.cursor < 0 {
-		cue += " lines" + icons.separator + "Ctrl+O full view"
+	return start, p.body[start:end], []string{s.compactCue(p, len(p.body)-end)}
+}
+
+func (s *screenState) compactCue(p panelView, omitted int) string {
+	icons := s.iconSet()
+	cue := fmt.Sprintf("%s %d more", icons.overflow, omitted)
+	if p.layout != panelLogin || p.cursor >= 0 {
+		return cue
 	}
-	return start, p.body[start:end], []string{cue}
+	chord := s.keys.label(keyReview)
+	width := panelRowWidth(s)
+	candidates := []string{
+		cue + " lines" + icons.separator + chord + " full view",
+		cue + icons.separator + chord + " view",
+		cue + icons.separator + chord,
+	}
+	for _, candidate := range candidates {
+		if s.cells(candidate) <= width {
+			return candidate
+		}
+	}
+	return cue
 }

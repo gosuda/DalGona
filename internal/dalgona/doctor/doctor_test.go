@@ -35,13 +35,6 @@ const stubKey = "sk-stub-secret-0001"
 
 func fixedNow() time.Time { return time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC) }
 
-func credentialEnv() []string {
-	return []string{
-		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "DEVIN_API_KEY",
-		"CHATGPT_API_KEY", "ANTIGRAVITY_API_KEY", "CURSOR_API_KEY", "OPENAI_BASE_URL",
-	}
-}
-
 func newHome(t *testing.T) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -52,8 +45,11 @@ func newHome(t *testing.T) string {
 		t.Fatal(err)
 	}
 	t.Setenv("DALGONA_HOME", home)
-	for _, name := range credentialEnv() {
-		t.Setenv(name, "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	for _, provider := range auth.Providers() {
+		for _, name := range auth.ProviderEnvNames(provider) {
+			t.Setenv(name, "")
+		}
 	}
 	return home
 }
@@ -70,11 +66,20 @@ func writeFile(t *testing.T, path, text string) {
 
 func storeOf(t *testing.T, home string) *auth.Store {
 	t.Helper()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return store
+}
+
+func authSlotPlaceholder(t *testing.T, home, provider string) string {
+	t.Helper()
+	slots, err := storeOf(t, home).StoredSlots(t.Context(), provider)
+	if err != nil || len(slots) != 1 {
+		t.Fatalf("StoredSlots(%s) = %+v, %v", provider, slots, err)
+	}
+	return "{{secret:auth:" + provider + ":" + slots[0].ID + "}}"
 }
 
 func noDaemon(context.Context) (net.Conn, error) { return nil, fs.ErrNotExist }
@@ -87,7 +92,7 @@ type harness struct {
 func newHarness(t *testing.T, home string) *harness {
 	t.Helper()
 	out := &bytes.Buffer{}
-	in := newInspector(Env{Home: home, Dial: noDaemon, Own: own, Now: fixedNow, Out: out})
+	in := newInspector(t.Context(), Env{Home: home, Dial: noDaemon, Own: own, Now: fixedNow, Out: out})
 	in.sandboxCaps = func() runner.Capabilities {
 		return runner.Capabilities{
 			Backend:            "landlock",
@@ -319,7 +324,7 @@ func TestUntrustedSocketFailsAndShowsTheLastTwentyLogLines(t *testing.T) {
 	for line := 6; line <= 24; line++ {
 		want = append(want, fmt.Sprintf("warn daemon-log: event %02d", line))
 	}
-	want = append(want, "warn daemon-log: refused {{secret:auth:stub}}")
+	want = append(want, "warn daemon-log: refused "+authSlotPlaceholder(t, home, "stub"))
 	expectLines(t, only(got, "daemon", "build", "daemon-log"), want)
 	expectCode(t, code, 1)
 }
@@ -409,10 +414,27 @@ func TestProviderRows(t *testing.T) {
 }
 
 func TestNoCredentialWarnsOnce(t *testing.T) {
+	t.Setenv("TYPESAFE_API_KEY", "sk-host-secret-0001")
 	home := newHome(t)
 	got, code := newHarness(t, home).run(t)
 	expectLines(t, only(got, "providers"), []string{"warn providers: no credential found; run dalgona login <id>"})
 	expectCode(t, code, 0)
+}
+
+func expectUnavailableSandbox(t *testing.T, rows, want []string) {
+	t.Helper()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy, err := runner.CompilePolicy(runner.PolicyInput{Mode: "workspace-write", Cwd: cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectLines(t, rows, append(want,
+		"ok sandbox: writable roots: "+strings.Join(policy.WritableRoots, ", "),
+		"ok sandbox: scoped cache: "+policy.CacheDir,
+	))
 }
 
 func TestSandboxRows(t *testing.T) {
@@ -428,7 +450,7 @@ func TestSandboxRows(t *testing.T) {
 			}
 		}
 		got, code := h.run(t)
-		expectLines(t, only(got, "sandbox")[:3], []string{
+		expectUnavailableSandbox(t, only(got, "sandbox"), []string{
 			"warn sandbox: Landlock is not available on this kernel; on_unavailable=adaptive",
 			"ok sandbox: outer sandbox: none",
 			"ok sandbox: network: none",
@@ -449,7 +471,7 @@ func TestSandboxRows(t *testing.T) {
 			}
 		}
 		got, code := h.run(t)
-		expectLines(t, only(got, "sandbox")[:3], []string{
+		expectUnavailableSandbox(t, only(got, "sandbox"), []string{
 			"fail sandbox: Landlock is not available on this kernel; on_unavailable=fail",
 			"ok sandbox: outer sandbox: none",
 			"warn sandbox: network: none; configured deny cannot be enforced",

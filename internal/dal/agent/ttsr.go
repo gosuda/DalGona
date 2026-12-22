@@ -449,37 +449,40 @@ func isSemanticProgress(ev model.Event) bool {
 type semanticWatchdog struct {
 	timeout  time.Duration
 	inBand   *inBandCalls
+	attempt  *attemptGuard
 	cancel   context.CancelCauseFunc
 	progress chan struct{}
 	stopCh   chan struct{}
 	done     chan struct{}
 }
 
-func startSemanticWatchdog(timeout time.Duration, inBand *inBandCalls, cancel context.CancelCauseFunc) *semanticWatchdog {
+func startSemanticWatchdog(timeout time.Duration, inBand *inBandCalls, attempt *attemptGuard, cancel context.CancelCauseFunc) *semanticWatchdog {
 	wd := &semanticWatchdog{
 		timeout:  timeout,
 		inBand:   inBand,
+		attempt:  attempt,
 		cancel:   cancel,
 		progress: make(chan struct{}, 1),
 		stopCh:   make(chan struct{}),
 		done:     make(chan struct{}),
 	}
 	inBand.setOnLeave(wd.markProgress)
+	attempt.setOnRetryWait(wd.markProgress)
 	go wd.run()
 	return wd
 }
 
 func (wd *semanticWatchdog) run() {
 	defer close(wd.done)
-	timer := time.NewTimer(wd.timeout)
+	timer := time.NewTimer(wd.budget())
 	defer timer.Stop()
 	for {
 		select {
 		case <-wd.progress:
-			resetWatchdogTimer(timer, wd.timeout)
+			resetWatchdogTimer(timer, wd.budget())
 		case <-timer.C:
 			if wd.inBand != nil && wd.inBand.active() {
-				timer.Reset(wd.timeout)
+				timer.Reset(wd.budget())
 				continue
 			}
 			wd.cancel(errStreamSemanticStall)
@@ -488,6 +491,10 @@ func (wd *semanticWatchdog) run() {
 			return
 		}
 	}
+}
+
+func (wd *semanticWatchdog) budget() time.Duration {
+	return wd.timeout + wd.attempt.retryWaitDelay()
 }
 
 func resetWatchdogTimer(timer *time.Timer, d time.Duration) {
@@ -509,6 +516,7 @@ func (wd *semanticWatchdog) markProgress() {
 
 func (wd *semanticWatchdog) stop() {
 	wd.inBand.setOnLeave(nil)
+	wd.attempt.setOnRetryWait(nil)
 	close(wd.stopCh)
 	<-wd.done
 }

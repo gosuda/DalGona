@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/gosuda/dalgona/internal/dal/auth"
@@ -8,7 +9,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/sandboxsvc/registry"
 )
 
-func OpenConfigured(backend Backend, observer Observer, logger *slog.Logger) (*EndpointSet, *Remotes, error) {
+func OpenConfigured(ctx context.Context, backend Backend, observer Observer, logger *slog.Logger) (*EndpointSet, *Remotes, error) {
 	if err := config.AnchorHome(); err != nil {
 		return nil, nil, err
 	}
@@ -19,7 +20,7 @@ func OpenConfigured(backend Backend, observer Observer, logger *slog.Logger) (*E
 	if err = config.InstallTLSRoots(cfg.TLSCAFile); err != nil {
 		return nil, nil, err
 	}
-	store, err := auth.NewWithPatterns(cfg.Home, cfg.Secrets.Patterns, auth.WithBuiltinPatterns(cfg.Secrets.Builtin))
+	store, err := auth.NewWithPatterns(ctx, cfg.Home, cfg.Secrets.Patterns, auth.WithBuiltinPatterns(cfg.Secrets.Builtin))
 	if err != nil {
 		return nil, nil, err
 	}

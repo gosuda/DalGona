@@ -23,7 +23,7 @@ func (c *approvalStateCapture) Ask(ctx context.Context, state jsontext.Value, qu
 }
 
 func TestDeciderRejectsRemoteKeyMaskThatExposesFieldValue(t *testing.T) {
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{`"password"\s*:\s*"[^"]+"`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`"password"\s*:\s*"[^"]+"`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestDeciderRejectsRemoteKeyMaskThatExposesFieldValue(t *testing.T) {
 
 func TestDeciderMasksDecodedRemoteValues(t *testing.T) {
 	home := t.TempDir()
-	store, err := auth.NewWithPatterns(home, []string{`^token-[a-z]{8}$`})
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{`^token-[a-z]{8}$`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestDeciderMasksDecodedRemoteValues(t *testing.T) {
 
 func TestDeciderMasksCommandAndJustification(t *testing.T) {
 	home := t.TempDir()
-	store, err := auth.NewWithPatterns(home, []string{`token-[a-z]{8}`})
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{`token-[a-z]{8}`})
 	if err != nil {
 		t.Fatal(err)
 	}

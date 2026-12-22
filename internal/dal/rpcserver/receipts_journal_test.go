@@ -199,6 +199,9 @@ func TestBugBundleOperationIdempotencyAndTOCTOU(t *testing.T) {
 	}
 	sum := sha256.Sum256(raw)
 	digest := hex.EncodeToString(sum[:])
+	if preview.Digest != digest {
+		t.Fatal("bug preview digest does not match the saved bundle")
+	}
 
 	badDigest := c.call(rpc.MethodBugBundle, map[string]any{
 		"submit":     true,
@@ -218,7 +221,7 @@ func TestBugBundleOperationIdempotencyAndTOCTOU(t *testing.T) {
 		"submit":            true,
 		"note":              "initial-note",
 		"bundlePath":        preview.BundlePath,
-		"digest":            digest,
+		"digest":            preview.Digest,
 		rpc.OperationMember: opID,
 	}
 	var first, second rpc.BugBundleResult

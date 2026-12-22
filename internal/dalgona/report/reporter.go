@@ -21,6 +21,16 @@ const (
 	reportFullName = "gosuda/dalgona"
 )
 
+var (
+	errAuthorizationExpired  = errors.New("failure reporting authorization expired; run dalgona failures reporting login")
+	errCredentialUnavailable = errors.New("failure reporting credential unavailable")
+)
+
+var (
+	liveMu        sync.Mutex
+	liveReporters = map[string]*Reporter{}
+)
+
 type GitHub interface {
 	Repository(ctx context.Context, repo github.Repository) (github.RepositoryInfo, github.ResponseMeta, error)
 	SearchIssues(ctx context.Context, query github.IssueSearch) (github.SearchResult, github.ResponseMeta, error)
@@ -92,11 +102,20 @@ type Reporter struct {
 	closeErr      error
 }
 
+type createBudget struct {
+	createsDay string
+	restsDay   string
+	creates    int
+	rests      int
+	lastWrite  time.Time
+}
+
 type runCaps struct {
 	creates   int
 	reactions int
 	rests     int
 	capped    bool
+	prior     createBudget
 }
 
 type searchOutcome struct {
@@ -106,9 +125,11 @@ type searchOutcome struct {
 }
 
 type writeBudget struct {
-	day    *string
-	total  *int
-	dayCap int
+	day      *string
+	total    *int
+	dayCap   int
+	runTotal *int
+	runCap   int
 }
 
 func Open(ctx context.Context, options Options) (*Reporter, error) {
@@ -133,6 +154,8 @@ func Open(ctx context.Context, options Options) (*Reporter, error) {
 	if err := ensureReporterDir(dir); err != nil {
 		return nil, err
 	}
+	liveMu.Lock()
+	defer liveMu.Unlock()
 	release, err := lockReporterDir(dir)
 	if err != nil {
 		return nil, err
@@ -160,6 +183,7 @@ func Open(ctx context.Context, options Options) (*Reporter, error) {
 	}
 	r.queue = queue
 	r.state = state
+	liveReporters[dir] = r
 	r.startWorker()
 	r.signal()
 	return r, nil
@@ -223,6 +247,11 @@ func (r *Reporter) Close(ctx context.Context) error {
 		close(r.done)
 		r.cancelDrain()
 		r.wg.Wait()
+		liveMu.Lock()
+		defer liveMu.Unlock()
+		if liveReporters[r.dir] == r {
+			delete(liveReporters, r.dir)
+		}
 		r.mu.Lock()
 		release := r.release
 		r.release = nil
@@ -317,6 +346,7 @@ func (r *Reporter) Drain(ctx context.Context) error {
 		return err
 	}
 	r.pruneExpired()
+	ctx = context.WithValue(ctx, dispatchCheckKey{}, r.latched)
 	run := &runCaps{}
 	if err := r.drainEntries(ctx, run); err != nil {
 		return err
@@ -420,6 +450,7 @@ func (r *Reporter) resolveAttempted(ctx context.Context, entry QueueEntry, recei
 	if !outcome.found {
 		receipt.State = receiptUncertain
 		r.storeReceipt(receipt)
+		r.removeEntry(entry.Fingerprint)
 		return r.saveAll()
 	}
 	receipt.State = receiptFound
@@ -463,21 +494,8 @@ func (r *Reporter) create(ctx context.Context, entry QueueEntry, run *runCaps) e
 	if !ok {
 		return r.markUncertain(entry)
 	}
-	r.mu.Lock()
-	over := len(r.state.Receipts) >= maxReceipts
-	r.mu.Unlock()
-	if over {
-		return errors.New("failure reporting stopped: deduplication state is full")
-	}
-	if !r.reserveCreate(run) {
-		return nil
-	}
-	r.storeReceipt(Receipt{
-		Fingerprint: entry.Fingerprint,
-		State:       receiptAttempted,
-		Attempted:   r.now(),
-	})
-	if err := r.saveAll(); err != nil {
+	proceed, err := r.beginCreate(ctx, entry, run)
+	if err != nil || !proceed {
 		return err
 	}
 	issue, meta, err := r.client.CreateIssue(ctx, github.CreateIssue{
@@ -487,6 +505,51 @@ func (r *Reporter) create(ctx context.Context, entry QueueEntry, run *runCaps) e
 		Body:  body,
 	})
 	r.noteCore(meta)
+	return r.settleCreate(entry, issue, err, run)
+}
+
+func (r *Reporter) beginCreate(ctx context.Context, entry QueueEntry, run *runCaps) (bool, error) {
+	r.mu.Lock()
+	over := len(r.state.Receipts) >= maxReceipts
+	run.prior = createBudget{
+		createsDay: r.state.CreatesDay,
+		restsDay:   r.state.RestsDay,
+		creates:    r.state.Creates,
+		rests:      r.state.Rests,
+		lastWrite:  r.state.LastWrite,
+	}
+	r.mu.Unlock()
+	if over {
+		return false, errors.New("failure reporting stopped: deduplication state is full")
+	}
+	allowed, err := r.admit(ctx, run, &writeBudget{
+		day:      &r.state.CreatesDay,
+		total:    &r.state.Creates,
+		dayCap:   maxDayCreates,
+		runTotal: &run.creates,
+		runCap:   maxRunCreates,
+	})
+	if err != nil || !allowed {
+		return false, err
+	}
+	r.storeReceipt(Receipt{
+		Fingerprint: entry.Fingerprint,
+		State:       receiptAttempted,
+		Attempted:   r.now(),
+	})
+	if err := r.saveAll(); err != nil {
+		return false, r.rollbackAttempt(entry.Fingerprint, run, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return false, r.rollbackAttempt(entry.Fingerprint, run, err)
+	}
+	if err := r.latched(); err != nil {
+		return false, r.rollbackAttempt(entry.Fingerprint, run, err)
+	}
+	return true, nil
+}
+
+func (r *Reporter) settleCreate(entry QueueEntry, issue github.Issue, err error, run *runCaps) error {
 	if err == nil {
 		r.storeReceipt(Receipt{
 			Fingerprint: entry.Fingerprint,
@@ -500,7 +563,98 @@ func (r *Reporter) create(ctx context.Context, entry QueueEntry, run *runCaps) e
 	if status, ok := apiStatus(err); ok && stopStatus(status) {
 		return r.setLatch(status)
 	}
+	if !dispatched(err) {
+		return r.rollbackAttempt(entry.Fingerprint, run, err)
+	}
 	return r.markUncertain(entry)
+}
+
+func dispatched(err error) bool {
+	if _, ok := errors.AsType[*github.AmbiguousWriteError](err); ok {
+		return true
+	}
+	_, ok := apiStatus(err)
+	return ok
+}
+
+func (r *Reporter) rollbackAttempt(fingerprint string, run *runCaps, cause error) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.state.CreatesDay, r.state.Creates = run.prior.createsDay, run.prior.creates
+	r.state.RestsDay, r.state.Rests = run.prior.restsDay, run.prior.rests
+	r.state.LastWrite = run.prior.lastWrite
+	run.creates--
+	run.rests--
+	kept := r.state.Receipts[:0]
+	for _, receipt := range r.state.Receipts {
+		if receipt.Fingerprint != fingerprint {
+			kept = append(kept, receipt)
+		}
+	}
+	r.state.Receipts = kept
+	return errors.Join(cause, r.saveAllLocked())
+}
+
+func (r *Reporter) admit(ctx context.Context, run *runCaps, write *writeBudget) (bool, error) {
+	r.mu.Lock()
+	allowed := r.allowedLocked(run, write, r.now())
+	r.mu.Unlock()
+	if !allowed {
+		return false, r.latched()
+	}
+	if err := r.checkCredential(ctx); err != nil {
+		return false, err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	if !r.allowedLocked(run, write, now) {
+		return false, nil
+	}
+	r.state.Rests++
+	run.rests++
+	if write != nil {
+		*write.total++
+		*write.runTotal++
+		r.state.LastWrite = now
+	}
+	return true, nil
+}
+
+func (r *Reporter) checkCredential(ctx context.Context) error {
+	if err := r.latched(); err != nil {
+		return err
+	}
+	if err := r.acquireCredential(ctx); err != nil {
+		return errors.Join(err, r.saveAll())
+	}
+	return r.latched()
+}
+
+func (r *Reporter) acquireCredential(ctx context.Context) error {
+	r.mu.Lock()
+	source := r.source
+	r.mu.Unlock()
+	credential, err := source.Credential(ctx)
+	if err != nil {
+		return err
+	}
+	if credential.Access == "" {
+		return errCredentialUnavailable
+	}
+	if !credential.Expires.IsZero() && !time.Now().Before(credential.Expires) {
+		return errAuthorizationExpired
+	}
+	return nil
+}
+
+func (r *Reporter) latched() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.state.StoppedStatus != 0 {
+		return latchError(r.state.StoppedStatus)
+	}
+	return nil
 }
 
 func (r *Reporter) react(ctx context.Context, entry QueueEntry, receipt Receipt, run *runCaps) error {
@@ -508,13 +662,25 @@ func (r *Reporter) react(ctx context.Context, entry QueueEntry, receipt Receipt,
 		r.removeEntry(entry.Fingerprint)
 		return r.saveAll()
 	}
-	if !r.reserveReaction(run) {
-		return nil
+	allowed, err := r.admit(ctx, run, &writeBudget{
+		day:      &r.state.ReactionsDay,
+		total:    &r.state.Reactions,
+		dayCap:   maxDayReactions,
+		runTotal: &run.reactions,
+		runCap:   maxRunReactions,
+	})
+	if err != nil || !allowed {
+		return err
 	}
 	receipt.ReactionAttempted = true
 	r.storeReceipt(receipt)
-	if err := r.saveAll(); err != nil {
+	if err = r.saveAll(); err != nil {
 		return err
+	}
+	if err = r.latched(); err != nil {
+		receipt.ReactionAttempted = false
+		r.storeReceipt(receipt)
+		return errors.Join(err, r.saveAll())
 	}
 	meta, err := r.client.ReactIssue(ctx, github.IssueReaction{
 		Owner:   reportOwner,
@@ -523,9 +689,18 @@ func (r *Reporter) react(ctx context.Context, entry QueueEntry, receipt Receipt,
 		Content: "eyes",
 	})
 	r.noteCore(meta)
+	return r.settleReaction(entry, receipt, err)
+}
+
+func (r *Reporter) settleReaction(entry QueueEntry, receipt Receipt, err error) error {
 	if err != nil {
 		if status, ok := apiStatus(err); ok && stopStatus(status) {
 			return r.setLatch(status)
+		}
+		if stop := r.latched(); stop != nil && !dispatched(err) {
+			receipt.ReactionAttempted = false
+			r.storeReceipt(receipt)
+			return errors.Join(stop, r.saveAll())
 		}
 	}
 	r.removeEntry(entry.Fingerprint)
@@ -559,8 +734,12 @@ func (r *Reporter) searchMarker(ctx context.Context, fingerprint string, run *ru
 
 func (r *Reporter) fetchSearchPage(ctx context.Context, query string, page int, run *runCaps) (github.SearchResult, bool, error) {
 	var result github.SearchResult
-	if !r.chargeSearch(run) {
-		return result, true, nil
+	allowed, err := r.admit(ctx, run, nil)
+	if err != nil || !allowed {
+		return result, err == nil, err
+	}
+	if err = r.latched(); err != nil {
+		return result, false, err
 	}
 	res, meta, err := r.client.SearchIssues(ctx, github.IssueSearch{
 		Query:   query,
@@ -572,7 +751,7 @@ func (r *Reporter) fetchSearchPage(ctx context.Context, query string, page int, 
 		if status, ok := apiStatus(err); ok && stopStatus(status) {
 			return result, false, r.setLatch(status)
 		}
-		return result, true, nil
+		return result, true, r.latched()
 	}
 	if res.Incomplete || res.TotalCount > 1000 {
 		return result, true, nil
@@ -596,53 +775,15 @@ func matchSearchItems(items []github.Issue, fingerprint string) (github.Issue, b
 	return match, found
 }
 
-func (r *Reporter) reserveCreate(run *runCaps) bool {
-	return r.reserveWrite(run, writeBudget{day: &r.state.CreatesDay, total: &r.state.Creates, dayCap: maxDayCreates}, &run.creates, maxRunCreates)
-}
-
-func (r *Reporter) reserveReaction(run *runCaps) bool {
-	return r.reserveWrite(run, writeBudget{day: &r.state.ReactionsDay, total: &r.state.Reactions, dayCap: maxDayReactions}, &run.reactions, maxRunReactions)
-}
-
-func (r *Reporter) reserveWrite(run *runCaps, budget writeBudget, runTotal *int, runCap int) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	now := r.now()
-	if now.Sub(r.state.LastWrite) < writeSpacing {
-		return false
-	}
-	if bucketPaused(now, r.state.CoreRemaining, r.state.CoreReset, r.state.CoreRetryAfter) {
-		return false
-	}
+func (r *Reporter) allowedLocked(run *runCaps, write *writeBudget, now time.Time) bool {
 	today := now.UTC().Format("2006-01-02")
-	if *budget.day != today {
-		*budget.day = today
-		*budget.total = 0
-	}
-	if *budget.total >= budget.dayCap || *runTotal >= runCap {
-		run.capped = true
+	if write != nil {
+		if !r.writeAllowedLocked(run, write, now, today) {
+			return false
+		}
+	} else if bucketPaused(now, r.state.SearchRemaining, r.state.SearchReset, r.state.SearchRetryAfter) {
 		return false
 	}
-	if !r.chargeRests(run) {
-		return false
-	}
-	*budget.total++
-	*runTotal++
-	r.state.LastWrite = now
-	return true
-}
-
-func (r *Reporter) chargeSearch(run *runCaps) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if bucketPaused(r.now(), r.state.SearchRemaining, r.state.SearchReset, r.state.SearchRetryAfter) {
-		return false
-	}
-	return r.chargeRests(run)
-}
-
-func (r *Reporter) chargeRests(run *runCaps) bool {
-	today := r.now().UTC().Format("2006-01-02")
 	if r.state.RestsDay != today {
 		r.state.RestsDay = today
 		r.state.Rests = 0
@@ -651,8 +792,24 @@ func (r *Reporter) chargeRests(run *runCaps) bool {
 		run.capped = true
 		return false
 	}
-	r.state.Rests++
-	run.rests++
+	return true
+}
+
+func (r *Reporter) writeAllowedLocked(run *runCaps, budget *writeBudget, now time.Time, today string) bool {
+	if now.Sub(r.state.LastWrite) < writeSpacing {
+		return false
+	}
+	if bucketPaused(now, r.state.CoreRemaining, r.state.CoreReset, r.state.CoreRetryAfter) {
+		return false
+	}
+	if *budget.day != today {
+		*budget.day = today
+		*budget.total = 0
+	}
+	if *budget.total >= budget.dayCap || *budget.runTotal >= budget.runCap {
+		run.capped = true
+		return false
+	}
 	return true
 }
 
@@ -701,14 +858,13 @@ func (r *Reporter) pruneExpired() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cutoff := r.now().Add(-queueEntryMaxAge)
-	for i := range r.queue {
-		if r.queue[i].Enqueued.After(cutoff) {
-			continue
+	kept := r.queue[:0]
+	for _, entry := range r.queue {
+		if entry.Enqueued.After(cutoff) {
+			kept = append(kept, entry)
 		}
-		r.queue[i].Record.Error = ""
-		r.queue[i].Record.Args = ""
-		r.queue[i].Record.Output = ""
 	}
+	r.queue = kept
 }
 
 func (r *Reporter) pendingFingerprints() []string {
@@ -837,6 +993,15 @@ func apiStatus(err error) (int, bool) {
 	return apiErr.Status, true
 }
 
+type dispatchCheckKey struct{}
+
+func checkDispatch(ctx context.Context) error {
+	if check, ok := ctx.Value(dispatchCheckKey{}).(func() error); ok {
+		return check()
+	}
+	return nil
+}
+
 func NewReporterClient(baseURL string, transport *http.Client, version string, source CredentialSource) (*github.Client, error) {
 	if source == nil {
 		return nil, errors.New("failure reporting client unavailable")
@@ -854,7 +1019,10 @@ func NewReporterClient(baseURL string, transport *http.Client, version string, s
 			return "", err
 		}
 		if !credential.Expires.IsZero() && !time.Now().Before(credential.Expires) {
-			return "", errors.New("failure reporting credential expired")
+			return "", errAuthorizationExpired
+		}
+		if err := checkDispatch(ctx); err != nil {
+			return "", err
 		}
 		return credential.Access, nil
 	}

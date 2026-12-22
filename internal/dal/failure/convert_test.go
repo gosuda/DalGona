@@ -17,6 +17,47 @@ func convertInput(tool string, args string) ConvertInput {
 	}
 }
 
+type stepPrivacyCase struct {
+	base, path, file, reason string
+}
+
+func TestFailureStepPrivacyUsesProjectedValues(t *testing.T) {
+	for _, tc := range []stepPrivacyCase{
+		{"dalgona", "cmd/dalgona/main.go", "cmd/dalgona/main.go", ""},
+		{"call", "main.go", "", ""},
+		{"steps", "main.go", "", ""},
+		{"status", "main.go", "", ""},
+		{"path", "main.go", "", ""},
+		{"private", "cmd/private/main.go", "", ReasonPrivateContent},
+		{"private", "main.go", "private/data", ReasonPrivateContent},
+	} {
+		t.Run(tc.base, func(t *testing.T) {
+			checkStepPrivacy(t, tc)
+		})
+	}
+}
+
+func checkStepPrivacy(t *testing.T, tc stepPrivacyCase) {
+	t.Helper()
+	in := convertInput("read", `{"path":"`+tc.path+`"}`)
+	in.Workspace = "/home/u/" + tc.base
+	in.Product = "dalgona"
+	if tc.file != "" {
+		in.Files = []FileRequirement{{Path: tc.file}}
+	}
+	step, err := BuildFailureStep(t.Context(), mapMasker{}, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tc.reason == "" {
+		if step.Status != StatusReady || step.Call == nil || string(step.Call.Arguments) != string(in.OrigArgs) {
+			t.Fatalf("expected replayable read, got %+v", step)
+		}
+	} else if step.Status != StatusUnavailable || step.Reason != tc.reason {
+		t.Fatalf("got %q %q, want unavailable: %s", step.Status, step.Reason, tc.reason)
+	}
+}
+
 func TestFailureStepContainsOnlyTargetCall(t *testing.T) {
 	step := buildTargetStep(t)
 	assertReadyStep(t, step)

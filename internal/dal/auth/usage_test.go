@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
@@ -81,7 +82,7 @@ func serveCommandCodeFixture(w http.ResponseWriter, r *http.Request) {
 func seedQuotaFixturesStore(t *testing.T, providers []string, baseURL string) (*auth.Store, map[string]string) {
 	t.Helper()
 	clearBuiltinEnvKeys(t)
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,10 +204,14 @@ func allQuotaFixtures() map[string]quotaFixture {
 }
 
 func TestQuotaFetcherCachesForSixtySecondsAndDegradesUnavailable(t *testing.T) {
+	synctest.Test(t, checkQuotaCacheAndDegradation)
+}
+
+func checkQuotaCacheAndDegradation(t *testing.T) {
+	t.Helper()
 	var hits atomic.Int32
-	srv := newQuotaDegradationServer(t, &hits)
 	clock := time.Date(2026, 12, 10, 17, 0, 0, 0, time.UTC)
-	fetcher := newQuotaDegradationFetcher(t, srv.URL, func() time.Time { return clock })
+	fetcher := newQuotaDegradationFetcher(t, &hits, func() time.Time { return clock })
 
 	start := time.Now()
 	snaps := fetcher.FetchAll(t.Context(), []string{"openrouter", "deepseek", "xai", "zai", "kimi"}, false)
@@ -217,32 +222,34 @@ func TestQuotaFetcherCachesForSixtySecondsAndDegradesUnavailable(t *testing.T) {
 	assertQuotaCacheTTLBehavior(t, fetcher, &hits, &clock)
 }
 
-func newQuotaDegradationServer(t *testing.T, hits *atomic.Int32) *httptest.Server {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/ok":
-			hits.Add(1)
-			_, _ = w.Write([]byte(`{"data":{"usage":2,"limit":10}}`))
-		case "/slow":
-			select {
-			case <-r.Context().Done():
-			case <-time.After(2 * time.Second):
-			}
-		case "/badjson":
-			_, _ = w.Write([]byte(`not-json`))
-		case "/unauth":
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	return srv
+type quotaDegradationTransport struct {
+	hits *atomic.Int32
 }
 
-func newQuotaDegradationFetcher(t *testing.T, baseURL string, now func() time.Time) *auth.QuotaFetcher {
+func (tr quotaDegradationTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	switch req.URL.Path {
+	case "/ok":
+		tr.hits.Add(1)
+		_, _ = w.Write([]byte(`{"data":{"usage":2,"limit":10}}`))
+	case "/slow":
+		select {
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		case <-time.After(2 * time.Second):
+		}
+	case "/badjson":
+		_, _ = w.Write([]byte(`not-json`))
+	case "/unauth":
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+	}
+	return w.Result(), nil
+}
+
+func newQuotaDegradationFetcher(t *testing.T, hits *atomic.Int32, now func() time.Time) *auth.QuotaFetcher {
 	t.Helper()
 	clearBuiltinEnvKeys(t)
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,8 +257,10 @@ func newQuotaDegradationFetcher(t *testing.T, baseURL string, now func() time.Ti
 		_ = store.AddSlot(id, auth.Credential{Type: "api_key", Key: "k-" + id})
 	}
 	_ = store.AddSlot("xai", auth.Credential{Type: "oauth", Access: "oauth-xai"})
+	const baseURL = "https://quota.example.org"
 	return auth.NewQuotaFetcher(auth.QuotaOptions{
 		Store:    store,
+		Client:   &http.Client{Transport: quotaDegradationTransport{hits: hits}},
 		Now:      now,
 		CacheTTL: 60 * time.Second,
 		Timeout:  80 * time.Millisecond,
@@ -317,7 +326,7 @@ func TestQuotaFetcherMuseRefreshOnlyAndMultiSlotLabels(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +385,7 @@ func TestQuotaFetcherBalanceOnlyDoesNotReport100PctRemaining(t *testing.T) {
 	srv := startBalanceOnlyQuotaServer(t)
 	defer srv.Close()
 
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,6 +406,58 @@ func TestQuotaFetcherBalanceOnlyDoesNotReport100PctRemaining(t *testing.T) {
 	}
 }
 
+func TestQuotaDiscoveryKeepsEnvOnStoredCredentialFailure(t *testing.T) {
+	clearBuiltinEnvKeys(t)
+	t.Setenv("OPENAI_API_KEY", "quota-environment-key")
+	home := t.TempDir()
+	store := loadStore(t, home)
+	if err := store.SetAPIKey("qwen", "stored-quota-key"); err != nil {
+		t.Fatal(err)
+	}
+	writeAuthFile(t, home, "auth.json", `{`, 0o600)
+	fetcher := auth.NewQuotaFetcher(auth.QuotaOptions{Store: store})
+	rows := fetcher.FetchAll(t.Context(), nil, false)
+	statuses := make(map[string]string)
+	for _, row := range rows {
+		statuses[row.Provider] = row.Status
+	}
+	if statuses["openai"] != auth.QuotaStatusLocalOnly || statuses["auth.json"] != auth.QuotaStatusUnavailable || statuses["qwen"] != "" {
+		t.Fatalf("quota statuses after failed reload = %v", statuses)
+	}
+}
+
+func TestQuotaDiscoveryRespectsMigrationDeadline(t *testing.T) {
+	home := t.TempDir()
+	store := loadStore(t, home)
+	fetcher := auth.NewQuotaFetcher(auth.QuotaOptions{Store: store})
+	unlock, err := auth.LockHome(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if unlockErr := unlock(); unlockErr != nil {
+			t.Error(unlockErr)
+		}
+	}()
+	writeAuthFile(t, home, "auth.json", `{"openai":{"type":"api_key","key":"new-key-without-id"}}`, 0o600)
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		fetcher.FetchAll(ctx, nil, false)
+		close(done)
+	}()
+	select {
+	case <-done:
+		if ctx.Err() == nil {
+			t.Fatal("quota discovery skipped the pending migration")
+		}
+	case <-time.After(time.Second):
+		t.Cleanup(func() { <-done })
+		t.Fatal("quota discovery blocked past the caller deadline")
+	}
+}
+
 func TestQuotaFetcherCanceledContextDoesNotCacheUnavailable(t *testing.T) {
 	var mode atomic.Int32
 	started := make(chan struct{}, 1)
@@ -413,7 +474,7 @@ func TestQuotaFetcherCanceledContextDoesNotCacheUnavailable(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

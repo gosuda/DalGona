@@ -132,7 +132,7 @@ func run() error {
 			logger.Warn("close desktop notifications", "error", closeErr)
 		}
 	}()
-	set, remotes, err := client.OpenConfigured(backend, a.observer, logger)
+	set, remotes, err := client.OpenConfigured(ctx, backend, a.observer, logger)
 	if err != nil {
 		return err
 	}

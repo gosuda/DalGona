@@ -72,7 +72,7 @@ func (env CLIEnv) prepareWorkspace(ctx context.Context, f *cliFlags) (string, er
 		return "", err
 	}
 	if f.preset != "" {
-		presetModel, err := ResolvePresetModel(env.Product, env.Home, cwd, f.preset)
+		presetModel, err := ResolvePresetModel(ctx, env.Product, env.Home, cwd, f.preset)
 		if err != nil {
 			return "", err
 		}

@@ -147,16 +147,104 @@ func TestApprovalResolvedByAnotherWindowCloses(t *testing.T) {
 			if len(m.approvals) != 0 {
 				t.Fatalf("approval still open after resolution %q", resolution)
 			}
-			var notices int
-			for _, entry := range m.out.entries {
-				if plainRows(entry.text) == notice {
-					notices++
-				}
+			if got := countCommittedNotice(m, notice); got != 0 {
+				t.Fatalf("notice %q committed %d times at 80 columns, want live only: %+v", notice, got, m.out.entries)
 			}
-			if notices != 1 {
-				t.Fatalf("notice %q committed %d times, want once: %+v", notice, notices, m.out.entries)
+			if live := stripANSI(m.liveRow()); !strings.Contains(live, notice) {
+				t.Fatalf("live row %q does not contain notice %q", live, notice)
 			}
 		})
+	}
+}
+
+func TestApprovalResolvedNoticeCommitsOnceOnResize(t *testing.T) {
+	t.Parallel()
+	const notice = "Approval answered in another window"
+	m := newTestModel(nil, Options{})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m, _ = drive(t, m, serverRequestMsg{
+		method:    "item/commandExecution/requestApproval",
+		requestID: "req-1",
+		params:    []byte(`{"threadId":"t1","turnId":"turn-1","itemId":"cmd1","startedAtMs":1,"command":"go test ./..."}`),
+		answer:    make(chan requestAnswer, 1),
+	})
+	m, _ = drive(t, m, newNotification(
+		"serverRequest/resolved",
+		[]byte(`{"threadId":"t1","requestId":"req-1","resolution":"answered"}`)))
+	if len(m.approvals) != 0 {
+		t.Fatalf("approval still open after resolution %q", "answered")
+	}
+	if got := countCommittedNotice(m, notice); got != 0 {
+		t.Fatalf("notice %q committed %d times at 80 columns, want live only: %+v", notice, got, m.out.entries)
+	}
+	if live := stripANSI(m.liveRow()); !strings.Contains(live, notice) {
+		t.Fatalf("live row %q does not contain notice %q", live, notice)
+	}
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 30, Height: 24})
+	if got := countCommittedNotice(m, notice); got != 1 {
+		t.Fatalf("notice %q committed %d times after resize to 30 columns, want once: %+v", notice, got, m.out.entries)
+	}
+	m, _ = drive(t, m, noopMsg{})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 30, Height: 24})
+	if got := countCommittedNotice(m, notice); got != 1 {
+		t.Fatalf("notice %q committed %d times after noopMsg and resizes, want once: %+v", notice, got, m.out.entries)
+	}
+}
+
+func countCommittedNotice(m model, notice string) int {
+	want := strings.Join(strings.Fields(notice), " ")
+	var count int
+	for _, entry := range m.out.entries {
+		if strings.Join(strings.Fields(plainRows(entry.text)), " ") == want {
+			count++
+		}
+	}
+	return count
+}
+
+func TestErrorNoticeHiddenByHintPrintsOnceWhenShown(t *testing.T) {
+	t.Parallel()
+	m := newTestModel(new(fakeCaller), Options{})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
+	const notice = "Signed in to provider-example. Run /model to choose a model"
+	m.errorf("%s", notice)
+	m.setHint("press Esc again to interrupt", "")
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 40, Height: 24})
+	if len(m.out.entries) != 0 {
+		t.Fatalf("notice hidden by hint committed on resize to 40 columns: %+v", m.out.entries)
+	}
+	m, _ = drive(t, m, hintExpiredMsg{id: m.hint.id})
+	if got := countCommittedNotice(m, notice); got != 1 {
+		t.Fatalf("notice %q committed %d times when hint expired, want once: %+v", notice, got, m.out.entries)
+	}
+	m, _ = drive(t, m, noopMsg{})
+	if got := countCommittedNotice(m, notice); got != 1 {
+		t.Fatalf("notice %q committed %d times after noopMsg, want once: %+v", notice, got, m.out.entries)
+	}
+}
+
+func TestSettingsErrorHiddenByHintPrintsOnceWhenShown(t *testing.T) {
+	t.Parallel()
+	caller := new(failingSaveCaller)
+	m := openSettingsPanel(t, newTestModel(caller, Options{}), "ask")
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
+	m.setHint("press Esc again to interrupt", "")
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 40, Height: 24})
+	m = pressKeys(t, m, tea.KeyPressMsg{Code: tea.KeyRight})
+	m, command := drive(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = runPickCommand(t, m, command)
+	if len(m.out.entries) != 0 {
+		t.Fatalf("settings save error hidden by hint committed while hint was showing: %+v", m.out.entries)
+	}
+	const notice = "Could not save settings: disk full; press Enter to try again"
+	m, _ = drive(t, m, hintExpiredMsg{id: m.hint.id})
+	if got := countCommittedNotice(m, notice); got != 1 {
+		t.Fatalf("notice %q committed %d times when hint expired, want once: %+v", notice, got, m.out.entries)
+	}
+	m, _ = drive(t, m, noopMsg{})
+	if got := countCommittedNotice(m, notice); got != 1 {
+		t.Fatalf("notice %q committed %d times after noopMsg, want once: %+v", notice, got, m.out.entries)
 	}
 }
 

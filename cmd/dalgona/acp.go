@@ -16,7 +16,7 @@ func runACP(ctx context.Context, args []string, std stdio) int {
 	if err != nil {
 		return fail(std, 1, err)
 	}
-	session, err := openSession(cfg, std)
+	session, err := openSession(ctx, cfg, std)
 	if err != nil {
 		return fail(std, 1, err)
 	}

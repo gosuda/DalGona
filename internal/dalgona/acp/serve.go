@@ -120,6 +120,7 @@ func (a *adapter) dispatch(ctx context.Context, line []byte) {
 	}
 	select {
 	case a.slots <- struct{}{}:
+		ctx = a.ticket(ctx, m)
 		a.handlers.Go(func() {
 			defer func() { <-a.slots }()
 			a.serve(ctx, m)

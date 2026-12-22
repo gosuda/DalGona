@@ -88,8 +88,20 @@ func TestLedgerTopologyDTOsRoundTrip(t *testing.T) {
 	assertLedgerSchemaValid(t, "dalgona.recipe.run.result.json", recipeResult)
 	assertLedgerWireRoundTrip(t, ThreadExportParams{ThreadID: "thr-1", Format: "markdown"}, `"threadId":"thr-1"`, `"format":"markdown"`)
 	assertLedgerWireRoundTrip(t, ThreadExportResult{Content: "# Export", Filename: "thr-1.md"}, `"content":"# Export"`, `"filename":"thr-1.md"`)
-	assertLedgerWireRoundTrip(t, BugBundleParams{ThreadID: "thr-1", Submit: true, Note: "repro"}, `"threadId":"thr-1"`, `"submit":true`, `"note":"repro"`)
-	assertLedgerWireRoundTrip(t, BugBundleResult{BundlePath: "/tmp/b.tgz", IssueURL: "https://example.test/1", RedactedCount: 3}, `"bundlePath":"/tmp/b.tgz"`, `"issueUrl":"https://example.test/1"`, `"redactedCount":3`)
+	digest := strings.Repeat("b", 64)
+	assertLedgerWireRoundTrip(t, BugBundleParams{
+		ThreadID:   "thr-1",
+		Submit:     true,
+		Note:       "repro",
+		BundlePath: "/tmp/b.tgz",
+		Digest:     digest,
+	}, `"threadId":"thr-1"`, `"submit":true`, `"note":"repro"`, `"bundlePath":"/tmp/b.tgz"`, `"digest":"`+digest+`"`)
+	assertLedgerWireRoundTrip(t, BugBundleResult{
+		BundlePath:    "/tmp/b.tgz",
+		IssueURL:      "https://example.test/1",
+		RedactedCount: 3,
+		Digest:        digest,
+	}, `"bundlePath":"/tmp/b.tgz"`, `"issueUrl":"https://example.test/1"`, `"redactedCount":3`, `"digest":"`+digest+`"`)
 	assertLedgerWireRoundTrip(t, LSPQueryParams{Cwd: "/work", Op: "hover", Path: "a.go", Line: 10, Col: 4}, `"op":"hover"`, `"line":10`, `"col":4`)
 	loc := LSPLocation{Path: "a.go", Line: 10, Col: 1, Text: "func Foo()"}
 	assertLedgerWireRoundTrip(t, loc, `"path":"a.go"`, `"line":10`, `"col":1`)
@@ -151,7 +163,7 @@ func assertLedgerWireRoundTrip[T Encoder](t *testing.T, want T, fragments ...str
 	if err != nil {
 		t.Fatalf("rpc.Marshal %T: %v", want, err)
 	}
-	jsonRaw, err := json.Marshal(want)
+	jsonRaw, err := json.Marshal(methodFreeStruct(reflect.ValueOf(want)).Interface())
 	if err != nil {
 		t.Fatalf("json.Marshal %T: %v", want, err)
 	}
@@ -171,4 +183,22 @@ func assertLedgerWireRoundTrip[T Encoder](t *testing.T, want T, fragments ...str
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("%T round-trip:\ngot  %+v\nwant %+v", want, got, want)
 	}
+}
+
+func methodFreeStruct(v reflect.Value) reflect.Value {
+	fields := make([]reflect.StructField, v.NumField())
+	values := make([]reflect.Value, v.NumField())
+	for i := range fields {
+		fields[i] = v.Type().Field(i)
+		values[i] = v.Field(i)
+		if fields[i].Anonymous && fields[i].Type.Kind() == reflect.Struct {
+			values[i] = methodFreeStruct(values[i])
+			fields[i].Type = values[i].Type()
+		}
+	}
+	out := reflect.New(reflect.StructOf(fields)).Elem()
+	for i, fv := range values {
+		out.Field(i).Set(fv)
+	}
+	return out
 }

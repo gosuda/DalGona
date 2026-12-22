@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
+
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 )
 
@@ -102,5 +104,32 @@ func TestPopupMarksOnlyMatchedRunes(t *testing.T) {
 				t.Errorf("%q: missing isolated match %c in %q", tc.popup.query, r, line)
 			}
 		}
+	}
+}
+
+func TestPopupCompactShowsSelectedDetailCueAndAction(t *testing.T) {
+	t.Parallel()
+	m := paletteModel(t)
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 60, Height: 24})
+	m = typeKeys(t, m, "/")
+	for i := 0; i < 6; i++ {
+		m, _ = drive(t, m, tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	if m.input.popup == nil || len(m.input.popup.items) != 8 {
+		t.Fatalf("expected popup with eight items, got %v", m.input.popup)
+	}
+	selected := m.input.popup.items[m.input.popup.cursor]
+	text := stripANSI(strings.Join(m.dockLines(), "\n"))
+	if !strings.Contains(text, "● "+selected.label) {
+		t.Errorf("expected selected label %q in %q", selected.label, text)
+	}
+	if got := strings.Count(text, selected.detail); got != 1 {
+		t.Errorf("expected selected detail %q once, got %d in %q", selected.detail, got, text)
+	}
+	if got := strings.Count(text, " more"); got != 1 {
+		t.Errorf("expected one more cue, got %d in %q", got, text)
+	}
+	if !strings.Contains(text, "Esc close") {
+		t.Errorf("expected Esc close action in %q", text)
 	}
 }

@@ -31,6 +31,13 @@ func (fx effects) Judge(ctx context.Context, _ script.Slot, req script.JudgeRequ
 	if err != nil {
 		return nil, fmt.Errorf("scripthost: judge: %w", err)
 	}
+	if result.Fallback != "" {
+		masked, err := fx.t.MaskBytes([]byte(result.Fallback))
+		if err != nil {
+			return nil, fmt.Errorf("scripthost: mask judge fallback: %w", err)
+		}
+		result.Fallback = string(masked)
+	}
 	return judgeAnswers(result)
 }
 

@@ -20,6 +20,9 @@ let sha = $state("");
 let instructions = $state("");
 let error = $state("");
 let busy = $state(false);
+$effect(() => {
+	if (open) error = "";
+});
 
 function typed(text: string, blank: string): string | null {
 	if (isBlank(text)) return blank;
@@ -59,7 +62,9 @@ async function start(): Promise<void> {
 		await session.startReview(choice);
 		session.closePanelIf(opened);
 	} catch (failure) {
-		error = failure instanceof Error ? failure.message : String(failure);
+		if (opened === session.openedPanel) {
+			error = failure instanceof Error ? failure.message : String(failure);
+		}
 	} finally {
 		busy = false;
 	}

@@ -101,3 +101,130 @@ func TestUserHeaderWithLargeImageEntriesStaysInside64KiB(t *testing.T) {
 		t.Fatalf("header encodes to %d bytes (%v), want at most 65536", len(encoded), err)
 	}
 }
+
+func frozenCommandOutput() *frozenItem {
+	return &frozenItem{
+		id: "c1", turnID: "t1", kind: rpc.KindCommand, field: "aggregatedOutput",
+		content: frozenContent{length: 99}, digest: strings.Repeat("f", 64),
+	}
+}
+
+func frozenCommandPage(id string) pageItem {
+	item := pageItem{item: rpc.Item{Type: rpc.KindCommand, ID: id, Command: "ls", Status: rpc.StatusInProgress}}
+	item.frozen = frozenCommandOutput()
+	return item
+}
+
+func mustSnapshotHeader(t *testing.T, item pageItem) rpc.ItemHeader {
+	t.Helper()
+	header, err := (&server{}).snapshotHeader(&historySnapshot{id: "hist-1"}, 0, 0, item)
+	if err != nil {
+		t.Fatalf("snapshot header: %v", err)
+	}
+	return header
+}
+
+func mustEncodeHeader(t *testing.T, header rpc.ItemHeader) []byte {
+	t.Helper()
+	raw, err := json.Marshal(header)
+	if err != nil {
+		t.Fatalf("encode header: %v", err)
+	}
+	return raw
+}
+
+func checkFrozenReference(t *testing.T, header rpc.ItemHeader) {
+	t.Helper()
+	want := rpc.ContentReference{
+		Source:    rpc.ContentSource{Kind: sourceSnapshot, HistoryID: "hist-1"},
+		ContentID: "0.0.aggregatedOutput",
+		Field:     "aggregatedOutput",
+		Encoding:  encodingUTF8,
+		Total:     "99",
+		Digest:    strings.Repeat("f", 64),
+	}
+	count := 0
+	var ref rpc.ContentReference
+	for _, candidate := range header.Contents {
+		if candidate.Field == "aggregatedOutput" {
+			count++
+			ref = candidate
+		}
+	}
+	if count != 1 {
+		t.Fatalf("aggregatedOutput references = %d, want exactly 1", count)
+	}
+	if ref != want {
+		t.Fatalf("frozen reference = %+v, want %+v", ref, want)
+	}
+}
+
+func checkPlainHeader(t *testing.T, header rpc.ItemHeader) {
+	t.Helper()
+	if _, ok := contentField(header, "aggregatedOutput"); ok {
+		t.Fatal("header without the frozen output gained an aggregatedOutput reference")
+	}
+	if ref, ok := contentField(header, "command"); !ok || ref.Total != "2" {
+		t.Fatalf("ordinary command reference = %+v (present %v), want total 2", ref, ok)
+	}
+}
+
+func TestSnapshotHeaderOmittedFrozenOutputOverLimitFails(t *testing.T) {
+	probe := mustEncodeHeader(t, mustSnapshotHeader(t, frozenCommandPage("c1")))
+	exactID := strings.Repeat("x", len("c1")+(64<<10-len(probe)))
+	overID := exactID + "x"
+
+	plainPage := frozenCommandPage(exactID)
+	plainPage.frozen = nil
+	plain := mustSnapshotHeader(t, plainPage)
+	checkPlainHeader(t, plain)
+
+	header := mustSnapshotHeader(t, frozenCommandPage(exactID))
+	if raw := mustEncodeHeader(t, header); len(raw) != 64<<10 {
+		t.Fatalf("frozen header encodes to %d bytes, want exactly 65536", len(raw))
+	}
+	checkFrozenReference(t, header)
+	if header.ItemRevision == plain.ItemRevision {
+		t.Fatal("frozen output reference did not participate in the item revision")
+	}
+	if header.ItemRevision != itemRevision(header) {
+		t.Fatalf("frozen header revision = %q, want %q", header.ItemRevision, itemRevision(header))
+	}
+
+	plainOverPage := frozenCommandPage(overID)
+	plainOverPage.frozen = nil
+	checkPlainHeader(t, mustSnapshotHeader(t, plainOverPage))
+
+	_, err := (&server{}).snapshotHeader(&historySnapshot{id: "hist-1"}, 0, 0, frozenCommandPage(overID))
+	if err == nil {
+		t.Fatal("frozen header one byte over 65536: want limit_exceeded, got a header")
+	}
+	if data, ok := rpc.ErrorDataOf(err); !ok || data.Kind != rpc.ErrorLimitExceeded {
+		t.Fatalf("frozen header one byte over 65536: err = %v, want limit_exceeded", err)
+	}
+}
+
+func TestSnapshotHeaderPresentFrozenOutputReplacedOnce(t *testing.T) {
+	snap := &historySnapshot{id: "hist-1"}
+	item := pageItem{item: rpc.Item{Type: rpc.KindCommand, ID: "c1", Command: "ls", Status: rpc.StatusCompleted, Output: "stale output"}}
+	item.frozen = frozenCommandOutput()
+	header, err := (&server{}).snapshotHeader(snap, 0, 0, item)
+	if err != nil {
+		t.Fatalf("header with the present frozen output: %v", err)
+	}
+	checkFrozenReference(t, header)
+
+	plain, err := (&server{}).snapshotHeader(snap, 0, 0, pageItem{item: item.item})
+	if err != nil {
+		t.Fatalf("same header without the frozen output: %v", err)
+	}
+	if ref, ok := contentField(plain, "aggregatedOutput"); !ok || ref.Total != "12" || ref.Digest != sha256Hex("stale output") {
+		t.Fatalf("ordinary output reference = %+v (present %v), want the 12-byte stale output digest", ref, ok)
+	}
+	if header.ItemRevision == plain.ItemRevision {
+		t.Fatal("substituted frozen reference did not participate in the item revision")
+	}
+	if header.ItemRevision != itemRevision(header) {
+		t.Fatalf("substituted frozen header revision = %q, want %q", header.ItemRevision, itemRevision(header))
+	}
+}

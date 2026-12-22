@@ -174,8 +174,8 @@ func TestLoadThreadPrintsSeparatorOnly(t *testing.T) {
 	if len(m.out.entries) <= before {
 		t.Fatal("second load added no entry")
 	}
-	if got := threadRowText(m, "thread:t2:2"); got != "── Plan ──" {
-		t.Fatalf("thread row text = %q, want %q", got, "── Plan ──")
+	if got := threadRowText(m, "thread:t2:2"); stripANSI(got) != "── Resumed · Plan ──" {
+		t.Fatalf("thread row text = %q, want %q", got, "── Resumed · Plan ──")
 	}
 }
 
@@ -187,8 +187,8 @@ func TestThreadRowKeysCountLoads(t *testing.T) {
 		m, _ = drive(t, m, resultMsg{op: "resumed", value: &resumedThread{Thread: rpc.Thread{ID: id, Name: "Plan"}}})
 	}
 	for _, key := range []string{"thread:t1:1", "thread:t2:2", "thread:t1:3"} {
-		if got := threadRowText(m, key); got != "── Plan ──" {
-			t.Fatalf("%s text = %q, want %q", key, got, "── Plan ──")
+		if got := threadRowText(m, key); stripANSI(got) != "── Resumed · Plan ──" {
+			t.Fatalf("%s text = %q, want %q", key, got, "── Resumed · Plan ──")
 		}
 	}
 	m = playTerminal(newModel(nil, Options{}, nil))
@@ -197,8 +197,8 @@ func TestThreadRowKeysCountLoads(t *testing.T) {
 		m, _ = drive(t, m, resultMsg{op: "resumed", value: &resumedThread{Thread: rpc.Thread{ID: id, Name: "Plan"}}})
 	}
 	for _, key := range []string{"thread:t1:1", "thread:t1:2"} {
-		if rows := entriesWithKey(m, key); len(rows) != 1 || rows[0].text != "── Plan ──" {
-			t.Fatalf("%s rows = %+v, want one row holding %q", key, rows, "── Plan ──")
+		if rows := entriesWithKey(m, key); len(rows) != 1 || stripANSI(rows[0].text) != "── Resumed · Plan ──" {
+			t.Fatalf("%s rows = %+v, want one row holding %q", key, rows, "── Resumed · Plan ──")
 		}
 	}
 }

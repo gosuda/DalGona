@@ -230,8 +230,7 @@ func TestDockStatePosition(t *testing.T) {
 			m.thread.usage.Last.InputTokens = 0
 			checkDockState(t, m, "Stuck · 3 fails", "")
 			m.thread.candyFails = 0
-			m.thread.candy = candyStampedClean
-			checkDockState(t, m, "Verified", "")
+			checkDockState(t, m, "Ready", "")
 		}
 	}
 }
@@ -276,11 +275,16 @@ func TestShortDockStatePrefix(t *testing.T) {
 		m.screen.height = 3
 		m.screen.width = 20
 		m.hint.text = narrowHint
-		if live := stripANSI(m.liveRow()); !strings.Contains(live, word) {
-			t.Errorf("hint covered %q at 20 columns: %q", word, live)
+		if live := stripANSI(m.liveRow()); !strings.Contains(live, "Ctrl+C exits") || strings.Contains(live, "Ctrl+C again to") || strings.Contains(live, word) || m.screen.cells(live) > 19 {
+			t.Errorf("urgent hint did not wholly cover %q within 19 cells at 20 columns: %q", word, live)
 		}
 		m.screen.width, m.screen.height = 80, 2
 		m.thread.usage.Last.InputTokens = 170000
+	}
+	m.screen.width, m.screen.height = 80, 3
+	m.hint.text = "Draft saved to history, images dropped · Ctrl+C again to exit"
+	if live := stripANSI(m.liveRow()); !strings.Contains(live, m.hint.text) {
+		t.Errorf("full hint missing from live row at 80 columns: %q", live)
 	}
 }
 

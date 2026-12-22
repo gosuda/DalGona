@@ -80,7 +80,7 @@ func TestLoad_refusesGroupReadableFile(t *testing.T) {
 	}
 	home := t.TempDir()
 	writeAuthFile(t, home, "auth.json", `{}`, 0o640)
-	_, err := auth.Load(home)
+	_, err := auth.Load(t.Context(), home)
 	requireAuthError(t, err, "auth.json must be a regular file with mode 0600")
 }
 
@@ -94,7 +94,7 @@ func TestLoad_refusesSymlink(t *testing.T) {
 		requireLoadRefusesNonRegularFile(t)
 		return
 	}
-	_, err := auth.Load(home)
+	_, err := auth.Load(t.Context(), home)
 	requireAuthError(t, err, "auth.json must be a regular file with mode 0600")
 }
 
@@ -104,7 +104,7 @@ func requireLoadRefusesNonRegularFile(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(home, "auth.json"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_, err := auth.Load(home)
+	_, err := auth.Load(t.Context(), home)
 	requireAuthError(t, err, "auth.json must be a regular file with mode 0600")
 }
 
@@ -125,7 +125,7 @@ func TestStore_TokenEnvironmentOverrides(t *testing.T) {
 			home := t.TempDir()
 			writeAuthFile(t, home, "auth.json", fmt.Sprintf(`{%q:{"type":"api_key","key":"stored"}}`, test.provider), 0o600)
 			t.Setenv(test.env, "from-environment")
-			store, err := auth.Load(home)
+			store, err := auth.Load(t.Context(), home)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -144,7 +144,7 @@ func TestStore_TokenWithEnv(t *testing.T) {
 	home := t.TempDir()
 	writeAuthFile(t, home, "auth.json", `{"custom":{"type":"api_key","key":"stored"}}`, 0o600)
 	t.Setenv("CUSTOM_PROVIDER_KEY", "custom-environment")
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestStore_TokenWithEnv(t *testing.T) {
 
 func TestStore_TokenWithoutCredentialNamesTheProvider(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "")
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestStore_SetAPIKeyPreservesUnknownEntries(t *testing.T) {
 	home := t.TempDir()
 	unknown := `"future":{"type":"future","key":"future-secret","extra":{"n":1}}`
 	writeAuthFile(t, home, "auth.json", `{`+unknown+`}`, 0o600)
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestStore_SetCredentialRoundTrip(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CHATGPT_API_KEY", "")
 	writeAuthFile(t, home, "auth.json", `{"chatgpt":{"type":"oauth","access":"stale-access","extra":1}}`, 0o600)
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,10 +207,11 @@ func TestStore_SetCredentialRoundTrip(t *testing.T) {
 		t.Fatal(setErr)
 	}
 	requirePrivateMode(t, filepath.Join(home, "auth.json"))
+	want.ID = storedSlotID(t, store, "chatgpt", 0)
 	if raw := readAuthJSON(t, home); strings.Contains(raw, "stale-access") || strings.Contains(raw, "extra") {
 		t.Fatalf("stale raw entry survived: %s", raw)
 	}
-	reloaded, err := auth.Load(home)
+	reloaded, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +226,7 @@ func TestStore_SetCredentialRoundTrip(t *testing.T) {
 
 func loadStore(t *testing.T, home string) *auth.Store {
 	t.Helper()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,9 +253,25 @@ func TestStore_TwoStoresKeepEachOthersCredentials(t *testing.T) {
 	if masked := storeB.Mask("sent key-from-store-a"); strings.Contains(masked, "key-from-store-a") {
 		t.Fatalf("store B did not mask store A's key: %q", masked)
 	}
+	requireSharedToken(t, storeA, storeB, refreshed)
+}
+
+func requireSharedToken(t *testing.T, storeA, storeB *auth.Store, want auth.Credential) {
+	t.Helper()
 	got, err := storeA.Token(t.Context(), "chatgpt")
-	if err != nil || got != refreshed {
-		t.Fatalf("store A credential = %+v, %v; want %+v", got, err, refreshed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persisted, err := storeB.Token(t.Context(), "chatgpt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID == "" || got.ID != persisted.ID {
+		t.Fatalf("store A slot id = %q, store B slot id = %q; want one persisted id", got.ID, persisted.ID)
+	}
+	want.ID = persisted.ID
+	if got != want {
+		t.Fatalf("store A credential = %+v; want %+v", got, want)
 	}
 }
 
@@ -288,7 +305,7 @@ func TestStore_ConcurrentWritersKeepEveryProvider(t *testing.T) {
 	const writers = 8
 	stores := make([]*auth.Store, writers)
 	for i := range stores {
-		store, err := auth.Load(home)
+		store, err := auth.Load(t.Context(), home)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -313,9 +330,9 @@ func TestStore_ConcurrentWritersKeepEveryProvider(t *testing.T) {
 
 func TestStore_MaskPlaceholders(t *testing.T) {
 	home := t.TempDir()
-	writeAuthFile(t, home, "auth.json", `{"openai":{"type":"api_key","key":"stored-secret"}}`, 0o600)
+	writeAuthFile(t, home, "auth.json", `{"openai":{"id":"0123456789abcdef","type":"api_key","key":"stored-secret"}}`, 0o600)
 	t.Setenv("OTHER_API_KEY", "environment-secret")
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +340,7 @@ func TestStore_MaskPlaceholders(t *testing.T) {
 	if strings.Contains(masked, "stored-secret") || strings.Contains(masked, "environment-secret") {
 		t.Fatalf("secrets remain in %q", masked)
 	}
-	if !strings.Contains(masked, "{{secret:auth:openai}}") || !strings.Contains(masked, "{{secret:OTHER_API_KEY}}") {
+	if !strings.Contains(masked, "{{secret:auth:openai:0123456789abcdef}}") || !strings.Contains(masked, "{{secret:OTHER_API_KEY}}") {
 		t.Fatalf("wrong placeholders in %q", masked)
 	}
 	if got := store.Unmask(masked); got != "stored-secret environment-secret" {
@@ -336,14 +353,14 @@ func TestStore_MaskPlaceholders(t *testing.T) {
 
 func TestStore_MaskUsesLongestValueFirst(t *testing.T) {
 	home := t.TempDir()
-	writeAuthFile(t, home, "auth.json", `{"openai":{"type":"api_key","key":"abcdefghijkl"}}`, 0o600)
+	writeAuthFile(t, home, "auth.json", `{"openai":{"id":"0123456789abcdef","type":"api_key","key":"abcdefghijkl"}}`, 0o600)
 	t.Setenv("OVERLAP_API_KEY", "abcdefgh")
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
 	masked := store.Mask("abcdefghijkl")
-	if masked != "{{secret:auth:openai}}" {
+	if masked != "{{secret:auth:openai:0123456789abcdef}}" {
 		t.Fatalf("masked = %q", masked)
 	}
 	if got := store.Unmask(masked); got != "abcdefghijkl" {
@@ -355,7 +372,7 @@ func TestStore_MaskDoesNotMaskSevenBytes(t *testing.T) {
 	home := t.TempDir()
 	writeAuthFile(t, home, "auth.json", `{"openai":{"type":"api_key","key":"tiny123"}}`, 0o600)
 	t.Setenv("SHORT_API_KEY", "short12")
-	store, err := auth.NewWithPatterns(home, []string{"tinyabc"})
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{"tinyabc"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +384,7 @@ func TestStore_MaskDoesNotMaskSevenBytes(t *testing.T) {
 
 func TestStore_MaskPatternPersists(t *testing.T) {
 	home := t.TempDir()
-	store, err := auth.NewWithPatterns(home, []string{`token-[a-z0-9]{8,}`})
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -375,7 +392,7 @@ func TestStore_MaskPatternPersists(t *testing.T) {
 	requireMask(t, store, "token-abcdefgh", "{{secret:pattern0:0}}")
 	requireMask(t, store, "token-ijklmnop", "{{secret:pattern0:1}}")
 
-	reloaded, err := auth.NewWithPatterns(home, []string{`token-[a-z0-9]{8,}`})
+	reloaded, err := auth.NewWithPatterns(t.Context(), home, []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +404,7 @@ func TestStore_MaskPatternPersists(t *testing.T) {
 func TestStore_MaskDoesNotReplaceInsidePlaceholders(t *testing.T) {
 	home := t.TempDir()
 	writeAuthFile(t, home, "auth.json", `{"openai":{"type":"oauth","access":"{{secret:auth:","refresh":"refresh-secret"}}`, 0o600)
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,20 +420,20 @@ func TestStore_MaskDoesNotReplaceInsidePlaceholders(t *testing.T) {
 
 func TestStore_MaskOAuthFieldsRemainDistinct(t *testing.T) {
 	home := t.TempDir()
-	writeAuthFile(t, home, "auth.json", `{"provider":{"type":"oauth","key":"primary-secret","access":"access-secret","refresh":"refresh-secret"}}`, 0o600)
-	store, err := auth.Load(home)
+	writeAuthFile(t, home, "auth.json", `{"provider":{"id":"fedcba9876543210","type":"oauth","key":"primary-secret","access":"access-secret","refresh":"refresh-secret"}}`, 0o600)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const input = "primary-secret access-secret refresh-secret"
-	const masked = "{{secret:auth:provider}} {{secret:auth:provider:access}} {{secret:auth:provider:refresh}}"
+	const masked = "{{secret:auth:provider:fedcba9876543210}} {{secret:auth:provider:fedcba9876543210:access}} {{secret:auth:provider:fedcba9876543210:refresh}}"
 	requireMask(t, store, input, masked)
 	requireUnmask(t, store, masked, input)
 }
 
 func TestStore_MaskPersistenceFailureFailsClosedAndRetries(t *testing.T) {
 	home := t.TempDir()
-	store, err := auth.NewWithPatterns(home, []string{`token-[a-z0-9]{8,}`})
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +457,7 @@ func TestStore_MaskPersistenceFailureFailsClosedAndRetries(t *testing.T) {
 	if store.MaskError() != nil {
 		t.Fatalf("retry did not clear the error: %v", store.MaskError())
 	}
-	reloaded, err := auth.NewWithPatterns(home, []string{`token-[a-z0-9]{8,}`})
+	reloaded, err := auth.NewWithPatterns(t.Context(), home, []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +483,7 @@ func TestStore_MaskProperty(t *testing.T) {
 		pattern := "token-" + randomText(8, 20)
 		writeAuthFile(t, home, "auth.json", fmt.Sprintf(`{"openai":{"type":"api_key","key":%q}}`, stored), 0o600)
 		t.Setenv("PROPERTY_API_KEY", environment)
-		store, err := auth.NewWithPatterns(home, []string{`token-[a-z0-9]{8,}`})
+		store, err := auth.NewWithPatterns(t.Context(), home, []string{`token-[a-z0-9]{8,}`})
 		if err != nil {
 			t.Fatal(err)
 		}

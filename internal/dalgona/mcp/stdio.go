@@ -180,19 +180,44 @@ func (t *stdioTransport) readLine(ctx context.Context) ([]byte, error) {
 	reader := t.stdout
 	resultChannel := make(chan lineResult, 1)
 	go func() {
-		line, err := reader.ReadBytes('\n')
+		line, err := readBoundedLine(reader)
 		resultChannel <- lineResult{line: line, err: err}
 	}()
 	select {
 	case result := <-resultChannel:
 		if result.err != nil {
 			_ = t.Close()
+			if errors.Is(result.err, errMessageTooLarge) {
+				return nil, fmt.Errorf("read: %w; server stderr: %q", result.err, t.stderr.tail())
+			}
 			return nil, fmt.Errorf("%w: read: %w; server stderr: %q", errServerCrashed, result.err, t.stderr.tail())
 		}
 		return result.line, nil
 	case <-ctx.Done():
 		_ = t.Close()
 		return nil, ctx.Err()
+	}
+}
+
+const maxMessageBytes = 16 << 20
+
+var errMessageTooLarge = errors.New("mcp: server message exceeds 16 MiB")
+
+func readBoundedLine(reader *bufio.Reader) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		size := len(line) + len(chunk)
+		if err == nil {
+			size--
+		}
+		if size > maxMessageBytes {
+			return nil, errMessageTooLarge
+		}
+		line = append(line, chunk...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return line, err
+		}
 	}
 }
 

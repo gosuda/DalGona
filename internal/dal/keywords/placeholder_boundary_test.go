@@ -11,7 +11,7 @@ import (
 func TestMatchHidesOnlyClosedSecretWithoutSwallowingFollowingProse(t *testing.T) {
 	table := []keywords.Keyword{{Word: "token", Enabled: true}, {Word: "next", Enabled: true}}
 	for _, braces := range []int{1, 2, 3} {
-		prefix := "é {{secret:auth:cloudflare-workers-ai:1:token" + strings.Repeat("}", braces) + " "
+		prefix := "é {{secret:auth:cloudflare-workers-ai:0123456789abcdef:token" + strings.Repeat("}", braces) + " "
 		prompt := prefix + "next"
 		got := keywords.Match(prompt, table, nil)
 		if braces == 1 {

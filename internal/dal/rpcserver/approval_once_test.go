@@ -11,6 +11,7 @@ import (
 )
 
 func TestChildEditApprovalSentOncePerConnection(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRigWithTools(t, exec.New(), patch.New("replace"))
 	writeWorkspaceFile(t, r, "a.txt", "one\ntwo\n")
 	r.llm.push(

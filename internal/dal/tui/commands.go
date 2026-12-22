@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,7 +22,6 @@ const (
 	requestTimeout   = 30 * time.Second
 	maxFollowups     = 32
 	promptInputLimit = 15 << 20
-	interruptNotice  = "interrupt requested; wait for turn completion before sending"
 )
 
 func requestContext(done <-chan struct{}) (context.Context, context.CancelFunc) {
@@ -55,7 +55,8 @@ func (m *model) call(op, method string, params, result any, text string) tea.Cmd
 }
 
 func (m *model) callTurnStart(op string, params rpc.TurnStartParams, prompt followup) tea.Cmd {
-	reply := resultMsg{op: op, value: new(rpc.TurnStartResponse), text: prompt.text, verbatim: prompt.verbatim, approval: approvalFromPolicy(params.ApprovalPolicy)}
+	m.thread.openingPending = true
+	reply := resultMsg{op: op, value: new(rpc.TurnStartResponse), text: prompt.text, verbatim: prompt.verbatim, approval: approvalFromPolicy(params.ApprovalPolicy), originThread: params.ThreadID}
 	return m.callRPC("turn/start", params, reply)
 }
 
@@ -232,6 +233,7 @@ func (m *model) newThread() tea.Cmd {
 		ApprovalPolicy: approvalPolicy(m.conn.opts.Approval),
 		Sandbox:        sandboxPolicy(sandbox),
 		Cwd:            m.conn.opts.Cwd,
+		Gate:           m.conn.opts.Gate,
 	}
 	reply := resultMsg{op: "new", seq: m.resetPendingResume(""), value: new(rpc.ThreadStartResponse), sandbox: sandbox}
 	return m.callRPC("thread/start", params, reply)
@@ -268,29 +270,67 @@ func sandboxPolicy(mode string) string {
 	return mode
 }
 
-func (m *model) interrupt() tea.Cmd {
-	if busyWord(m.thread.state) == "" {
-		m.quietNotice(quietWord(m.thread.state))
+func (m *model) flushInterrupt() tea.Cmd {
+	if !m.thread.interruptPending || m.thread.id == "" || m.thread.turnID == "" || m.turnEnded(m.thread.turnID) {
 		return nil
 	}
-	m.noticef(interruptNotice)
-	m.thread.interruptPending = m.thread.turnSent && m.thread.turnID == ""
 	return m.interruptTurn(m.thread.id, m.thread.turnID)
 }
 
 func (m *model) interruptTurn(threadID, turnID string) tea.Cmd {
-	if turnID == "" {
+	if threadID == "" || turnID == "" {
 		return nil
 	}
-	params := rpc.TurnInterruptParams{ThreadID: threadID, TurnID: turnID}
-	if threadID == m.thread.id && turnID == m.thread.turnID {
-		if m.thread.interruptSent == params {
-			return nil
-		}
-		m.thread.interruptAcked = false
-		m.thread.interruptSent = params
+	if threadID == m.thread.id && m.turnEnded(turnID) {
+		return nil
 	}
+	if command, handled := m.interruptCurrentTurn(threadID, turnID); handled {
+		return command
+	}
+	if m.thread.interruptOthers[threadID].turnID == turnID {
+		return nil
+	}
+	if m.thread.interruptOthers == nil {
+		m.thread.interruptOthers = make(map[string]interruptReceipt)
+	}
+	m.thread.interruptOthers[threadID] = interruptReceipt{turnID: turnID}
+	return m.callInterrupt(threadID, turnID)
+}
+
+func (m *model) interruptCurrentTurn(threadID, turnID string) (tea.Cmd, bool) {
+	if threadID != m.thread.id || turnID != m.thread.turnID {
+		return nil, false
+	}
+	params := rpc.TurnInterruptParams{ThreadID: threadID, TurnID: turnID}
+	if m.thread.interruptSent == params {
+		return nil, true
+	}
+	m.thread.interruptPending = true
+	m.thread.interruptSent = params
+	m.thread.interruptAcked = false
+	return m.callInterrupt(threadID, turnID), true
+}
+
+func (m *model) callInterrupt(threadID, turnID string) tea.Cmd {
+	params := rpc.TurnInterruptParams{ThreadID: threadID, TurnID: turnID}
 	return m.callRPC("turn/interrupt", params, resultMsg{op: "interrupt", text: threadID, turnID: turnID})
+}
+
+func (m *model) clearPendingInterrupt() {
+	m.thread.interruptPending = false
+	m.thread.interruptAcked = false
+	m.thread.interruptSent = rpc.TurnInterruptParams{}
+}
+
+func (m *model) clearOtherInterruptFailure(msg resultMsg) bool {
+	receipt := m.thread.interruptOthers[msg.text]
+	if msg.turnID == "" || receipt.turnID != msg.turnID || (msg.text == m.thread.id && msg.turnID == m.thread.turnID) {
+		return false
+	}
+	if !receipt.acked {
+		delete(m.thread.interruptOthers, msg.text)
+	}
+	return true
 }
 
 func (m *model) quietNotice(word string) {
@@ -308,6 +348,21 @@ func quietWord(state string) string {
 }
 
 func (m *model) applyResult(msg resultMsg) tea.Cmd {
+	if m.stalePromptReply(msg) {
+		return nil
+	}
+	restore := m.stagePanelDraftRestore(msg)
+	if restore != nil {
+		defer restore()
+	}
+	cmd := m.applyResultDispatch(msg)
+	if msg.err != nil && m.approvalSteerable() && m.composerHasDraft() {
+		m.approvals[0].steer = true
+	}
+	return cmd
+}
+
+func (m *model) applyResultDispatch(msg resultMsg) tea.Cmd {
 	if msg.op == "mentionRoles" {
 		m.applyMentionRoles(msg)
 		return nil
@@ -389,7 +444,9 @@ func (m *model) applySuccessResult(msg resultMsg) tea.Cmd {
 		return nil
 	case confirmClear:
 		m.thread.usage.EstimatedContextTokens = new(int)
-		m.noticef("context cleared; thread history kept")
+		m.thread.turnRevision++
+		m.out.loads++
+		m.commit(threadKey(m.thread.id, m.out.loads), []string{m.clearBoundary()})
 		return nil
 	case copyKind, "copyLatest":
 		return m.applyCopy(msg)
@@ -523,6 +580,7 @@ type resumedThread struct {
 	model           string
 	cwd             string
 	resumeSeq       int
+	forked          bool
 }
 
 func (m *model) applyDataResult(msg resultMsg) tea.Cmd {
@@ -549,7 +607,7 @@ func (m *model) applyDataResult(msg resultMsg) tea.Cmd {
 func (m *model) applyConfirmation(msg resultMsg) tea.Cmd {
 	switch msg.op {
 	case "interrupt":
-		return m.applyInterrupt(msg)
+		m.acknowledgeInterrupt(msg)
 	case "review":
 		m.finishReview()
 	case "compact":
@@ -559,11 +617,161 @@ func (m *model) applyConfirmation(msg resultMsg) tea.Cmd {
 	case "leaf":
 		m.noticef("active branch changed; files changed by later turns are not reverted")
 	case "steer":
-		m.noticef("New instruction accepted.")
+		m.applySteerConfirmed(msg)
 	case "rename":
 		m.noticef("thread renamed to %s", msg.text)
 	}
 	return nil
+}
+
+func (msg resultMsg) steerResponseTurn() string {
+	if msg.steerResponse != nil && msg.steerResponse.TurnID != "" {
+		return msg.steerResponse.TurnID
+	}
+	response, _ := msg.value.(*rpc.TurnSteerResponse)
+	if response != nil {
+		return response.TurnID
+	}
+	return ""
+}
+
+func (m *model) steerReplyMatches(msg resultMsg, turnID string) bool {
+	return turnID != "" && msg.originThread == m.thread.id &&
+		(msg.originTurn == "" || msg.originTurn == turnID) &&
+		(m.thread.turnID == "" || m.thread.turnID == turnID) &&
+		!m.turnEnded(turnID) && m.turnActiveState()
+}
+
+func (m *model) applySteerConfirmed(msg resultMsg) {
+	turnID := msg.steerResponseTurn()
+	if !m.steerReplyMatches(msg, turnID) {
+		m.discardSteer(msg.sendSeq)
+		return
+	}
+	i := slices.IndexFunc(m.thread.steers, func(s pendingSteer) bool { return s.seq == msg.sendSeq })
+	if i < 0 {
+		return
+	}
+	s := &m.thread.steers[i]
+	if m.thread.turnID == "" && msg.originTurn == "" {
+		s.replyTurn = turnID
+		return
+	}
+	m.acceptSteer(s, turnID)
+}
+
+func (m *model) resolveEarlySteers() {
+	for {
+		i := slices.IndexFunc(m.thread.steers, func(s pendingSteer) bool { return s.replyTurn != "" })
+		if i < 0 {
+			return
+		}
+		s := &m.thread.steers[i]
+		if s.replyTurn != m.thread.turnID {
+			m.discardSteer(s.seq)
+			continue
+		}
+		s.replyTurn = ""
+		m.acceptSteer(s, m.thread.turnID)
+	}
+}
+
+func (m *model) acceptSteer(s *pendingSteer, turnID string) {
+	key := fmt.Sprintf("steering:%s:%s:%d", m.thread.id, turnID, s.seq)
+	lines := guardCommitLines(append(m.gutterRows("Steering", m.dimText), ""))
+	if !m.keepEntry(key, lines) {
+		return
+	}
+	m.thread.steerAccepted = true
+	s.receipt, s.lines = key, lines
+	m.flushSteerPairs()
+}
+
+func (m *model) settleSteerInstruction(key string) {
+	if m.thread.openingPending {
+		m.thread.openingPending = false
+		return
+	}
+	i := slices.IndexFunc(m.thread.steers, func(s pendingSteer) bool { return s.item == "" })
+	if i < 0 {
+		return
+	}
+	s := &m.thread.steers[i]
+	s.item = key
+	m.out.held = append(m.out.held, heldCommit{key: "steer:" + key, waiting: true, root: m.linkRoot()})
+	m.settleSteerPairs()
+}
+
+func (m *model) settleSteerPairs() {
+	m.flushSteerPairs()
+	m.thread.steerAccepted = slices.ContainsFunc(m.thread.steers, func(p pendingSteer) bool {
+		return p.receipt != "" && p.item == ""
+	})
+}
+
+func (m *model) flushSteerPairs() {
+	for len(m.thread.steers) > 0 {
+		s := m.thread.steers[0]
+		if s.item == "" || s.receipt == "" {
+			return
+		}
+		m.placeSteerReceipt(s)
+		m.releaseSteer(0)
+	}
+}
+
+func (m *model) placeSteerReceipt(s pendingSteer) {
+	entries := m.out.entries
+	item := slices.IndexFunc(entries, func(e entry) bool { return e.key == s.item })
+	receipt := slices.IndexFunc(entries, func(e entry) bool { return e.key == s.receipt })
+	if item < 0 || receipt < 0 || receipt == item+1 {
+		return
+	}
+	row := entries[receipt]
+	entries = slices.Delete(entries, receipt, receipt+1)
+	if receipt < item {
+		item--
+	}
+	m.out.entries = slices.Insert(entries, item+1, row)
+	if m.review != nil {
+		m.fitReview()
+	}
+}
+
+func (m *model) discardSteer(seq int) {
+	i := slices.IndexFunc(m.thread.steers, func(s pendingSteer) bool { return s.seq == seq })
+	if i < 0 {
+		return
+	}
+	steers := m.thread.steers
+	for j := i + 1; j < len(steers) && steers[i].item != ""; j++ {
+		steers[i].item, steers[j].item = steers[j].item, steers[i].item
+	}
+	m.releaseSteer(i)
+	m.settleSteerPairs()
+}
+
+func (m *model) releaseSteer(i int) {
+	s := m.thread.steers[i]
+	if s.item != "" {
+		m.applyRendered(renderedMsg{key: "steer:" + s.item, lines: s.lines})
+	} else if s.receipt != "" {
+		m.queueRows(s.lines)
+	}
+	m.thread.steers = slices.Delete(m.thread.steers, i, i+1)
+}
+
+func (m *model) resetSteering() {
+	for _, s := range m.thread.steers {
+		if s.item != "" && s.receipt != "" {
+			m.placeSteerReceipt(s)
+		}
+	}
+	for i := len(m.thread.steers) - 1; i >= 0; i-- {
+		m.releaseSteer(i)
+	}
+	m.thread.steerAccepted = false
+	m.thread.openingPending = false
 }
 
 func (m *model) startConfiguredThread(modelName string) tea.Cmd {
@@ -572,30 +780,6 @@ func (m *model) startConfiguredThread(modelName string) tea.Cmd {
 	}
 	m.thread.modelName = modelName
 	return m.newThread()
-}
-
-func (m *model) applyInterrupt(msg resultMsg) tea.Cmd {
-	if msg.text != m.thread.id || msg.turnID != m.thread.turnID {
-		return nil
-	}
-	m.thread.interruptSent = rpc.TurnInterruptParams{ThreadID: msg.text, TurnID: msg.turnID}
-	m.thread.interruptAcked = true
-	m.setState(stateInterrupted)
-	m.noticef(interruptNotice)
-	return nil
-}
-
-func (m *model) interruptFailed(msg resultMsg) {
-	if msg.text != "" && msg.text != m.thread.id || msg.turnID != "" && msg.turnID != m.thread.turnID {
-		return
-	}
-	if msg.turnID == m.thread.interruptSent.TurnID {
-		if m.thread.interruptAcked {
-			return
-		}
-		m.thread.interruptSent = rpc.TurnInterruptParams{}
-	}
-	m.errorf("Interrupt failed: %s. If the turn is still running, press Esc twice.", failureCause(msg.err))
 }
 
 func (m *model) applyRewind(prompt string) {
@@ -611,17 +795,49 @@ func (m *model) panelFailed(msg resultMsg) bool {
 }
 
 func (m *model) applyResultError(msg resultMsg) tea.Cmd {
+	if msg.op == "steer" {
+		m.discardSteer(msg.sendSeq)
+	}
 	if msg.op == "resumed" && m.concludePendingResume(msg.seq) {
 		return nil
 	}
 	if msg.op == "interrupt" {
-		m.interruptFailed(msg)
+		m.applyInterruptFailure(msg)
 		return nil
 	}
 	if m.panelFailed(msg) || m.uncertainPrompt(msg) {
 		return nil
 	}
 	return m.promptFailure(msg)
+}
+
+func (m *model) acknowledgeInterrupt(msg resultMsg) {
+	params := rpc.TurnInterruptParams{ThreadID: msg.text, TurnID: msg.turnID}
+	if params.TurnID == "" {
+		return
+	}
+	if params == m.thread.interruptSent {
+		m.thread.interruptAcked = true
+		return
+	}
+	if receipt := m.thread.interruptOthers[msg.text]; receipt.turnID == msg.turnID {
+		receipt.acked = true
+		m.thread.interruptOthers[msg.text] = receipt
+	}
+}
+
+func (m *model) applyInterruptFailure(msg resultMsg) {
+	if m.clearOtherInterruptFailure(msg) || m.thread.interruptAcked {
+		return
+	}
+	if msg.turnID == "" || msg.turnID != m.thread.turnID || !m.turnActiveState() {
+		return
+	}
+	if msg.text != "" && msg.text != m.thread.id {
+		return
+	}
+	m.clearPendingInterrupt()
+	m.errorf("Interrupt failed: %s. If the turn is still running, press Esc twice, or press Esc once during a retry wait.", failureCause(msg.err))
 }
 
 func (m *model) promptFailure(msg resultMsg) tea.Cmd {
@@ -753,32 +969,13 @@ func (m *model) applyTurnAccepted(msg resultMsg) tea.Cmd {
 		m.trackTurn(m.thread.id, response.Turn.ID)
 		m.input.history.startTurn(response.Turn.ID)
 		m.setState(stateRunning)
-		if m.thread.interruptPending {
-			interrupt = m.interrupt()
-		}
+		interrupt = m.flushInterrupt()
 	}
 	if m.thread.sandboxMasked && msg.approval != "yolo" {
 		params := rpc.ThreadReadParams{ThreadID: m.thread.id}
 		return tea.Batch(interrupt, m.callSeq(m.pendingState().seq, "sandboxStatus", "thread/read", params, new(rpc.ThreadReadResponse)))
 	}
 	return interrupt
-}
-
-func (m *model) applyLogin(value any) tea.Cmd {
-	status, ok := value.(*rpc.AuthStatus)
-	if !ok {
-		return m.unexpectedResult("login")
-	}
-	url, code := challengeFields(status.Challenge)
-	if url == "" {
-		return nil
-	}
-	notice := fmt.Sprintf("Open %s to sign in", url)
-	if code != "" {
-		notice += "; enter code " + code
-	}
-	m.noticef("%s; waiting for the provider to confirm", notice)
-	return nil
 }
 
 func (m *model) unexpectedResult(name string) tea.Cmd {

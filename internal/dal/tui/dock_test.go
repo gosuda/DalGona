@@ -23,6 +23,39 @@ func TestFollowupNoticeKeepsDockHeight(t *testing.T) {
 	}
 }
 
+func TestQueuedFollowupsShowWholeCountAndKeepDockHeight(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+	m := liveModel(t, &now)
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 100, Height: 24})
+	before := len(m.dockLines())
+	m = requireQueuedFollowup(t, m, before, "next one", "Queued · 1 of 32")
+	m = requireQueuedFollowup(t, m, before, "next two", "Queued · 2 of 32")
+	dockText := stripANSI(strings.Join(m.dockLines(), "\n"))
+	if strings.Contains(dockText, "Queued · 1 of 32") {
+		t.Fatalf("dock after the second follow-up still shows %q:\n%s", "Queued · 1 of 32", dockText)
+	}
+}
+
+func requireQueuedFollowup(t *testing.T, m model, height int, text, want string) model {
+	t.Helper()
+	prior := len(m.queue)
+	for _, r := range text {
+		m, _ = drive(t, m, press(r, 0, string(r)))
+	}
+	m, _ = drive(t, m, press(tea.KeyEnter, tea.ModAlt, ""))
+	if got := len(m.queue); got != prior+1 {
+		t.Fatalf("queue length after %q = %d, want %d", text, got, prior+1)
+	}
+	if got := len(m.dockLines()); got != height {
+		t.Fatalf("dock height after %q = %d, want %d", text, got, height)
+	}
+	if dockText := stripANSI(strings.Join(m.dockLines(), "\n")); !strings.Contains(dockText, want) {
+		t.Fatalf("dock after %q lacks %q:\n%s", text, want, dockText)
+	}
+	return m
+}
+
 func assertShown(t *testing.T, m model, text string) {
 	t.Helper()
 	if strings.Contains(strings.Join(strings.Fields(stripANSI(m.View().Content)), " "), text) {
@@ -127,11 +160,20 @@ func TestStatusRowFieldsKeepCellsWhenThePlanAdvances(t *testing.T) {
 				if cellCount(m, before) != cellCount(m, after) {
 					t.Fatalf("live row width changed: %q then %q", before, after)
 				}
-				if liveColumn(t, m, before, "1 queued") != liveColumn(t, m, after, "1 queued") {
-					t.Fatalf("the queued field moved: %q then %q", before, after)
-				}
+				requirePlanAdvanceColumns(t, m, width, before, after)
 			})
 		}
+	}
+}
+
+func requirePlanAdvanceColumns(t *testing.T, m model, width int, before, after string) {
+	t.Helper()
+	if width == 60 {
+		if got := dockText(m); !strings.Contains(got, "Esc Esc stops") {
+			t.Fatalf("dock = %q, want it to contain %q", got, "Esc Esc stops")
+		}
+	} else if liveColumn(t, m, before, "1 queued") != liveColumn(t, m, after, "1 queued") {
+		t.Fatalf("the queued field moved: %q then %q", before, after)
 	}
 }
 
@@ -179,9 +221,6 @@ func requireWideLiveRowColumns(t *testing.T, m model) {
 	requireLiveColumn(t, m, row, "99+ run", 18)
 	requireLiveColumn(t, m, row, "99+/99+ plan", 26)
 	requireLiveColumn(t, m, row, "32 queued", 39)
-	if got := m.liveFreeWidth(); got != 50 {
-		t.Fatalf("free text holds %d cells at 100 columns, want 50 from column 50", got)
-	}
 }
 
 func requireNarrowLiveRowColumns(t *testing.T, m model) {
@@ -191,13 +230,12 @@ func requireNarrowLiveRowColumns(t *testing.T, m model) {
 	if strings.Contains(row, "queued") {
 		t.Fatalf("queued field must drop at 40 columns: %q", row)
 	}
-	requireLiveColumn(t, m, row, "99+ run", 18)
-	requireLiveColumn(t, m, row, "99+/99+ plan", 26)
-	if got := m.liveFreeWidth(); got != 1 {
-		t.Fatalf("free text holds %d cells at 40 columns, want 1 (column 39)", got)
+	if got := cellCount(m, row); got > 39 {
+		t.Fatalf("live row is %d cells at 40 columns: %q", got, row)
 	}
-	joined := stripANSI(m.liveTag() + m.liveElapsed() + m.liveCalls() + m.livePlan())
-	requireLiveColumn(t, m, joined, "99+ run", 17)
+	if got := dockText(m); !strings.Contains(got, "Esc Esc stops") {
+		t.Fatalf("dock = %q, want it to contain %q", got, "Esc Esc stops")
+	}
 }
 
 func requireLiveColumn(t *testing.T, m model, row, field string, want int) {
@@ -218,17 +256,28 @@ func TestStatusRowSeparatesOrdinaryFields(t *testing.T) {
 			now = now.Add(time.Second)
 			m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "x", Status: "inProgress"}}
 			row := stripANSI(m.liveRow())
-			prefix, _, found := strings.Cut(row, "1s")
-			if !found || cellCount(m, prefix) != 15 {
-				t.Fatalf("elapsed field moved within the live row: %q", row)
-			}
-			if !strings.Contains(row, "1s 1 run") {
-				t.Fatalf("live row lacks one space between elapsed and calls: %q", row)
-			}
+			requireOrdinaryFieldSeparation(t, m, width, row)
 			if got := cellCount(m, row); got > width-1 {
 				t.Fatalf("live row is %d cells at %d columns: %q", got, width, row)
 			}
 		})
+	}
+}
+
+func requireOrdinaryFieldSeparation(t *testing.T, m model, width int, row string) {
+	t.Helper()
+	if width == 40 {
+		if got := dockText(m); !strings.Contains(got, "Esc Esc stops") {
+			t.Fatalf("dock = %q, want it to contain %q", got, "Esc Esc stops")
+		}
+		return
+	}
+	prefix, _, found := strings.Cut(row, "1s")
+	if !found || cellCount(m, prefix) != 15 {
+		t.Fatalf("elapsed field moved within the live row: %q", row)
+	}
+	if !strings.Contains(row, "1s 1 run") {
+		t.Fatalf("live row lacks one space between elapsed and calls: %q", row)
 	}
 }
 
@@ -250,11 +299,30 @@ func assertSaturatedLiveRow(t *testing.T, width int) {
 	saturateLiveRow(&m)
 	m.thread.turnStartedAt = now.Add(-100 * time.Hour)
 	row := stripANSI(m.liveRow())
-	assertElapsedField(t, m, row)
-	assertContains(t, row, "59m 99+ run", "run 99+/99+ plan")
-	assertQueuedField(t, width, row)
+	if width == 100 {
+		assertElapsedField(t, m, row)
+		assertContains(t, row, "59m 99+ run", "run 99+/99+ plan")
+		assertQueuedField(t, width, row)
+	} else {
+		requireNarrowSaturatedRow(t, m, row)
+	}
 	if got := cellCount(m, row); got > width-1 {
 		t.Fatalf("live row is %d cells at %d columns: %q", got, width, row)
+	}
+}
+
+func requireNarrowSaturatedRow(t *testing.T, m model, row string) {
+	t.Helper()
+	if got := dockText(m); !strings.Contains(got, "Esc Esc stops") {
+		t.Fatalf("dock = %q, want it to contain %q", got, "Esc Esc stops")
+	}
+	if !strings.Contains(row, "Running x") {
+		t.Fatalf("live row = %q, want it to contain %q", row, "Running x")
+	}
+	for _, dropped := range []string{"99h 59m", "99+ run", "99+/99+ plan", "32 queued"} {
+		if strings.Contains(row, dropped) {
+			t.Fatalf("live row = %q, want %q to drop at narrow width", row, dropped)
+		}
 	}
 }
 
@@ -301,15 +369,69 @@ func TestStatusRowTinyFreeTextKeepsFixedFields(t *testing.T) {
 			now = now.Add(time.Second)
 			m.notice = "한글 ▪ \U000f0873 long notice"
 			row := stripANSI(m.liveRow())
-			prefix, _, found := strings.Cut(row, "1s")
-			if !found || cellCount(m, prefix) != 15 {
-				t.Fatalf("elapsed field moved with %d free cells: %q", free, row)
-			}
-			if got := cellCount(m, row); got > m.screen.width-1 {
-				t.Fatalf("live row is %d cells with %d free cells: %q", got, free, row)
+			prefix := requireWholeStopSuffix(t, m, row)
+			if free >= 2 && !strings.Contains(prefix, "한") {
+				t.Fatalf("live row at width %d drops the usable notice prefix: %q", m.screen.width, row)
 			}
 		})
 	}
+}
+
+func TestStatusRowTinyFreeTextShowsPrefixAtFourToSixCells(t *testing.T) {
+	t.Parallel()
+	for _, width := range []int{19, 20, 21} {
+		t.Run(fmt.Sprintf("%dcols", width), func(t *testing.T) {
+			t.Parallel()
+			now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+			m := liveModel(t, &now)
+			m.screen.width = width
+			now = now.Add(time.Second)
+			m.notice = "abcdef long notice"
+			prefix := requireWholeStopSuffix(t, m, stripANSI(m.liveRow()))
+			if !strings.HasPrefix(prefix, "a") {
+				t.Fatalf("live row at width %d drops the usable notice prefix: %q", width, prefix)
+			}
+		})
+	}
+}
+
+func TestStatusRowPaintedTinyNoticeOmitsLoneDots(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+	m := liveModel(t, &now)
+	m.screen.width = 18
+	now = now.Add(time.Second)
+	m.notice = "abcdef long notice"
+	m.noticeError = true
+	prefix := requireWholeStopSuffix(t, m, stripANSI(m.liveRow()))
+	if prefix != "" {
+		t.Fatalf("live row at width %d keeps a lone-dots notice prefix: %q", m.screen.width, prefix)
+	}
+}
+
+func requireWholeStopSuffix(t *testing.T, m model, row string) string {
+	t.Helper()
+	const stop = "Esc Esc stops"
+	trimmed := strings.TrimSpace(row)
+	if !strings.HasSuffix(trimmed, stop) {
+		t.Fatalf("live row %q lacks the whole stop suffix %q", row, stop)
+	}
+	if strings.Count(row, stop) != 1 {
+		t.Fatalf("live row %q contains %q %d times, want once", row, stop, strings.Count(row, stop))
+	}
+	prefix := strings.TrimSpace(strings.TrimSuffix(trimmed, stop))
+	if strings.Contains(prefix, "Esc") {
+		t.Fatalf("live row %q has %q before the stop suffix: %q", row, stop, prefix)
+	}
+	for _, token := range strings.Fields(prefix) {
+		if strings.Trim(token, ".") == "" {
+			t.Fatalf("live row %q has a dots-only token %q before the stop suffix", row, token)
+		}
+	}
+	if cellCount(m, row) > m.screen.width-1 {
+		t.Fatalf("live row is %d cells at %d columns: %q", cellCount(m, row), m.screen.width, row)
+	}
+	return prefix
 }
 
 func TestStatusRowBelowFortyColumns(t *testing.T) {
@@ -396,8 +518,8 @@ func TestMultiLineNoticeCutInLiveRowIsCommitted(t *testing.T) {
 	m.screen.width = 40
 	notice := "first line of the notice\nsecond line of the notice"
 	m.noticef("%s", notice)
-	if cells := cellCount(m, m.liveText()); cells <= m.liveFreeWidth() {
-		t.Fatalf("precondition: the live row shows the notice in %d cells, free width %d", cells, m.liveFreeWidth())
+	if cells := cellCount(m, notice); cells <= m.screen.width-10 {
+		t.Fatalf("precondition: the notice takes %d cells, exceeding the 10-cell tag bound (%d cells)", cells, m.screen.width-10)
 	}
 	m.commitOverflowNotice()
 	if len(m.out.entries) != 1 || m.out.entries[0].key != "note:0" {
@@ -419,8 +541,8 @@ func TestNoticePrintsWholeRightAfterANarrowingCutsIt(t *testing.T) {
 		t.Fatalf("a notice that fits the live row printed rows: %+v", m.out.entries)
 	}
 	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 40, Height: 24})
-	if cells := cellCount(m, m.noticeLine()); cells <= m.liveFreeWidth() {
-		t.Fatalf("precondition: the notice takes %d cells, free width %d", cells, m.liveFreeWidth())
+	if cells := cellCount(m, m.noticeLine()); cells <= m.screen.width-10 {
+		t.Fatalf("precondition: the notice takes %d cells, exceeding the 10-cell tag bound (%d cells)", cells, m.screen.width-10)
 	}
 	requireWholeErrorRow(t, m, 40, want)
 	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
@@ -480,18 +602,20 @@ func TestNoticeCutWhenSetPrintsOnceAcrossResizes(t *testing.T) {
 
 func TestActivityNamesCommandAndFileChange(t *testing.T) {
 	t.Parallel()
-	m := newTestModel(nil, Options{})
+	now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+	m := liveModel(t, &now)
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
 	m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "go test ./...\nexit"}}
-	if got := m.activity(); got != "Running go test ./..." {
-		t.Fatalf("command activity = %q, want %q", got, "Running go test ./...")
+	if got := stripANSI(m.liveRow()); !strings.Contains(got, "Running go test ./...") || strings.Contains(got, "exit") {
+		t.Fatalf("command live row = %q, want it to contain %q and not %q", got, "Running go test ./...", "exit")
 	}
 	m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "go test ./...", output: []byte("ok\nPASS\n")}}
-	if got := m.activity(); got != "Running go test ./... · PASS" {
-		t.Fatalf("command activity with output = %q, want %q", got, "Running go test ./... · PASS")
+	if got := stripANSI(m.liveRow()); !strings.Contains(got, "Running go test ./...") || !strings.Contains(got, "PASS") {
+		t.Fatalf("command with output live row = %q, want it to contain %q and %q", got, "Running go test ./...", "PASS")
 	}
 	m.live.items = []liveItem{{ID: "f1", Type: "fileChange", Changes: []rpc.FileChange{{Path: "notes.md"}}}}
-	if got := m.activity(); got != "Editing notes.md" {
-		t.Fatalf("file change activity = %q, want %q", got, "Editing notes.md")
+	if got := stripANSI(m.liveRow()); !strings.Contains(got, "Editing notes.md") {
+		t.Fatalf("file change live row = %q, want it to contain %q", got, "Editing notes.md")
 	}
 }
 
@@ -514,9 +638,13 @@ func TestHintCoversCountFieldsAtForty(t *testing.T) {
 	m := hintCoverModel(t, &now)
 	now = now.Add(5 * time.Second)
 	before := stripANSI(m.liveRow())
-	elapsedAt := liveColumn(t, m, before, "5s")
-	callsAt := liveColumn(t, m, before, "3 run")
-	planAt := liveColumn(t, m, before, "2/5 plan")
+	activityAt := liveColumn(t, m, before, "Running x")
+	if strings.Contains(before, "3 run") || strings.Contains(before, "2/5 plan") {
+		t.Fatalf("count fields must drop at 40 columns before the hint: %q", before)
+	}
+	if got := dockText(m); !strings.Contains(got, "Esc Esc stops") {
+		t.Fatalf("dock = %q, want it to contain %q", got, "Esc Esc stops")
+	}
 	m, _ = drive(t, m, press(tea.KeyEscape, 0, ""))
 	hintRow := stripANSI(m.liveRow())
 	if !strings.Contains(hintRow, "Esc again to interrupt") {
@@ -528,15 +656,12 @@ func TestHintCoversCountFieldsAtForty(t *testing.T) {
 	if strings.Contains(hintRow, "3 run") || strings.Contains(hintRow, "2/5 plan") {
 		t.Fatalf("count fields show under the hint: %q", hintRow)
 	}
-	requireLiveColumn(t, m, hintRow, "5s", elapsedAt)
 	m, _ = drive(t, m, hintExpiredMsg{id: m.hint.id})
 	after := stripANSI(m.liveRow())
-	requireLiveColumn(t, m, after, "3 run", callsAt)
-	requireLiveColumn(t, m, after, "2/5 plan", planAt)
+	requireLiveColumn(t, m, after, "Running x", activityAt)
 	m, _ = drive(t, m, m.screen.spin.Tick())
 	tickRow := stripANSI(m.liveRow())
-	requireLiveColumn(t, m, tickRow, "3 run", callsAt)
-	requireLiveColumn(t, m, tickRow, "2/5 plan", planAt)
+	requireLiveColumn(t, m, tickRow, "Running x", activityAt)
 }
 
 func hintCoverModel(t *testing.T, now *time.Time) model {
@@ -569,11 +694,16 @@ func planStepModel(t *testing.T, width int, plan []rpc.TurnPlanStep, items []liv
 
 func liveFreeText(m model) string {
 	row := stripANSI(m.liveRow())
-	skip := fieldsWidth(m.liveFields(terminalWidth(m.screen.width)))
+	layout := m.layoutLive(terminalWidth(m.screen.width))
+	skip := fieldsWidth(layout.fields) + layout.gap
 	cells := 0
 	for index, r := range row {
 		if cells >= skip {
-			return strings.TrimSpace(row[index:])
+			text := strings.TrimSpace(row[index:])
+			if cut := strings.Index(text, "Esc Esc stops"); cut >= 0 {
+				text = strings.TrimSpace(strings.TrimRight(text[:cut], " ·"))
+			}
+			return text
 		}
 		cells += cellCount(m, string(r))
 	}
@@ -669,8 +799,15 @@ func TestStatusRowPlanStepStaysOneRow(t *testing.T) {
 	if got := cellCount(m, stripANSI(row)); got > 59 {
 		t.Fatalf("live row is %d cells at 60 columns: %q", got, row)
 	}
-	if got := liveFreeText(m); got != "Fix the decoder ca..." {
-		t.Fatalf("free text = %q, want the step cut to %d cells", got, m.liveFreeWidth())
+	got := liveFreeText(m)
+	if !strings.Contains(got, "Fix the decoder") {
+		t.Fatalf("free text = %q, want it to contain %q", got, "Fix the decoder")
+	}
+	if strings.Contains(got, "then run the tests") {
+		t.Fatalf("free text = %q, want it not to contain %q", got, "then run the tests")
+	}
+	if got := dockText(m); !strings.Contains(got, "Esc Esc stops") {
+		t.Fatalf("dock = %q, want it to contain %q", got, "Esc Esc stops")
 	}
 }
 
@@ -683,8 +820,8 @@ func TestStatusRowWaitsOutrankToolAndPlanStep(t *testing.T) {
 		t.Fatalf("precondition: free text = %q, want the running tool", got)
 	}
 	retrying, _ := drive(t, m, newNotification("dalgona/retry/wait", []byte(`{"threadId":"t1","turnId":"turn-1","remainingMs":125000}`)))
-	if got := liveFreeText(retrying); got != "rate limited · retrying in 2m 05s · esc stops" {
-		t.Fatalf("free text during a retry wait = %q", got)
+	if got := dockText(retrying); !strings.Contains(got, "Esc stops · retry in 2m 05s") || strings.Contains(got, "rate limited") {
+		t.Fatalf("dock during a retry wait = %q", got)
 	}
 	answer := make(chan requestAnswer, 1)
 	params := []byte(`{"threadId":"t1","turnId":"turn-1","itemId":"c2","command":"echo hi","reason":"why"}`)
@@ -693,12 +830,17 @@ func TestStatusRowWaitsOutrankToolAndPlanStep(t *testing.T) {
 		waiting.screen.width = width
 		assertFrame(t, waiting.dockLines(), width, waiting.screen.height)
 		row := liveRowText(waiting)
-		if !strings.HasPrefix(row, "? Waiting ") || strings.Count(row, "Waiting") != 1 || !strings.HasSuffix(row, " needs approval") {
-			t.Fatalf("approval live row = %q at %d columns, want one Waiting tag and the approval reason", row, width)
-		}
-		if strings.Contains(row, "Running go test") || strings.Contains(row, "Fix the decoder") {
-			t.Fatalf("competing activity appeared during approval: %q", row)
-		}
+		requireApprovalWaitRow(t, row, width)
+	}
+}
+
+func requireApprovalWaitRow(t *testing.T, row string, width int) {
+	t.Helper()
+	if !strings.HasPrefix(row, "? Waiting ") || strings.Count(row, "Waiting") != 1 || !strings.Contains(row, "Needs approval") {
+		t.Fatalf("approval live row = %q at %d columns, want one Waiting tag and the approval reason", row, width)
+	}
+	if strings.Contains(row, "Running go test") || strings.Contains(row, "Fix the decoder") {
+		t.Fatalf("competing activity appeared during approval: %q", row)
 	}
 }
 

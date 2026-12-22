@@ -76,7 +76,7 @@ func (s *lastStatus) get() Status {
 }
 
 func TestServerRequestKeepsItsPlaceBeforeLaterNotifications(t *testing.T) {
-	t.Parallel()
+	setTestTerminal(t)
 	warmSignalPackage()
 	for range 100 {
 		synctest.Test(t, assertResolvedApprovalCloses)
@@ -87,7 +87,7 @@ func assertResolvedApprovalCloses(t *testing.T) {
 	output, statuses := newOutputBuffer(), new(lastStatus)
 	opened := make(chan struct{})
 	run := startTUI(t, output, statuses.record, func(conn net.Conn) error { return serveResolvedApproval(conn, opened) })
-	output.waitFor(run.ctx, t, "started demo")
+	output.waitFor(run.ctx, t, "New thread · demo")
 	close(opened)
 	output.waitFor(run.ctx, t, "after the approval")
 	time.Sleep(time.Second)
@@ -358,6 +358,7 @@ func (f *frameClock) busiestSecond() int {
 }
 
 func TestStreamPaceKeepsFramesAndGoroutinesBounded(t *testing.T) {
+	setTestTerminal(t)
 	warmSignalPackage()
 	for _, pace := range []struct {
 		deltas int
@@ -373,7 +374,7 @@ func assertPacedStream(t *testing.T, deltas int, gap time.Duration) {
 	output := &frameClock{outputBuffer: newOutputBuffer()}
 	opened := make(chan struct{})
 	run := startTUI(t, output, nil, func(conn net.Conn) error { return servePacedAnswer(conn, opened, deltas, gap) })
-	output.waitFor(run.ctx, t, "started demo")
+	output.waitFor(run.ctx, t, "New thread · demo")
 	synctest.Wait()
 	before, streamed := runtime.NumGoroutine(), make(chan struct{})
 	peak := goroutinePeak(streamed)
@@ -447,15 +448,14 @@ func servePacedAnswer(conn net.Conn, opened <-chan struct{}, deltas int, gap tim
 }
 
 func TestShutdownWithRequestsInFlightLeavesNoGoroutine(t *testing.T) {
-	t.Parallel()
+	setTestTerminal(t)
 	warmSignalPackage()
 	for _, quit := range []string{"context", "keys"} {
 		t.Run(quit, func(t *testing.T) {
-			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				output := newOutputBuffer()
 				run := startTUI(t, output, nil, serveUnansweredTurn)
-				output.waitFor(run.ctx, t, "started demo")
+				output.waitFor(run.ctx, t, "New thread · demo")
 				writeKeyboard(t, run.keyboard, "hello\r")
 				output.waitFor(run.ctx, t, "Approval · Run command")
 				if quit == "context" {
@@ -536,4 +536,119 @@ func assertAccepted(t *testing.T, answer <-chan requestAnswer) {
 	default:
 		t.Fatal("y did not answer the approval over the open panel")
 	}
+}
+
+func TestFirstRequestOverKeysAnswersOnceAndRestoresKeysAfterQueue(t *testing.T) {
+	t.Parallel()
+	m := newTestModel(new(fakeCaller), Options{})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 100, Height: 30})
+	m, _ = drive(t, m, decodeNote(t, `{"method":"thread/started","params":{"thread":{"id":"t1","name":"demo","preview":"","status":{"type":"idle","activeFlags":[]},"turns":[]}}}`))
+	m = typeText(t, m, "draft")
+	m, _ = drive(t, m, press(tea.KeyF1, 0, ""))
+	m, _ = drive(t, m, tea.KeyPressMsg{Code: tea.KeyPgDown})
+	keysTag := keysScrollTag(stripANSI(m.View().Content))
+	if keysTag == "" {
+		t.Fatal("F1 over a draft did not open a scrollable Keys panel")
+	}
+	assertContains(t, stripANSI(m.View().Content), "draft")
+	first := make(chan requestAnswer, 1)
+	second := make(chan requestAnswer, 1)
+	m, _ = drive(t, m, queuedCommandApproval("req-1", "cmd-1", "alpha-cmd-unique", first))
+	m, _ = drive(t, m, queuedCommandApproval("req-2", "cmd-2", "beta-cmd-unique", second))
+	view := stripANSI(m.View().Content)
+	assertContains(t, view, "Approval · Run command", "alpha-cmd-unique")
+	if strings.Contains(view, "beta-cmd-unique") || keysScrollTag(view) != "" {
+		t.Fatalf("queued request or Keys covered the first approval:\n%s", view)
+	}
+	view = stripANSI(m.View().Content)
+	assertContains(t, view, "Enter steer", "Tab card")
+	m, _ = drive(t, m, press(tea.KeyTab, 0, ""))
+	view = stripANSI(m.View().Content)
+	assertContains(t, view, "Please wait")
+	m, _ = drive(t, m, press('y', 0, "y"))
+	assertNoAnswer(t, first, "unarmed first approval")
+	m = armModel(m)
+	m, _ = drive(t, m, press('y', 0, "y"))
+	assertAccepted(t, first)
+	assertNoAnswer(t, first, "first approval answered twice")
+	view = stripANSI(m.View().Content)
+	assertContains(t, view, "Approval · Run command", "beta-cmd-unique")
+	if strings.Contains(view, "alpha-cmd-unique") || keysScrollTag(view) != "" {
+		t.Fatalf("Keys returned or the first approval lingered after promotion:\n%s", view)
+	}
+	view = stripANSI(m.View().Content)
+	assertContains(t, view, "Enter steer", "Tab card")
+	m, _ = drive(t, m, press(tea.KeyTab, 0, ""))
+	view = stripANSI(m.View().Content)
+	assertContains(t, view, "Please wait")
+	m, _ = drive(t, m, press('n', 0, "n"))
+	assertNoAnswer(t, second, "unarmed second approval")
+	m = armModel(m)
+	m, _ = drive(t, m, press('n', 0, "n"))
+	assertDeclined(t, second)
+	assertNoAnswer(t, second, "second approval answered twice")
+	view = stripANSI(m.View().Content)
+	if got := keysScrollTag(view); got != keysTag {
+		t.Fatalf("Keys scroll tag = %q after the queue, want %q restored:\n%s", got, keysTag, view)
+	}
+	assertContains(t, view, "Keys", "draft")
+}
+
+func queuedCommandApproval(requestID, itemID, command string, answer chan requestAnswer) serverRequestMsg {
+	return serverRequestMsg{
+		method:    "item/commandExecution/requestApproval",
+		requestID: requestID,
+		params:    []byte(`{"threadId":"t1","turnId":"turn-1","itemId":"` + itemID + `","startedAtMs":1,"command":"` + command + `"}`),
+		answer:    answer,
+	}
+}
+
+func assertNoAnswer(t *testing.T, answer <-chan requestAnswer, when string) {
+	t.Helper()
+	select {
+	case got := <-answer:
+		t.Fatalf("%s produced an answer while covered: %+v", when, got)
+	default:
+	}
+}
+
+func assertDeclined(t *testing.T, answer <-chan requestAnswer) {
+	t.Helper()
+	select {
+	case got := <-answer:
+		if response, ok := got.value.(rpc.CommandExecutionRequestApprovalResponse); !ok || response.Decision != "decline" {
+			t.Fatalf("answer = %#v, want decline", got)
+		}
+	default:
+		t.Fatal("n did not decline the queued approval over the open panel")
+	}
+}
+
+func keysScrollTag(view string) string {
+	for line := range strings.SplitSeq(view, "\n") {
+		plain := stripANSI(line)
+		if !strings.Contains(plain, "Keys") {
+			continue
+		}
+		var last string
+		for field := range strings.FieldsSeq(plain) {
+			last = field
+		}
+		if before, after, ok := strings.Cut(last, "/"); ok && allDigits(before) && allDigits(after) {
+			return last
+		}
+	}
+	return ""
+}
+
+func allDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }

@@ -288,7 +288,7 @@ func reviewEntryContent(e entry) reviewContent {
 }
 
 func (m model) reviewVisible() bool {
-	return m.review != nil && m.machines == nil && m.out.started && !m.out.printing && !m.leaving
+	return m.review != nil && m.help == nil && m.machines == nil && m.out.started && !m.out.printing && !m.leaving
 }
 
 func (m *model) takeReviewImage() tea.Cmd {
@@ -463,6 +463,9 @@ const (
 
 func (m *model) reviewView() string {
 	r := m.review
+	if m.help != nil {
+		return m.screen.emit(strings.Join(framePanel(&m.screen, m.helpView(), panelRows(panelHelp, m.screen.height)), "\n"))
+	}
 	entries := m.reviewEntries()
 	width := terminalWidth(m.screen.width)
 	current := entries[r.index]
@@ -535,28 +538,43 @@ func (m *model) finishApprovalReview() {
 }
 
 func (m *model) reviewKey(msg tea.KeyPressMsg) {
-	switch msg.String() {
-	case "esc", "q", "ctrl+o":
+	if m.help != nil {
+		return
+	}
+	if m.screen.keys.match(keyReview, msg) {
 		m.closeReview()
+		return
+	}
+	switch msg.String() {
+	case "esc", "q":
+		m.closeReview()
+		return
 	case "[":
 		m.setReviewEntry(m.review.index - 1)
+		return
 	case "]":
 		m.setReviewEntry(m.review.index + 1)
+		return
 	case "m":
 		m.cycleReviewDiagramMode()
+		return
 	case "home", "g":
 		m.review.top = reviewPos{}
+		return
 	case "end", "G":
 		m.review.top = m.review.bottom(&m.screen)
 		m.finishApprovalReview()
-	default:
-		m.scrollReview(msg)
+		return
 	}
+	m.scrollReview(msg)
 }
 
 func (m *model) scrollReview(msg tea.Msg) {
 	r := m.review
 	if r == nil {
+		return
+	}
+	if m.help != nil {
 		return
 	}
 	var delta int

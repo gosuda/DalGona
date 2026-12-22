@@ -300,7 +300,7 @@ func pumpUntilSuspend(t *testing.T, m model, command tea.Cmd) (model, bool) {
 		case m.out.settling:
 			msg = settledMsg{n: m.out.settleN}
 		case m.out.printing:
-			msg = printedMsg{}
+			msg = printedMsg{prints: m.anchorState().prints}
 		default:
 			t.Fatalf("suspend still waits with nothing in flight: pending %v", m.out.pending)
 		}

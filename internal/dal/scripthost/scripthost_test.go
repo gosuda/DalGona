@@ -24,11 +24,13 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/agent"
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/app"
+	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/decide"
 	"github.com/gosuda/dalgona/internal/dal/journal"
 	"github.com/gosuda/dalgona/internal/dal/script"
 	"github.com/gosuda/dalgona/internal/dal/scripthost"
+	"github.com/gosuda/dalgona/internal/dal/tool"
 )
 
 const productDefaultDecisionsModel = "typesafe/jev-1.14"
@@ -81,11 +83,11 @@ type crash struct {
 	cwd    string
 }
 
-func crashDuringEval(t *testing.T, code string, ready func(h *harness, parent string)) crash {
+func crashDuringEval(t *testing.T, code string, ready func(h *harness, parent string), configure ...func(*harness)) crash {
 	t.Helper()
 	hold := make(chan struct{})
 	t.Cleanup(func() { close(hold) })
-	crashed := newHarness(t, withJudge(newJudgeServer(t, hold)))
+	crashed := newHarness(t, append(configure, withJudge(newJudgeServer(t, hold)))...)
 	crashed.model.push(evalCall(code))
 	parent := crashed.run("run the cell")
 	ready(crashed, parent.ID())
@@ -94,9 +96,10 @@ func crashDuringEval(t *testing.T, code string, ready func(h *harness, parent st
 	return crash{parent: parent.ID(), home: home, cwd: crashed.cwd}
 }
 
-func (c crash) revive(t *testing.T, judge *judgeServer) []event.Seqd {
+func (c crash) revive(t *testing.T, judge *judgeServer, configure ...func(*harness)) []event.Seqd {
 	t.Helper()
-	revived := newHarness(t, withJudge(judge), func(h *harness) { h.cwd, h.cfg.Config.Cwd = c.cwd, c.cwd })
+	configure = append(configure, withJudge(judge), func(h *harness) { h.cwd, h.cfg.Config.Cwd = c.cwd, c.cwd })
+	revived := newHarness(t, configure...)
 	revived.model.push(text("cell finished"))
 	revived.open(c.home)
 	if err := revived.host.Recover(t.Context()); err != nil {
@@ -121,6 +124,119 @@ func nestedDone(callID string) func([]event.Seqd) bool {
 		_, ok := outputs(events)[callID]
 		return ok
 	}
+}
+
+type replayPost struct {
+	calls atomic.Int32
+}
+
+func (*replayPost) Spec() tool.Spec {
+	return tool.Spec{
+		Name: "post", Description: "Send a message",
+		Schema: jsontext.Value(`{"type":"object","properties":{"to":{"type":"string"},"text":{"type":"string"}},"required":["to","text"],"additionalProperties":false}`),
+	}
+}
+
+func (*replayPost) Class() tool.Class { return tool.ClassAgent }
+
+func (p *replayPost) Run(_ context.Context, _ tool.Call, _ tool.Env) (tool.Result, error) {
+	p.calls.Add(1)
+	return tool.Result{OK: true, Output: []byte("sent")}, nil
+}
+
+func TestScriptReplaysMaskedExecAfterCrash(t *testing.T) {
+	t.Parallel()
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`token-[a-z0-9]{8,}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	configure := func(h *harness) { h.cfg.Auth = store }
+	code := `tools.exec(command="echo token-" + "abcdefgh1234 >> log.txt")
+ctx.judge("hold", {"ok": {"type": "noul"}})
+"done"`
+	c := crashDuringEval(t, code, func(h *harness, parent string) { h.await(parent, nestedDone("e/1")) }, configure)
+	events := c.revive(t, newJudgeServer(t, nil), configure)
+	assertMaskedExecStart(t, events, store.Mask("token-abcdefgh1234"))
+	if got := outputs(events)["e"].Output; !strings.Contains(got, `"status":"completed"`) || !strings.Contains(got, `"value":"done"`) {
+		t.Fatalf("eval = %s", got)
+	}
+	log, err := os.ReadFile(filepath.Join(c.cwd, "log.txt"))
+	if err != nil || strings.TrimSpace(string(log)) != "token-abcdefgh1234" {
+		t.Fatalf("expected exactly one unmasked execution, read error: %v", err)
+	}
+}
+
+func assertMaskedExecStart(t *testing.T, events []event.Seqd, masked string) {
+	t.Helper()
+	const original = `{"command":"echo token-abcdefgh1234 >> log.txt"}`
+	for _, item := range events {
+		start, ok := item.Event.(event.ToolStarted)
+		if !ok || start.CallID != "e/1" || start.Tool != "exec" {
+			continue
+		}
+		command := "echo " + masked + " >> log.txt"
+		if !strings.HasPrefix(masked, "{{secret:") || string(start.Args) != `{"command":`+quoted(command)+`}` {
+			t.Fatal("nested exec arguments did not store the masked command")
+		}
+		if start.Command != command {
+			t.Fatal("nested exec command field did not store the masked command")
+		}
+		if start.ArgsSHA != script.ArgsSHA(jsontext.Value(original)) {
+			t.Fatal("nested exec digest did not match the original argument bytes")
+		}
+		return
+	}
+	t.Fatal("missing nested exec start")
+}
+
+func TestScriptReplaysMaskedPostAfterCrash(t *testing.T) {
+	t.Parallel()
+	store, err := auth.Load(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefix, suffix = "sk-ant-api03-", "scriptpostsecret987654"
+	secret := prefix + suffix
+	if err := store.SetAPIKey("anthropic", secret); err != nil {
+		t.Fatal(err)
+	}
+	post := new(replayPost)
+	configure := func(h *harness) {
+		h.cfg.Auth = store
+		h.cfg.Tools = func(context.Context, string, string) ([]tool.Tool, error) {
+			return []tool.Tool{post}, nil
+		}
+		h.scripts.Eval = config.EvalConfig{Uses: []string{"post"}, Set: true}
+	}
+	hold := make(chan struct{})
+	t.Cleanup(func() { close(hold) })
+	h := newHarness(t, configure, withJudge(newJudgeServer(t, hold)))
+	code := `sent = tools.post(to="x", text=` + quoted(prefix) + ` + ` + quoted(suffix) + `)
+ctx.judge("hold", {"ok": {"type": "noul"}})
+sent`
+	h.model.push(evalCall(code))
+	parent := h.run("run the cell")
+	h.await(parent.ID(), nestedDone("e/1"))
+	c := crash{parent: parent.ID(), home: t.TempDir(), cwd: h.cwd}
+	copyHome(t, h.home, c.home)
+	events := c.revive(t, newJudgeServer(t, nil), configure)
+	if got := outputs(events)["e"].Output; !strings.Contains(got, `"status":"completed"`) || !strings.Contains(got, `"value":"sent"`) || post.calls.Load() != 1 {
+		t.Fatalf("eval = %s, post calls = %d", got, post.calls.Load())
+	}
+	assertMaskedPostStart(t, events, store.Mask(secret), secret)
+}
+
+func assertMaskedPostStart(t *testing.T, events []event.Seqd, masked, secret string) {
+	t.Helper()
+	for _, item := range events {
+		if started, ok := item.Event.(event.ToolStarted); ok && started.Tool == "post" {
+			if masked == secret || !bytes.Contains(started.Args, []byte(quoted(masked))) || bytes.Contains(started.Args, []byte(secret)) {
+				t.Fatal("post journal arguments did not contain only masked text")
+			}
+			return
+		}
+	}
+	t.Fatal("missing post start")
 }
 
 func TestScriptReplaysRecordedEffectsAfterCrash(t *testing.T) {

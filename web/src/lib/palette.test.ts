@@ -5,8 +5,10 @@ import {
 	highlightSegments,
 	type PaletteContext,
 	paletteCommands,
+	recordRecentCommand,
 } from "#lib/palette.ts";
-import type { ThreadSummary } from "#lib/types.ts";
+import { projectThreads } from "#lib/sidebar.ts";
+import type { ThreadSummary, ThreadTurnOutcomes } from "#lib/types.ts";
 
 function thread(
 	id: string,
@@ -24,19 +26,33 @@ function thread(
 	};
 }
 
+function projected(
+	threads: readonly ThreadSummary[],
+	outcomes: ThreadTurnOutcomes = new Map(),
+) {
+	return {
+		threads,
+		identities: projectThreads({
+			threads,
+			requests: [],
+			knownChildren: {},
+			outcomes,
+		}).rows,
+	};
+}
+
 const idle: PaletteContext = {
 	connected: true,
 	activeThreadId: null,
 	running: false,
 	threads: [],
-	waitingThreadIds: new Set(),
-	threadTurnOutcomes: new Map(),
+	identities: [],
 };
 
 function threadIds(query: string, titles: readonly string[]): string[] {
 	const groups = buildPaletteGroups(query, {
 		...idle,
-		threads: titles.map((title, index) => thread(`t${index}`, { title })),
+		...projected(titles.map((title, index) => thread(`t${index}`, { title }))),
 	});
 	return (
 		groups
@@ -83,7 +99,7 @@ describe("palette ranking and highlight segments", () => {
 	test("marks title matches only and counts an astral character as one scalar", () => {
 		const groups = buildPaletteGroups("mod", {
 			...idle,
-			threads: [thread("t1", { title: "\u{1F600} model" })],
+			...projected([thread("t1", { title: "\u{1F600} model" })]),
 		});
 		const entry = groups.find((group) => group.id === "threads")?.entries[0];
 		expect(entry?.kind === "thread" ? entry.spans : null).toEqual([
@@ -196,8 +212,7 @@ describe("palette command preconditions and grouping", () => {
 			activeThreadId: null,
 			running: true,
 			threads: [],
-			waitingThreadIds: new Set(),
-			threadTurnOutcomes: new Map(),
+			identities: [],
 		});
 		const commands = groups.find((group) => group.id === "commands");
 		expect(commands?.entries).toHaveLength(1);
@@ -214,8 +229,7 @@ describe("palette command preconditions and grouping", () => {
 			activeThreadId: "t1",
 			running: false,
 			threads: [],
-			waitingThreadIds: new Set<string>(),
-			threadTurnOutcomes: new Map(),
+			identities: [],
 		};
 		const commandIds = (query: string) =>
 			buildPaletteGroups(query, ctx)
@@ -231,31 +245,206 @@ describe("palette command preconditions and grouping", () => {
 		expect(commandIds("exit")).toContain("cmd:exit");
 	});
 
-	test("groups Commands and Threads with open and waiting threads surfaced first", () => {
+	test("groups an empty query as Thread, Model, Review, Settings and Threads with open and waiting threads surfaced first", () => {
 		const groups = buildPaletteGroups("", {
 			connected: true,
 			activeThreadId: "t2",
 			running: false,
-			threads: [
-				thread("t1", { title: "Older work" }),
-				thread("t2", { title: "Active work" }),
-				thread("t3", { title: "Waiting task" }),
-			],
-			waitingThreadIds: new Set(["t3"]),
-			threadTurnOutcomes: new Map([["t1", "completed" as const]]),
+			...projected(
+				[
+					thread("t1", { title: "Older work" }),
+					thread("t2", { title: "Active work" }),
+					thread("t3", {
+						title: "Waiting task",
+						status: "active",
+						activeFlags: ["waitingOnApproval"],
+					}),
+				],
+				new Map([["t1", "completed"]]),
+			),
 		});
-		expect(groups.map((group) => group.label)).toEqual(["Commands", "Threads"]);
-		const threadEntries = groups[1]?.entries ?? [];
+		expect(groups.map((group) => group.label)).toEqual([
+			"Thread",
+			"Model",
+			"Review",
+			"Settings",
+			"Threads",
+		]);
+		const threadEntries =
+			groups.find((group) => group.id === "threads")?.entries ?? [];
 		expect(
 			threadEntries.map((entry) =>
 				entry.kind === "thread"
-					? [entry.threadId, entry.open, entry.stateWord]
+					? [entry.identity.id, entry.open, entry.identity.state]
 					: null,
 			),
 		).toEqual([
-			["t2", true, "Ready"],
-			["t3", false, "Waiting"],
-			["t1", false, "Done"],
+			["t2", true, "idle"],
+			["t3", false, "awaitingApproval"],
+			["t1", false, "completed"],
 		]);
+	});
+});
+
+describe("palette empty-query groups, recents and thread identity", () => {
+	test("groups every registry command once under Thread, Model, Review and Settings", () => {
+		const groups = buildPaletteGroups("", idle);
+		expect(groups.map((group) => group.id)).toEqual([
+			"thread",
+			"model",
+			"review",
+			"settings",
+		]);
+		expect(groups.map((group) => group.label)).toEqual([
+			"Thread",
+			"Model",
+			"Review",
+			"Settings",
+		]);
+		expect(
+			groups.map((group) => group.entries.map((entry) => entry.id)),
+		).toEqual([
+			[
+				"cmd:resume",
+				"cmd:new",
+				"cmd:clear",
+				"cmd:compact",
+				"cmd:fork",
+				"cmd:tree",
+				"cmd:revert",
+				"cmd:mail",
+				"cmd:agents",
+				"cmd:btw",
+				"cmd:handoff",
+				"cmd:copy",
+				"cmd:run",
+				"cmd:toggle-sidebar",
+			],
+			["cmd:model", "cmd:advisor", "cmd:preset"],
+			[
+				"cmd:review",
+				"cmd:flow",
+				"cmd:undo-files",
+				"cmd:search-transcript",
+				"cmd:changed-files",
+			],
+			[
+				"cmd:settings",
+				"cmd:login",
+				"cmd:help",
+				"cmd:usage",
+				"cmd:bug",
+				"cmd:mcp",
+				"cmd:keywords",
+				"cmd:sandbox",
+				"cmd:exit",
+			],
+		]);
+		const ids = groups.flatMap((group) =>
+			group.entries.map((entry) => entry.id),
+		);
+		expect(new Set(ids).size).toBe(ids.length);
+		expect(new Set(ids)).toEqual(
+			new Set(paletteCommands.map((command) => command.id)),
+		);
+	});
+
+	test("shows five distinct recents first, newest first, and excludes them from category groups", () => {
+		const groups = buildPaletteGroups("", idle, [
+			"cmd:model",
+			"cmd:settings",
+			"cmd:model",
+			"cmd:missing",
+			"cmd:new",
+			"cmd:clear",
+			"cmd:compact",
+			"cmd:fork",
+		]);
+		expect(groups[0]?.id).toBe("recent");
+		expect(groups[0]?.label).toBe("Recent");
+		expect(groups[0]?.entries.map((entry) => entry.id)).toEqual([
+			"cmd:model",
+			"cmd:settings",
+			"cmd:new",
+			"cmd:clear",
+			"cmd:compact",
+		]);
+		const ids = groups.flatMap((group) =>
+			group.entries.map((entry) => entry.id),
+		);
+		expect(new Set(ids).size).toBe(ids.length);
+		expect(ids.length).toBe(paletteCommands.length);
+	});
+
+	test("places Recent before category groups and Threads last", () => {
+		const groups = buildPaletteGroups(
+			"",
+			{
+				...idle,
+				activeThreadId: "t1",
+				...projected([thread("t1")]),
+			},
+			["cmd:model"],
+		);
+		expect(groups.map((group) => group.id)).toEqual([
+			"recent",
+			"thread",
+			"model",
+			"review",
+			"settings",
+			"threads",
+		]);
+		expect(
+			groups
+				.find((group) => group.id === "model")
+				?.entries.map((entry) => entry.id),
+		).toEqual(["cmd:advisor", "cmd:preset"]);
+	});
+
+	test("keeps ranked Commands grouping for a query regardless of recents", () => {
+		const groups = buildPaletteGroups("switch model", idle, ["cmd:settings"]);
+		expect(groups.map((group) => group.id)).toEqual(["commands"]);
+		expect(groups[0]?.entries[0]?.id).toBe("cmd:model");
+	});
+
+	test("records a repeated command at the front without duplicating it and caps recents at five", () => {
+		expect(recordRecentCommand([], "cmd:model")).toEqual(["cmd:model"]);
+		expect(
+			recordRecentCommand(["cmd:model", "cmd:settings"], "cmd:settings"),
+		).toEqual(["cmd:settings", "cmd:model"]);
+		const folded = ["a", "b", "c", "d", "e", "f"].reduce<readonly string[]>(
+			(recents, id) => recordRecentCommand(recents, id),
+			[],
+		);
+		expect(folded).toEqual(["f", "e", "d", "c", "b"]);
+		expect(recordRecentCommand(folded, "d")).toEqual(["d", "f", "e", "c", "b"]);
+	});
+
+	test("distinguishes identical thread titles with their project and a unique ID suffix", () => {
+		const groups = buildPaletteGroups("", {
+			...idle,
+			...projected([
+				thread("t-1", { title: "Same title", cwd: "/work/alpha" }),
+				thread("t-2", { title: "Same title", cwd: "/work/beta" }),
+				thread("t-3", { title: "Unique title", cwd: "/work/alpha" }),
+			]),
+		});
+		const entries =
+			groups.find((group) => group.id === "threads")?.entries ?? [];
+		expect(
+			entries
+				.map((entry) =>
+					entry.kind === "thread" && entry.title.startsWith("Same title")
+						? [entry.title, entry.identity.project]
+						: null,
+				)
+				.filter((value) => value !== null),
+		).toEqual([
+			["Same title #1", "alpha"],
+			["Same title #2", "beta"],
+		]);
+		expect(
+			entries.map((entry) => (entry.kind === "thread" ? entry.title : "")),
+		).toContain("Unique title");
 	});
 });

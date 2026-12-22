@@ -319,6 +319,22 @@ func TestRefresh(t *testing.T) {
 	}
 }
 
+func TestRefreshRejectsNonNumberExpiresIn(t *testing.T) {
+	for _, value := range []string{`true`, `{}`, `[]`} {
+		t.Run(value, func(t *testing.T) {
+			server := scopedServer(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				writer.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(writer, `{"access_token":"new-access","expires_in":`+value+`}`)
+			}))
+			defer server.Close()
+			_, err := oauth.Refresh(context.Background(), oauth.Provider{ID: "test", TokenURL: server.URL}, "old-refresh")
+			if err == nil || !strings.Contains(err.Error(), "expires_in") {
+				t.Fatalf("refresh error = %v, want expires_in field error", err)
+			}
+		})
+	}
+}
+
 func TestChatGPTRefreshReadsAccountClaim(t *testing.T) {
 	for _, test := range []struct {
 		name    string

@@ -232,24 +232,29 @@ func (s *Service) shutdown(bounded context.Context, cancel context.CancelFunc) e
 	if s.deps.Graphs != nil {
 		errs = append(errs, s.deps.Graphs.CancelAll(bounded))
 	}
+	workersErr := waitWorkers(bounded, &s.workers)
+	errs = append(errs, workersErr)
+	if workersErr == nil {
+		errs = append(errs, s.closeAfterWorkers()...)
+	} else {
+		workers := &s.workers
+		go func() {
+			workers.Wait()
+			_ = s.closeAfterWorkers()
+		}()
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Service) closeAfterWorkers() []error {
+	var errs []error
 	if s.deps.Worktrees != nil {
 		errs = append(errs, s.deps.Worktrees.Close())
 	}
-	workersErr := waitWorkers(bounded, &s.workers)
-	errs = append(errs, workersErr)
 	if s.store != nil {
-		if workersErr == nil {
-			errs = append(errs, s.store.Close())
-		} else {
-			workers := &s.workers
-			store := s.store
-			go func() {
-				workers.Wait()
-				_ = store.Close()
-			}()
-		}
+		errs = append(errs, s.store.Close())
 	}
-	return errors.Join(errs...)
+	return errs
 }
 
 func (s *Service) Status() Status {

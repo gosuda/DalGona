@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 )
 
@@ -24,16 +25,124 @@ func TestSettingsDoesNotHideRowsBehindEmptyDetails(t *testing.T) {
 	}
 }
 
+func helpScreenPlain(line string) string {
+	return strings.TrimSpace(strings.TrimLeft(stripANSI(line), " │┃|"))
+}
+
+func helpCueStart(plain string) bool {
+	fields := strings.Fields(plain)
+	if len(fields) < 3 {
+		return false
+	}
+	if fields[2] != "more" {
+		return false
+	}
+	if fields[0] != "v" && fields[0] != "↓" {
+		return false
+	}
+	for _, r := range fields[1] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func helpScreenBodyAndCue(m model) ([]string, int) {
+	body := []string{}
+	cueRows := 0
+	inCue := false
+	for _, line := range m.panelLines()[1:] {
+		plain := helpScreenPlain(line)
+		if plain == "" {
+			continue
+		}
+		if strings.Contains(plain, "Esc close") {
+			break
+		}
+		if inCue {
+			cueRows++
+			continue
+		}
+		if helpCueStart(plain) {
+			inCue, cueRows = true, cueRows+1
+			continue
+		}
+		body = append(body, plain)
+	}
+	return body, cueRows
+}
+
+func assertHelpVisiblePage(t *testing.T, m model, size [2]int, before []string, cueRows int) {
+	t.Helper()
+	if cueRows == 0 {
+		t.Fatalf("%dx%d: Keys shows no overflow cue row on screen:\n%s", size[0], size[1], m.View().Content)
+	}
+	if len(before) < 5 {
+		t.Fatalf("%dx%d: Keys shows %d body rows, want at least 5", size[0], size[1], len(before))
+	}
+	if size == [2]int{40, 12} && len(before) != 5 {
+		t.Fatalf("%dx%d: Keys shows %d body rows beside the cue, want exactly 5", size[0], size[1], len(before))
+	}
+	if got := len(before) + cueRows + 2; got != len(m.panelLines()) {
+		t.Fatalf("%dx%d: panel rows account for %d body + %d cue + header/footer, panel has %d rows", size[0], size[1], len(before), cueRows, len(m.panelLines()))
+	}
+}
+
+func assertHelpNextLine(t *testing.T, m model, size [2]int, before []string, body []string) int {
+	t.Helper()
+	wantAt := m.help.scroll + len(before)
+	if wantAt >= len(body) {
+		t.Fatalf("%dx%d: visible rows reach past the body end", size[0], size[1])
+	}
+	for i, line := range before {
+		if line != strings.TrimSpace(body[m.help.scroll+i]) {
+			t.Fatalf("%dx%d: visible row %d starts at %q, want %q from the document", size[0], size[1], i, line, strings.TrimSpace(body[m.help.scroll+i]))
+		}
+	}
+	return wantAt
+}
+
+func assertHelpPagedToNextLine(t *testing.T, m model, size [2]int, want string, wantAt int) {
+	t.Helper()
+	if m.help == nil {
+		t.Fatalf("%dx%d: page down closed Keys", size[0], size[1])
+	}
+	after, _ := helpScreenBodyAndCue(m)
+	if len(after) == 0 {
+		t.Fatalf("%dx%d: page down shows no body rows", size[0], size[1])
+	}
+	if after[0] != want {
+		t.Fatalf("%dx%d: page down starts at %q, want the line after the last visible row %q", size[0], size[1], after[0], want)
+	}
+	if m.help.scroll != wantAt {
+		t.Fatalf("%dx%d: page down scrolled to %d, want one visible page to %d", size[0], size[1], m.help.scroll, wantAt)
+	}
+}
+
+func checkHelpPageDoesNotSkipLine(t *testing.T, profile string, size [2]int) {
+	t.Helper()
+	m := newTestModel(nil, Options{})
+	m.screen.iconsSetting = profile
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+	m, _ = drive(t, m, press(tea.KeyF1, 0, ""))
+	if m.help == nil {
+		t.Fatalf("%dx%d/%s: F1 did not open Keys", size[0], size[1], profile)
+	}
+	before, cueRows := helpScreenBodyAndCue(m)
+	assertHelpVisiblePage(t, m, size, before, cueRows)
+	body := plainBody(m.helpBody())
+	wantAt := assertHelpNextLine(t, m, size, before, body)
+	want := strings.TrimSpace(body[wantAt])
+	m, _ = drive(t, m, tea.KeyPressMsg{Code: tea.KeyPgDown})
+	assertHelpPagedToNextLine(t, m, size, want, wantAt)
+}
+
 func TestHelpPageDoesNotSkipLineUnderScrollCue(t *testing.T) {
 	t.Parallel()
-	for _, width := range []int{60, 120} {
-		m := helpModel(t)
-		m.screen.width, m.screen.height = width, 14
-		view := m.helpView()
-		m.helpKey("pgdown")
-		first := stripANSI(m.panelLines()[1])
-		if !strings.Contains(first, strings.TrimSpace(stripANSI(view.body[7]))) || m.help.scroll != 7 {
-			t.Errorf("%d columns: page starts at offset %d after seven visible lines: %q", width, m.help.scroll, first)
+	for _, profile := range []string{"unicode", "ascii", "nerd"} {
+		for _, size := range [][2]int{{40, 12}, {60, 14}, {120, 14}} {
+			checkHelpPageDoesNotSkipLine(t, profile, size)
 		}
 	}
 }
@@ -57,6 +166,20 @@ func TestSettingsLongestLabelDoesNotShiftValue(t *testing.T) {
 	}
 }
 
+func panelErrorModel(t *testing.T, op string, width, height int) model {
+	t.Helper()
+	if op != "interrupt" {
+		m := newTestModel(nil, Options{})
+		m.screen.width, m.screen.height = width, height
+		return m
+	}
+	caller := new(fakeCaller)
+	m := liveTurnModel(t, caller)
+	m.screen.width, m.screen.height = width, height
+	m, _ = acceptedStop(t, m, caller)
+	return m
+}
+
 func TestPanelErrorsExplainRecoveryWithoutWireCodes(t *testing.T) {
 	t.Parallel()
 	for op, want := range map[string]string{
@@ -65,18 +188,21 @@ func TestPanelErrorsExplainRecoveryWithoutWireCodes(t *testing.T) {
 		"undoFilesDryRun": "File restore preview failed: offline. Run /undo-files again.",
 		"undoFilesApply":  "File restore failed: offline. Check your files before retrying /undo-files.",
 		"handoff":         "Handoff failed: offline. Run /handoff again.",
-		"interrupt":       "Interrupt failed: offline. If the turn is still running, press Esc twice.",
+		"interrupt":       "Interrupt failed: offline. If the turn is still running, press Esc twice, or press Esc once during a retry wait.",
 	} {
 		for _, width := range []int{60, 120} {
 			t.Run(fmt.Sprintf("%s/%d", op, width), func(t *testing.T) {
 				t.Parallel()
-				m := newTestModel(nil, Options{})
-				m.screen.width, m.screen.height = width, 30
+				m := panelErrorModel(t, op, width, 30)
 				err := errors.New("rpc error -32603: offline")
 				if op == "presetSet" {
 					err = &rpc.RPCError{Code: rpc.CodeInvalidParams, Message: "unknown preset /login"}
 				}
-				m, _ = drive(t, m, resultMsg{op: op, err: err})
+				result := resultMsg{op: op, err: err}
+				if op == "interrupt" {
+					result.text, result.turnID = "t1", "turn-1"
+				}
+				m, _ = drive(t, m, result)
 				assertShown(t, m, want)
 			})
 		}

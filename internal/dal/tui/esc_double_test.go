@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -46,10 +47,13 @@ func TestDoubleEscInterruptsHoweverTheBytesArrive(t *testing.T) {
 	}{
 		{name: "two reads", chunks: []string{"\x1b", "\x1b"}},
 		{name: "one read", chunks: []string{"\x1b\x1b"}},
+		{name: "three reads", chunks: []string{"\x1b", "\x1b", "\x1b"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			var interrupts []rpc.TurnInterruptParams
+			var pending bool
+			var row string
 			synctest.Test(t, func(t *testing.T) {
 				em := cvt.NewEmulator(100, 24)
 				tmuxMode(em)
@@ -67,12 +71,19 @@ func TestDoubleEscInterruptsHoweverTheBytesArrive(t *testing.T) {
 					synctest.Wait()
 				}
 				interrupts = caller.interrupted()
+				run.send(func(m *model) {
+					pending = m.thread.interruptPending
+					row = liveRowText(*m)
+				})
 				run.stop()
 				time.Sleep(10 * time.Second)
 				synctest.Wait()
 			})
 			if len(interrupts) != 1 || interrupts[0].TurnID != "turn-1" {
 				t.Fatalf("turn/interrupt calls after the double Esc = %+v, want one for turn-1", interrupts)
+			}
+			if !pending || !strings.Contains(row, "Stopping") {
+				t.Fatalf("live row %q, pending %t after the double Esc, want Stopping until the host ends the turn", row, pending)
 			}
 		})
 	}
@@ -82,15 +93,28 @@ func TestAltEscCountsAsTwoEscPresses(t *testing.T) {
 	t.Parallel()
 	caller := new(fakeCaller)
 	m := liveTurnModel(t, caller)
+	entries := len(m.out.entries)
 	m, command := drive(t, m, press(tea.KeyEscape, tea.ModAlt, ""))
 	m = runCommand(t, m, command, "Alt+Esc sent no request")
-	last := caller.calls[len(caller.calls)-1]
-	if last.method != "turn/interrupt" || m.thread.state != stateInterrupted {
-		t.Fatalf("Alt+Esc: last call %q, state %q, want turn/interrupt and stopped", last.method, m.thread.state)
+	want := rpc.TurnInterruptParams{ThreadID: "t1", TurnID: "turn-1"}
+	if calls := interruptCalls(caller); len(calls) != 1 || calls[0] != want {
+		t.Fatalf("Alt+Esc: interrupt calls %+v, want one for %+v", calls, want)
 	}
+	if m.thread.state != stateRunning {
+		t.Fatalf("Alt+Esc: state %q after the acknowledgement, want running until the host ends the turn", m.thread.state)
+	}
+	if len(m.out.entries) != entries {
+		t.Fatalf("Alt+Esc journaled rows, want no growth from Stopping")
+	}
+	assertStopping(t, m)
 	if m.hint.text != "" || m.hint.pending != "" {
 		t.Fatalf("hint %q pending %q after Alt+Esc, want none", m.hint.text, m.hint.pending)
 	}
+	m, _ = drive(t, m, turnCompleted("interrupted"))
+	if m.thread.state != stateInterrupted {
+		t.Fatalf("Alt+Esc: state %q after the host ended the turn, want stopped", m.thread.state)
+	}
+	assertNotStopping(t, m)
 }
 
 func TestAltEscAtAnIdlePromptOpensTheRewindList(t *testing.T) {

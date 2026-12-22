@@ -101,6 +101,7 @@ The daemon MUST NOT repeat that conversion.
 Existing secret masking and method-specific assembly remain authoritative.
 `turn/start` and `turn/steer` join their text input items with one LF, in input order.
 A `mention` or `skill` item contributes `@` followed by its path under the existing input conversion.
+File mentions MUST show `[binary file skipped]` when the file head or selected line projection contains NUL or invalid UTF-8.
 Preservation applies to each original text item before that explicit assembly.
 JSON escape spelling MAY change during transport without changing decoded text.
 
@@ -208,7 +209,7 @@ A client MAY validate every message against the schemas. A client MUST ignore an
 | `dalgona/topology/read {threadId}` | `{recipe?, activeCount, doneCount, failedCount, d2Source, nodes, edges}`. Returns thread topology merged with active daemon orchestration when present. |
 | `dalgona/recipe/run {threadId?, target, prompt?, args?, cwd?, operationId?}` | `{runId, threadId, target, status}`. Starts an asynchronous built-in recipe (`boost`, `teamwork`, `swarm`) or workspace-confined `.star` file without blocking the request. `status` is `started`, `running`, `completed`, or `failed`. |
 | `dalgona/thread/export {threadId, format?}` | `{content, filename}`. Exports the active path as `markdown` (default) or `json`, or the model context as `context`. The `context` format returns the masked system text and model messages at the named journal head. It includes recorded project memory only when enabled. It MUST NOT refresh memory or resume an unloaded thread. Freeform arguments are masked strings. Structured arguments retain their JSON types. It excludes pending input and any later compaction. It MUST NOT append a journal event, start a turn or call a model provider. Another `format` MUST give `-32602`. |
-| `dalgona/bug/bundle {threadId?, submit?, note?, bundlePath?, digest?}` | `{bundlePath, issueUrl?, redactedCount, digest?}`. Writes a secret-redacted and PII-redacted local bundle. When `submit` is `false`, the server MUST make no network call. When `bundlePath` and `digest` are set on submit, the server verifies the digest before submission. |
+| `dalgona/bug/bundle {threadId?, submit?, note?, bundlePath?, digest?}` | `{bundlePath, issueUrl?, redactedCount, digest?}`. Writes a secret-redacted and PII-redacted local bundle. The preview MUST return its digest for submission. When `submit` is `false`, the server MUST make no network call. When `bundlePath` and `digest` are set on submit, the server verifies the digest before submission. |
 | `dalgona/lsp/query {cwd?, op, path, line?, col?}` | `{available, hover?, locations?, diagnostics?}`. Runs read-only `hover`, `definition`, `references`, or `diagnostics`. Returns `{available:false}` when disabled or unavailable. |
 | `dalgona/mcp/health {threadId?, name?, probe?}` | `{version, servers}`. Reports MCP server configuration, auth status, health, tool count, and optional live probe latency. |
 | `dalgona/mcp/toggle {threadId?, name, enabled}` | `{name, enabled, version, runtimeStatus, restartRequired}`. Enables or disables a user-configured MCP server in settings. |

@@ -58,7 +58,7 @@ func loadAuthConfig(home string, host *agent.Host) (config.Config, error) {
 	return config.Load(config.ProductDalgona, "", config.Flags{})
 }
 
-func (c *dalgonaAuthCatalog) List(_ context.Context, host *agent.Host, threadID string, loopback bool) ([]rpcserver.AuthTargetEntry, error) {
+func (c *dalgonaAuthCatalog) List(ctx context.Context, host *agent.Host, threadID string, loopback bool) ([]rpcserver.AuthTargetEntry, error) {
 	cfg, err := c.config(host)
 	if err != nil {
 		return nil, err
@@ -67,25 +67,29 @@ func (c *dalgonaAuthCatalog) List(_ context.Context, host *agent.Host, threadID 
 	for _, name := range slices.Sorted(maps.Keys(cfg.MCPServers)) {
 		if cfg.MCPServers[name].OAuth {
 			target := rpc.AuthTarget{Kind: rpc.AuthKindMCP, Name: name, ThreadID: threadID}
-			entries = append(entries, c.mcpEntry(host, cfg, target, cfg.MCPServers[name], loopback))
+			entry, lookupErr := c.mcpEntry(ctx, host, cfg, target, loopback)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			entries = append(entries, entry)
 		}
 	}
 	entries = append(entries, c.reporter(cfg))
 	return entries, nil
 }
 
-func (c *dalgonaAuthCatalog) Resolve(_ context.Context, host *agent.Host, target rpc.AuthTarget, loopback bool) (rpcserver.AuthTargetEntry, bool, error) {
+func (c *dalgonaAuthCatalog) Resolve(ctx context.Context, host *agent.Host, target rpc.AuthTarget, loopback bool) (rpcserver.AuthTargetEntry, bool, error) {
 	switch target.Kind {
 	case rpc.AuthKindMCP:
 		cfg, err := c.config(host)
 		if err != nil {
 			return rpcserver.AuthTargetEntry{}, true, err
 		}
-		spec, err := mcpOAuthSpec(cfg, target.Name)
-		if err != nil {
+		if _, err = mcpOAuthSpec(cfg, target.Name); err != nil {
 			return rpcserver.AuthTargetEntry{}, true, invalidNative(err.Error())
 		}
-		return c.mcpEntry(host, cfg, target, spec, loopback), true, nil
+		entry, err := c.mcpEntry(ctx, host, cfg, target, loopback)
+		return entry, true, err
 	case rpc.AuthKindReporter:
 		if target.ID != reporterTargetID {
 			return rpcserver.AuthTargetEntry{}, true, invalidNative("the reporter target id must be " + reporterTargetID)
@@ -99,17 +103,26 @@ func (c *dalgonaAuthCatalog) Resolve(_ context.Context, host *agent.Host, target
 	return rpcserver.AuthTargetEntry{}, false, nil
 }
 
-func (c *dalgonaAuthCatalog) mcpEntry(host *agent.Host, cfg config.Config, target rpc.AuthTarget, spec config.MCPServerSpec, loopback bool) rpcserver.AuthTargetEntry {
+func (c *dalgonaAuthCatalog) mcpEntry(ctx context.Context, host *agent.Host, cfg config.Config, target rpc.AuthTarget, loopback bool) (rpcserver.AuthTargetEntry, error) {
 	target = rpc.AuthTarget{Kind: rpc.AuthKindMCP, Name: target.Name, ThreadID: target.ThreadID}
 	entry := rpcserver.NewAuthTargetEntry(target, "mcp/"+target.Name, target.Name)
 	store := host.Auth()
 	if store == nil {
 		entry.Descriptor.UnavailableReason = "the credential store is not available"
-		return entry
+		return entry, nil
 	}
-	options := mcp.AuthOptions{Name: target.Name, URL: spec.URL, OAuth: true, OAuthClientID: spec.OAuthClientID, Home: cfg.Home, Store: store}
-	entry.Descriptor.SignedIn = mcp.AuthStatus(options) == mcp.AuthOAuth
 	entry.Forget = func() error { return store.Logout(mcp.CredentialKey(target.Name)) }
+	spec := cfg.MCPServers[target.Name]
+	options := mcp.AuthOptions{Name: target.Name, URL: spec.URL, OAuth: true, OAuthClientID: spec.OAuthClientID, Home: cfg.Home, Store: store}
+	status, err := mcp.AuthStatus(ctx, options)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return rpcserver.AuthTargetEntry{}, ctxErr
+		}
+		entry.Descriptor.UnavailableReason = err.Error()
+		return entry, nil
+	}
+	entry.Descriptor.SignedIn = status == mcp.AuthOAuth
 	work := func(ctx context.Context, prompt rpcserver.AuthPrompt) error {
 		registration, token, err := mcpAuthorize(ctx, target.Name, spec, OAuthPrompt{Open: prompt.Open, Paste: prompt.Paste})
 		if err != nil {
@@ -121,7 +134,7 @@ func (c *dalgonaAuthCatalog) mcpEntry(host *agent.Host, cfg config.Config, targe
 	if loopback {
 		entry.Workers[rpc.AuthFlowBrowserCallback] = work
 	}
-	return entry
+	return entry, nil
 }
 
 func (c *dalgonaAuthCatalog) reporter(cfg config.Config) rpcserver.AuthTargetEntry {

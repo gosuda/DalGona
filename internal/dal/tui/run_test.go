@@ -67,8 +67,14 @@ func (b *outputBuffer) waitFor(ctx context.Context, t *testing.T, wants ...strin
 	}
 }
 
+func setTestTerminal(t *testing.T) {
+	t.Helper()
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("LC_ALL", "C.UTF-8")
+}
+
 func TestRunStreamsTurnAndAnswersApproval(t *testing.T) {
-	t.Parallel()
+	setTestTerminal(t)
 	warmSignalPackage()
 	synctest.Test(t, func(t *testing.T) {
 		client, server := net.Pipe()
@@ -133,7 +139,7 @@ func warmSignalPackage() {
 }
 
 func TestRunPreservesAndValidatesRawBracketedPaste(t *testing.T) {
-	t.Parallel()
+	setTestTerminal(t)
 	warmSignalPackage()
 	for _, tc := range []struct {
 		name   string
@@ -144,7 +150,6 @@ func TestRunPreservesAndValidatesRawBracketedPaste(t *testing.T) {
 		{"malformed transaction", []string{"\x1b[200~discard:\xff", "rest\x1b[201", "~"}, "Prompt needs valid UTF-8; nothing was inserted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				assertRunBracketedPaste(t, tc.chunks, tc.want)
 			})

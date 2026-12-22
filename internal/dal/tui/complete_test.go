@@ -123,6 +123,265 @@ func TestPaletteRunsOnFirstEnter(t *testing.T) {
 	}
 }
 
+func TestPaletteEnterOpensPickersOnPartialMatchOnce(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		typed    string
+		selected string
+		want     string
+	}{
+		{typed: "/mod", selected: "model", want: "model/list"},
+		{typed: "/res", selected: "resume", want: "thread/list"},
+	} {
+		t.Run(test.typed, func(t *testing.T) {
+			t.Parallel()
+			caller := new(fakeCaller)
+			m := newTestModel(caller, Options{})
+			m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+			m.thread.id = "t1"
+			m = typeKeys(t, m, test.typed)
+			if m.input.popup == nil || m.input.popup.selected() != test.selected {
+				t.Fatalf("missing highlight for %s", test.typed)
+			}
+			m, cmd := drive(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+			if m.input.popup != nil {
+				t.Fatalf("Enter on %s left the palette open: %+v", test.typed, m.input.popup)
+			}
+			runCommand(t, m, cmd, "Enter did not request "+test.want)
+			if len(caller.calls) != 1 || caller.calls[0].method != test.want {
+				t.Fatalf("Enter on %s called %v, want exactly one %s", test.typed, caller.calls, test.want)
+			}
+		})
+	}
+}
+
+func paletteWithSupplied(t *testing.T, m model, typed, supplied, selected string) model {
+	t.Helper()
+	if supplied != "" {
+		m = typeKeys(t, m, " "+supplied)
+		m, _ = drive(t, m, tea.KeyPressMsg{Code: tea.KeyHome})
+	}
+	m = typeKeys(t, m, typed)
+	if m.input.popup == nil || m.input.popup.selected() != selected {
+		t.Fatalf("missing highlight for %s", typed)
+	}
+	return m
+}
+
+func requireSingleCall(t *testing.T, caller *fakeCaller, wantMethod string) any {
+	t.Helper()
+	if len(caller.calls) != 1 || caller.calls[0].method != wantMethod {
+		t.Fatalf("calls = %v, want exactly one %s", caller.calls, wantMethod)
+	}
+	return caller.calls[0].params
+}
+
+func requireConfigValueWrite(t *testing.T, params any, want string) {
+	t.Helper()
+	if p, ok := params.(rpc.ConfigValueWriteParams); !ok || p.Value != want {
+		t.Fatalf("model written = %#v, want Value %q", params, want)
+	}
+}
+
+func requireThreadResume(t *testing.T, params any, want string) {
+	t.Helper()
+	if p, ok := params.(rpc.ThreadResumeParams); !ok || p.ThreadID != want {
+		t.Fatalf("resume params = %#v, want ThreadID %q", params, want)
+	}
+}
+
+func requireThreadNameSet(t *testing.T, params any, want string) {
+	t.Helper()
+	if p, ok := params.(rpc.ThreadNameSetParams); !ok || p.Name != want {
+		t.Fatalf("rename params = %#v, want Name %q", params, want)
+	}
+}
+
+func requireNoCalls(t *testing.T, caller *fakeCaller, verb string) {
+	t.Helper()
+	if len(caller.calls) != 0 {
+		t.Fatalf("%s called %v, want no calls", verb, caller.calls)
+	}
+}
+
+func requireCompletionOnly(t *testing.T, m model, caller *fakeCaller, want string) {
+	t.Helper()
+	if got := m.input.composer.Value(); got != want {
+		t.Fatalf("enter gave %q, want %q", got, want)
+	}
+	if m.input.popup != nil {
+		t.Fatalf("enter left the palette open: %+v", m.input.popup)
+	}
+	if m.confirm != nil {
+		t.Fatalf("enter opened a confirmation: %+v", m.confirm)
+	}
+	if got := len(m.input.history.entries); got != 0 {
+		t.Fatalf("enter sent a prompt: history holds %d entries", got)
+	}
+	requireNoCalls(t, caller, "enter")
+}
+
+func TestPaletteEnterExecutesHighlightedWithSuppliedArgument(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name       string
+		typed      string
+		selected   string
+		supplied   string
+		wantMethod string
+		verify     func(t *testing.T, params any, want string)
+	}{
+		{name: "model", typed: "/mod", selected: "model", supplied: "gpt-5", wantMethod: "config/value/write", verify: requireConfigValueWrite},
+		{name: "resume", typed: "/res", selected: "resume", supplied: "thread-9", wantMethod: "thread/resume", verify: requireThreadResume},
+		{name: "rename", typed: "/rena", selected: "rename", supplied: "My Title", wantMethod: "thread/name/set", verify: requireThreadNameSet},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			caller := new(fakeCaller)
+			m := idleRewindModel(caller)
+			m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+			m = paletteWithSupplied(t, m, test.typed, test.supplied, test.selected)
+			m, cmd := drive(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+			runCommand(t, m, cmd, "Enter did not execute "+test.selected)
+			params := requireSingleCall(t, caller, test.wantMethod)
+			test.verify(t, params, test.supplied)
+		})
+	}
+}
+
+func TestPaletteTabWithSuppliedArgumentCompletesOnly(t *testing.T) {
+	t.Parallel()
+	caller := new(fakeCaller)
+	m := newTestModel(caller, Options{})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.thread.id = "t1"
+	m = typeKeys(t, m, " gpt-5")
+	m, _ = drive(t, m, tea.KeyPressMsg{Code: tea.KeyHome})
+	m = typeKeys(t, m, "/mod")
+	if m.input.popup == nil || m.input.popup.selected() != "model" {
+		t.Fatal("missing highlight for /mod")
+	}
+	m, _ = drive(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if got := m.input.composer.Value(); got != "/model gpt-5" {
+		t.Fatalf("tab gave %q, want %q", got, "/model gpt-5")
+	}
+	if m.input.popup != nil {
+		t.Fatalf("tab left the palette open: %+v", m.input.popup)
+	}
+	if len(caller.calls) != 0 {
+		t.Fatalf("tab called %v, want no calls", caller.calls)
+	}
+}
+
+func TestPaletteEnterExactPartialCompletesWithoutRunning(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		typed    string
+		selected string
+		supplied string
+		want     string
+	}{
+		{name: "exit", typed: "/exi", selected: "exit", want: "/exit "},
+		{name: "clear", typed: "/cle", selected: "clear", want: "/clear "},
+		{name: "exit with argument", typed: "/exi", selected: "exit", supplied: "arg", want: "/exit arg"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			caller := new(fakeCaller)
+			m := newTestModel(caller, Options{})
+			m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+			m.thread.id = "t1"
+			m = paletteWithSupplied(t, m, test.typed, test.supplied, test.selected)
+			m, _ = drive(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+			requireCompletionOnly(t, m, caller, test.want)
+		})
+	}
+}
+
+func TestPaletteEnterStaleSelectionRunsNothing(t *testing.T) {
+	t.Parallel()
+	caller := new(fakeCaller)
+	m := newTestModel(caller, Options{})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.thread.id = "t1"
+	m = typeKeys(t, m, "/mod")
+	if m.input.popup == nil {
+		t.Fatal("typing /mod did not open the palette")
+	}
+	m.input.popup.query = "stale"
+	m, cmd := drive(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd != nil {
+		m = runCommand(t, m, cmd, "")
+	}
+	if len(caller.calls) != 0 {
+		t.Fatalf("enter on a stale selection called %v, want no calls", caller.calls)
+	}
+	if m.input.popup != nil {
+		t.Fatalf("enter on a stale selection left the palette open: %+v", m.input.popup)
+	}
+	if got := m.input.composer.Value(); got != "/mod" {
+		t.Fatalf("enter gave %q, want the draft %q kept", got, "/mod")
+	}
+	if !strings.Contains(m.notice, "unknown command") {
+		t.Fatalf("enter on a stale selection gave notice %q, want unknown command", m.notice)
+	}
+}
+
+func TestPaletteAltEnterStaleSelectionRunsNothing(t *testing.T) {
+	t.Parallel()
+	caller := new(fakeCaller)
+	m := newTestModel(caller, Options{})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.thread.id = "t1"
+	m.thread.state = stateIdle
+	m = typeKeys(t, m, "/mod")
+	if m.input.popup == nil {
+		t.Fatal("typing /mod did not open the palette")
+	}
+	m.input.popup.query = "stale"
+	m, cmd := drive(t, m, tea.KeyPressMsg{Code: tea.KeyEnter, Mod: tea.ModAlt})
+	if cmd != nil {
+		m = runCommand(t, m, cmd, "")
+	}
+	if len(caller.calls) != 0 {
+		t.Fatalf("alt+enter on a stale selection called %v, want no calls", caller.calls)
+	}
+	if m.input.popup != nil {
+		t.Fatalf("alt+enter on a stale selection left the palette open: %+v", m.input.popup)
+	}
+	if got := m.input.composer.Value(); got != "/mod" {
+		t.Fatalf("alt+enter gave %q, want the draft %q kept", got, "/mod")
+	}
+}
+
+func TestPaletteEnterWithoutMatchRunsNothing(t *testing.T) {
+	t.Parallel()
+	caller := new(fakeCaller)
+	m := newTestModel(caller, Options{})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.thread.id = "t1"
+	m = typeKeys(t, m, "/zzzzzzzz")
+	if popup := m.input.popup; popup == nil || len(popup.items) != 0 {
+		t.Fatalf("popup = %+v, want no matching commands", m.input.popup)
+	}
+	m, cmd := drive(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd != nil {
+		m = runCommand(t, m, cmd, "")
+	}
+	if len(caller.calls) != 0 {
+		t.Fatalf("enter with no match called %v, want no calls", caller.calls)
+	}
+	if got := m.input.composer.Value(); got != "/zzzzzzzz" {
+		t.Fatalf("enter gave %q, want the draft %q kept", got, "/zzzzzzzz")
+	}
+	if !strings.Contains(m.notice, "unknown command") {
+		t.Fatalf("enter with no match gave notice %q, want unknown command", m.notice)
+	}
+}
+
 func TestPaletteEnterCompletesCommandWithArgument(t *testing.T) {
 	t.Parallel()
 	m := typeKeys(t, paletteModel(t), "/rena")
@@ -135,29 +394,71 @@ func TestPaletteEnterCompletesCommandWithArgument(t *testing.T) {
 	}
 }
 
+func paletteBesideChip(t *testing.T, caller *fakeCaller, pasted string) model {
+	t.Helper()
+	m := newTestModel(caller, Options{})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m.thread.id = "t1"
+	m = typeKeys(t, m, " ")
+	m, _ = drive(t, m, tea.PasteMsg{Content: pasted})
+	m, _ = drive(t, m, tea.KeyPressMsg{Code: tea.KeyHome})
+	return typeKeys(t, m, "/mo")
+}
+
+func requireTabKeepsChip(t *testing.T, m model, caller *fakeCaller, pasted string) {
+	t.Helper()
+	expanded := m.input.composer.Expanded()
+	if want := "/model " + pasted; expanded != want {
+		t.Fatalf("tab gave %q, want %q", expanded, want)
+	}
+	if leaksChipAtom(expanded) {
+		t.Fatalf("tab left a chip atom in the sent text: %q", expanded)
+	}
+	if got, want := m.input.composer.cursor, len([]rune("/model ")); got != want {
+		t.Fatalf("tab left the caret at %d, want %d after the space", got, want)
+	}
+	if got := len(m.input.composer.chips); got != 1 {
+		t.Fatalf("tab left %d chips, want 1", got)
+	}
+	assertContains(t, dockText(m), "[Paste #1 +12 lines]")
+	if got := len(m.input.history.entries); got != 0 {
+		t.Fatalf("tab sent a prompt: history holds %d entries", got)
+	}
+	requireNoCalls(t, caller, "tab")
+}
+
+func requireEnterRunsChipArg(t *testing.T, m model, caller *fakeCaller, pasted string) {
+	t.Helper()
+	params := requireSingleCall(t, caller, "config/value/write")
+	if p, ok := params.(rpc.ConfigValueWriteParams); !ok || p.Value != pasted {
+		t.Fatalf("model written = %#v, want the chip text as the argument", params)
+	}
+	if got := m.input.composer.Expanded(); got != "" {
+		t.Fatalf("Enter left the draft %q, want it cleared", got)
+	}
+	if got := len(m.input.history.entries); got != 0 {
+		t.Fatalf("Enter sent a prompt: history holds %d entries", got)
+	}
+}
+
 func TestPaletteCompletionKeepsChips(t *testing.T) {
 	t.Parallel()
 	pasted := pasteLines(12)
-	for _, key := range []tea.KeyPressMsg{{Code: tea.KeyTab}, {Code: tea.KeyEnter}} {
-		m := typeKeys(t, paletteModel(t), " ")
-		m, _ = drive(t, m, tea.PasteMsg{Content: pasted})
-		m, _ = drive(t, m, tea.KeyPressMsg{Code: tea.KeyHome})
-		m = typeKeys(t, m, "/mo")
-		m, _ = drive(t, m, key)
-		if got, want := m.input.composer.Expanded(), "/model "+pasted; got != want {
-			t.Fatalf("%s gave %q, want %q", key.String(), got, want)
-		}
-		if leaksChipAtom(m.input.composer.Expanded()) {
-			t.Fatalf("%s left a chip atom in the sent text: %q", key.String(), m.input.composer.Expanded())
-		}
-		if got, want := m.input.composer.cursor, len([]rune("/model ")); got != want {
-			t.Fatalf("%s left the caret at %d, want %d after the space", key.String(), got, want)
-		}
-		assertContains(t, dockText(m), "[Paste #1 +12 lines]")
-		if got := len(m.input.history.entries); got != 0 {
-			t.Fatalf("%s sent a prompt: history holds %d entries", key.String(), got)
-		}
-	}
+	t.Run("tab", func(t *testing.T) {
+		t.Parallel()
+		caller := new(fakeCaller)
+		m := paletteBesideChip(t, caller, pasted)
+		m, _ = drive(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+		requireTabKeepsChip(t, m, caller, pasted)
+	})
+	t.Run("enter", func(t *testing.T) {
+		t.Parallel()
+		caller := new(fakeCaller)
+		m := paletteBesideChip(t, caller, pasted)
+		m, cmd := drive(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = runCommand(t, m, cmd, "Enter did not execute the highlighted model command")
+		requireEnterRunsChipArg(t, m, caller, pasted)
+	})
 }
 
 func TestPaletteCompletionPlacesCaretAfterTheSpace(t *testing.T) {
@@ -353,6 +654,9 @@ func TestAtFileCompletionInsertsPath(t *testing.T) {
 	m, _ = drive(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if got := m.input.composer.Value(); got != "@pkg/model.go " {
 		t.Fatalf("enter gave %q, want %q", got, "@pkg/model.go ")
+	}
+	if got := len(m.input.history.entries); got != 0 {
+		t.Fatalf("enter sent a prompt: history holds %d entries", got)
 	}
 }
 

@@ -112,7 +112,7 @@ func TestCheckImages(t *testing.T) {
 
 func TestSubmitImageStoresBlobAndMasksPath(t *testing.T) {
 	t.Setenv("TEST_API_KEY", "sk-test-0123456789")
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{`token-[a-z0-9]{8,}`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestSubmitImageStoresBlobAndMasksPath(t *testing.T) {
 
 func TestSubmitImageMasksNameAndAlt(t *testing.T) {
 	t.Setenv("TEST_API_KEY", "sk-test-0123456789")
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{`token-[a-z0-9]{8,}`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func TestSubmitImageTypeMismatchRefused(t *testing.T) {
 
 func TestSubmitImageMaskFailureFailsSubmit(t *testing.T) {
 	authHome := t.TempDir()
-	store, err := auth.NewWithPatterns(authHome, []string{`token-[a-z0-9]{8,}`})
+	store, err := auth.NewWithPatterns(t.Context(), authHome, []string{`token-[a-z0-9]{8,}`})
 	if err != nil {
 		t.Fatal(err)
 	}

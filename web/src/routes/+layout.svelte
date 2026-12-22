@@ -4,17 +4,14 @@ import "#lib/theme/fonts.css";
 import {
 	applyTheme,
 	installTokens,
-	parseThemeSetting,
-	themeStorageKey,
+	storedThemeSetting,
+	themeStorage,
 } from "#lib/theme/theme.ts";
 import ErrorPage from "./+error.svelte";
 
 installTokens(document);
-applyTheme(
-	parseThemeSetting(localStorage.getItem(themeStorageKey)),
-	document,
-	localStorage,
-);
+const storage = themeStorage();
+applyTheme(storedThemeSetting(storage), document, storage);
 
 let { children } = $props();
 </script>

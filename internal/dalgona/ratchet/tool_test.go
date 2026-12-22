@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -219,6 +220,73 @@ func TestApproveAlreadyCurrentSkipsQuestion(t *testing.T) {
 	}
 	if asker.calls != 1 {
 		t.Fatalf("asker calls = %d, want 1", asker.calls)
+	}
+}
+
+func TestInitPreservesExistingPlan(t *testing.T) {
+	t.Parallel()
+	ws := makeWorkspace(t, initFiles())
+	env := toolEnv(t, ws)
+	tl := New(nil)
+	mustCall(t, tl, env, "c1", initJSON)
+	mustCall(t, tl, env, "c2", `{"action":"plan","flow":"x","target":"score","command":"run {variant}","reps":3}`)
+	_, before := openTestFlow(t, ws)
+	if _, err := callTool(t, tl, env, "c3", initJSON); err == nil || !strings.Contains(err.Error(), `flow "x" already exists`) {
+		t.Errorf("second init error = %v, want existing flow refusal", err)
+	}
+	_, after := openTestFlow(t, ws)
+	if !reflect.DeepEqual(before, after) {
+		t.Fatalf("second init changed state from %+v to %+v", before, after)
+	}
+}
+
+func TestPlanRejectsNullGuardrailsWithoutTarget(t *testing.T) {
+	t.Parallel()
+	ws := makeWorkspace(t, initFiles())
+	env := toolEnv(t, ws)
+	tl := New(nil)
+	mustCall(t, tl, env, "init", initJSON)
+	mustCall(t, tl, env, "plan", `{"action":"plan","flow":"x","target":"score","reps":3}`)
+	for _, key := range []string{"hold", "directions"} {
+		raw := `{"action":"plan","flow":"x","reps":5,"` + key + `":null}`
+		if _, err := callTool(t, tl, env, key, raw); err == nil || !strings.Contains(err.Error(), "require a target") {
+			t.Errorf("%s: want missing target refusal, got %v", raw, err)
+		}
+		_, s := openTestFlow(t, ws)
+		if s.Reps != 3 {
+			t.Errorf("%s changed reps to %d", key, s.Reps)
+		}
+	}
+}
+
+func TestPlanDirectionPresence(t *testing.T) {
+	t.Parallel()
+	ws := makeWorkspace(t, initFiles())
+	env := toolEnv(t, ws)
+	tl := New(nil)
+	mustCall(t, tl, env, "init", initJSON)
+	for _, tc := range []struct {
+		target string
+		want   string
+	}{
+		{"score", "higher"},
+		{"latency_s", "lower"},
+	} {
+		mustCall(t, tl, env, tc.target, `{"action":"plan","flow":"x","target":"`+tc.target+`"}`)
+		_, s := openTestFlow(t, ws)
+		if s.Goal.Direction != tc.want {
+			t.Errorf("default direction for %s = %q, want %q", tc.target, s.Goal.Direction, tc.want)
+		}
+	}
+	for i, raw := range []string{
+		`{"action":"plan","flow":"x","direction":""}`,
+		`{"action":"plan","flow":"x","target":"score","direction":""}`,
+		`{"action":"plan","flow":"x","target":"score","direction":null}`,
+		`{"action":"plan","flow":"x","target":"score","direction":"down"}`,
+	} {
+		if _, err := callTool(t, tl, env, fmt.Sprintf("bad%d", i), raw); err == nil || !strings.Contains(err.Error(), "direction") {
+			t.Errorf("%s: want direction refusal, got %v", raw, err)
+		}
 	}
 }
 

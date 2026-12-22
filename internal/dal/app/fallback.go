@@ -158,7 +158,10 @@ func (p *fallbackProvider) Stream(ctx context.Context, req model.Request) (model
 		p.creds.triggerQuotaRefresh(cfg)
 	}
 	fctx := fallbackContextOf(ctx)
-	plan := p.buildPlan(ctx, cfg, req.Model)
+	plan, err := p.buildPlan(ctx, cfg, req.Model)
+	if err != nil {
+		return nil, err
+	}
 	if !p.needsRouter(ctx, cfg, plan) {
 		sessionCtx := compat.WithSessionID(ctx, cmp.Or(fctx.sessionID, p.id))
 		return p.Provider.Stream(sessionCtx, req)
@@ -216,28 +219,33 @@ func (p *fallbackProvider) needsRouter(ctx context.Context, cfg config.Config, p
 	return plan.Role != "" && plan.Role != "lead" && plan.Role != "default" && cfg.UsageReservePct > 0
 }
 
-func (p *fallbackProvider) buildPlan(ctx context.Context, cfg config.Config, modelName string) fallback.Plan {
+func (p *fallbackProvider) buildPlan(ctx context.Context, cfg config.Config, modelName string) (fallback.Plan, error) {
+	providers, err := auth.AuthenticatedProviders(ctx, p.creds.store)
+	if err != nil {
+		return fallback.Plan{}, err
+	}
 	fctx := fallbackContextOf(ctx)
 	reserve := cfg.UsageReservePct
 	primary := p.candidateFor(cfg, p.id, modelName)
 	role := cmp.Or(fctx.role, "default")
 	presetName := cmp.Or(fctx.preset, cfg.Preset)
+	selectors := roleFallbackSelectors(cfg, presetName, role, providers)
 	return fallback.Plan{
 		SessionID:           cmp.Or(fctx.sessionID, p.id),
 		Role:                role,
 		ReservePct:          &reserve,
 		Primary:             primary,
-		SameModelAlternates: p.sameModelAlternates(cfg, presetName, primary, role),
-		FallbackChain:       p.presetFallbackCandidates(cfg, presetName, primary, role),
+		SameModelAlternates: p.sameModelAlternates(cfg, primary, selectors, providers),
+		FallbackChain:       p.presetFallbackCandidates(cfg, primary, selectors),
 		AllowedProviders:    providerIDs(cfg),
 		RevertPolicy:        fallback.RevertCooldownExpiry,
-	}
+	}, nil
 }
 
-func (p *fallbackProvider) sameModelAlternates(cfg config.Config, presetName string, primary fallback.Candidate, role string) []fallback.Candidate {
+func (p *fallbackProvider) sameModelAlternates(cfg config.Config, primary fallback.Candidate, selectors, providers []string) []fallback.Candidate {
 	var out []fallback.Candidate
 	seen := map[string]bool{primary.Provider: true}
-	for _, selector := range p.roleFallbackSelectors(cfg, presetName, role) {
+	for _, selector := range selectors {
 		prov, mod, err := model.ParseModelID(selector)
 		if err != nil || mod != "*" || seen[prov] {
 			continue
@@ -245,7 +253,7 @@ func (p *fallbackProvider) sameModelAlternates(cfg config.Config, presetName str
 		seen[prov] = true
 		out = append(out, p.candidateFor(cfg, prov, primary.Model))
 	}
-	for _, alt := range authenticatedProvidersOf(p.creds.store) {
+	for _, alt := range providers {
 		if seen[alt] {
 			continue
 		}
@@ -264,19 +272,18 @@ func (p *fallbackProvider) hostEquivalentModel(cfg config.Config, primary fallba
 	return canonicalAlternateModel(primary.Provider, primary.Model, altProvider)
 }
 
-func (p *fallbackProvider) roleFallbackSelectors(cfg config.Config, presetName, role string) []string {
+func roleFallbackSelectors(cfg config.Config, presetName, role string, providers []string) []string {
 	if presetName == "" {
 		return nil
 	}
-	preset, ok := cfg.LookupPreset(presetName, authenticatedProvidersOf(p.creds.store)...)
+	preset, ok := cfg.LookupPreset(presetName, providers...)
 	if !ok {
 		return nil
 	}
 	return roleFallbacksFor(preset, role)
 }
 
-func (p *fallbackProvider) presetFallbackCandidates(cfg config.Config, presetName string, primary fallback.Candidate, role string) []fallback.Candidate {
-	rawList := p.roleFallbackSelectors(cfg, presetName, role)
+func (p *fallbackProvider) presetFallbackCandidates(cfg config.Config, primary fallback.Candidate, rawList []string) []fallback.Candidate {
 	var out []fallback.Candidate
 	for _, selector := range rawList {
 		prov, mod, err := model.ParseModelID(selector)

@@ -126,14 +126,23 @@ func wrapWXCCommand(cmd *exec.Cmd, dir string, sandbox Sandbox) error {
 	if err != nil {
 		return err
 	}
-	args := []string{state.exePath, "--policy", policyPath, "--"}
-	args = append(args, cmd.Args...)
-	cmd.Path = state.exePath
-	cmd.Args = args
-	if cmd.SysProcAttr != nil {
+	setWXCCommand(cmd, state.exePath, policyPath)
+	return nil
+}
+
+func setWXCCommand(cmd *exec.Cmd, exePath, policyPath string) {
+	if command, ok := splitWindowsShellCommand(cmd.Args); ok {
+		if cmd.SysProcAttr == nil {
+			cmd.SysProcAttr = &syscall.SysProcAttr{}
+		}
+		cmd.SysProcAttr.CmdLine = `"` + exePath + `" --policy "` + policyPath + `" -- cmd /S /C "` + command + `"`
+	} else if cmd.SysProcAttr != nil {
 		cmd.SysProcAttr.CmdLine = ""
 	}
-	return nil
+	args := []string{exePath, "--policy", policyPath, "--"}
+	args = append(args, cmd.Args...)
+	cmd.Path = exePath
+	cmd.Args = args
 }
 
 func writeWXCPolicyFile(dir string, data []byte) (string, error) {

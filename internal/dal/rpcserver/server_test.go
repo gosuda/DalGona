@@ -214,6 +214,7 @@ func TestServeRunningThreadErrors(t *testing.T) {
 }
 
 func TestServeAskModeApprovalRoundTrip(t *testing.T) {
+	parallelRig(t)
 	for _, tc := range []struct {
 		decision string
 		status   string
@@ -445,6 +446,7 @@ func serveUnix(t *testing.T, r *rig) (*net.UnixConn, <-chan error) {
 }
 
 func TestServeTurnApprovalNeverLowersThread(t *testing.T) {
+	parallelRig(t)
 	for _, tc := range []struct {
 		name   string
 		thread map[string]any
@@ -614,7 +616,11 @@ func TestLogoutRequiresTargetAndLeavesCredentialsUnchanged(t *testing.T) {
 		OperationID: rpc.NewOperationID(),
 	}, rpc.CodeInvalidParams, "unknown provider unknown; known providers: "+strings.Join(providerTargetIDs(), ", "))
 	var ids []string
-	for _, entry := range r.cfg.Auth.Entries() {
+	entries, err := r.cfg.Auth.Entries(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
 		ids = append(ids, entry.ID)
 	}
 	if !reflect.DeepEqual(ids, []string{"anthropic", "openai"}) {
@@ -648,6 +654,7 @@ func TestInitializeIgnoresClientHomeAndInitializedIsSilent(t *testing.T) {
 }
 
 func TestServeThreadStartGateRunsServerSide(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	r.llm.push(
 		llmReply{body: sseText("first")},

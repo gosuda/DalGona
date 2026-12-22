@@ -27,6 +27,11 @@ var (
 	nativeOnlyTextMethods     = map[string]bool{
 		"dalgona/workspace/exec": true,
 	}
+	notifyMethodArg = map[string]int{
+		"notify":       0,
+		"Notify":       0,
+		"nativeNotify": 1,
+	}
 )
 
 type schemaInventory struct {
@@ -295,10 +300,14 @@ func collectMapLiteralKeys(lit *ast.CompositeLit, consts map[string]string, dst 
 
 func extractNotifyMethod(call *ast.CallExpr, consts map[string]string) (string, bool) {
 	sel, ok := call.Fun.(*ast.SelectorExpr)
-	if !ok || sel.Sel.Name != "notify" || len(call.Args) == 0 {
+	if !ok {
 		return "", false
 	}
-	return resolveMethodExpr(call.Args[0], consts)
+	idx, ok := notifyMethodArg[sel.Sel.Name]
+	if !ok || idx >= len(call.Args) {
+		return "", false
+	}
+	return resolveMethodExpr(call.Args[idx], consts)
 }
 
 func resolveMethodExpr(expr ast.Expr, consts map[string]string) (string, bool) {

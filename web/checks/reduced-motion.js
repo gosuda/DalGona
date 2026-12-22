@@ -1,7 +1,7 @@
 (async () => {
 	const failures = [];
 	const elapsed = () =>
-		document.querySelector(".thread-head .thread-title > .tag.live .elapsed")
+		document.querySelector(".thread-head .thread-title .tag.live .elapsed")
 			?.textContent ?? "";
 	const rowCount = () =>
 		document.querySelectorAll("#transcript ol.items > li").length;

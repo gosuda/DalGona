@@ -17,7 +17,7 @@ type recovery struct {
 }
 
 func (m *model) showRecovery(r recovery) {
-	m.errorf("%s", r.detail)
+	m.errorf("%s", cmp.Or(r.detail, r.action))
 	m.noticeAction = r.action
 }
 
@@ -69,18 +69,72 @@ func (m *model) uncertainPrompt(msg resultMsg) bool {
 	default:
 		return false
 	}
-	data, _ := rpc.ErrorDataOf(msg.err)
-	if data.Kind != rpc.ErrorUnknownOutcome {
-		if _, rejected := errors.AsType[*rpc.RPCError](msg.err); rejected || m.conn.link.Endpoint == "" {
-			return false
-		}
+	if m.knownPromptRejection(msg) {
+		return false
 	}
 	m.reportUnknownPrompt(msg)
 	return true
 }
 
+func (m *model) stalePromptReply(msg resultMsg) bool {
+	switch msg.op {
+	case "send", "steer", "followup":
+	default:
+		return false
+	}
+	if m.stalePromptThread(msg) {
+		return true
+	}
+	if m.steerRejectionCurrent(msg) {
+		return false
+	}
+	return m.stalePromptTurn(msg)
+}
+
+func (m *model) stalePromptThread(msg resultMsg) bool {
+	return msg.originThread != "" && msg.originThread != m.thread.id
+}
+
+func (m *model) knownPromptRejection(msg resultMsg) bool {
+	if msg.err == nil {
+		return false
+	}
+	data, _ := rpc.ErrorDataOf(msg.err)
+	if data.Kind == rpc.ErrorUnknownOutcome {
+		return false
+	}
+	if _, rejected := errors.AsType[*rpc.RPCError](msg.err); rejected {
+		return true
+	}
+	return m.conn.link.Endpoint == ""
+}
+
+func (m *model) promptReplyHasSuccessor(msg resultMsg) bool {
+	return m.thread.turnID != "" && m.thread.turnID != msg.originTurn
+}
+
+func (m *model) steerRejectionCurrent(msg resultMsg) bool {
+	return msg.op == "steer" && msg.err != nil && m.knownPromptRejection(msg) && !m.promptReplyHasSuccessor(msg)
+}
+
+func (m *model) stalePromptTurn(msg resultMsg) bool {
+	if msg.originTurn == "" {
+		return false
+	}
+	if !m.turnActiveState() {
+		return true
+	}
+	if m.thread.turnID != "" && msg.originTurn != m.thread.turnID {
+		return true
+	}
+	if msg.op == "steer" && msg.turnID != "" && msg.turnID != msg.originTurn {
+		return true
+	}
+	return false
+}
+
 func (m *model) reportUnknownPrompt(msg resultMsg) {
-	interruptUnsent := msg.op != "steer" && m.thread.interruptPending
+	interruptUnsent := msg.op != "steer" && m.thread.interruptPending && m.thread.interruptSent.TurnID == ""
 	if msg.op != "steer" && m.thread.turnID == "" {
 		m.thread.lastTurnStatus = stateUnknown
 		m.setState(stateUnknown)
@@ -91,7 +145,7 @@ func (m *model) reportUnknownPrompt(msg resultMsg) {
 	}
 	r.detail = operationLabels[msg.op] + " outcome unknown. The text is in history. " + r.detail
 	if interruptUnsent {
-		m.thread.interruptPending = false
+		m.clearPendingInterrupt()
 		r.detail = "The interrupt was not sent. " + r.detail
 	}
 	m.showRecovery(r)
@@ -149,8 +203,8 @@ func (m *model) recallRecovery(held int) (recovery, int) {
 		action := fmt.Sprintf("Enter sends next%s%d held", m.iconSet().separator, held)
 		return recovery{detail: action + ".", action: action}, 0
 	case m.turnLive():
-		return recovery{detail: "Inspect your draft, then press Enter to steer.", action: m.iconSet().hint("Ctrl+R to recall · steer failed")}, held
+		return recovery{detail: "Inspect your draft, then press Enter to steer.", action: m.iconSet().hint(m.screen.keys.label(keyHistory) + " to recall · steer failed")}, held
 	default:
-		return recovery{detail: "Use Ctrl+R to recall the prompt. Inspect it, then press Enter to send.", action: m.iconSet().hint("Ctrl+R to recall · turn failed")}, held
+		return recovery{detail: "Use " + m.screen.keys.label(keyHistory) + " to recall the prompt. Inspect it, then press Enter to send.", action: m.iconSet().hint(m.screen.keys.label(keyHistory) + " to recall · turn failed")}, held
 	}
 }

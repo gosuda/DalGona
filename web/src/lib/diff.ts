@@ -104,6 +104,14 @@ export function numberDigits(lines: readonly DiffLine[]): number {
 	return top === 0 ? 0 : String(top).length;
 }
 
+export function hunkLineIndexes(lines: readonly DiffLine[]): readonly number[] {
+	const indexes: number[] = [];
+	for (let index = 0; index < lines.length; index += 1) {
+		if (lines[index]?.kind === "hunk") indexes.push(index);
+	}
+	return indexes;
+}
+
 export function toSplitDiff(
 	lines: readonly (
 		| DiffLine

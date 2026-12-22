@@ -477,6 +477,7 @@ func (s *Store) commitFiles(missing []recordFile, oldest []committedRecord) erro
 		if err := s.removeRecord(entry); err != nil {
 			return err
 		}
+		delete(s.frozen, entry.id)
 	}
 	if len(missing) != 0 || len(oldest) != 0 {
 		s.syncParent()

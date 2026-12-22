@@ -48,7 +48,7 @@ function pieces(
 	if (!spansHold(source, bytes, found)) {
 		return [{ key: "t0", value: source, marked: false }];
 	}
-	const decoder = new TextDecoder();
+	const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 	const edges = graphemeBoundaries(source);
 	const out: Piece[] = [];
 	let byte = 0;

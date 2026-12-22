@@ -597,7 +597,7 @@ func TestRouterAllowlistIntersectionAndRecoveryVariants(t *testing.T) {
 		t.Fatalf("empty allowlist = (%v, opened=%v), want ErrUnlistedProvider with 0 opens", err, opened)
 	}
 
-	emptyStore, loadErr := auth.Load(t.TempDir())
+	emptyStore, loadErr := auth.Load(t.Context(), t.TempDir())
 	if loadErr != nil {
 		t.Fatal(loadErr)
 	}

@@ -169,7 +169,7 @@ func TestScanIgnoresOrdinaryText(t *testing.T) {
 		"commit a1b2c3d4 fixed the build",
 		"export PATH=/usr/local/bin:$PATH",
 		"see task-management-and-coordination-plan for the roadmap",
-		"{{secret:auth:openai}} {{secret:pattern0:0}}",
+		"{{secret:auth:openai:0123456789abcdef}} {{secret:pattern0:0}}",
 	} {
 		if hits := secrets.Scan(text); len(hits) != 0 {
 			t.Errorf("false positive on %q: %+v", text, hits)

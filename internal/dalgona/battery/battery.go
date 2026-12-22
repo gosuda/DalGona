@@ -100,9 +100,10 @@ func (d *Daemon) Load(ctx context.Context, base app.Base) (app.Batteries, error)
 	}
 	d.daltoki = daltokiSvc
 	return app.Batteries{
-		Tools: func(ctx context.Context, cwd string) []tool.Tool {
-			out := append(projects.tools(ctx, cwd), ratchetTools(ctx)...)
-			return append(out, orchestrate.PostboxTools(ctx, d.postboxSvc.Load())...)
+		Tools: func(ctx context.Context, cwd string) ([]tool.Tool, error) {
+			out, err := projects.tools(ctx, cwd)
+			out = append(out, ratchetTools(ctx)...)
+			return append(out, orchestrate.PostboxTools(ctx, d.postboxSvc.Load())...), err
 		},
 		ToolsGeneration: projects.toolEpoch.Load,
 		Skills:          projects.skills, Runner: d.binder.Runner,
@@ -314,38 +315,39 @@ func (p *projects) skills(cwd string) ([]prompt.Skill, error) {
 	return out, nil
 }
 
-func (p *projects) tools(ctx context.Context, cwd string) []tool.Tool {
-	return append(p.native.tools(), p.serversFor(ctx, config.CanonicalWorkspace(cwd)).tools()...)
+func (p *projects) tools(ctx context.Context, cwd string) ([]tool.Tool, error) {
+	workspace, err := p.serversFor(ctx, config.CanonicalWorkspace(cwd))
+	return append(p.native.tools(), workspace.tools()...), err
 }
 
-func (p *projects) status(_ context.Context, cwd string) []agent.MCPServerStatus {
+func (p *projects) status(ctx context.Context, cwd string) []agent.MCPServerStatus {
 	cwd = config.CanonicalWorkspace(cwd)
 	p.mu.Lock()
 	workspace := p.byCwd[cwd]
 	p.mu.Unlock()
-	out := p.native.statuses()
+	out := p.native.statuses(ctx)
 	if workspace != nil {
-		out = append(out, workspace.statuses()...)
+		out = append(out, workspace.statuses(ctx)...)
 	}
 	slices.SortStableFunc(out, func(a, b agent.MCPServerStatus) int { return cmp.Compare(a.Name, b.Name) })
 	return out
 }
 
-func (p *projects) serversFor(ctx context.Context, cwd string) *servers {
+func (p *projects) serversFor(ctx context.Context, cwd string) (*servers, error) {
 	cwd = config.CanonicalWorkspace(cwd)
 	for {
 		started, wait, owned := p.begin(cwd)
 		if started != nil {
-			return started
+			return started, nil
 		}
 		if !owned {
 			select {
 			case <-wait:
 				continue
 			case <-ctx.Done():
-				return &servers{}
+				return &servers{}, nil
 			case <-p.life.Done():
-				return &servers{}
+				return &servers{}, nil
 			}
 		}
 		return p.resolveOwned(ctx, cwd)
@@ -369,11 +371,13 @@ func (p *projects) begin(cwd string) (started *servers, wait <-chan struct{}, ow
 	return nil, nil, true
 }
 
-func (p *projects) resolveOwned(ctx context.Context, cwd string) *servers {
+func (p *projects) resolveOwned(ctx context.Context, cwd string) (*servers, error) {
 	cwd = config.CanonicalWorkspace(cwd)
 	found, err := p.discover(cwd)
 	if err != nil {
 		p.log.Warn("mcp: discovery failed", "cwd", cwd, "error", err)
+		p.abandon(cwd)
+		return &servers{}, fmt.Errorf("%w: %w", agent.ErrIncompleteTools, err)
 	}
 	kept := stripNative(found.MCPServers, p.userServers())
 	home, workspace := splitWorkspace(kept)
@@ -383,12 +387,8 @@ func (p *projects) resolveOwned(ctx context.Context, cwd string) *servers {
 		allowed, cache = p.settleTrust(ctx, cwd, home, kept, workspace)
 	}
 	if !cache {
-		p.mu.Lock()
-		done := p.pending[cwd]
-		delete(p.pending, cwd)
-		p.mu.Unlock()
-		close(done)
-		return &servers{}
+		p.abandon(cwd)
+		return &servers{}, nil
 	}
 	started := startServers(p.life, allowed, p.log, p.creds, discoveredSource)
 	p.mu.Lock()
@@ -398,12 +398,20 @@ func (p *projects) resolveOwned(ctx context.Context, cwd string) *servers {
 		p.mu.Unlock()
 		_ = started.close()
 		close(done)
-		return &servers{}
+		return &servers{}, nil
 	}
 	p.byCwd[cwd] = started
 	p.mu.Unlock()
 	close(done)
-	return started
+	return started, nil
+}
+
+func (p *projects) abandon(cwd string) {
+	p.mu.Lock()
+	done := p.pending[cwd]
+	delete(p.pending, cwd)
+	p.mu.Unlock()
+	close(done)
 }
 
 func (p *projects) classify(cwd string, home, kept, workspace []discovery.MCPServer) ([]discovery.MCPServer, bool) {
@@ -641,22 +649,40 @@ func (s *servers) tools() []tool.Tool {
 	return out
 }
 
-func (s *servers) statuses() []agent.MCPServerStatus {
+func (s *servers) statuses(ctx context.Context) []agent.MCPServerStatus {
+	statuses, options := s.statusSnapshot()
+	ctx, cancel := context.WithTimeout(ctx, mcpStartTimeout)
+	defer cancel()
+	for i, opts := range options {
+		status, err := mcp.AuthStatus(ctx, opts)
+		if err != nil {
+			statuses[i].Status = "failed"
+			statuses[i].Error = err.Error()
+			continue
+		}
+		statuses[i].AuthStatus = status
+	}
+	return statuses
+}
+
+func (s *servers) statusSnapshot() ([]agent.MCPServerStatus, []mcp.AuthOptions) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]agent.MCPServerStatus, 0, len(s.runs))
+	options := make([]mcp.AuthOptions, 0, len(s.runs))
 	for _, name := range slices.Sorted(maps.Keys(s.runs)) {
 		run := s.runs[name]
 		status := agent.MCPServerStatus{
 			Name: name, Source: s.source(run.spec), ConfigDigest: configDigest(run.spec),
-			AuthStatus: mcp.AuthStatus(s.creds.options(run.spec)), Status: run.state.Status, Error: run.state.Error,
+			Status: run.state.Status, Error: run.state.Error,
 		}
 		for _, t := range run.tools {
 			status.Tools = append(status.Tools, agent.MCPToolStatus{Name: mcp.LocalToolName(t), Spec: t.Spec()})
 		}
 		out = append(out, status)
+		options = append(options, s.creds.options(run.spec))
 	}
-	return out
+	return out, options
 }
 
 func (s *servers) takeClient(run *serverRun) *mcp.Client {
@@ -685,12 +711,26 @@ func (s *servers) close() error {
 	return errors.Join(errs...)
 }
 
+func checkOAuth(ctx context.Context, options mcp.AuthOptions) error {
+	if !options.OAuth {
+		return nil
+	}
+	status, err := mcp.AuthStatus(ctx, options)
+	if err != nil {
+		return err
+	}
+	if status != mcp.AuthOAuth {
+		return &mcp.LoginRequiredError{Name: options.Name}
+	}
+	return nil
+}
+
 func connect(ctx context.Context, server discovery.MCPServer, creds mcpAuth) (*mcp.Client, []tool.Tool, error) {
 	ctx, cancel := context.WithTimeout(ctx, mcpStartTimeout)
 	defer cancel()
 	options := creds.options(server)
-	if server.OAuth && mcp.AuthStatus(options) != mcp.AuthOAuth {
-		return nil, nil, &mcp.LoginRequiredError{Name: server.Name}
+	if err := checkOAuth(ctx, options); err != nil {
+		return nil, nil, err
 	}
 	source, err := mcp.NewTokenSource(options)
 	if err != nil {

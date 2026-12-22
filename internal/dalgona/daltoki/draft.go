@@ -597,14 +597,26 @@ func scanPages[T any](fetch func(next string) ([]T, string, error), match func(T
 func (s *Service) findComment(ctx context.Context, draft Draft) (draftReceipt, bool, error) {
 	marker := draftMarker(draft.ID)
 	since := draft.SendingAt.Add(-pollOverlap)
+	match, err := s.ownMarkedComment(ctx, marker)
+	if err != nil {
+		return draftReceipt{}, false, err
+	}
 	return scanPages(func(next string) ([]github.Comment, string, error) {
 		page, meta, err := s.deps.Client.Comments(ctx, github.CommentsRequest{
 			Repository: draft.Repository, Number: draft.Issue, Since: since, NextURL: next,
 		})
 		return page.Items, meta.NextURL, err
-	}, func(comment github.Comment) (draftReceipt, bool) {
-		return draftReceipt{ID: comment.ID, URL: comment.HTMLURL}, strings.Contains(comment.Body, marker)
-	})
+	}, match)
+}
+
+func (s *Service) ownMarkedComment(ctx context.Context, marker string) (func(github.Comment) (draftReceipt, bool), error) {
+	login, err := s.deps.Client.BotLogin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("daltoki: resolve bot login: %w", err)
+	}
+	return func(comment github.Comment) (draftReceipt, bool) {
+		return draftReceipt{ID: comment.ID, URL: comment.HTMLURL}, comment.User.Login == login && strings.Contains(comment.Body, marker)
+	}, nil
 }
 
 func (s *Service) findPullRequest(ctx context.Context, draft Draft) (draftReceipt, bool, error) {

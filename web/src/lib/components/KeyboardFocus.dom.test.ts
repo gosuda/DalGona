@@ -17,7 +17,7 @@ function workspace(thread: string | null) {
 		open: () => Promise.withResolvers<void>().promise,
 		close: () => {},
 		notify: () => {},
-		respond: () => {},
+		respond: () => true,
 		async call<T>(
 			method: string,
 			params: JsonValue,

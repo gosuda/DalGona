@@ -208,3 +208,37 @@ func TestForkKeepsAutomaticMailBodies(t *testing.T) {
 	h.waitIdle(fork)
 	requireRenderedOnce(t, h.model.request(h.model.count()-1), "forked body", "forked prompt")
 }
+
+func TestForkSpillsEscapedAutomaticMail(t *testing.T) {
+	h := newHarness(t)
+	recipient := h.start()
+	mustSetRunOnMail(t, recipient, true)
+	mustMailReceive(t, recipient, peerMail(recipientAddress(t, recipient), "5", 1000, 1, strings.Repeat("&", 14000)))
+	mustRunMailTurn(t, recipient)
+	h.waitIdle(recipient)
+	fork, err := recipient.Fork(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range h.events(fork.ID()) {
+		message, ok := record.Event.(event.UserMessage)
+		if !ok {
+			continue
+		}
+		if message.Text != "" {
+			t.Fatalf("fork user message has inline text of length %d, want spilled", len(message.Text))
+		}
+		if message.TextBlob == nil {
+			t.Fatal("fork user message has no text blob")
+		}
+		stored, err := h.journal.Blob(message.TextBlob.Blob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(stored), strings.Repeat("&amp;", 14000)) {
+			t.Fatal("fork spilled user message does not contain escaped mail body")
+		}
+		return
+	}
+	t.Fatal("fork has no user message")
+}

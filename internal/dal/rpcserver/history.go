@@ -34,6 +34,25 @@ const (
 
 var daemonHistories atomic.Int64
 
+var historyTables = struct {
+	mu   sync.Mutex
+	live map[*historyTable]struct{}
+}{live: map[*historyTable]struct{}{}}
+
+func sweepHistories(now time.Time) {
+	historyTables.mu.Lock()
+	tables := make([]*historyTable, 0, len(historyTables.live))
+	for table := range historyTables.live {
+		tables = append(tables, table)
+	}
+	historyTables.mu.Unlock()
+	for _, table := range tables {
+		table.mu.Lock()
+		table.sweepLocked(now)
+		table.mu.Unlock()
+	}
+}
+
 func historyMethods() map[string]method {
 	return map[string]method{
 		"dalgona/history/open":         deadline(PageDeadline, (*server).historyOpen),
@@ -93,7 +112,11 @@ type historyCursor struct {
 }
 
 func newHistoryTable() *historyTable {
-	return &historyTable{snapshots: map[string]*historySnapshot{}}
+	t := &historyTable{snapshots: map[string]*historySnapshot{}}
+	historyTables.mu.Lock()
+	historyTables.live[t] = struct{}{}
+	historyTables.mu.Unlock()
+	return t
 }
 
 func (t *historyTable) acquire(id string, now time.Time) (*historySnapshot, error) {
@@ -147,6 +170,9 @@ func (t *historyTable) sweepLocked(now time.Time) {
 }
 
 func (t *historyTable) publish(next *historySnapshot, replace string, now time.Time) error {
+	if daemonHistories.Load() >= daemonSnapshots {
+		sweepHistories(now)
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.sweepLocked(now)
@@ -208,6 +234,9 @@ func (t *historyTable) closeThread(threadID string) {
 }
 
 func (t *historyTable) closeAll() {
+	historyTables.mu.Lock()
+	delete(historyTables.live, t)
+	historyTables.mu.Unlock()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for _, snap := range t.snapshots {
@@ -312,7 +341,7 @@ func (s *server) capture(ctx context.Context, w *watch) (*historySnapshot, rpc.C
 		snap.release()
 		return nil, rpc.Cut{}, err
 	}
-	if err := s.index(snap, w, head); err != nil {
+	if err := s.index(ctx, snap, w, head); err != nil {
 		snap.release()
 		return nil, rpc.Cut{}, err
 	}
@@ -327,14 +356,18 @@ func checkPending(requests []rpc.PendingRequest) error {
 	return nil
 }
 
-func (s *server) index(snap *historySnapshot, w *watch, head uint64) error {
+func (s *server) index(ctx context.Context, snap *historySnapshot, w *watch, head uint64) error {
 	records, _, err := w.thread.Records()
 	if err != nil {
 		return hostError(err, snap.threadID, "")
 	}
 	records = records[:min(head, uint64(len(records)))]
 	snap.indexRecords(records, head)
-	snap.effort = cmp.Or(effortName(w.thread.SettingsAt(records).Effort), effortName(s.host.Config().Reasoning))
+	settings, err := w.thread.SettingsAt(ctx, records)
+	if err != nil {
+		return hostError(err, snap.threadID, "")
+	}
+	snap.effort = cmp.Or(effortName(settings.Effort), effortName(s.host.Config().Reasoning))
 	for i := range snap.active {
 		if err := snap.active[i].seal(); err != nil {
 			return err
@@ -626,24 +659,28 @@ func (s *server) snapshotHeader(snap *historySnapshot, turn, index int, item pag
 	contentID := func(field string) string {
 		return strings.Join([]string{strconv.Itoa(turn), strconv.Itoa(index), field}, cursorSeparator)
 	}
-	frozenUsed := false
-	header, err := s.itemHeader(item.item, item.blobs, func(field itemField) (rpc.ContentReference, error) {
+	metadata, fields, err := s.itemFields(item.item, item.blobs)
+	if err != nil {
+		return rpc.ItemHeader{}, err
+	}
+	if item.frozen != nil {
+		frozenField := itemField{name: item.frozen.field, encoding: encodingUTF8}
+		if at := slices.IndexFunc(fields, func(field itemField) bool { return field.name == item.frozen.field }); at >= 0 {
+			fields[at] = frozenField
+		} else {
+			fields = append(fields, frozenField)
+		}
+	}
+	header, err := assembleItemHeader(item.item, metadata, fields, func(field itemField) (rpc.ContentReference, error) {
 		if item.frozen != nil && field.name == item.frozen.field {
-			frozenUsed = true
 			return item.frozen.reference(source, contentID(field.name))
 		}
 		return fieldReference(source, contentID(field.name), field)
 	})
-	if err != nil || item.frozen == nil || frozenUsed {
-		return header, err
-	}
-	extra, err := item.frozen.reference(source, contentID(item.frozen.field))
 	if err != nil {
 		return rpc.ItemHeader{}, err
 	}
-	header.Contents = append(header.Contents, extra)
-	header.ItemRevision = itemRevision(header)
-	return header, nil
+	return finishItemHeader(header)
 }
 
 func (f *frozenItem) reference(source rpc.ContentSource, contentID string) (rpc.ContentReference, error) {

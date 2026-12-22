@@ -80,7 +80,18 @@ func (s *server) bugBundle(ctx context.Context, params jsontext.Value) (jsontext
 
 func (s *server) prepareBugBundleDraft(ctx context.Context, cfg config.Config, p rpc.BugBundleParams) (bugBundleDraft, error) {
 	if p.Submit && (p.BundlePath != "" || p.Digest != "") {
-		return readVerifiedBugBundle(cfg.Home, p.BundlePath, p.Digest)
+		stored, err := readVerifiedBugBundle(cfg.Home, p.BundlePath, p.Digest)
+		if err != nil {
+			return bugBundleDraft{}, err
+		}
+		redacted, _, err := redactBugBundle(stored.body, s.host.Auth(), cfg)
+		if err != nil {
+			return bugBundleDraft{}, internalError(err)
+		}
+		if redacted != stored.body {
+			return bugBundleDraft{}, invalidParams("bug bundle contains unredacted content")
+		}
+		return stored, nil
 	}
 	raw := s.buildRawBugBundle(ctx, cfg, p)
 	redacted, redactedCount, err := redactBugBundle(raw, s.host.Auth(), cfg)

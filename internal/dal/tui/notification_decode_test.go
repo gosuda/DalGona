@@ -108,7 +108,7 @@ func TestNotificationBurstKeepsWireOrder(t *testing.T) {
 	ready, done := make(chan struct{}), make(chan struct{})
 	defer close(done)
 	handler := &programHandler{ready: ready, done: done}
-	handler.program = tea.NewProgram(recorder, tea.WithContext(t.Context()), tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithoutSignals(), tea.WithoutSignalHandler())
+	handler.program = tea.NewProgram(recorder, testTerminalEnvironment(), tea.WithContext(t.Context()), tea.WithInput(nil), tea.WithOutput(io.Discard), tea.WithoutSignals(), tea.WithoutSignalHandler())
 	close(ready)
 	clientEnd, serverEnd := net.Pipe()
 	client := rpc.Dial(rpc.WithOrderedRequests(t.Context()), clientEnd, handlerClient{handler: handler})

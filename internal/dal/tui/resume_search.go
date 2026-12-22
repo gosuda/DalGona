@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -142,9 +141,10 @@ func (p *listPanel) appendResumeMatches(page rpc.ThreadSearchResponse, activeID 
 		if !ok {
 			row = listItem{
 				id:     hit.ThreadID,
-				label:  resumeText(cmp.Or(hit.Name, hit.Preview, hit.ThreadID)),
+				label:  threadTitle(rpc.Thread{Name: hit.Name, Preview: hit.Preview}),
 				date:   threadDate(rpc.Thread{UpdatedAt: hit.UpdatedAt}, p.openedAt),
 				active: hit.ThreadID == activeID,
+				keys:   []string{resumeText(hit.Preview), sanitizeText(hit.ThreadID)},
 			}
 		}
 		row.snippet = snippet

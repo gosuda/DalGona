@@ -218,8 +218,12 @@ func recordTurnFileChanges(byPath map[string]*undoTarget, files []event.FileChan
 	}
 }
 
-func (t *Thread) checkUndoBoundary(v view, targets []undoTarget) error {
-	switch requestedSandboxMode(t.SettingsAt(v.records), false) {
+func (t *Thread) checkUndoBoundary(ctx context.Context, v view, targets []undoTarget) error {
+	settings, err := t.SettingsAt(ctx, v.records)
+	if err != nil {
+		return err
+	}
+	switch requestedSandboxMode(settings, false) {
 	case config.SandboxOff:
 		return nil
 	case config.SandboxReadOnly:
@@ -243,7 +247,7 @@ func (t *Thread) checkUndoBoundary(v view, targets []undoTarget) error {
 }
 
 func (t *Thread) verifyUndoTargets(ctx context.Context, v view, targets []undoTarget) ([]undoPlan, []UndoFileEntry, error) {
-	if err := t.checkUndoBoundary(v, targets); err != nil {
+	if err := t.checkUndoBoundary(ctx, v, targets); err != nil {
 		return nil, nil, err
 	}
 	plans := make([]undoPlan, 0, len(targets))

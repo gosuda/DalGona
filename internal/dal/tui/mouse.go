@@ -21,10 +21,15 @@ type mouseChoice struct {
 	until   time.Time
 }
 
+type mouseAction uint8
+
+const mouseActionReview mouseAction = 1
+
 type mouseIntent struct {
-	kind  string
-	index int
-	key   rune
+	kind   string
+	index  int
+	key    rune
+	action mouseAction
 }
 
 type hitSpan struct {
@@ -41,7 +46,7 @@ type dockHits struct {
 }
 
 func (m model) mouseLayout() dockHits {
-	if card := m.activeAsk(); m.machines == nil && card != nil && card.askWaiting(m.now()) {
+	if card := m.activeAsk(); m.help == nil && m.machines == nil && card != nil && card.askWaiting(m.now()) {
 		return dockHits{}
 	}
 	h := dockHits{height: m.screen.height, width: terminalWidth(m.screen.width), panelWidth: panelRowWidth(&m.screen)}
@@ -95,11 +100,12 @@ func (h *dockHits) item(row, index int) {
 	h.spans = append(h.spans, hitSpan{row, 0, h.panelWidth, mouseIntent{kind: "item", index: index}})
 }
 
-var actionKeys = map[string]rune{"y": 'y', "a": 'a', "n": 'n', "Esc": tea.KeyEscape, "Enter": tea.KeyEnter, "Tab": tea.KeyTab, "Ctrl+O": 'o'}
+var actionKeys = map[string]rune{"y": 'y', "a": 'a', "n": 'n', "Esc": tea.KeyEscape, "Enter": tea.KeyEnter, "Tab": tea.KeyTab}
 
 func (h *dockHits) actions(s *screenState, lines, actions []string) {
 	icons := s.iconSet()
 	gap := s.cells(icons.separator)
+	review := s.keys.label(keyReview)
 	for i, hint := range actions {
 		y := len(lines) - len(actions) + i
 		line := ansi.Strip(hint)
@@ -108,21 +114,40 @@ func (h *dockHits) actions(s *screenState, lines, actions []string) {
 			continue
 		}
 		x := s.cells(prefix)
-		switch strings.TrimLeft(line, " ") {
-		case "n decline " + approvalReviewKey, "Please wait " + approvalReviewKey:
-			line = strings.TrimSuffix(line, " "+approvalReviewKey)
-			left := x + s.cells(line) + 1
-			h.spans = append(h.spans, hitSpan{y, left, left + len(approvalReviewKey), mouseIntent{kind: "decision", key: 'o'}})
-		}
+		line = h.compactReviewSpan(s, y, x, line, review)
 		for action := range strings.SplitSeq(line, icons.separator) {
 			label := strings.TrimLeft(action, " ")
-			name, _, _ := strings.Cut(label, " ")
 			end := x + s.cells(action)
-			if key, ok := actionKeys[name]; ok && !strings.HasSuffix(label, "...") {
-				h.spans = append(h.spans, hitSpan{y, end - s.cells(label), end, mouseIntent{kind: "decision", key: key}})
-			}
+			h.actionSpan(s, y, end, label, review)
 			x = end + gap
 		}
+	}
+}
+
+func (h *dockHits) compactReviewSpan(s *screenState, y, x int, line, review string) string {
+	trimmed := strings.TrimLeft(line, " ")
+	if trimmed != "n decline "+review && trimmed != "Please wait "+review {
+		return line
+	}
+	line = strings.TrimSuffix(line, " "+review)
+	left := x + s.cells(line) + 1
+	right := left + s.cells(review)
+	h.spans = append(h.spans, hitSpan{y, left, right, mouseIntent{kind: "decision", action: mouseActionReview}})
+	return line
+}
+
+func (h *dockHits) actionSpan(s *screenState, y, end int, label, review string) {
+	if strings.HasSuffix(label, "...") || strings.HasSuffix(label, "…") {
+		return
+	}
+	if label == review || label == review+" full view" || label == review+" view" {
+		left := end - s.cells(label)
+		h.spans = append(h.spans, hitSpan{y, left, end, mouseIntent{kind: "decision", action: mouseActionReview}})
+		return
+	}
+	name, _, _ := strings.Cut(label, " ")
+	if key, ok := actionKeys[name]; ok {
+		h.spans = append(h.spans, hitSpan{y, end - s.cells(label), end, mouseIntent{kind: "decision", key: key}})
 	}
 }
 
@@ -171,6 +196,9 @@ func (m *model) mouseEvent(msg tea.Msg) tea.Cmd {
 	}
 	previous := m.mousePending
 	m.mousePending = mouseChoice{}
+	if m.help != nil {
+		return m.helpMouse(msg.(tea.MouseMsg).Mouse())
+	}
 	if m.review != nil && m.machines == nil {
 		if wheel, ok := msg.(tea.MouseWheelMsg); ok {
 			m.scrollReview(wheel)
@@ -181,6 +209,33 @@ func (m *model) mouseEvent(msg tea.Msg) tea.Cmd {
 		return nil
 	}
 	return m.applyMouse(msg.(tea.MouseMsg).Mouse(), previous)
+}
+
+func (m *model) helpMouse(event tea.Mouse) tea.Cmd {
+	if event.Button != tea.MouseWheelUp && event.Button != tea.MouseWheelDown {
+		return nil
+	}
+	if m.review != nil && m.machines == nil {
+		return m.helpReviewWheel(event)
+	}
+	hit := m.mouseLayout().hit(event)
+	if hit.kind != "wheel" {
+		return nil
+	}
+	m.helpKey(tea.KeyPressMsg{Code: hit.key}.String())
+	return nil
+}
+
+func (m *model) helpReviewWheel(event tea.Mouse) tea.Cmd {
+	if event.Mod != 0 || event.X < 0 || event.Y < 0 || event.X >= panelRowWidth(&m.screen) || event.Y >= panelRows(panelHelp, m.screen.height) {
+		return nil
+	}
+	key := "down"
+	if event.Button == tea.MouseWheelUp {
+		key = "up"
+	}
+	m.helpKey(key)
+	return nil
 }
 
 func (m *model) dockBlocksPointer() bool {
@@ -196,24 +251,37 @@ func (m *model) applyMouse(event tea.Mouse, previous mouseChoice) tea.Cmd {
 	case "item":
 		return m.mouseItem(hit.index, previous)
 	case "decision":
-		return m.mouseDecision(hit.key, previous)
+		return m.mouseDecisionHit(hit, previous)
 	case "caret":
-		e := &m.input.composer
-		rows := e.rows(&m.screen, h.editorWidth)
-		left := promptCells
-		if hit.index == h.editorCaret {
-			left += m.screen.width - h.editorWidth
-		}
-		e.placeOnRow(&m.screen, rows[hit.index], max(0, event.X-left))
-		e.rowAffinity = hit.index + 1
-		e.undo.typing = false
-		return m.syncPopup(false)
+		return m.mouseCaret(hit, h, event.X)
 	default:
 		if !m.panelOpen() && !m.popupShown() {
 			return m.mouseBand(hit.kind)
 		}
 	}
 	return nil
+}
+
+func (m *model) mouseDecisionHit(hit mouseIntent, previous mouseChoice) tea.Cmd {
+	if hit.action == mouseActionReview {
+		m.noticef("")
+		m.input.exitPrefix = ""
+		return m.openReviewShortcut()
+	}
+	return m.mouseDecision(hit.key, previous)
+}
+
+func (m *model) mouseCaret(hit mouseIntent, h dockHits, x int) tea.Cmd {
+	e := &m.input.composer
+	rows := e.rows(&m.screen, h.editorWidth)
+	left := promptCells
+	if hit.index == h.editorCaret {
+		left += m.screen.width - h.editorWidth
+	}
+	e.placeOnRow(&m.screen, rows[hit.index], max(0, x-left))
+	e.rowAffinity = hit.index + 1
+	e.undo.typing = false
+	return m.syncPopup(false)
 }
 
 func (m *model) mouseBand(id string) tea.Cmd {
@@ -230,6 +298,8 @@ func (m *model) mouseBand(id string) tea.Cmd {
 
 func (m *model) scrollPanel(key rune, wheel tea.MouseWheelMsg) tea.Cmd {
 	switch {
+	case m.help != nil:
+		m.helpKey(tea.KeyPressMsg{Code: key}.String())
 	case m.pickerOpen():
 		m.wheelList(wheel)
 	case m.popupShown():
@@ -324,10 +394,7 @@ func (m *model) mouseOption(index int) tea.Cmd {
 
 func (m *model) mouseDecision(key rune, previous mouseChoice) tea.Cmd {
 	msg := tea.KeyPressMsg{Code: key}
-	if key == 'o' {
-		msg.Mod = tea.ModCtrl
-	}
-	if key == tea.KeyTab || key == 'o' {
+	if key == tea.KeyTab {
 		return m.updateKey(msg)
 	}
 	choice := mouseChoice{key: key}
@@ -363,7 +430,13 @@ func (m *model) confirmMouse(choice, previous mouseChoice, msg tea.KeyPressMsg) 
 
 func (m *machineModel) machineMouse(msg tea.MouseMsg) tea.Cmd {
 	active := &m.active.model
-	if !active.mouseEnabled || m.panel.working || m.panel.form != nil || active.out.printing {
+	if !active.mouseEnabled || active.out.printing {
+		return nil
+	}
+	if active.help != nil {
+		return active.helpMouse(msg.Mouse())
+	}
+	if m.panel.working || m.panel.form != nil {
 		return nil
 	}
 	hit := active.mouseLayout().hit(msg.Mouse())

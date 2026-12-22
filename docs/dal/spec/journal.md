@@ -17,6 +17,8 @@ A payload larger than 64 KiB MUST be stored under `blobs/<sha256>`. The event MU
 
 ### Command fields
 
+For script tool calls, `tool.started` MUST store masked arguments and the SHA-256 digest `args_sha` of the arguments before masking. Replay MUST compare `args_sha` rather than hashing the masked arguments.
+
 The agent MUST write `command` and `cwd` on each `tool.started` record of class `exec`. They hold the `command` and `cwd` arguments of the call. The agent MUST omit an empty field. The agent MUST cut each field to 4 KiB on a rune boundary. A cut field MUST end with `[truncated]`, and the marker counts inside the bound.
 
 Native history MUST show the command and the working directory of a command item from these fields. It MUST NOT load `args_blob` for them. The arguments MUST stay a blob reference. A record without `command` is an older record. Only for an older record, native history MUST read the command and the working directory from the arguments. When the record has no working directory, native history MUST show the `cwd` of `session.created`. A `thread/read` reply MUST read the full command from the arguments.
@@ -54,7 +56,7 @@ When the mirror lock wait expires, open MUST return a typed ownership error stat
 
 `Replay` MUST return every valid prefix event before it returns a damage error. A damaged thread MUST remain read-only across later opens. The store MUST NOT silently discard a committed event. When a damage marker exists, the store MUST keep only records before the marked sequence and MUST use only mirror rows before it. Before any repair change, the store MUST `fsync` an existing marker and its directory. An empty damage marker MUST count as an interrupted write, and the store MUST repeat the repair.
 
-For a damaged thread, `Append` MUST fail with `journal: thread <id> is damaged at seq <n>`. A rejected append MUST leave the journal bytes unchanged. When the thread journal file is absent and the thread has committed events, `Replay` MUST fail with `journal: session <id> journal missing`.
+For a damaged thread, `Append` MUST fail with `journal: thread <id> is damaged at seq <n>`. A rejected append MUST leave the journal bytes unchanged. If a thread with committed events lacks its journal file, `Replay` MUST fail with `journal: thread <id> journal missing`.
 
 ## Pebble mirror
 

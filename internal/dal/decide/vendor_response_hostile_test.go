@@ -645,10 +645,10 @@ func named(client decide.Client, model string) decide.Named {
 	return decide.Named{Client: client, Model: model}
 }
 
-func chainOf(primary hostileVendor, primaryURL string, smol hostileVendor, smolURL string) decide.Client {
+func chainOf(primary hostileVendor, primaryURL string, smol hostileVendor, smolURL string, now func() time.Time) decide.Client {
 	return decide.WithFallback(
 		named(primary.client(primaryURL, nil, 0), primary.model),
-		decide.NewCooldowns(nil),
+		decide.NewCooldowns(now),
 		named(smol.client(smolURL, nil, 0), smol.model),
 	)
 }
@@ -670,7 +670,7 @@ func TestVendorFallbackChainHostilePrimaryFallsToSmol(t *testing.T) {
 			t.Parallel()
 			bad := newCountingServer(t, serveBody(body))
 			good := newCountingServer(t, serveBody(smol.validBody("0.75")))
-			result, err := chainOf(primary, bad.URL, smol, good.URL).Ask(t.Context(), jsontext.Value(`"x"`), hostileQuestions)
+			result, err := chainOf(primary, bad.URL, smol, good.URL, nil).Ask(t.Context(), jsontext.Value(`"x"`), hostileQuestions)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -691,7 +691,7 @@ func TestVendorFallbackChainAllHostileDeclines(t *testing.T) {
 	smol := hostileVendors()[2]
 	bad := newCountingServer(t, serveBody(`{"answers":{"is_bug":{"type":"noul","noul":-1}}}`))
 	worse := newCountingServer(t, serveBody(`{"answers":[{"name":"is_bug","type":"predicate","probability":2}]}`))
-	result, err := chainOf(primary, bad.URL, smol, worse.URL).Ask(t.Context(), jsontext.Value(`"x"`), hostileQuestions)
+	result, err := chainOf(primary, bad.URL, smol, worse.URL, nil).Ask(t.Context(), jsontext.Value(`"x"`), hostileQuestions)
 	requireDeclined(t, result, err)
 	fallbackErr, ok := errors.AsType[*decide.FallbackError](err)
 	if !ok {
@@ -714,8 +714,11 @@ func TestVendorRateLimitCooldownIsHonoredAcrossHostileRetryAfter(t *testing.T) {
 				w.WriteHeader(http.StatusTooManyRequests)
 			})
 			good := newCountingServer(t, serveBody(smol.validBody("0.75")))
-			chain := chainOf(primary, limited.URL, smol, good.URL)
-			for range 3 {
+			start := time.Unix(2_000_000_000, 0)
+			now := start
+			chain := chainOf(primary, limited.URL, smol, good.URL, func() time.Time { return now })
+			for _, elapsed := range []time.Duration{0, time.Second, time.Minute - time.Nanosecond} {
+				now = start.Add(elapsed)
 				result, err := chain.Ask(t.Context(), jsontext.Value(`"x"`), hostileQuestions)
 				if err != nil {
 					t.Fatal(err)

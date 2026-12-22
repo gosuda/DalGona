@@ -35,10 +35,13 @@ type Options struct {
 	Model          string
 	Approval       string
 	Sandbox        string
+	Gate           string
 	Cwd            string
 	ExplicitCwd    bool
 	Width          int
 	Height         int
+	Keys           map[string]string
+	bindings       keymap
 }
 
 type programHandler struct {
@@ -47,7 +50,29 @@ type programHandler struct {
 	done    <-chan struct{}
 }
 
-func Run(ctx context.Context, open OpenMachines, opts Options) (runErr error) {
+func Run(ctx context.Context, open OpenMachines, opts Options) error {
+	if err := opts.prepare(); err != nil {
+		return err
+	}
+	return opts.runPrepared(ctx, open)
+}
+
+func (opts *Options) prepare() error {
+	bindings, err := resolveKeys(opts.Keys)
+	if err != nil {
+		return err
+	}
+	opts.bindings = bindings
+	opts.Keys = nil
+	return nil
+}
+
+func ValidateKeys(raw map[string]string) error {
+	_, err := resolveKeys(raw)
+	return err
+}
+
+func (opts Options) runPrepared(ctx context.Context, open OpenMachines) (runErr error) {
 	input, err := openTerminalInput(opts.Input)
 	if err != nil {
 		return err
@@ -80,6 +105,10 @@ func Run(ctx context.Context, open OpenMachines, opts Options) (runErr error) {
 	if seq := root.kittyCleanupSequence(); seq != "" {
 		_, _ = io.WriteString(output, seq)
 	}
+	return programRunError(ctx, err)
+}
+
+func programRunError(ctx context.Context, err error) error {
 	if err != nil && (!errors.Is(err, tea.ErrProgramKilled) || ctx.Err() == nil) {
 		return fmt.Errorf("run tui: %w", err)
 	}

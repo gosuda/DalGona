@@ -77,7 +77,10 @@ func (p *anchorParser) openFile(value string, cursor int) (int, error) {
 	if path == "" && p.path == "" {
 		return 0, fmt.Errorf("patch: line %d: a bare *** File: needs an earlier *** File: path", cursor+1)
 	}
-	p.path = cmp.Or(path, p.path)
+	if path != "" && path != p.path {
+		p.path, p.tag = path, tag
+		return cursor + 1, nil
+	}
 	p.tag = cmp.Or(tag, p.tag)
 	return cursor + 1, nil
 }

@@ -33,7 +33,7 @@ The web project and Cloudflare worker share a pnpm version. TypeScript stays at 
 |Package|Pin|Released|Use|OSV batch|
 |---|---|---|---|---|
 |pnpm (`web/package.json`, `deploy/cloudflare/package.json`)|12.29.0|2026-12-10|package manager|none (supplementary query)|
-|Node.js (`.github/workflows/ci.yml`)|26.15.0|2026-12-09|CI Active LTS runtime. `https://nodejs.org/dist/index.json` lists v26.15.0 (`2026-12-07`, `lts: Lithium`), and the December 2026 Node.js security releases (`2026-12-09`) name v26.15.0 as fixing `CVE-2026-143941`, `CVE-2026-143942`, `CVE-2026-143943`, and `CVE-2026-143948`.|not queried|
+|Node.js (`node-version` in every `.github/workflows` file)|26.15.0|2026-12-09|CI Active LTS runtime. `https://nodejs.org/dist/index.json` lists v26.15.0 (`2026-12-07`, `lts: Lithium`), and the December 2026 Node.js security releases (`2026-12-09`) name v26.15.0 as fixing `CVE-2026-143941`, `CVE-2026-143942`, `CVE-2026-143943`, and `CVE-2026-143948`.|not queried|
 |svelte|5.61.0|2026-12-13|UI framework|none|
 |@sveltejs/kit|3.5.2|2026-12-08|app framework and build|none|
 |@sveltejs/adapter-static|4.0.1|2026-10-29|static build output|none|

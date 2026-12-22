@@ -131,7 +131,7 @@ func ExportJournalThread(home, threadID, format string, w io.Writer) error {
 	return ExportThread(w, thread, format)
 }
 
-func ResolvePresetModel(product config.Product, home, cwd, presetName string) (string, error) {
+func ResolvePresetModel(ctx context.Context, product config.Product, home, cwd, presetName string) (string, error) {
 	if presetName == "" {
 		return "", nil
 	}
@@ -143,8 +143,13 @@ func ResolvePresetModel(product config.Product, home, cwd, presetName string) (s
 			return "", err
 		}
 		cfg = loaded
-		if store, loadErr := auth.Load(home); loadErr == nil {
-			authenticated = authenticatedProvidersOf(store)
+		store, loadErr := auth.Load(ctx, home)
+		if loadErr != nil {
+			return "", loadErr
+		}
+		authenticated, err = auth.AuthenticatedProviders(ctx, store)
+		if err != nil {
+			return "", err
 		}
 	} else {
 		authenticated = auth.EnvAuthenticatedProviders()

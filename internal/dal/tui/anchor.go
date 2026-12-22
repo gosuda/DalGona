@@ -110,6 +110,11 @@ func (m *model) accountForDockReflow(size tea.WindowSizeMsg) {
 	}
 }
 
+func (m *model) stopAfterContent() bool {
+	a := m.out.anchor
+	return a != nil && (a.tmux || os.Getenv("TMUX") != "") && a.reserve > 0
+}
+
 func (m *model) tmuxCorrection(size tea.WindowSizeMsg) string {
 	a := m.anchorState()
 	previous := m.out.geometry

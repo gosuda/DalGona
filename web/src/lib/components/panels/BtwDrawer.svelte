@@ -40,17 +40,29 @@ $effect(() => {
 		node.show();
 		(input ?? node).focus();
 	} else if (!open && node.open) {
+		const activeElement = document.activeElement;
+		const focusWasInside =
+			activeElement instanceof Node && node.contains(activeElement);
 		node.close();
 		if (
-			opener !== null &&
-			opener !== document.body &&
-			opener.isConnected &&
-			!opener.matches(":disabled")
+			focusWasInside ||
+			activeElement === null ||
+			activeElement === document.body ||
+			document.activeElement !== activeElement
 		) {
-			opener.focus();
-		} else {
-			const fallback = messageOrTranscript();
-			fallback?.focus({ preventScroll: fallback.id === "transcript" });
+			if (
+				opener !== null &&
+				opener !== document.body &&
+				opener.isConnected &&
+				!opener.matches(":disabled")
+			) {
+				opener.focus();
+			} else {
+				const fallback = messageOrTranscript();
+				fallback?.focus({
+					preventScroll: fallback.id === "transcript",
+				});
+			}
 		}
 		opener = null;
 	}
@@ -65,13 +77,17 @@ function revealFocus(event: FocusEvent): void {
 		!target.matches(":focus-visible")
 	)
 		return;
+	const host = target.closest("dialog") as HTMLDialogElement | null;
+	if (host !== null && host !== dialog && host.open) return;
 	const box = target.getBoundingClientRect();
 	const drawer = dialog.getBoundingClientRect();
 	if (
-		box.left < drawer.left ||
-		box.right > drawer.right ||
-		box.top < drawer.top ||
-		box.bottom > drawer.bottom
+		!(
+			box.left < drawer.right &&
+			box.right > drawer.left &&
+			box.top < drawer.bottom &&
+			box.bottom > drawer.top
+		)
 	)
 		return;
 	opener = target;
@@ -112,7 +128,7 @@ async function submitQuestion(): Promise<void> {
 				...(reply.model === undefined ? {} : { model: reply.model }),
 			},
 		];
-		question = "";
+		if (question.trim() === prompt) question = "";
 	} catch (failure) {
 		error = errorMessage(failure);
 	} finally {

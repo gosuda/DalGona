@@ -50,7 +50,7 @@ func (d *decoder) text(n *svgNode, st renderState) error {
 		}
 		d.list.Ops = append(d.list.Ops, Op{Kind: OpText, Index: index})
 	}
-	return nil
+	return d.budget.check(d.list)
 }
 
 func (d *decoder) singleCoordinate(n *svgNode, name string, st renderState) (float64, error) {

@@ -40,24 +40,30 @@ func (s *Store) beginReplay(session string) (replaySnapshot, error) {
 	l := s.lockFor(session)
 	l.Lock()
 	defer l.Unlock()
-	if err := s.refreshUnowned(session); err != nil {
-		return replaySnapshot{}, err
+	if s.shared && !s.journalStillMissing(session) {
+		if err := s.refreshUnowned(session); err != nil {
+			return replaySnapshot{}, err
+		}
 	}
 	s.mu.Lock()
 	st := s.sessions[session]
-	var seq uint64
-	var damaged bool
-	var damagedSeq uint64
+	var snap replaySnapshot
+	known := false
 	if st != nil {
-		seq, damaged, damagedSeq = st.seq, st.damaged, st.damagedSeq
+		known = st.seq != 0
+		snap.damaged, snap.damagedSeq = st.damaged, st.damagedSeq
 	}
 	s.mu.Unlock()
+	return s.openReplay(session, known, snap)
+}
+
+func (s *Store) openReplay(session string, known bool, snap replaySnapshot) (replaySnapshot, error) {
 	file, err := os.Open(s.journalPath(session))
 	if errors.Is(err, fs.ErrNotExist) {
-		if st == nil || seq == 0 {
+		if !known {
 			return replaySnapshot{}, nil
 		}
-		return replaySnapshot{}, fmt.Errorf("journal: session %s journal missing", session)
+		return replaySnapshot{}, fmt.Errorf("journal: thread %s journal missing", session)
 	}
 	if err != nil {
 		return replaySnapshot{}, err
@@ -66,7 +72,8 @@ func (s *Store) beginReplay(session string) (replaySnapshot, error) {
 	if err != nil {
 		return replaySnapshot{}, errors.Join(err, file.Close())
 	}
-	return replaySnapshot{file: file, limit: info.Size(), damaged: damaged, damagedSeq: damagedSeq}, nil
+	snap.file, snap.limit = file, info.Size()
+	return snap, nil
 }
 
 type replayCursor struct {

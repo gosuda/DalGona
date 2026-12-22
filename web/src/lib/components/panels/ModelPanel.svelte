@@ -91,6 +91,16 @@ async function save(): Promise<void> {
 									/>
 									{entry.label}
 								</label>
+								{#if model === entry.id || entry.id === session.selectedModel}
+									<div class="state-line">
+										{#if model === entry.id}
+											<span class="tag selected-tag">Selected</span>
+										{/if}
+										{#if entry.id === session.selectedModel}
+											<span class="tag active-tag">Active</span>
+										{/if}
+									</div>
+								{/if}
 								{#if entry.description !== ""}
 									<p class="note">{entry.description}</p>
 								{/if}
@@ -168,6 +178,33 @@ async function save(): Promise<void> {
 		margin: 0;
 		color: var(--dim);
 		font-size: var(--size-small);
+	}
+
+	.state-line {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--space-1);
+	}
+
+	.tag {
+		display: inline-flex;
+		align-items: center;
+		border: var(--border-width) solid var(--line);
+		border-radius: var(--radius-tag);
+		padding: 0 var(--space-2);
+		font-size: var(--size-caption);
+		color: var(--dim);
+	}
+
+	.selected-tag {
+		background: var(--tone);
+		color: var(--text);
+		border-color: var(--accent-text);
+	}
+
+	.active-tag {
+		color: var(--accent-text);
+		border-color: var(--accent-text);
 	}
 
 	.problem {

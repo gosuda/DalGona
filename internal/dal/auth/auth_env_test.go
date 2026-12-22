@@ -97,12 +97,18 @@ func TestAuthenticatedProvidersCombinesStoredAndEnv(t *testing.T) {
 
 	store := loadStore(t, t.TempDir())
 	mustAddStoreSlot(t, store, "anthropic", auth.Credential{Type: "oauth", Access: "ant-tok"})
-	got := auth.AuthenticatedProviders(store)
+	got, err := auth.AuthenticatedProviders(t.Context(), store)
+	if err != nil {
+		t.Fatal(err)
+	}
 	want := []string{"anthropic", "deepseek"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("AuthenticatedProviders(store) = %v, want %v", got, want)
 	}
-	envOnly := auth.AuthenticatedProviders(nil)
+	envOnly, err := auth.AuthenticatedProviders(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !slices.Equal(envOnly, []string{"deepseek"}) {
 		t.Fatalf("AuthenticatedProviders(nil) = %v, want [deepseek]", envOnly)
 	}

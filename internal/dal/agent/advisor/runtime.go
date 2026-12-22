@@ -147,9 +147,16 @@ func (r *Runtime) newAdvisor(ctx context.Context, host *agent.Host, info agent.T
 	}
 	a.overrides = agent.Overrides{
 		Tools:  tools,
-		System: System(cfg.Advisor.MaxNotes, spec.Instructions, Watchdog(cfg.Home, info.Cwd)),
+		System: System(cfg.Advisor.MaxNotes, spec.Instructions, Watchdog(cfg.Home, watchdogCwd(info))),
 	}
 	return a, nil
+}
+
+func watchdogCwd(info agent.ThreadInfo) string {
+	if info.UntrustedWorkspace {
+		return ""
+	}
+	return info.Cwd
 }
 
 func (r *Runtime) boundary(b agent.Boundary) agent.Wait {

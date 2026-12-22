@@ -109,6 +109,7 @@ func (m *model) syncShownApproval() {
 }
 
 func (m *model) enqueueApproval(request approval) {
+	m.parkHelpForDecision()
 	if request.card != nil {
 		request.deadline = request.card.deadline
 	}
@@ -117,6 +118,33 @@ func (m *model) enqueueApproval(request approval) {
 	}
 	m.approvals = append(m.approvals, request)
 	m.syncShownApproval()
+}
+
+func (m *model) parkHelpForDecision() {
+	if len(m.approvals) > 0 {
+		return
+	}
+	if m.help == nil {
+		m.parkedHelp = nil
+		return
+	}
+	if m.hasDecision() || m.review != nil || m.machines != nil {
+		return
+	}
+	m.parkedHelp = &parkedHelp{panel: m.help, threadID: m.thread.id}
+	m.help = nil
+}
+
+func (m *model) restoreParkedHelp() {
+	if m.parkedHelp == nil || m.help != nil || len(m.approvals) > 0 {
+		return
+	}
+	parked := m.parkedHelp
+	m.parkedHelp = nil
+	if m.leaving || parked.threadID != m.thread.id {
+		return
+	}
+	m.help = parked.panel
 }
 
 func (m *model) scheduleApprovalArm() tea.Cmd {
@@ -359,9 +387,11 @@ func (m *model) dropApproval(index int) {
 	if len(m.approvals) == 0 && (m.thread.state == stateAwaitingApproval || m.thread.state == stateAwaitingInput) {
 		m.setState(stateRunning)
 	}
+	m.restoreParkedHelp()
 }
 
 func (m *model) abandonApprovals(cause error) {
+	m.parkedHelp = nil
 	for len(m.approvals) > 0 {
 		open := m.approvals[0]
 		answer := open.answer
@@ -413,7 +443,7 @@ func (m *model) answerApprovalKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *model) answerVisibleApproval(key, decision string) tea.Cmd {
-	if m.screen.height < decisionMinWindow || panelRowWidth(&m.screen) < len(approvalReviewKey) {
+	if m.screen.height < decisionMinWindow || panelRowWidth(&m.screen) < m.screen.cells(m.screen.keys.label(keyReview)) {
 		return nil
 	}
 	current := m.approvals[0]
@@ -430,6 +460,9 @@ func (m *model) answerVisibleApproval(key, decision string) tea.Cmd {
 
 func (m *model) steerApprovalKey(msg tea.KeyPressMsg, open *approval) tea.Cmd {
 	key := msg.String()
+	if m.screen.keys.match(keyQueueFollowup, msg) {
+		return m.queueFollowup()
+	}
 	switch key {
 	case "tab", "esc":
 		open.steer = false
@@ -445,8 +478,6 @@ func (m *model) steerApprovalKey(msg tea.KeyPressMsg, open *approval) tea.Cmd {
 			m.resetArm(open)
 		}
 		return command
-	case "alt+enter":
-		return m.queueFollowup()
 	case "ctrl+v":
 		return m.clipboardImage()
 	default:
@@ -484,7 +515,7 @@ func (m *model) approvalActions(open approval) ([]string, string) {
 	armed := m.decisionArmed(open.armedAt)
 	if !armed && panelRows(panelApproval, s.height) < 3 {
 		hint := s.compactApprovalHint("Please wait")
-		if hint == approvalReviewKey {
+		if hint == s.keys.label(keyReview) {
 			return []string{hint}, "Please wait"
 		}
 		return []string{hint}, ""
@@ -617,11 +648,6 @@ func (m *model) approvalChangeLinesMode(change rpc.FileChange, full bool) []stri
 	return lines
 }
 
-const (
-	approvalReviewKey = "Ctrl+O"
-	fullApprovalHint  = "n decline · Esc cancel · Tab steer · Ctrl+O full view"
-)
-
 func (s *screenState) approvalHint(options ...string) string {
 	icons := s.iconSet()
 	room := panelRowWidth(s) - s.cells(icons.bottomRail)
@@ -631,28 +657,39 @@ func (s *screenState) approvalHint(options ...string) string {
 			return hint
 		}
 	}
-	return approvalReviewKey
+	return s.keys.label(keyReview)
 }
 
 func (s *screenState) compactApprovalHint(action string) string {
+	review := s.keys.label(keyReview)
 	var hint, minimum string
 	switch {
 	case strings.HasPrefix(action, "n decline"):
-		hint = s.approvalHint(fullApprovalHint, "n decline · Esc cancel · Ctrl+O full view", "n decline · Esc cancel · Ctrl+O view", "n decline · Ctrl+O full view", "n decline · Ctrl+O view")
-		minimum = "n decline Ctrl+O"
+		hint = s.approvalHint(
+			"n decline · Esc cancel · Tab steer · "+review+" full view",
+			"n decline · Esc cancel · "+review+" full view",
+			"n decline · Esc cancel · "+review+" view",
+			"n decline · "+review+" full view",
+			"n decline · "+review+" view",
+		)
+		minimum = "n decline " + review
 	case strings.HasPrefix(action, "Please wait"):
-		hint = s.approvalHint("Please wait · Ctrl+O full view", "Please wait · Ctrl+O view", "Please wait · Ctrl+O")
-		minimum = "Please wait Ctrl+O"
+		hint = s.approvalHint(
+			"Please wait · "+review+" full view",
+			"Please wait · "+review+" view",
+			"Please wait · "+review,
+		)
+		minimum = "Please wait " + review
 	default:
-		return s.approvalHint("Ctrl+O full view", "Ctrl+O view")
+		return s.approvalHint(review+" full view", review+" view")
 	}
-	if hint != approvalReviewKey {
+	if hint != review {
 		return hint
 	}
 	if s.cells(minimum) <= panelRowWidth(s) {
 		return minimum
 	}
-	return approvalReviewKey
+	return review
 }
 
 func (s *screenState) approvalThreadHint() string {
@@ -668,12 +705,13 @@ func (s *screenState) approvalThreadHint() string {
 
 func approvalChoices(screen *screenState, hue int, armed bool) []string {
 	if !armed {
-		review := screen.approvalHint("Ctrl+O full view", "Ctrl+O view")
+		review := screen.keys.label(keyReview)
 		icons := screen.iconSet()
-		if screen.cells(icons.hint(fullApprovalHint))+screen.cells(icons.bottomRail) <= panelRowWidth(screen) {
-			review = "Tab steer" + icons.separator + review
+		hint := screen.approvalHint(review+" full view", review+" view")
+		if screen.cells(icons.hint("n decline · Esc cancel · Tab steer · "+review+" full view"))+screen.cells(icons.bottomRail) <= panelRowWidth(screen) {
+			hint = "Tab steer" + icons.separator + hint
 		}
-		return []string{"Please wait", review}
+		return []string{"Please wait", hint}
 	}
 	th := screen.dockTheme()
 	primary := th.liveTag(hue, "y accept")
@@ -685,5 +723,6 @@ func approvalChoices(screen *screenState, hue int, armed bool) []string {
 
 func steerApprovalChoices(screen *screenState, hue int) []string {
 	th := screen.dockTheme()
-	return []string{th.liveTag(hue, "Enter steer") + screen.iconSet().separator + th.paint(roleDim, "Tab card"), screen.approvalHint("Esc back to card · Ctrl+O full view", "Esc card · Ctrl+O view", "Ctrl+O full view", "Ctrl+O view")}
+	review := screen.keys.label(keyReview)
+	return []string{th.liveTag(hue, "Enter steer") + screen.iconSet().separator + th.paint(roleDim, "Tab card"), screen.approvalHint("Esc back to card · "+review+" full view", "Esc card · "+review+" view", review+" full view", review+" view")}
 }

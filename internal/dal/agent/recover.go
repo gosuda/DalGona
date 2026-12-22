@@ -217,7 +217,12 @@ func (w *worker) recoverNested(ctx context.Context, v view, prefix string) error
 }
 
 func (w *worker) completeRecovered(ctx context.Context, callID, output, recovered string) error {
-	_, err := w.t.appendEvents(context.WithoutCancel(ctx), event.ToolCompleted{CallID: callID, Output: output, Recovered: recovered})
+	masked, err := w.t.host.mask(output)
+	if err != nil {
+		w.t.host.log.Error("agent: mask recovered output", "thread", w.t.id, "error", err)
+		masked = "[output masking failed]"
+	}
+	_, err = w.t.appendEvents(context.WithoutCancel(ctx), event.ToolCompleted{CallID: callID, Output: masked, Recovered: recovered})
 	return err
 }
 

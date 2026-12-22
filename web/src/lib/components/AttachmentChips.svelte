@@ -82,11 +82,19 @@ function promptField(): HTMLElement | undefined {
 
 	pre {
 		flex-basis: 100%;
+		min-width: 0;
 		margin: 0;
 		max-height: 12rem;
 		overflow: auto;
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
 		font-family: var(--face-mono);
+	}
+
+	@media (pointer: coarse), (max-width: 20rem) {
+		button {
+			min-width: var(--control-height-coarse);
+			min-height: var(--control-height-coarse);
+		}
 	}
 </style>

@@ -120,14 +120,30 @@ func CanonicalWorkspace(cwd string) string {
 
 func TrustWorkspace(home, cwd string) error {
 	clean := CanonicalWorkspace(cwd)
-	trusted, err := TrustedWorkspaces(home)
+	unlock, err := auth.LockHome(home)
+	if err != nil {
+		return fmt.Errorf("lock settings write: %w", err)
+	}
+	defer func() { _ = unlock() }()
+	path := filepath.Join(home, "settings.toml")
+	raw, err := readSettingsFile(path)
 	if err != nil {
 		return err
+	}
+	original, doc, err := decodeSettingsDocument(path, raw)
+	if err != nil {
+		return err
+	}
+	var trusted []string
+	if original != nil {
+		trusted = original.MCPTrustedWorkspaces
 	}
 	if slices.Contains(trusted, clean) {
 		return nil
 	}
-	return WriteSettings(home, SettingEdit{Key: "mcp_trusted_workspaces", Value: append(trusted, clean)})
+	doc["mcp_trusted_workspaces"] = append(trusted, clean)
+	_, err = persistSettingsDocument(home, path, doc, original)
+	return err
 }
 
 func splitSettingKey(key string) ([]string, error) {

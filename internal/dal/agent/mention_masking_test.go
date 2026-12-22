@@ -12,7 +12,7 @@ import (
 func TestMaskedModelMentionOmittedFromJournalAndRequest(t *testing.T) {
 	t.Parallel()
 	const secret = "private-model-42"
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{secret, `^openai/hidden-model$`})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{secret, `^openai/hidden-model$`})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func checkMaskedJournalMentions(t *testing.T, records []event.Seqd, secret strin
 
 func TestReplayOmitsMaskedModelMention(t *testing.T) {
 	t.Parallel()
-	store, err := auth.NewWithPatterns(t.TempDir(), []string{"private-model-42"})
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{"private-model-42"})
 	if err != nil {
 		t.Fatal(err)
 	}

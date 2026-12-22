@@ -149,6 +149,11 @@ func (s *Service) execute(ctx context.Context, job Job) jobOutcome {
 	if err != nil {
 		return s.settle(ctx, job.Usage, err)
 	}
+	if job.Kind == JobTriage {
+		if _, err = LoadCharter(tree.Dir); err != nil {
+			return s.settle(ctx, job.Usage, err)
+		}
+	}
 	result, err := s.deps.Graphs.Run(ctx, GraphRun{
 		JobID: job.ID, Graph: graph, Workspace: tree.Dir, Model: s.cfg.Model,
 		Limit: s.budgetLimits().Job, Spent: job.Usage,
@@ -227,7 +232,7 @@ func jobGraph(job Job, profile string) (scripthost.Graph, error) {
 }
 
 func (s *Service) discard(ctx context.Context, job Job) {
-	if err := s.deps.Worktrees.Remove(ctx, job.Repository, job.ID); err != nil {
+	if err := s.deps.Worktrees.Remove(context.WithoutCancel(ctx), job.Repository, job.ID); err != nil {
 		s.deps.Logger.Warn("daltoki: worktree was not removed", "job", job.ID, "error", err)
 	}
 }
@@ -382,7 +387,7 @@ func (s *Service) reclaimJobThreads(ctx context.Context, job Job) Usage {
 	if reclaimer == nil {
 		return usage
 	}
-	for _, recorded := range job.Threads {
+	for _, recorded := range job.Threads[job.runThreads:] {
 		reclaimed, err := reclaimer.ReclaimThread(ctx, recorded.Thread)
 		if err != nil {
 			s.deps.Logger.Warn("daltoki: recovered thread was not reconciled", "job", job.ID, "thread", recorded.Thread, "error", err)

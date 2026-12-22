@@ -56,6 +56,7 @@ type loginPanel struct {
 	flow       string
 	txID       string
 	pendingKey string
+	keyStart   string
 	submitting bool
 	url        string
 	code       string
@@ -99,6 +100,13 @@ func (m *model) closeLogin() {
 	}
 	m.login = nil
 	m.input.field = textField{}
+}
+
+func (m *model) closeSignedInLogin() {
+	if m.conn.startup == startupSignIn {
+		m.conn.startup = startupModel
+	}
+	m.closeLogin()
 }
 
 func (m *model) signedIn(provider string) {
@@ -606,7 +614,7 @@ func (m *model) leaveAPIKey() tea.Cmd {
 	panel := m.login
 	id := panel.txID
 	m.input.field = textField{}
-	panel.err, panel.txID, panel.pendingKey, panel.submitting = "", "", "", false
+	panel.err, panel.txID, panel.pendingKey, panel.keyStart, panel.submitting = "", "", "", "", false
 	panel.phase, panel.cursor = loginMethods, 0
 	if id == "" {
 		return nil
@@ -644,7 +652,7 @@ func (m *model) startLogin(method loginMethod) tea.Cmd {
 	switch method.kind {
 	case rpc.AuthFlowAPIKey:
 		panel.phase = loginAPIKey
-		panel.flow, panel.txID, panel.pendingKey, panel.submitting = rpc.AuthFlowAPIKey, "", "", false
+		panel.flow, panel.txID, panel.pendingKey, panel.keyStart, panel.submitting = rpc.AuthFlowAPIKey, "", "", "", false
 		m.input.field = textField{}
 		return nil
 	case removeSlotKind:
@@ -691,7 +699,8 @@ func (m *model) submitAPIKey() tea.Cmd {
 		Flow:        rpc.AuthFlowAPIKey,
 		OperationID: rpc.NewOperationID(),
 	}
-	return m.call("loginKeyStart", rpc.MethodAuthStart, params, new(rpc.AuthStatus), "")
+	panel.keyStart = params.OperationID
+	return m.call("loginKeyStart", rpc.MethodAuthStart, params, new(rpc.AuthStatus), params.OperationID)
 }
 
 func (m *model) submitAuthKey(txID, key string) tea.Cmd {

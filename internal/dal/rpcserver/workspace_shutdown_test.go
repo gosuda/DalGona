@@ -265,6 +265,7 @@ func requireCloseAfterUploadReleased(t *testing.T, blocker *blockingStageRunner)
 }
 
 func TestWorkspaceShutdownDefersCloseUntilUploadReleased(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	stage := armBlockingUploadStage(t, r, &atomic.Bool{})
 	r.openHost()
@@ -286,6 +287,7 @@ func TestWorkspaceShutdownDefersCloseUntilUploadReleased(t *testing.T) {
 }
 
 func TestWorkspaceShutdownClosesWhenUploadNeverReleases(t *testing.T) {
+	t.Parallel()
 	r := newRig(t, "")
 	started := make(chan struct{})
 	release := make(chan struct{})

@@ -209,7 +209,7 @@ func (p *Pool) Resolve(ctx context.Context, req ResolveRequest) (Lease, error) {
 	if err := ctx.Err(); err != nil {
 		return Lease{}, err
 	}
-	if err := p.store.AdoptExternalChanges(); err != nil {
+	if err := p.store.AdoptExternalChanges(ctx); err != nil {
 		return Lease{}, fmt.Errorf("adopt external auth changes: %w", err)
 	}
 	candidates, err := p.orderedCandidates(ctx, req)
@@ -222,6 +222,9 @@ func (p *Pool) Resolve(ctx context.Context, req ResolveRequest) (Lease, error) {
 	summaries := make([]SlotSummary, 0, len(candidates))
 	for _, item := range candidates {
 		lease, summary, ok := p.tryCandidate(ctx, req, item)
+		if err := ctx.Err(); err != nil {
+			return Lease{}, err
+		}
 		if ok {
 			p.pinSticky(req.SessionID, req.Provider, isInteractiveLeadRole(req.Role), lease.SlotID)
 			return lease, nil
@@ -242,22 +245,20 @@ func (p *Pool) EnsureFresh(ctx context.Context, provider string, slot int) (auth
 	if !needsProactiveRefresh(cred, p.now()) {
 		return cred, nil
 	}
-	refreshed, err := p.refreshSlot(ctx, provider, cred.IdentityKey(), "", false)
+	refreshed, err := p.refreshSlot(ctx, provider, cred.ID, "", false)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return auth.Credential{}, ctxErr
+	}
 	if err != nil {
 		p.stampRefreshError(candidate{
 			index:      slot,
-			slotID:     provider + ":" + cred.IdentityKey(),
+			slotID:     provider + ":" + cred.ID,
 			label:      cred.DisplayLabel(slot),
 			credential: cred,
 		}, err, p.now())
 		return auth.Credential{}, err
 	}
-	oldID := provider + ":" + cred.IdentityKey()
-	newID := provider + ":" + refreshed.IdentityKey()
-	p.clearState(oldID)
-	if newID != oldID {
-		p.clearState(newID)
-	}
+	p.clearState(provider + ":" + cred.ID)
 	return refreshed, nil
 }
 
@@ -265,7 +266,7 @@ func (p *Pool) loadSlot(ctx context.Context, provider string, slot int) (auth.Cr
 	if p.store == nil {
 		return auth.Credential{}, errors.New("auth pool: nil store")
 	}
-	if err := p.store.AdoptExternalChanges(); err != nil {
+	if err := p.store.AdoptExternalChanges(ctx); err != nil {
 		return auth.Credential{}, fmt.Errorf("adopt external auth changes: %w", err)
 	}
 	slots, err := p.store.StoredSlots(ctx, provider)
@@ -294,6 +295,13 @@ func (p *Pool) Recover(ctx context.Context, req RecoverRequest) (Recovery, error
 			return refreshed, nil
 		}
 	}
+	return p.rotateAfterFailure(ctx, req, kind)
+}
+
+func (p *Pool) rotateAfterFailure(ctx context.Context, req RecoverRequest, kind FailureKind) (Recovery, error) {
+	if err := ctx.Err(); err != nil {
+		return Recovery{}, err
+	}
 	p.recordFailure(req, kind)
 	nextReq := req.ResolveRequest
 	nextReq.Tried = cloneTried(req.Tried, req.Current.SlotID)
@@ -306,7 +314,7 @@ func (p *Pool) Recover(ctx context.Context, req RecoverRequest) (Recovery, error
 }
 
 func (p *Pool) Summaries(ctx context.Context, provider, apiEnv string) ([]SlotSummary, error) {
-	if err := p.store.AdoptExternalChanges(); err != nil {
+	if err := p.store.AdoptExternalChanges(ctx); err != nil {
 		return nil, fmt.Errorf("adopt external auth changes: %w", err)
 	}
 	candidates, err := p.orderedCandidates(ctx, ResolveRequest{Provider: provider, APIKeyEnv: apiEnv})
@@ -360,7 +368,7 @@ func (p *Pool) orderedCandidates(ctx context.Context, req ResolveRequest) ([]can
 		seen[id] = true
 		items = append(items, candidate{
 			index:      index,
-			slotID:     id,
+			slotID:     req.Provider + ":" + cred.ID,
 			label:      cred.DisplayLabel(index),
 			credential: cred,
 		})
@@ -403,7 +411,10 @@ func (p *Pool) tryCandidate(ctx context.Context, req ResolveRequest, item candid
 	}
 	cred := item.credential
 	if needsProactiveRefresh(cred, now) && item.index >= 0 {
-		refreshed, err := p.refreshSlot(ctx, req.Provider, cred.IdentityKey(), "", false)
+		refreshed, err := p.refreshSlot(ctx, req.Provider, cred.ID, "", false)
+		if ctx.Err() != nil {
+			return Lease{}, SlotSummary{}, false
+		}
 		if err != nil {
 			p.stampRefreshError(item, err, now)
 			return Lease{}, p.summaryFor(req.Provider, item, now, ""), false
@@ -454,7 +465,7 @@ func (p *Pool) checkReserve(req ResolveRequest, item candidate) (bool, SlotSumma
 	if p.remainingPct == nil || limit <= 0 || isInteractiveLeadRole(req.Role) {
 		return false, SlotSummary{}
 	}
-	remaining, ok := p.remainingPct(req.Provider, item.slotID)
+	remaining, ok := p.remainingPct(req.Provider, req.Provider+":"+item.credential.IdentityKey())
 	if !ok || remaining > limit {
 		return false, SlotSummary{}
 	}
@@ -469,7 +480,10 @@ func (p *Pool) checkReserve(req ResolveRequest, item candidate) (bool, SlotSumma
 }
 
 func (p *Pool) tryStepBRefresh(ctx context.Context, req RecoverRequest) (Recovery, bool) {
-	refreshed, err := p.refreshSlot(ctx, req.Provider, req.Current.Credential.IdentityKey(), req.Current.Credential.Access, true)
+	refreshed, err := p.refreshSlot(ctx, req.Provider, req.Current.Credential.ID, req.Current.Credential.Access, true)
+	if ctx.Err() != nil {
+		return Recovery{}, false
+	}
 	if err != nil {
 		p.stampRefreshError(candidate{
 			index:      req.Current.SlotIndex,
@@ -491,12 +505,12 @@ func (p *Pool) tryStepBRefresh(ctx context.Context, req RecoverRequest) (Recover
 	return Recovery{Lease: lease, Action: ActionRefreshSame, Notice: notice}, true
 }
 
-func (p *Pool) refreshSlot(ctx context.Context, provider, identityKey, rejectedAccess string, forced bool) (auth.Credential, error) {
+func (p *Pool) refreshSlot(ctx context.Context, provider, slotID, rejectedAccess string, forced bool) (auth.Credential, error) {
 	def, ok := p.lookup(provider)
 	if !ok {
 		return auth.Credential{}, fmt.Errorf("no OAuth provider definition for %s", provider)
 	}
-	return p.store.RefreshSlotUnderLock(ctx, provider, identityKey, func(callCtx context.Context, current auth.Credential) (auth.Credential, bool, error) {
+	return p.store.RefreshSlotUnderLock(ctx, provider, slotID, func(callCtx context.Context, current auth.Credential) (auth.Credential, bool, error) {
 		now := p.now()
 		if adopted, ok := adoptAlreadyRefreshed(current, rejectedAccess, forced, now); ok {
 			return adopted, false, nil

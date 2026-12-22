@@ -16,6 +16,9 @@ import (
 const (
 	checkConfig   = "config-bijection"
 	configSpecRel = "docs/dal/spec/config.md"
+	keysTag       = "keys"
+	keymapRel     = "internal/dal/tui/keymap.go"
+	keyActionType = "keyAction"
 )
 
 var topDocStructs = []string{"fileDoc", "tableFileDoc", "arrayFileDoc"}
@@ -25,6 +28,7 @@ type configSchema struct {
 	structKeys map[string]map[string]string
 	embeds     map[string][]string
 	allKeys    map[string]bool
+	keyActions map[string]bool
 }
 
 type docKeyRef struct {
@@ -93,6 +97,9 @@ func (s configSchema) allows(ref docKeyRef) bool {
 	if ref.key == "" {
 		return true
 	}
+	if ref.section == keysTag && s.keyActions != nil {
+		return s.keyActions[ref.key]
+	}
 	return s.anyStructHasKey(structNames, ref.key)
 }
 
@@ -129,8 +136,8 @@ func loadConfigSchema(root string) (configSchema, []Finding) {
 		parsedAny = true
 	}
 	schema.finalize()
-	if !parsedAny || len(schema.allKeys) == 0 {
-		return schema, []Finding{{Check: checkConfig, File: "internal/dal/config", Symbol: "toml", Want: "struct toml tags", Got: "none"}}
+	if findings := schema.checkLoaded(root, parsedAny); len(findings) > 0 {
+		return schema, findings
 	}
 	return schema, nil
 }
@@ -259,6 +266,9 @@ func fieldElementTypeName(expr ast.Expr) string {
 	case *ast.ArrayType:
 		return fieldElementTypeName(t.Elt)
 	case *ast.MapType:
+		if isStringMapType(t) {
+			return "map[string]string"
+		}
 		return fieldElementTypeName(t.Value)
 	default:
 		return ""
@@ -326,7 +336,7 @@ func parseConfigTableLine(lineNo int, trimmed, section string, inKeyTable bool, 
 	if len(cells) < 2 || isSeparatorRow(cells) {
 		return inKeyTable, refs
 	}
-	if cells[0] == "Key" {
+	if cells[0] == "Key" || (cells[0] == "Action" && section == keysTag) {
 		return true, refs
 	}
 	if !inKeyTable {
@@ -356,4 +366,96 @@ func parseConfigProseLine(lineNo int, trimmed string, refs []docKeyRef) (string,
 		return m[1], refs
 	}
 	return "", refs
+}
+
+func isStringMapType(expr ast.Expr) bool {
+	mt, ok := expr.(*ast.MapType)
+	if !ok {
+		return false
+	}
+	return isIdentName(mt.Key, "string") && isIdentName(mt.Value, "string")
+}
+
+func isIdentName(expr ast.Expr, name string) bool {
+	id, ok := expr.(*ast.Ident)
+	return ok && id.Name == name
+}
+
+func (s *configSchema) checkLoaded(root string, parsedAny bool) []Finding {
+	if !parsedAny || len(s.allKeys) == 0 {
+		return []Finding{{Check: checkConfig, File: "internal/dal/config", Symbol: "toml", Want: "struct toml tags", Got: "none"}}
+	}
+	if !slices.Contains(s.topKeys[keysTag], "map[string]string") {
+		return nil
+	}
+	actions, findings := loadKeyActions(root)
+	if len(findings) > 0 {
+		return findings
+	}
+	s.keyActions = actions
+	return nil
+}
+
+func loadKeyActions(root string) (map[string]bool, []Finding) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, filepath.Join(root, filepath.FromSlash(keymapRel)), nil, 0)
+	if err != nil {
+		return nil, []Finding{missingFileFinding(checkConfig, keymapRel, err)}
+	}
+	if !hasKeyActionType(file) {
+		return nil, []Finding{{Check: checkConfig, File: keymapRel, Symbol: keyActionType, Want: "keyAction type", Got: "none"}}
+	}
+	actions := collectKeyActions(file)
+	if len(actions) == 0 {
+		return nil, []Finding{{Check: checkConfig, File: keymapRel, Symbol: keyActionType, Want: "keyAction constants", Got: "none"}}
+	}
+	return actions, nil
+}
+
+func hasKeyActionType(file *ast.File) bool {
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if ok && ts.Name.Name == keyActionType && isIdentName(ts.Type, "string") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func collectKeyActions(file *ast.File) map[string]bool {
+	actions := map[string]bool{}
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+		recordKeyActionConsts(gen, actions)
+	}
+	return actions
+}
+
+func recordKeyActionConsts(decl *ast.GenDecl, actions map[string]bool) {
+	for _, spec := range decl.Specs {
+		vs, ok := spec.(*ast.ValueSpec)
+		if !ok {
+			continue
+		}
+		if !isIdentName(vs.Type, keyActionType) {
+			continue
+		}
+		for i := range vs.Names {
+			if i >= len(vs.Values) {
+				continue
+			}
+			if value, ok := stringLitValue(vs.Values[i]); ok {
+				actions[value] = true
+			}
+		}
+	}
 }

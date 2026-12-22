@@ -250,7 +250,7 @@ func (s *screenState) panelBodyCapacity(p *panelView, rows int) int {
 		p.actions = s.panelActions(p.actions, actionRows)
 	}
 	p.actions = p.actions[max(0, len(p.actions)-max(rows-1, 0)):]
-	if p.decision && p.layout == panelApproval && len(p.actions) > 0 && !strings.Contains(p.actions[len(p.actions)-1], approvalReviewKey) {
+	if p.decision && p.layout == panelApproval && len(p.actions) > 0 && !strings.Contains(p.actions[len(p.actions)-1], s.keys.label(keyReview)) {
 		p.actions[len(p.actions)-1] = s.compactApprovalHint(original[len(original)-1])
 	}
 	p.preview = p.preview[:min(len(p.preview), max(0, rows-len(p.actions)-2))]
@@ -377,11 +377,10 @@ func (s *screenState) panelWindow(p panelView, rows int) (int, []string, []strin
 	if p.layout == panelApproval {
 		return s.approvalWindow(p, rows)
 	}
-	icons := s.iconSet()
 	if s.compactPanel(p.layout) {
-		return icons.compactWindow(p, rows)
+		return s.compactWindow(p, rows)
 	}
-	start, shown := icons.bodyWindow(p, rows)
+	start, shown := s.bodyWindow(p, rows)
 	if rows <= 1 || len(shown) < rows {
 		return start, shown, nil
 	}
@@ -399,11 +398,12 @@ func (s *screenState) panelWindow(p panelView, rows int) (int, []string, []strin
 		if len(items)+reserved == rows {
 			return start, items, cue
 		}
-		start, shown = icons.bodyWindow(p, rows-reserved+1)
+		start, shown = s.bodyWindow(p, rows-reserved+1)
 	}
 }
 
-func (icons *iconSet) bodyWindow(p panelView, rows int) (int, []string) {
+func (s *screenState) bodyWindow(p panelView, rows int) (int, []string) {
+	icons := s.iconSet()
 	if rows <= 0 {
 		return 0, nil
 	}
@@ -412,7 +412,7 @@ func (icons *iconSet) bodyWindow(p panelView, rows int) (int, []string) {
 		return start, p.body[start:end]
 	}
 	start, end = bodySpan(p, rows-1)
-	cue := fmt.Sprintf("%s %d more lines", icons.overflow, len(p.body)-end) + icons.hint(" · Ctrl+O full view · ↑/↓ scroll")
+	cue := fmt.Sprintf("%s %d more lines", icons.overflow, len(p.body)-end) + icons.hint(" · "+s.keys.label(keyReview)+" full view · ↑/↓ scroll")
 	return start, append(p.body[start:end:end], cue)
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/failure"
 )
@@ -45,6 +46,40 @@ func TestFailuresListsAndPrintsTheReportText(t *testing.T) {
 	}
 	if stdout.String() != failure.ReportText(record) {
 		t.Fatalf("report = %q, want the shared report text", stdout.String())
+	}
+}
+
+func TestFailuresListsEveryRecordNewestFirst(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("DAL_HOME", home)
+	store, err := failure.Open(t.Context(), failure.Options{Home: home, Product: "dal", Masker: passthroughMasker{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	want := make([]string, 0, 130)
+	for i := range 130 {
+		record, captureErr := store.Capture(t.Context(), failure.Input{
+			Product: "dal", Class: failure.ClassTool, Tool: "exec", Err: errors.New("exec: start: fork failed"), Origin: failure.OriginMain,
+			Time: now.Add(-time.Duration(i) * time.Minute),
+		})
+		if captureErr != nil {
+			t.Fatal(captureErr)
+		}
+		want = append(want, record.ID)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"failures"}, strings.NewReader(""), &stdout, &stderr); code != 0 {
+		t.Fatalf("dal failures exit = %d, stderr %q", code, stderr.String())
+	}
+	lines := strings.Split(strings.TrimSuffix(stdout.String(), "\n"), "\n")
+	got := make([]string, 0, len(lines))
+	for _, line := range lines[:len(lines)-1] {
+		id, _, _ := strings.Cut(line, "  ")
+		got = append(got, id)
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("listed %d ids %v, want all %d newest first %v", len(got), got, len(want), want)
 	}
 }
 

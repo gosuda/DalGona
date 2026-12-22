@@ -213,9 +213,8 @@ func (a *actor) submitTurn(ctx context.Context, message event.UserMessage, inher
 	if _, err := a.append(ctx, batch...); err != nil {
 		return err
 	}
-	a.settleMailSenders(ctx, pending, turnID)
 	a.autoContinue = true
-	a.spawnTurn(turnID)
+	a.spawnMailTurn(turnID, pending)
 	return nil
 }
 
@@ -358,7 +357,11 @@ func (a *actor) forkSource(lastTurn string) forkSource {
 			return forkSource{err: notOnPathError(lastTurn)}
 		}
 	}
-	events := forkEvents(a.records, path[:end], a.forkMailPrompts(path[:end]))
+	prompts, err := a.forkMailPrompts(path[:end])
+	if err != nil {
+		return forkSource{err: err}
+	}
+	events := forkEvents(a.records, path[:end], prompts)
 	return forkSource{created: a.t.created, bound: a.state.Runner, events: events}
 }
 
@@ -376,7 +379,7 @@ func (a *actor) forkPath() []event.Seqd {
 	return path
 }
 
-func forkEvents(records, path []event.Seqd, mailPrompts map[string]string) []event.Seqd {
+func forkEvents(records, path []event.Seqd, mailPrompts map[string]event.UserMessage) []event.Seqd {
 	events := make([]event.Seqd, 0, len(path))
 	for _, item := range records {
 		if len(path) == 0 {
@@ -384,8 +387,9 @@ func forkEvents(records, path []event.Seqd, mailPrompts map[string]string) []eve
 		}
 		if item.Seq == path[0].Seq {
 			if message, ok := item.Event.(event.UserMessage); ok {
-				message.Text = cmp.Or(mailPrompts[message.ItemID], message.Text)
-				item.Event = message
+				if prompt, found := mailPrompts[message.ItemID]; found {
+					item.Event = prompt
+				}
 			}
 			events, path = append(events, item), path[1:]
 			continue

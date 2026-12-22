@@ -68,13 +68,21 @@ The gate MUST detect a changed case file, harness file, or plan. The gate MUST N
 
 `init` MUST refuse an empty list of case, harness, or change paths.
 
+`init` MUST refuse a flow that already exists.
+
 Every case, harness, and change path MUST name an existing file or directory inside the workspace.
 
 An off-limits path MUST stay inside the workspace.
 
+A case, harness, change, or off-limits path MUST NOT name the workspace root.
+
 A change path MUST NOT overlap a case, harness, or off-limits path. Two paths overlap when one equals the other or names a directory that contains it.
 
 `plan` MUST refuse a hold list of more than 8 metrics, or a hold list that includes the target.
+
+`plan` MUST refuse `direction`, `hold`, or `directions` without a `target`, even when the supplied value is `null`.
+
+`plan` MUST accept only `higher` or `lower` for an explicit `direction` or a `directions` value. Only an omitted `direction` MAY select the target default.
 
 `plan` MUST refuse reps outside 1 to 20, and MUST refuse fewer reps after a baseline round.
 

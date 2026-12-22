@@ -46,7 +46,12 @@ func composerStateFor(t *testing.T, tc wrapCase) model {
 
 func dockTopOffset(m model) int {
 	lines := m.dockLines()
-	if len(lines) > 0 && lines[0] == dockHairline(&m.screen, terminalWidth(m.screen.width)) {
+	panelShown := len(m.panelLines()) > 0
+	want := terminalWidth(m.screen.width)
+	if panelShown {
+		want = panelRowWidth(&m.screen)
+	}
+	if len(lines) > 0 && (lines[0] == dockHairline(&m.screen, want) || dockRuleCue(&m, stripANSI(lines[0]), want, panelShown)) {
 		return 1
 	}
 	return 0

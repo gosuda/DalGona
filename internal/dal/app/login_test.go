@@ -15,7 +15,7 @@ import (
 )
 
 func TestLoginMalformedWorkersAIKeyShowsFormatSentence(t *testing.T) {
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,11 +83,11 @@ func TestLoginDeviceAuthSignsInWithoutABrowser(t *testing.T) {
 	if !strings.Contains(stdout.String(), want) || !strings.Contains(stdout.String(), "logged in to chatgpt") {
 		t.Fatalf("stdout %q, want the device prompt and the success line", stdout.String())
 	}
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !hasChatGPTDeviceCredential(store) {
+	if !hasChatGPTDeviceCredential(t, store) {
 		t.Fatal("device login did not store the ChatGPT OAuth credential")
 	}
 }
@@ -111,8 +111,9 @@ func chatGPTDeviceLookup(t *testing.T, baseURL string) func(string) (oauth.Provi
 	}
 }
 
-func hasChatGPTDeviceCredential(store *auth.Store) bool {
-	for _, entry := range store.Entries() {
+func hasChatGPTDeviceCredential(t *testing.T, store *auth.Store) bool {
+	t.Helper()
+	for _, entry := range storedEntries(t, store) {
 		if entry.ID == "chatgpt" && entry.Credential.Type == "oauth" && entry.Credential.Access == "chatgpt-device-access" {
 			return true
 		}
@@ -132,7 +133,7 @@ func TestLoginDeviceAuthRejectsOtherProviders(t *testing.T) {
 }
 
 func TestLoginDeviceReportsMissingFlowFromDeviceCode(t *testing.T) {
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

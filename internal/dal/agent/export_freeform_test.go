@@ -49,7 +49,7 @@ func TestExportContextFreeformMasksTextAndPreservesArgumentTypes(t *testing.T) {
 		t.Fatal("export leaked the later-registered secret")
 	}
 	got := decodeContextExportCalls(t, content)
-	const mask = "{{secret:auth:stub}}"
+	mask := authSlotPlaceholder(t, h.cfg.Auth, "stub")
 	want := map[string]contextExportCall{
 		"p1": {ID: "p1", Name: "apply_patch", Freeform: true, Args: strings.ReplaceAll(input, marker, mask)},
 		"r1": {ID: "r1", Name: "read", Freeform: false, Args: map[string]any{"path": mask + ".txt", "limit": float64(2)}},

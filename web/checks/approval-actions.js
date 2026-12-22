@@ -11,28 +11,48 @@
 	const diffs = card.querySelectorAll("details.file-change").length;
 	if (diffs < 3)
 		failures.push(`diffs: ${diffs} shown (want at least 3 long diffs)`);
-	const originalScroll = body.scrollTop;
+	const owners = [card, ...card.querySelectorAll("*")].filter(
+		(node) =>
+			node.scrollHeight > node.clientHeight &&
+			["auto", "scroll"].includes(getComputedStyle(node).overflowY),
+	);
+	if (owners.length !== 1)
+		return {
+			ok: false,
+			failures: [
+				...failures,
+				`approval: ${owners.length} scroll owners (want 1)`,
+			],
+		};
+	const [owner] = owners;
+	if (owner !== card && owner !== body)
+		return {
+			ok: false,
+			failures: [...failures, "approval: unexpected nested scroll owner"],
+		};
+	const originalScroll = owner.scrollTop;
 	const dock = document.querySelector(".dock");
 	const dockScroll = dock ? dock.scrollTop : 0;
 	if (dock) dock.scrollTop = 0;
-	const box = body.getBoundingClientRect();
-	if (body.clientHeight < 36 || box.height < 36)
-		failures.push(
-			`request details: height ${body.clientHeight} (want readable height >= 36)`,
-		);
+	const box = owner.getBoundingClientRect();
+	if (body.clientHeight < 36 || owner.clientHeight < 36 || box.height < 36)
+		failures.push("request details: less than 36px readable height");
 	if (box.top < 0 || box.bottom > innerHeight)
-		failures.push("request details: outside the viewport");
-	if (!["auto", "scroll"].includes(getComputedStyle(body).overflowY))
-		failures.push("request details: not a scroll region");
-	body.scrollTop = body.scrollHeight;
+		failures.push("approval scroll owner: outside the viewport");
+	owner.scrollTop = owner.scrollHeight;
 	await new Promise((resolve) => requestAnimationFrame(resolve));
-	if (body.scrollHeight > body.clientHeight && body.scrollTop === 0)
-		failures.push("request details: did not scroll");
+	if (owner.scrollTop === 0) failures.push("approval: did not scroll");
 	const controls = [...card.querySelectorAll(".request-actions button")];
 	if (controls.length !== 4)
 		failures.push("request actions: want all four controls");
 	for (const node of [card.querySelector("h2"), ...controls]) {
 		if (!node) continue;
+		if (owner === card) {
+			const target = node.getBoundingClientRect();
+			owner.scrollTop +=
+				Math.min(0, target.top - box.top) +
+				Math.max(0, target.bottom - box.bottom);
+		}
 		const rect = node.getBoundingClientRect();
 		const label = node.textContent.trim();
 		if (
@@ -51,6 +71,7 @@
 		if (node instanceof HTMLButtonElement && rect.height < 36)
 			failures.push(`${label}: target height ${rect.height} (want >= 36)`);
 	}
+	owner.scrollTop = owner.scrollHeight;
 	const composer = document.querySelector('[aria-label="Message composer"]');
 	const actions = card.querySelector(".request-actions");
 	if (actions) {
@@ -168,12 +189,12 @@
 	}
 	if (dock) dock.scrollTop = 0;
 	const heading = card.querySelector("#request-title");
-	const step = Math.max(48, body.clientHeight - 48);
-	body.scrollTop = 0;
+	const step = Math.max(48, owner.clientHeight - 48);
+	owner.scrollTop = 0;
 	if (!heading) {
 		failures.push("request title: not found");
 	} else {
-		heading.focus();
+		heading.focus({ preventScroll: true });
 		heading.dispatchEvent(
 			new KeyboardEvent("keydown", {
 				key: "PageDown",
@@ -182,17 +203,17 @@
 			}),
 		);
 		await new Promise((resolve) => requestAnimationFrame(resolve));
-		if (Math.abs(body.scrollTop - step) > 1)
+		if (Math.abs(owner.scrollTop - step) > 1)
 			failures.push(
-				`request details: PageDown moved ${Math.round(body.scrollTop)} (want ${Math.round(step)})`,
+				`request details: PageDown moved ${Math.round(owner.scrollTop)} (want ${Math.round(step)})`,
 			);
 	}
-	body.scrollTop = 0;
+	owner.scrollTop = 0;
 	const inside = body.querySelector("pre");
 	if (!inside) {
 		failures.push("pre: not found");
 	} else {
-		inside.dispatchEvent(
+		const native = inside.dispatchEvent(
 			new KeyboardEvent("keydown", {
 				key: "PageDown",
 				bubbles: true,
@@ -200,12 +221,13 @@
 			}),
 		);
 		await new Promise((resolve) => requestAnimationFrame(resolve));
-		if (body.scrollTop !== 0)
+		if (!native) failures.push("request details: inner PageDown canceled");
+		if (owner.scrollTop !== 0)
 			failures.push(
-				`request details: PageDown on the inner pre moved ${Math.round(body.scrollTop)} (want 0)`,
+				`request details: PageDown on the inner pre moved ${Math.round(owner.scrollTop)} (want 0)`,
 			);
 	}
-	body.scrollTop = originalScroll;
+	owner.scrollTop = originalScroll;
 	if (dock) dock.scrollTop = dockScroll;
 	return { ok: failures.length === 0, failures };
 })();

@@ -50,7 +50,7 @@ type failureLogRig struct {
 
 func withFailureLog(rig *failureLogRig) func(*harness) {
 	return func(h *harness) {
-		masker, err := auth.Load(h.home)
+		masker, err := auth.Load(h.t.Context(), h.home)
 		if err != nil {
 			h.t.Fatal(err)
 		}

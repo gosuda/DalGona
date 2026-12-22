@@ -34,6 +34,9 @@ interface Props {
 	total: number;
 	subagent: string | null;
 	submission: QuestionSubmission | null;
+	basicAnswers?:
+		| WeakMap<QuestionRequest, readonly QuestionSelection[]>
+		| undefined;
 	onSubmit: (
 		request: QuestionRequest,
 		selections: readonly QuestionSelection[],
@@ -50,6 +53,7 @@ let {
 	total,
 	subagent,
 	submission,
+	basicAnswers,
 	onSubmit,
 	onDismiss,
 	onAnnounce,
@@ -93,8 +97,16 @@ $effect(() => {
 $effect(() => {
 	if (request.expiresAt !== undefined) return;
 	void request.id;
-	selections = untrack(() => submission?.selections ?? []);
-	heading?.focus();
+	selections = untrack(
+		() => basicAnswers?.get(request) ?? submission?.selections ?? [],
+	);
+});
+
+let focusedRequest: QuestionRequest | undefined;
+$effect(() => {
+	if (request === focusedRequest || holdFocus || !heading) return;
+	focusedRequest = request;
+	heading.focus();
 });
 
 function selectionAt(index: number): QuestionSelection {
@@ -105,6 +117,7 @@ function update(index: number, next: QuestionSelection): void {
 	const copy = request.questions.map((_, entry) => selectionAt(entry));
 	copy[index] = next;
 	selections = copy;
+	basicAnswers?.set(request, copy);
 }
 
 function choose(index: number, question: QuestionItem, label: string): void {

@@ -4,20 +4,30 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestRunOnMailToggleWakesHeldMail(t *testing.T) {
 	t.Parallel()
 	fx := testFixture(t)
 	var woken []string
+	delivered := make(chan struct{})
+	signal := sync.OnceFunc(func() { close(delivered) })
 	fx.svc.continueForMail = func(_ context.Context, threadID string) error {
 		woken = append(woken, threadID)
+		signal()
 		return nil
 	}
 	ctx := context.Background()
 	requirePostboxStatus(t, fx.svc, fx.idA, PostboxStatus{})
 	mustPost(t, bindSender(t, fx.svc, fx.idB), "call-1", fx.idA, "b to a")
+	select {
+	case <-delivered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing delivery wake")
+	}
 	requirePostboxStatus(t, fx.svc, fx.idA, PostboxStatus{Pending: 1})
 	if err := fx.svc.SetRunOnMail(ctx, fx.idA, true); err != nil {
 		t.Fatal(err)

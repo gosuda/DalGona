@@ -50,6 +50,40 @@ func TestCollectExecKillsWhenReadFailsWhileAlive(t *testing.T) {
 	}
 }
 
+type delayedKillRunner struct {
+	runner.Runner
+	exitAt time.Time
+}
+
+func (r *delayedKillRunner) Signal(_ context.Context, _ string, signal runner.Signal) error {
+	if signal == runner.SignalKill {
+		time.Sleep(2 * time.Second)
+		r.exitAt = time.Now().Add(150 * time.Millisecond)
+	}
+	return nil
+}
+
+func (r *delayedKillRunner) Read(ctx context.Context, _ string, offset int64) (runner.Output, error) {
+	if err := ctx.Err(); err != nil {
+		return runner.Output{}, err
+	}
+	if r.exitAt.IsZero() || time.Now().Before(r.exitAt) {
+		return runner.Output{Alive: true, Next: offset}, nil
+	}
+	return runner.Output{Data: []byte("tail"), Next: offset + 4, Exit: &runner.Exit{Code: 137}}, nil
+}
+
+func TestCollectExecConfirmsExitAfterSlowKill(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		result, err := collectExec(ctx, &delayedKillRunner{}, "exec-1", ExecSpec{})
+		if err != nil || result.ExitCode != 137 || string(result.Output) != "tail" {
+			t.Fatalf("slow KILL lost confirmed exit or final output: %+v, %v", result, err)
+		}
+	})
+}
+
 type stalledExecRunner struct {
 	runner.Runner
 	stop       context.Context

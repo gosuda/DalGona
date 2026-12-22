@@ -75,7 +75,7 @@ func TestRegistryReadsKeysStoredByAnotherProcess(t *testing.T) {
 	t.Cleanup(server.Close)
 	t.Setenv("OPENAI_BASE_URL", server.URL)
 	t.Setenv("OPENAI_API_KEY", "")
-	daemonStore, err := auth.Load(home)
+	daemonStore, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestRegistryReadsKeysStoredByAnotherProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	login, err := auth.Load(home)
+	login, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,11 +146,17 @@ func TestOAuthRefreshIsSavedThroughTheHostStore(t *testing.T) {
 	if want := (oauth.Token{Access: "fresh-access", Refresh: "fresh-refresh", Account: "acct-7"}); token != want {
 		t.Fatalf("token = %+v, want %+v", token, want)
 	}
+	requireSavedRefresh(t, home)
+}
+
+func requireSavedRefresh(t *testing.T, home string) {
+	t.Helper()
 	saved, err := loadCredential(t, home, "chatgpt")
-	if err != nil || saved.Expires == "" {
+	if err != nil || saved.Expires == "" || saved.ID == "" {
 		t.Fatalf("saved credential = %+v, %v", saved, err)
 	}
 	saved.Expires = ""
+	saved.ID = ""
 	if want := (auth.Credential{Type: "oauth", Access: "fresh-access", Refresh: "fresh-refresh", Account: "acct-7"}); saved != want {
 		t.Fatalf("saved credential = %+v, want %+v", saved, want)
 	}
@@ -158,7 +164,7 @@ func TestOAuthRefreshIsSavedThroughTheHostStore(t *testing.T) {
 
 func loadStore(t *testing.T, home string) *auth.Store {
 	t.Helper()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +173,7 @@ func loadStore(t *testing.T, home string) *auth.Store {
 
 func loadCredential(t *testing.T, home, provider string) (auth.Credential, error) {
 	t.Helper()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		return auth.Credential{}, err
 	}
@@ -284,7 +290,7 @@ func withTokenURL(provider oauth.Provider, url string) oauth.Provider {
 }
 
 func TestLoginRejectsUnknownAndEmpty(t *testing.T) {
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -432,9 +438,9 @@ func (namedTool) Spec() tool.Spec { return tool.Spec{Name: "fix__echo"} }
 
 func TestToolSetAppendsBatteryToolsForEveryModel(t *testing.T) {
 	var asked string
-	set := toolSet(config.Config{EditStyle: config.EditStyleSpec{Default: "anchor"}}, func(ctx context.Context, cwd string) []tool.Tool {
+	set := toolSet(config.Config{EditStyle: config.EditStyleSpec{Default: "anchor"}}, func(ctx context.Context, cwd string) ([]tool.Tool, error) {
 		asked = cwd
-		return []tool.Tool{namedTool{}}
+		return []tool.Tool{namedTool{}}, nil
 	})
 	tools, err := set(t.Context(), "gpt-test", "/project")
 	if asked != "/project" {
@@ -455,7 +461,7 @@ func TestToolSetAppendsBatteryToolsForEveryModel(t *testing.T) {
 }
 
 func TestToolSetListsRewriteAfterPatch(t *testing.T) {
-	set := toolSet(config.Config{EditStyle: config.EditStyleSpec{Default: "anchor"}}, func(context.Context, string) []tool.Tool { return nil })
+	set := toolSet(config.Config{EditStyle: config.EditStyleSpec{Default: "anchor"}}, func(context.Context, string) ([]tool.Tool, error) { return nil, nil })
 	tools, err := set(t.Context(), "gpt-test", "/project")
 	if err != nil {
 		t.Fatal(err)
@@ -505,7 +511,7 @@ func TestDefaultToolModeShowsOnlyTheEvalFirstList(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		builtin, err := toolSet(cfg, func(context.Context, string) []tool.Tool { return nil })(t.Context(), "openai/gpt-test", t.TempDir())
+		builtin, err := toolSet(cfg, func(context.Context, string) ([]tool.Tool, error) { return nil, nil })(t.Context(), "openai/gpt-test", t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}

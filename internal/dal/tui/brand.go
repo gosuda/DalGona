@@ -19,33 +19,17 @@ var dalgonaPNG []byte
 //go:embed brand/dalgona-hairline-crack.png
 var dalgonaHairlineCrackPNG []byte
 
-//go:embed brand/dalgona-stamped-clean.png
-var dalgonaStampedCleanPNG []byte
-
 type candyState uint8
 
 const (
 	candyIntact candyState = iota
 	candyHairlineCrack
-	candyStampedClean
 )
 
 const (
 	candyFailLimit      = 3
 	candyHighContextPct = 85
 )
-
-func (s candyState) String() string {
-	switch s {
-	case candyIntact:
-		return "intact"
-	case candyHairlineCrack:
-		return "hairline-crack"
-	case candyStampedClean:
-		return "stamped-clean"
-	}
-	return "intact"
-}
 
 func detectImageProto(getenv func(string) string) string {
 	term := getenv("TERM")
@@ -89,8 +73,6 @@ func dalgonaStatePNG(state candyState) []byte {
 		return dalgonaPNG
 	case candyHairlineCrack:
 		return dalgonaHairlineCrackPNG
-	case candyStampedClean:
-		return dalgonaStampedCleanPNG
 	}
 	return dalgonaPNG
 }

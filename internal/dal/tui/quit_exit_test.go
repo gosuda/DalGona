@@ -34,7 +34,7 @@ func TestSlashExitFlushesLocallyWithoutSendingOrQueuing(t *testing.T) {
 			assertContains(t, strings.Join(pendingText(m.out.pending), "\n"), test.row)
 			m = rawUpdate(t, m, dockQueryTimeoutMsg{query: m.anchorState().query})
 			m = rawUpdate(t, m, settledMsg{n: m.out.settleN})
-			m, cmd := updateWithCommand(t, m, printedMsg{})
+			m, cmd := updateWithCommand(t, m, printedMsg{prints: m.anchorState().prints})
 			if !quitReturned(cmd) || len(caller.calls) != 0 || len(m.queue) != 0 || len(m.input.history.entries) != 0 {
 				t.Fatalf("/exit: quitting %t, calls %#v, queue %q, history %#v", m.quitting, caller.calls, queuedTexts(m.queue), m.input.history.entries)
 			}
@@ -85,7 +85,7 @@ func TestQuitWaitsForExitRow(t *testing.T) {
 	if !m.out.printing {
 		t.Fatal("exit row did not start a print after the frame settled")
 	}
-	m, command := updateWithCommand(t, m, printedMsg{})
+	m, command := updateWithCommand(t, m, printedMsg{prints: m.anchorState().prints})
 	if !hasMsg[tea.QuitMsg](commandMsgs(command)) {
 		t.Fatal("quit did not return tea.Quit after the exit row printed")
 	}
@@ -111,7 +111,7 @@ func TestSuspendWaitsForPendingRows(t *testing.T) {
 	if !m.out.printing {
 		t.Fatal("waiting row did not print after the frame settled")
 	}
-	m, command := updateWithCommand(t, m, printedMsg{})
+	m, command := updateWithCommand(t, m, printedMsg{prints: m.anchorState().prints})
 	if m.suspending {
 		t.Fatal("suspend still waits after the waiting row printed")
 	}
@@ -135,9 +135,9 @@ func TestQuitWithPendingRowsQuitsAfterPrint(t *testing.T) {
 	if !m.quitting {
 		t.Fatal("second Ctrl+C did not start the quit")
 	}
-	m = rawUpdate(t, m, printedMsg{})
+	m = rawUpdate(t, m, printedMsg{prints: m.anchorState().prints})
 	m = rawUpdate(t, m, settledMsg{n: m.out.settleN})
-	m, command := updateWithCommand(t, m, printedMsg{})
+	m, command := updateWithCommand(t, m, printedMsg{prints: m.anchorState().prints})
 	if !hasMsg[tea.QuitMsg](commandMsgs(command)) {
 		t.Fatal("quit with pending rows did not return tea.Quit after the last print")
 	}

@@ -124,7 +124,8 @@ export const slashCommands: readonly SlashCommand[] = [
 	{ name: "mcp", summary: "Inspect and manage MCP servers", panel: "mcp" },
 	{
 		name: "run",
-		summary: "Run a recipe or workflow",
+		summary:
+			"Run boost, teamwork, swarm, or a workspace .star file while connected with no turn running",
 		panel: "agents",
 	},
 	{
@@ -134,7 +135,8 @@ export const slashCommands: readonly SlashCommand[] = [
 	},
 	{
 		name: "sandbox",
-		summary: "Inspect or change the thread sandbox mode",
+		summary:
+			"Inspect sandbox status or request read-only, workspace-write, or off for this thread",
 		panel: "sandbox",
 	},
 ];
@@ -173,5 +175,8 @@ export function parseComposerText(text: string): ComposerInput {
 	if (word.indexOf("/", 1) !== -1) {
 		return { kind: "message", text };
 	}
-	return { kind: "command", query: text.slice(1) };
+	return {
+		kind: "command",
+		query: text === "/keys" ? "help" : text.slice(1),
+	};
 }

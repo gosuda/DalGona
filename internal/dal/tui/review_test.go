@@ -115,7 +115,7 @@ func TestReviewHoldsRowsUntilClose(t *testing.T) {
 	m = rawUpdate(t, m, reviewThreadStarted())
 	m = rawUpdate(t, m, settledMsg{n: m.out.settleN})
 	m = rawUpdate(t, m, commandOutput("one", "one"))
-	m = rawUpdate(t, m, printedMsg{})
+	m = rawUpdate(t, m, printedMsg{prints: m.anchorState().prints})
 	m = rawUpdate(t, m, press('o', tea.ModCtrl, ""))
 	held := len(m.out.pending)
 	m = rawUpdate(t, m, settledMsg{n: m.out.settleN})

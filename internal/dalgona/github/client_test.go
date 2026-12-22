@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
@@ -18,11 +19,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -902,17 +906,22 @@ func assertTokenPermissions(t *testing.T, body map[string]any) {
 
 func newScopeCredential(t *testing.T, server *httptest.Server) *InstallationCredential {
 	t.Helper()
+	return scopeCredentialForHTTP(t, server.URL, server.Client())
+}
+
+func scopeCredentialForHTTP(t *testing.T, baseURL string, transport *http.Client) *InstallationCredential {
+	t.Helper()
 	_, pemBytes := generateTestKey(t)
 	keyPath := writeKeyFile(t, pemBytes, 0o600)
 	cred, err := NewInstallationCredential(context.Background(), InstallationConfig{
 		AppID:          12345,
 		PrivateKeyFile: keyPath,
 		Repositories:   []Repository{repo()},
-	}, server.Client())
+	}, transport)
 	if err != nil {
 		t.Fatalf("NewInstallationCredential: %v", err)
 	}
-	cred.setBaseURLForTest(server.URL)
+	cred.setBaseURLForTest(baseURL)
 	return cred
 }
 
@@ -944,6 +953,218 @@ func TestInstallationTokenScope(t *testing.T) {
 		t.Fatalf("token = %q", token.Value)
 	}
 	assertTokenExchangeScope(t, &captures)
+}
+
+type blockedLoginTransport struct {
+	blockedPath string
+	started     chan struct{}
+	release     chan struct{}
+	exchanged   atomic.Bool
+	polled      atomic.Bool
+}
+
+func (b *blockedLoginTransport) awaitTurn(r *http.Request) error {
+	if b.blockedPath == "/app/installations/777/access_tokens" && r.URL.Path == "/repos/octo/repo/installation" {
+		return nil
+	}
+	if r.URL.Path == b.blockedPath {
+		close(b.started)
+		select {
+		case <-b.release:
+			return nil
+		case <-r.Context().Done():
+			return r.Context().Err()
+		}
+	}
+	select {
+	case <-b.release:
+		return nil
+	default:
+		return fmt.Errorf("sent %s before releasing %s", r.URL.Path, b.blockedPath)
+	}
+}
+
+func (b *blockedLoginTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Body != nil {
+		if err := r.Body.Close(); err != nil {
+			return nil, err
+		}
+	}
+	if err := b.awaitTurn(r); err != nil {
+		return nil, err
+	}
+	w := httptest.NewRecorder()
+	switch r.URL.Path {
+	case "/app":
+		fmt.Fprint(w, `{"slug":"daltoki"}`)
+	case "/repos/octo/repo/installation":
+		fmt.Fprint(w, `{"id":777}`)
+	case "/app/installations/777/access_tokens":
+		b.exchanged.Store(true)
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"token":"ghs_test","expires_at":"2999-01-01T00:00:00Z"}`)
+	case "/repos/octo/repo/issues":
+		b.polled.Store(true)
+		fmt.Fprint(w, `[]`)
+	default:
+		return nil, fmt.Errorf("unexpected request to %s", r.URL.Path)
+	}
+	return w.Result(), nil
+}
+
+func waitForRequestContention(t *testing.T, done <-chan error, caller, lockSite string) {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	buf := make([]byte, 64<<10)
+	for {
+		select {
+		case err := <-done:
+			t.Fatalf("%s returned before release: %v", caller, err)
+		case <-deadline:
+			t.Fatalf("%s never blocked on the request mutex", caller)
+		default:
+		}
+		n := runtime.Stack(buf, true)
+		if n == len(buf) {
+			buf = make([]byte, 2*len(buf))
+			continue
+		}
+		if requestBlocked(buf[:n], caller, lockSite) {
+			return
+		}
+		runtime.Gosched()
+	}
+}
+
+func requestBlocked(stacks []byte, caller, lockSite string) bool {
+	for stack := range bytes.SplitSeq(stacks, []byte("\n\n")) {
+		header, frames, _ := bytes.Cut(stack, []byte("\n"))
+		if bytes.Contains(header, []byte("[sync.Mutex.Lock")) &&
+			bytes.Contains(frames, []byte(caller)) &&
+			bytes.Contains(frames, []byte(lockSite)) &&
+			!bytes.Contains(frames, []byte(".(*InstallationCredential).tokenLocked(")) {
+			return true
+		}
+	}
+	return false
+}
+
+func requestDirectToken(ctx context.Context, cred *InstallationCredential) <-chan error {
+	tokenDone := make(chan error, 1)
+	go func() {
+		token, err := cred.Token(ctx, CredentialRequest{Repository: repo()})
+		if err == nil && token.Value != "ghs_test" {
+			err = errors.New("unexpected installation token")
+		}
+		tokenDone <- err
+	}()
+	return tokenDone
+}
+
+func newOrderingClient(t *testing.T, path string) (*Client, *InstallationCredential, *blockedLoginTransport) {
+	t.Helper()
+	gate := &blockedLoginTransport{blockedPath: path, started: make(chan struct{}), release: make(chan struct{})}
+	transport := &http.Client{Transport: gate}
+	const baseURL = "https://api.github.test"
+	cred := scopeCredentialForHTTP(t, baseURL, transport)
+	client, err := NewClient(ClientConfig{BaseURL: baseURL, Repositories: []Repository{repo()}, Policy: policyBot}, cred, transport)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client, cred, gate
+}
+
+func requestBotLogin(ctx context.Context, client *Client) <-chan error {
+	login := make(chan error, 1)
+	go func() {
+		got, err := client.BotLogin(ctx)
+		if err == nil && got != "daltoki[bot]" {
+			err = errors.New("unexpected bot login")
+		}
+		login <- err
+	}()
+	return login
+}
+
+func (b *blockedLoginTransport) waitForStart(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case <-b.started:
+	case err := <-done:
+		t.Fatalf("request returned before %s: %v", b.blockedPath, err)
+	case <-time.After(2 * time.Second):
+		t.Fatalf("request never reached %s", b.blockedPath)
+	}
+}
+
+func TestBotLoginWaitsForDirectTokenExchange(t *testing.T) {
+	client, cred, gate := newOrderingClient(t, "/app/installations/777/access_tokens")
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	tokenDone := requestDirectToken(t.Context(), cred)
+	gate.waitForStart(t, tokenDone)
+	login := requestBotLogin(t.Context(), client)
+	waitForRequestContention(t, login, ".requestBotLogin.func", ".(*Client).do(")
+	release()
+	requireRequestSuccess(t, tokenDone)
+	requireRequestSuccess(t, login)
+}
+
+func TestIssuesWaitsForBotLogin(t *testing.T) {
+	client, _, gate := newOrderingClient(t, "/app")
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	login := requestBotLogin(t.Context(), client)
+	gate.waitForStart(t, login)
+	poll := requestInstallationPoll(t.Context(), client)
+	waitForRequestContention(t, poll, ".requestInstallationPoll.func", ".(*Client).do(")
+	release()
+	requireRequestSuccess(t, login)
+	requireRequestSuccess(t, poll)
+	if !gate.polled.Load() {
+		t.Fatal("Issues did not reach the transport after GET /app")
+	}
+}
+
+func TestDirectTokenWaitsForBotLogin(t *testing.T) {
+	client, cred, gate := newOrderingClient(t, "/app")
+	releaseLogin := sync.OnceFunc(func() { close(gate.release) })
+	defer releaseLogin()
+	login := requestBotLogin(t.Context(), client)
+	gate.waitForStart(t, login)
+	tokenDone := requestDirectToken(t.Context(), cred)
+	waitForRequestContention(t, tokenDone, ".requestDirectToken.func", ".(*InstallationCredential).Token(")
+	releaseLogin()
+	requireRequestSuccess(t, login)
+	requireRequestSuccess(t, tokenDone)
+	if !gate.exchanged.Load() {
+		t.Fatal("direct token did not exchange an installation token after GET /app")
+	}
+	if err := cred.Invalidate(t.Context(), CredentialRequest{Repository: repo()}); err != nil {
+		t.Fatal(err)
+	}
+	requireRequestSuccess(t, requestInstallationPoll(t.Context(), client))
+}
+
+func requestInstallationPoll(ctx context.Context, client *Client) <-chan error {
+	polled := make(chan error, 1)
+	go func() {
+		_, _, err := client.Issues(ctx, IssuesRequest{Repository: repo()})
+		polled <- err
+	}()
+	return polled
+}
+
+func requireRequestSuccess(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("request did not complete after release")
+	}
 }
 
 func TestInstallationTokenCached(t *testing.T) {
@@ -1111,6 +1332,231 @@ func TestJWTSignature(t *testing.T) {
 	}
 	for _, endpoint := range []string{"GET /repos/octo/repo/installation", "POST /app/installations/777/access_tokens"} {
 		assertVerifiedTestJWT(t, key, authHeader(endpoint), "999", 600)
+	}
+}
+
+func failedAppRead(status int) (*http.Response, error) {
+	if status == 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	return &http.Response{StatusCode: status, Body: http.NoBody}, nil
+}
+
+func TestBotLoginStopsRetrying(t *testing.T) {
+	key, _ := generateTestKey(t)
+	for _, tc := range []struct {
+		status int
+		calls  int
+		delay  time.Duration
+	}{
+		{http.StatusNotFound, 1, 0},
+		{http.StatusTooManyRequests, 4, 420 * time.Second},
+		{http.StatusServiceUnavailable, 4, 7 * time.Second},
+	} {
+		t.Run(strconv.Itoa(tc.status), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				transport := bodyTransport(func(_ *http.Request) (*http.Response, error) {
+					calls++
+					if calls > tc.calls {
+						t.Fatalf("unexpected attempt %d", calls)
+					}
+					return failedAppRead(tc.status)
+				})
+				cred := &InstallationCredential{appID: 999, key: key, baseURL: "https://api.github.com", client: &http.Client{Transport: transport}}
+				start := time.Now()
+				login, err := cred.BotLogin(t.Context())
+				if err == nil || login != "" || calls != tc.calls || time.Since(start) != tc.delay {
+					t.Fatalf("login=%q err=%v calls=%d elapsed=%v", login, err, calls, time.Since(start))
+				}
+			})
+		})
+	}
+}
+
+func TestBotLoginRejectsCrossOriginRedirect(t *testing.T) {
+	key, _ := generateTestKey(t)
+	synctest.Test(t, func(t *testing.T) {
+		transport := bodyTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host != "api.github.com" {
+				t.Fatalf("followed redirect to %s", r.URL)
+			}
+			return &http.Response{
+				StatusCode: http.StatusFound,
+				Header:     http.Header{"Location": {"https://other.example/app"}},
+				Body:       http.NoBody,
+			}, nil
+		})
+		cred := &InstallationCredential{appID: 999, key: key, baseURL: "https://api.github.com", client: &http.Client{Transport: transport}}
+		if login, err := cred.BotLogin(t.Context()); err == nil || login != "" {
+			t.Fatalf("login=%q err=%v", login, err)
+		}
+	})
+}
+
+func TestBotLoginSharesRetryAndAllowsWaiterCancellation(t *testing.T) {
+	key, _ := generateTestKey(t)
+	synctest.Test(t, func(t *testing.T) {
+		var calls atomic.Int32
+		transport := bodyTransport(func(_ *http.Request) (*http.Response, error) {
+			if calls.Add(1) == 1 {
+				return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"17"}}, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"slug":"daltoki"}`))}, nil
+		})
+		cred := &InstallationCredential{appID: 999, key: key, baseURL: "https://api.github.com", client: &http.Client{Transport: transport}}
+		lookup := func() {
+			if login, err := cred.BotLogin(t.Context()); err != nil || login != "daltoki[bot]" {
+				t.Errorf("login=%q err=%v", login, err)
+			}
+		}
+		var callers sync.WaitGroup
+		callers.Go(lookup)
+		synctest.Wait()
+		callers.Go(lookup)
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			_, err := cred.BotLogin(ctx)
+			done <- err
+		}()
+		synctest.Wait()
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) || calls.Load() != 1 {
+			t.Errorf("waiter err=%v calls=%d", err, calls.Load())
+		}
+		callers.Wait()
+		if calls.Load() != 2 {
+			t.Fatalf("calls=%d, want one shared retry", calls.Load())
+		}
+	})
+}
+
+func TestBotLoginBlocksPollingDuringRetry(t *testing.T) {
+	key, _ := generateTestKey(t)
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		transport := bodyTransport(func(_ *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"17"}}, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"slug":"daltoki"}`))}, nil
+		})
+		cred := &InstallationCredential{appID: 999, key: key, baseURL: "https://api.github.com", client: &http.Client{Transport: transport}}
+		client, err := NewClient(ClientConfig{Repositories: []Repository{repo()}, Policy: policyBot}, cred, cred.client)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := client.BotLogin(t.Context())
+			done <- err
+		}()
+		synctest.Wait()
+		if client.reqMu.TryLock() {
+			client.reqMu.Unlock()
+			t.Error("poller can start a request during the app rate-limit wait")
+		}
+		if err := <-done; err != nil || calls != 2 {
+			t.Fatalf("err=%v calls=%d", err, calls)
+		}
+	})
+}
+
+func TestBotLoginHonorsRetryAfter(t *testing.T) {
+	key, _ := generateTestKey(t)
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		transport := bodyTransport(func(_ *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{"Retry-After": {"17"}}, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"slug":"daltoki"}`))}, nil
+		})
+		cred := &InstallationCredential{appID: 999, key: key, baseURL: "https://api.github.com", client: &http.Client{Transport: transport}}
+		start := time.Now()
+		login, err := cred.BotLogin(t.Context())
+		if err != nil || login != "daltoki[bot]" || calls != 2 || time.Since(start) != 17*time.Second {
+			t.Fatalf("login=%q err=%v calls=%d elapsed=%v", login, err, calls, time.Since(start))
+		}
+	})
+}
+
+func TestBotLoginRetriesReadFailures(t *testing.T) {
+	key, _ := generateTestKey(t)
+	for _, status := range []int{0, 502, 503, 504} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				transport := bodyTransport(func(_ *http.Request) (*http.Response, error) {
+					calls++
+					if calls == 1 {
+						return failedAppRead(status)
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"slug":"daltoki"}`))}, nil
+				})
+				cred := &InstallationCredential{appID: 999, key: key, baseURL: "https://api.github.com", client: &http.Client{Transport: transport}}
+				start := time.Now()
+				login, err := cred.BotLogin(t.Context())
+				if err != nil || login != "daltoki[bot]" || calls != 2 || time.Since(start) != time.Second {
+					t.Fatalf("login=%q err=%v calls=%d elapsed=%v", login, err, calls, time.Since(start))
+				}
+			})
+		})
+	}
+}
+
+func TestBotLoginFetchesAppSlugOnce(t *testing.T) {
+	key, pemBytes := generateTestKey(t)
+	keyPath := writeKeyFile(t, pemBytes, 0o600)
+	var mu sync.Mutex
+	var appCalls int
+	var authorization string
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /app", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		appCalls++
+		authorization = r.Header.Get("Authorization")
+		mu.Unlock()
+		fmt.Fprint(w, `{"id":999,"slug":"daltoki"}`)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	cred, err := NewInstallationCredential(context.Background(), InstallationConfig{
+		AppID: 999, PrivateKeyFile: keyPath, Repositories: []Repository{repo()},
+	}, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred.setBaseURLForTest(server.URL)
+	client, err := NewClient(ClientConfig{BaseURL: server.URL, Repositories: []Repository{repo()}, Policy: policyBot}, cred, server.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		login, loginErr := client.BotLogin(context.Background())
+		if loginErr != nil || login != "daltoki[bot]" {
+			t.Fatalf("BotLogin = %q, err = %v", login, loginErr)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if appCalls != 1 {
+		t.Fatalf("appCalls = %d, want 1", appCalls)
+	}
+	assertVerifiedTestJWT(t, key, authorization, "999", 600)
+}
+
+func TestBotLoginRequiresAppIdentity(t *testing.T) {
+	client, err := NewClient(ClientConfig{Repositories: []Repository{repo()}, Policy: policyBot}, &stubCredential{tokens: []string{"t"}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if login, err := client.BotLogin(context.Background()); err == nil {
+		t.Fatalf("BotLogin = %q without an app identity", login)
 	}
 }
 

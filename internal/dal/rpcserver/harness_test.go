@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -45,6 +46,9 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "__shim" {
 		os.Exit(runner.ShimMain(os.Args[2:]))
 	}
+	if path := os.Getenv("RPC_TEST_RELEASE_FILE"); path != "" {
+		os.Exit(waitForExecRelease(path))
+	}
 	if value, ok := os.LookupEnv("RPC_TEST_PRINT"); ok {
 		_, _ = os.Stdout.WriteString(value)
 		os.Exit(3)
@@ -58,9 +62,58 @@ func TestMain(m *testing.M) {
 		time.Sleep(30 * time.Second)
 		os.Exit(0)
 	}
+	if err := prepareTestEnvironment(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
 	code := m.Run()
 	claudetest.Cleanup()
 	os.Exit(code)
+}
+
+func waitForExecRelease(path string) int {
+	deadline, err := time.Parse(time.RFC3339Nano, os.Getenv("RPC_TEST_RELEASE_DEADLINE"))
+	if err != nil {
+		return 1
+	}
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		_, err := os.Stat(path)
+		if err == nil {
+			return 0
+		}
+		if !errors.Is(err, os.ErrNotExist) || !time.Now().Before(deadline) {
+			return 1
+		}
+		<-tick.C
+	}
+}
+
+func prepareTestEnvironment() error {
+	for _, provider := range auth.Providers() {
+		for _, env := range auth.ProviderEnvNames(provider) {
+			if err := os.Setenv(env, ""); err != nil {
+				return fmt.Errorf("clear provider variable %s: %w", env, err)
+			}
+		}
+	}
+	if err := os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0")); err != nil {
+		return fmt.Errorf("configure race detector for child processes: %w", err)
+	}
+	return nil
+}
+
+var rigSlots = make(chan struct{}, 8)
+
+func parallelRig(t *testing.T) {
+	t.Helper()
+	if runtime.GOMAXPROCS(0) == 1 {
+		return
+	}
+	t.Parallel()
+	rigSlots <- struct{}{}
+	t.Cleanup(func() { <-rigSlots })
 }
 
 type llmReply struct {
@@ -195,13 +248,7 @@ type rig struct {
 
 func newRig(t *testing.T, approval config.Approval) *rig {
 	t.Helper()
-	for _, provider := range auth.Providers() {
-		for _, env := range auth.ProviderEnvNames(provider) {
-			t.Setenv(env, "")
-		}
-	}
 	r := &rig{t: t, home: t.TempDir(), cwd: t.TempDir(), llm: newFakeLLM(t)}
-	t.Setenv("DAL_HOME", r.home)
 	if resolved, err := filepath.EvalSymlinks(r.cwd); err == nil {
 		r.cwd = resolved
 	}
@@ -210,7 +257,7 @@ func newRig(t *testing.T, approval config.Approval) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	credentials, err := auth.Load(r.home)
+	credentials, err := auth.Load(t.Context(), r.home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -481,12 +528,11 @@ func (c *wireClient) send(v any) {
 	}
 }
 
-func (c *wireClient) call(method string, params any) message {
+func (c *wireClient) sendCall(method string, params any, ch chan message) {
 	c.t.Helper()
 	c.mu.Lock()
 	c.next++
 	id := strconv.Itoa(c.next)
-	ch := make(chan message, 1)
 	c.waiting[id] = ch
 	c.methods[id] = method
 	c.mu.Unlock()
@@ -495,6 +541,12 @@ func (c *wireClient) call(method string, params any) message {
 		c.t.Fatal(err)
 	}
 	c.send(message{ID: jsontext.Value(id), Method: method, Params: raw})
+}
+
+func (c *wireClient) call(method string, params any) message {
+	c.t.Helper()
+	ch := make(chan message, 1)
+	c.sendCall(method, params, ch)
 	select {
 	case m := <-ch:
 		return m

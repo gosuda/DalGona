@@ -103,7 +103,9 @@ class StressPort implements RpcPort {
 
 	notify(): void {}
 
-	respond(): void {}
+	respond(): boolean {
+		return true;
+	}
 
 	close(): void {
 		this.closed = true;

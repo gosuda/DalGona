@@ -14,6 +14,7 @@ type ToolStarted struct {
 	Tool      string
 	Args      jsontext.Value
 	ArgsBlob  *BlobRef
+	ArgsSHA   string
 	Class     string
 	Repairs   int
 	Files     []FileChange
@@ -36,6 +37,9 @@ func (e ToolStarted) Validate() error {
 		return errors.New("repairs must not be negative")
 	}
 	if err := requiredRawPayload("args", e.Args, e.ArgsBlob); err != nil {
+		return err
+	}
+	if err := optionalSHA("args_sha", e.ArgsSHA); err != nil {
 		return err
 	}
 	if err := e.validateCommandLine(); err != nil {

@@ -23,6 +23,21 @@ func block(path, body string) string {
 	return `<watchdog path="` + path + `">` + body + `</watchdog>`
 }
 
+func TestWatchdog_relativeRootsAreNotPrefixedTwice(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeWatchdogFile(t, filepath.Join("repo", ".git", "HEAD"), "ref: refs/heads/main\n")
+	var want []string
+	for _, dir := range []string{"home", "repo"} {
+		path := filepath.Join(dir, "WATCHDOG.md")
+		writeWatchdogFile(t, path, dir)
+		writeWatchdogFile(t, filepath.Join(dir, path), "unrelated nested guidance")
+		want = append(want, block(path, dir))
+	}
+	if got := advisor.Watchdog("home", "repo"); got != strings.Join(want, "\n\n") {
+		t.Fatalf("Watchdog = %q, want relative home and repository blocks %q", got, want)
+	}
+}
+
 func TestWatchdog_orderFromHomeThroughRepositoryToCwd(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()
@@ -127,5 +142,34 @@ func TestWatchdog_noFiles(t *testing.T) {
 	base := t.TempDir()
 	if got := advisor.Watchdog(filepath.Join(base, "home"), base); got != "" {
 		t.Fatalf("Watchdog = %q, want empty", got)
+	}
+}
+
+func TestWatchdog_capsOversizedFile(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	body := strings.Repeat("watchdog rule\n", 1<<16)
+	writeWatchdogFile(t, filepath.Join(base, "WATCHDOG.md"), body)
+	got := advisor.Watchdog(filepath.Join(base, "no-home"), base)
+	content, ok := strings.CutPrefix(got, `<watchdog path="`+filepath.Join(base, "WATCHDOG.md")+`">`)
+	if !ok {
+		t.Fatalf("Watchdog = %.200q, want a block for the cwd file", got)
+	}
+	content, ok = strings.CutSuffix(content, "</watchdog>")
+	if !ok || content == "" || len(content) >= len(body) || !strings.HasPrefix(body, content) {
+		t.Fatalf("Watchdog content has %d bytes, want a non-empty strict prefix of the %d-byte file", len(content), len(body))
+	}
+}
+
+func TestWatchdog_emptyCwdReadsOnlyHome(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	writeWatchdogFile(t, filepath.Join(home, "WATCHDOG.md"), "home")
+	writeWatchdogFile(t, filepath.Join(base, "WATCHDOG.md"), "process cwd")
+	writeWatchdogFile(t, filepath.Join(base, ".dalgona", "WATCHDOG.md"), "process cwd dalgona")
+	t.Chdir(base)
+	want := block(filepath.Join(home, "WATCHDOG.md"), "home")
+	if got := advisor.Watchdog(home, ""); got != want {
+		t.Fatalf("Watchdog = %q, want %q", got, want)
 	}
 }

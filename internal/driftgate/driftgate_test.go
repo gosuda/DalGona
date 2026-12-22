@@ -51,33 +51,97 @@ func findingSymbols(findings []Finding) []string {
 }
 
 func TestCheckCIToolchain(t *testing.T) {
-	t.Run("matching pins pass", func(t *testing.T) {
-		root := t.TempDir()
-		writeFixture(t, root, map[string]string{
-			ciWorkflowRel:   "jobs:\n  web:\n    steps:\n      - with:\n          node-version: \"26.15.0\"\n",
-			webToolchainRel: "|Package|Pin|\n|---|---|\n|Node.js (`.github/workflows/ci.yml`)|26.15.0|\n",
+	const (
+		ciMatching  = "jobs:\n  web:\n    steps:\n      - with:\n          node-version: \"26.15.0\"\n"
+		boxMatching = "jobs:\n  box:\n    steps:\n      - with:\n          node-version: \"26.15.0\"\n"
+		toolchain   = "|Package|Pin|\n|---|---|\n|Node.js (`.github/workflows/ci.yml`)|26.15.0|\n"
+	)
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  Finding
+		msg   string
+	}{
+		{
+			name: "matching pins pass",
+			files: map[string]string{
+				".github/workflows/ci.yml": ciMatching,
+				webToolchainRel:            toolchain,
+			},
+		},
+		{
+			name: "mismatched node version fails",
+			files: map[string]string{
+				".github/workflows/ci.yml": "jobs:\n  web:\n    steps:\n      - with:\n          node-version: \"24.0.0\"\n",
+				webToolchainRel:            toolchain,
+			},
+			want: Finding{Want: "26.15.0", Got: "24.0.0", Line: 5},
+			msg:  "single mismatch on line 5",
+		},
+		{
+			name: "mismatched pin in another workflow fails",
+			files: map[string]string{
+				".github/workflows/ci.yml":        ciMatching,
+				".github/workflows/box-image.yml": "jobs:\n  box:\n    steps:\n      - with:\n          node-version: \"24.0.0\"\n",
+				webToolchainRel:                   toolchain,
+			},
+			want: Finding{File: ".github/workflows/box-image.yml", Got: "24.0.0", Line: 5},
+			msg:  "single mismatch in box-image.yml on line 5",
+		},
+		{
+			name: "unpinned ci workflow fails beside pinned box workflow",
+			files: map[string]string{
+				".github/workflows/ci.yml":        "jobs: {}\n",
+				".github/workflows/box-image.yml": boxMatching,
+				webToolchainRel:                   toolchain,
+			},
+			want: Finding{Symbol: "node-version", File: ".github/workflows/ci.yml", Got: "none"},
+			msg:  "missing node-version in ci.yml",
+		},
+		{
+			name: "missing ci workflow fails closed beside other workflows",
+			files: map[string]string{
+				".github/workflows/box-image.yml": boxMatching,
+				webToolchainRel:                   toolchain,
+			},
+			want: Finding{Symbol: "file", File: ".github/workflows/ci.yml"},
+			msg:  "fail-closed ci.yml file finding",
+		},
+		{
+			name: "missing workflow fails closed",
+			want: Finding{Symbol: "file"},
+			msg:  "fail-closed file finding",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeFixture(t, root, tc.files)
+			got := CheckCIToolchain(root)
+			if tc.want == (Finding{}) {
+				if len(got) != 0 {
+					t.Fatalf("got findings %v, want none", got)
+				}
+				return
+			}
+			if !singleFindingMatches(got, tc.want) {
+				t.Fatalf("got %+v, want %s", got, tc.msg)
+			}
 		})
-		if got := CheckCIToolchain(root); len(got) != 0 {
-			t.Fatalf("got findings %v, want none", got)
-		}
-	})
-	t.Run("mismatched node version fails", func(t *testing.T) {
-		root := t.TempDir()
-		writeFixture(t, root, map[string]string{
-			ciWorkflowRel:   "jobs:\n  web:\n    steps:\n      - with:\n          node-version: \"24.0.0\"\n",
-			webToolchainRel: "|Package|Pin|\n|---|---|\n|Node.js (`.github/workflows/ci.yml`)|26.15.0|\n",
-		})
-		got := CheckCIToolchain(root)
-		if len(got) != 1 || got[0].Want != "26.15.0" || got[0].Got != "24.0.0" || got[0].Line != 5 {
-			t.Fatalf("got %+v, want single mismatch on line 5", got)
-		}
-	})
-	t.Run("missing workflow fails closed", func(t *testing.T) {
-		root := t.TempDir()
-		if got := CheckCIToolchain(root); len(got) != 1 || got[0].Symbol != "file" {
-			t.Fatalf("got %+v, want fail-closed file finding", got)
-		}
-	})
+	}
+}
+
+func singleFindingMatches(got []Finding, want Finding) bool {
+	if len(got) != 1 {
+		return false
+	}
+	g := got[0]
+	return fieldMatches(want.Symbol, g.Symbol) && fieldMatches(want.File, g.File) &&
+		fieldMatches(want.Want, g.Want) && fieldMatches(want.Got, g.Got) && (want.Line == 0 || want.Line == g.Line)
+}
+
+func fieldMatches(want, got string) bool {
+	return want == "" || want == got
 }
 
 func TestCheckConfigBijection(t *testing.T) {
@@ -121,6 +185,57 @@ type daltokiDoc struct {
 		if got := CheckConfigBijection(root); len(got) != 0 {
 			t.Fatalf("got findings %v, want none", got)
 		}
+	})
+	keysMergeGo := `package config
+type fileDocBase struct {
+	Approval *string ` + "`toml:\"approval\"`" + `
+	Keys     map[string]string ` + "`toml:\"keys\"`" + `
+}
+type fileDoc struct {
+	fileDocBase
+}
+`
+	scalarKeysGo := `package config
+type fileDoc struct {
+	Approval *string ` + "`toml:\"approval\"`" + `
+	Keys     *string ` + "`toml:\"keys\"`" + `
+}
+`
+	keysKeymapGo := `package tui
+type keyAction string
+
+const (
+	keyReview         keyAction = "review"
+	keySyntheticProbe keyAction = "synthetic_probe"
+	unrelatedThing              = "unrelated_thing"
+)
+`
+	t.Run("keys map admits only typed live actions", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, map[string]string{
+			"internal/dal/config/merge.go": keysMergeGo,
+			"internal/dal/tui/keymap.go":   keysKeymapGo,
+			configSpecRel:                  "# Configuration\n\n```toml\n[keys]\nreview = \"Alt+O\"\nsynthetic_probe = \"Alt+P\"\nunrelated_thing = \"Alt+U\"\nbogus_action = \"Alt+Q\"\n\n[approval]\nphantom_sub = true\n```\n\nThe local `[keys]` table maps each action to a keybinding.\n\n| Action | Default | Operation |\n|---|---|---|\n| `synthetic_probe` | `Alt+P` | Probe synthetic actions |\n| `mystery_action` | `Alt+M` | Mystery action |\n",
+		})
+		assertExactSymbols(t, CheckConfigBijection(root), []string{"keys.unrelated_thing", "keys.bogus_action", "approval.phantom_sub", "keys.mystery_action"})
+	})
+	t.Run("keys actions fail without keys map", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, map[string]string{
+			"internal/dal/config/merge.go": baseGo,
+			"internal/dal/tui/keymap.go":   keysKeymapGo,
+			configSpecRel:                  "# Configuration\n\n| Key | Default |\n|---|---|\n| `keys.review` | `Alt+O` |\n",
+		})
+		assertExactSymbols(t, CheckConfigBijection(root), []string{"keys.review"})
+	})
+	t.Run("keys actions fail with scalar keys field", func(t *testing.T) {
+		root := t.TempDir()
+		writeFixture(t, root, map[string]string{
+			"internal/dal/config/merge.go": scalarKeysGo,
+			"internal/dal/tui/keymap.go":   keysKeymapGo,
+			configSpecRel:                  "# Configuration\n\n| Key | Default |\n|---|---|\n| `keys.review` | `Alt+O` |\n",
+		})
+		assertExactSymbols(t, CheckConfigBijection(root), []string{"keys.review"})
 	})
 }
 

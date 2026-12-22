@@ -223,11 +223,11 @@ func readHTTPStatusError(response *http.Response) error {
 }
 
 func readJSONResponse(body io.Reader, expectedID uint64) (jsontext.Value, error) {
-	raw, err := io.ReadAll(io.LimitReader(body, 16<<20+1))
+	raw, err := io.ReadAll(io.LimitReader(body, maxMessageBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("read JSON response: %w", err)
 	}
-	if len(raw) > 16<<20 {
+	if len(raw) > maxMessageBytes {
 		return nil, errors.New("mcp: JSON response exceeds 16 MiB")
 	}
 	matched, result, err := matchResponse(raw, expectedID)
@@ -242,17 +242,15 @@ func readJSONResponse(body io.Reader, expectedID uint64) (jsontext.Value, error)
 
 func readSSEResponse(body io.Reader, expectedID uint64) (jsontext.Value, error) {
 	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 64*1024), 16<<20)
+	scanner.Buffer(make([]byte, 64*1024), maxMessageBytes)
 	var data []byte
-	for done := false; ; {
-		var line []byte
-		if scanner.Scan() {
-			line = scanner.Bytes()
-		} else {
-			done = true
-		}
+	for {
+		line, done := nextSSELine(scanner)
 		if len(line) > 0 {
-			data = appendSSEData(data, line)
+			var err error
+			if data, err = appendSSEData(data, line); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		matched, result, err := matchSSEData(data, expectedID)
@@ -261,17 +259,28 @@ func readSSEResponse(body io.Reader, expectedID uint64) (jsontext.Value, error) 
 		}
 		data = data[:0]
 		if done {
-			if err := scanner.Err(); err != nil {
-				return nil, fmt.Errorf("read SSE response: %w", err)
-			}
-			return nil, errors.New("mcp: SSE stream ended without a matching response")
+			return nil, sseEndError(scanner)
 		}
 	}
 }
 
-func appendSSEData(data, line []byte) []byte {
+func nextSSELine(scanner *bufio.Scanner) ([]byte, bool) {
+	if scanner.Scan() {
+		return scanner.Bytes(), false
+	}
+	return nil, true
+}
+
+func sseEndError(scanner *bufio.Scanner) error {
+	if err := scanner.Err(); err != nil {
+		return fmt.Errorf("read SSE response: %w", err)
+	}
+	return errors.New("mcp: SSE stream ended without a matching response")
+}
+
+func appendSSEData(data, line []byte) ([]byte, error) {
 	if len(line) == 0 || line[0] == ':' {
-		return data
+		return data, nil
 	}
 	field, value, found := bytes.Cut(line, []byte{':'})
 	if !found {
@@ -279,10 +288,13 @@ func appendSSEData(data, line []byte) []byte {
 	}
 	value = bytes.TrimPrefix(value, []byte{' '})
 	if !bytes.Equal(field, []byte("data")) {
-		return data
+		return data, nil
+	}
+	if len(data)+len(value) > maxMessageBytes {
+		return nil, errors.New("mcp: SSE event data exceeds 16 MiB")
 	}
 	data = append(data, value...)
-	return append(data, '\n')
+	return append(data, '\n'), nil
 }
 
 func matchSSEData(data []byte, expectedID uint64) (bool, jsontext.Value, error) {
@@ -329,9 +341,11 @@ func (t *httpTransport) deleteSession() {
 	if t.protocolVersion != "" {
 		request.Header.Set("MCP-Protocol-Version", t.protocolVersion)
 	}
-	if token, tokenErr := t.token(ctx); tokenErr == nil {
-		setAuthorization(request, token)
+	token, err := t.token(ctx)
+	if err != nil {
+		return
 	}
+	setAuthorization(request, token)
 	response, err := t.client.Do(request)
 	if err != nil {
 		return

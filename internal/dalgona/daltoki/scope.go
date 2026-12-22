@@ -1,7 +1,6 @@
 package daltoki
 
 import (
-	"context"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -250,15 +249,4 @@ func appendBulletSection(out *strings.Builder, heading string, items []string) {
 		out.WriteString(trimmed)
 		out.WriteByte('\n')
 	}
-}
-
-func (s *Service) EvaluateIssueScope(ctx context.Context, input IssueScopeInput, workspace string) (ScopeEvaluation, error) {
-	if err := ctx.Err(); err != nil {
-		return ScopeEvaluation{}, err
-	}
-	charter, err := LoadCharter(workspace)
-	if err != nil {
-		return ScopeEvaluation{}, err
-	}
-	return EvaluateIssueScope(input, charter)
 }

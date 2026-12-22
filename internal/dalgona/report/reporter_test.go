@@ -583,6 +583,25 @@ func TestReporterSearchErrorDefers(t *testing.T) {
 	}
 }
 
+func TestReporterCappedBeforeCredential(t *testing.T) {
+	ctx := t.Context()
+	server := httptest.NewServer((&fakeServer{}).handler())
+	defer server.Close()
+	clock := &manualClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	source := &stubSource{err: errCredentialUnavailable}
+	r := openTestReporter(t, t.TempDir(), server, source, clock)
+	if err := r.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r.state.RestsDay = "2026-01-01"
+	r.state.Rests = maxDayRests
+	enqueueFingerprints(t, r, ctx, []string{strings.Repeat("6", 64)})
+	requireDrainPaused(t, "Drain", r, ctx)
+	if source.calls != 0 {
+		t.Fatalf("credential lookups after REST cap = %d", source.calls)
+	}
+}
+
 func TestReporterCapsSurviveRestart(t *testing.T) {
 	fps := []string{
 		strings.Repeat("6", 64),
@@ -871,23 +890,21 @@ func TestReporterExpiredCredential(t *testing.T) {
 	if err := r.Close(context.Background()); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if err := r.Drain(context.Background()); err != nil {
-		t.Fatalf("Drain: %v", err)
+	want := "failure reporting authorization expired; run dalgona failures reporting login"
+	if err := r.Drain(context.Background()); err == nil || err.Error() != want {
+		t.Fatalf("Drain = %v; want %q", err, want)
 	}
-	time.Sleep(100 * time.Millisecond)
+	if got := fake.hitCount("GET /search"); got != 0 {
+		t.Fatalf("search hits = %d; want 0 without a credential", got)
+	}
 	if got := fake.createCount(); got != 0 {
 		t.Fatalf("creates = %d; want 0", got)
 	}
-	raw, err := readReportFile(filepath.Join(home, reportDirName, queueFileName))
-	if err != nil {
-		t.Fatalf("read queue: %v", err)
+	if got := readState(t, home).Rests; got != 0 {
+		t.Fatalf("rests = %d; want 0 charged without a credential", got)
 	}
-	var decoded queueFile
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("decode queue: %v", err)
-	}
-	if len(decoded.Entries) != 1 {
-		t.Fatalf("queued = %d; want 1 retained", len(decoded.Entries))
+	if queued := readQueueEntries(t, home); len(queued) != 1 {
+		t.Fatalf("queued = %d; want 1 retained", len(queued))
 	}
 }
 
@@ -936,7 +953,7 @@ func TestReporterCooldownDefersWrite(t *testing.T) {
 	waitFor(t, "second create", func() bool { return fake.createCount() == 2 })
 }
 
-func TestReporterExpiryStripsExcerpts(t *testing.T) {
+func TestReporterExpiryRemovesEntries(t *testing.T) {
 	fp1 := strings.Repeat("0", 64)
 	fp2 := strings.Repeat("0", 63) + "1"
 	home := t.TempDir()
@@ -962,11 +979,10 @@ func TestReporterExpiryStripsExcerpts(t *testing.T) {
 	clock.Advance(8 * 24 * time.Hour)
 	enqueueExpiryRecord(t, r, ctx, testRecord(fp2))
 	entries := readQueueEntries(t, home)
-	if len(entries) != 2 {
-		t.Fatalf("queued = %d; want 2 retained", len(entries))
+	if len(entries) != 1 || entries[0].Fingerprint != fp2 {
+		t.Fatalf("queued = %+v; want only the fresh entry", entries)
 	}
-	requireFirstEntryStripped(t, entries, fp1)
-	requireSecondEntryKept(t, entries)
+	requireFreshEntryKept(t, entries[0])
 }
 
 func enqueueExpiryRecord(t *testing.T, r *Reporter, ctx context.Context, record failure.Record) {
@@ -976,20 +992,8 @@ func enqueueExpiryRecord(t *testing.T, r *Reporter, ctx context.Context, record 
 	}
 }
 
-func requireFirstEntryStripped(t *testing.T, entries []QueueEntry, fp1 string) {
+func requireFreshEntryKept(t *testing.T, kept QueueEntry) {
 	t.Helper()
-	stripped := entries[0]
-	if stripped.Fingerprint != fp1 {
-		t.Fatalf("first entry = %q; want %q", stripped.Fingerprint, fp1)
-	}
-	if stripped.Record.Error != "" || stripped.Record.Args != "" || stripped.Record.Output != "" {
-		t.Fatalf("expired entry kept excerpts: %+v", stripped.Record)
-	}
-}
-
-func requireSecondEntryKept(t *testing.T, entries []QueueEntry) {
-	t.Helper()
-	kept := entries[1]
 	if kept.Record.Error == "" || kept.Record.Args == "" || kept.Record.Output == "" {
 		t.Fatalf("fresh entry lost excerpts: %+v", kept.Record)
 	}

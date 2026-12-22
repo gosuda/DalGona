@@ -281,12 +281,9 @@ test("a closed resume panel's reply cannot replace a newer selection or close it
 	session.openPanel("resume");
 	await paint();
 	const dialog = screen.getByRole("dialog");
-	await fireEvent.click(within(dialog).getByRole("button", { name: "beta" }));
-	expect(
-		within(dialog)
-			.getByRole("button", { name: "beta" })
-			.getAttribute("aria-disabled"),
-	).toBe("true");
+	const beta = within(dialog).getByRole("button", { name: /^beta(?:\s|$)/ });
+	await fireEvent.click(beta);
+	expect(beta.getAttribute("aria-disabled")).toBe("true");
 	await fireEvent.keyDown(dialog, { key: "Escape" });
 	expect(screen.queryByRole("dialog")).toBeNull();
 	const opened = session.selectThread("gamma");

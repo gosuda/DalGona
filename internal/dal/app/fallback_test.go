@@ -374,8 +374,8 @@ base_url = "` + fallbackURL + `"
 	if sideEffects != nil {
 		opts.Batteries = func(context.Context, Base) (Batteries, error) {
 			return Batteries{
-				Tools: func(context.Context, string) []tool.Tool {
-					return []tool.Tool{countingSideEffectTool{runs: sideEffects}}
+				Tools: func(context.Context, string) ([]tool.Tool, error) {
+					return []tool.Tool{countingSideEffectTool{runs: sideEffects}}, nil
 				},
 			}, nil
 		}
@@ -1094,7 +1094,7 @@ func TestThreadPresetOverrideDrivesFallbackSelection(t *testing.T) {
 	srv := newThreadPresetFallbackServer(&globalHits, &threadHits)
 	defer srv.Close()
 
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1155,7 +1155,7 @@ func TestMultiEnvCredentialsRotateWithoutPreset(t *testing.T) {
 
 	t.Setenv("ALIBABA_TOKEN_PLAN_API_KEY", "sk-qwen-1")
 	t.Setenv("DASHSCOPE_API_KEY", "sk-qwen-2")
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1199,7 +1199,7 @@ func TestCustomAPIKeyEnvRotatesWithoutPreset(t *testing.T) {
 
 	t.Setenv("CUSTOM_OPENAI_ENV", "sk-alt-1")
 	t.Setenv("OPENAI_API_KEY", "sk-std-2")
-	store, err := auth.Load(t.TempDir())
+	store, err := auth.Load(t.Context(), t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}

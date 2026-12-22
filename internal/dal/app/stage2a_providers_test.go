@@ -368,7 +368,11 @@ func TestDecisionOnlyCredentialsCannotEnterChatPresets(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, preset := range config.BuiltinPresets(auth.AuthenticatedProviders(store)...) {
+	providers, err := auth.AuthenticatedProviders(t.Context(), store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, preset := range config.BuiltinPresets(providers...) {
 		for _, role := range preset.Roles {
 			requireChatRole(t, role.Model)
 			for _, id := range role.Fallbacks {
@@ -454,7 +458,10 @@ func TestTier1SameModelAlternatesWildcardAndCanonicalHost(t *testing.T) {
 		},
 	}
 	fp := &fallbackProvider{id: "anthropic", cfg: cfg, creds: creds}
-	plan := fp.buildPlan(t.Context(), cfg, "claude-opus-5-5")
+	plan, err := fp.buildPlan(t.Context(), cfg, "claude-opus-5-5")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(plan.SameModelAlternates) != 2 {
 		t.Fatalf("SameModelAlternates = %+v, want wildcard + openrouter", plan.SameModelAlternates)
 	}
@@ -529,7 +536,7 @@ func assertCLILogoutSlot(t *testing.T, home string) {
 
 func assertStoredSlotKeys(t *testing.T, home, provider string, want ...string) {
 	t.Helper()
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +564,7 @@ func TestClaudeSubSignInAndDispatchSymmetric(t *testing.T) {
 	if code := RunCLI(t.Context(), env, []string{"login", "claudesub"}); code != 0 {
 		t.Fatalf("login claudesub exit=%d stderr=%q", code, stderr.String())
 	}
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -636,7 +643,7 @@ func TestClaudeSubMultiSlotIsolationAndInBandDispatch(t *testing.T) {
 		t.Fatalf("second login claudesub --add exit=%d", code)
 	}
 
-	store, err := auth.Load(home)
+	store, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -654,7 +661,7 @@ func TestClaudeSubMultiSlotIsolationAndInBandDispatch(t *testing.T) {
 
 func assertPrimaryClaudeSubAccount(t *testing.T, home, wantEmail string) {
 	t.Helper()
-	storeAfter, err := auth.Load(home)
+	storeAfter, err := auth.Load(t.Context(), home)
 	if err != nil {
 		t.Fatal(err)
 	}

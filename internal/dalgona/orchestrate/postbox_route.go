@@ -66,8 +66,9 @@ type resolvedRecipient struct {
 	state    string
 }
 
-func (s *Postbox) handle(pending routedPost) postResult {
+func (s *Postbox) handle(pending routedPost) {
 	receipt, recipientID, err := s.deliver(pending)
+	pending.reply <- postResult{receipt: receipt, err: err}
 	if err == nil {
 		s.mu.Lock()
 		wake := s.continueForMail
@@ -76,7 +77,6 @@ func (s *Postbox) handle(pending routedPost) postResult {
 			_ = wake(pending.ctx, recipientID)
 		}
 	}
-	return postResult{receipt: receipt, err: err}
 }
 
 func (s *Postbox) deliver(pending routedPost) (PostboxReceipt, string, error) {

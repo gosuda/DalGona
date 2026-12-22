@@ -32,6 +32,10 @@ func (r *recordedOutput) String() string {
 	return r.data.String()
 }
 
+func testTerminalEnvironment() tea.ProgramOption {
+	return tea.WithEnvironment([]string{"TERM=xterm-256color", "LC_ALL=C.UTF-8"})
+}
+
 func startRecorded(width int, out *recordedOutput) *emulatedRun {
 	return startRecordedWith(new(fakeCaller), width, out)
 }
@@ -40,6 +44,7 @@ func startRecordedWith(client caller, width int, out io.Writer, options ...tea.P
 	var program *tea.Program
 	output := newDockOutput(out, nil, func(msg dockWrittenMsg) { program.Send(msg) })
 	options = append(options,
+		testTerminalEnvironment(),
 		tea.WithInput(nil),
 		tea.WithOutput(output),
 		tea.WithWindowSize(width, 24),

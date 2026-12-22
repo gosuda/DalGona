@@ -30,7 +30,7 @@ func runCloud(ctx context.Context, args []string, std stdio) int {
 	if err != nil {
 		return fail(std, 1, err)
 	}
-	store, err := authStore(cfg)
+	store, err := authStore(ctx, cfg)
 	if err != nil {
 		return fail(std, 1, err)
 	}

@@ -129,7 +129,7 @@ func TestOnlineFailureIsOneMaskedFailRowWithoutRetry(t *testing.T) {
 	h.in.env.Online = true
 	got, code := h.run(t)
 	expectLines(t, only(got, "provider-models"), []string{
-		"fail provider-models: stub: models http 503: rejected {{secret:auth:stub}}",
+		"fail provider-models: stub: models http 503: rejected " + authSlotPlaceholder(t, home, "stub"),
 	})
 	expectCode(t, code, 1)
 	if requests := server.seen(); len(requests) != 1 {

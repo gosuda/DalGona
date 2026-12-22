@@ -2,12 +2,16 @@ package driftgate
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
 const (
 	checkCIToolchain = "ci-toolchain"
-	ciWorkflowRel    = ".github/workflows/ci.yml"
+	ciWorkflowDirRel = ".github/workflows"
+	ciWorkflowRel    = ciWorkflowDirRel + "/ci.yml"
 	webToolchainRel  = "docs/dalgona/decisions/web-toolchain.md"
 )
 
@@ -16,19 +20,23 @@ type lineValue struct {
 	value string
 }
 
+type workflowPin struct {
+	file string
+	lineValue
+}
+
 func CheckCIToolchain(root string) []Finding {
-	ciText, err := readRepoFile(root, ciWorkflowRel)
-	if err != nil {
-		return []Finding{missingFileFinding(checkCIToolchain, ciWorkflowRel, err)}
+	ciNodes, findings := loadWorkflowNodeVersions(root)
+	if len(findings) > 0 {
+		return findings
 	}
 	docText, err := readRepoFile(root, webToolchainRel)
 	if err != nil {
 		return []Finding{missingFileFinding(checkCIToolchain, webToolchainRel, err)}
 	}
-	ciNodes := parseCINodeVersions(ciText)
 	docNodes := parseDocNodeVersions(docText)
 	var out []Finding
-	if len(ciNodes) == 0 {
+	if !slices.ContainsFunc(ciNodes, func(pin workflowPin) bool { return pin.file == ciWorkflowRel }) {
 		out = append(out, Finding{Check: checkCIToolchain, File: ciWorkflowRel, Symbol: "node-version", Want: "at least one pin", Got: "none"})
 	}
 	if len(docNodes) == 0 {
@@ -37,7 +45,7 @@ func CheckCIToolchain(root string) []Finding {
 	if len(docNodes) > 1 {
 		out = append(out, Finding{Check: checkCIToolchain, File: webToolchainRel, Line: docNodes[1].line, Symbol: "Node.js", Want: "one table row", Got: fmt.Sprintf("%d rows", len(docNodes))})
 	}
-	if len(out) > 0 {
+	if len(docNodes) != 1 {
 		sortFindings(out)
 		return out
 	}
@@ -46,7 +54,7 @@ func CheckCIToolchain(root string) []Finding {
 		if found.value != want {
 			out = append(out, Finding{
 				Check:  checkCIToolchain,
-				File:   ciWorkflowRel,
+				File:   found.file,
 				Line:   found.line,
 				Symbol: "node-version",
 				Want:   want,
@@ -56,6 +64,32 @@ func CheckCIToolchain(root string) []Finding {
 	}
 	sortFindings(out)
 	return out
+}
+
+func loadWorkflowNodeVersions(root string) ([]workflowPin, []Finding) {
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(ciWorkflowRel))); err != nil {
+		return nil, []Finding{missingFileFinding(checkCIToolchain, ciWorkflowRel, err)}
+	}
+	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(ciWorkflowDirRel)))
+	if err != nil {
+		return nil, []Finding{missingFileFinding(checkCIToolchain, ciWorkflowDirRel, err)}
+	}
+	var out []workflowPin
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || (!strings.HasSuffix(name, ".yml") && !strings.HasSuffix(name, ".yaml")) {
+			continue
+		}
+		rel := ciWorkflowDirRel + "/" + name
+		text, err := readRepoFile(root, rel)
+		if err != nil {
+			return nil, []Finding{missingFileFinding(checkCIToolchain, rel, err)}
+		}
+		for _, pin := range parseCINodeVersions(text) {
+			out = append(out, workflowPin{file: rel, lineValue: pin})
+		}
+	}
+	return out, nil
 }
 
 func parseCINodeVersions(text string) []lineValue {

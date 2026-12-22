@@ -316,7 +316,13 @@ func (m *model) bugKey(key string) tea.Cmd {
 		seq := m.nextInfoSeq()
 		p.seq, p.loading, p.err = seq, true, ""
 		p.status = "Submitting GitHub issue" + m.iconSet().ellipsis
-		params := rpc.BugBundleParams{ThreadID: m.thread.id, Submit: true, Note: p.bugNote}
+		params := rpc.BugBundleParams{
+			ThreadID:   m.thread.id,
+			Submit:     true,
+			Note:       p.bugNote,
+			BundlePath: p.bugResult.BundlePath,
+			Digest:     p.bugResult.Digest,
+		}
 		return m.callSeq(seq, "bugSubmit", rpc.MethodBugBundle, params, new(rpc.BugBundleResult))
 	}
 	return nil

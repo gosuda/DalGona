@@ -172,10 +172,17 @@ func (p *lspPool) runPooledQuery(ctx context.Context, run lspRunSpec) (rpc.LSPQu
 	}
 	res, err := p.executeOnEntry(qctx, entry, run)
 	if err != nil {
-		broken = true
+		broken = !errors.Is(err, errLSPReplyTimeout) || !p.entrySessionAlive(entry)
 		return rpc.LSPQueryResult{Available: false}, nil
 	}
 	return res, nil
+}
+
+func (p *lspPool) entrySessionAlive(entry *lspPoolEntry) bool {
+	p.mu.Lock()
+	sess := entry.sess
+	p.mu.Unlock()
+	return sess != nil && sess.alive()
 }
 
 func (p *lspPool) executeOnEntry(ctx context.Context, entry *lspPoolEntry, run lspRunSpec) (rpc.LSPQueryResult, error) {
@@ -486,9 +493,14 @@ func serverMatchesLanguage(languages []string, lang, ext string) bool {
 
 type lspOpenDoc struct {
 	absPath  string
-	version  int
 	hash     [32]byte
 	lastUsed int64
+}
+
+type lspDiagnostics struct {
+	version  int
+	received bool
+	items    []string
 }
 
 type lspSession struct {
@@ -500,11 +512,12 @@ type lspSession struct {
 	writeMu        sync.Mutex
 	mu             sync.Mutex
 	nextID         int64
-	diagnostics    map[string][]string
+	diagnostics    map[string]lspDiagnostics
 	diagSignals    map[string]chan struct{}
 	pending        map[int64]chan lspMessage
 	openDocs       map[string]*lspOpenDoc
 	docClock       int64
+	docVersion     int
 	readErr        error
 	readerDone     chan struct{}
 	replyCh        chan []byte
@@ -525,7 +538,7 @@ func newLSPSession(cmd *exec.Cmd, stdin io.WriteCloser, stdout io.ReadCloser) *l
 		stdout:      stdout,
 		reader:      bufio.NewReaderSize(stdout, 64<<10),
 		diagWait:    defaultLSPDiagTimeout,
-		diagnostics: map[string][]string{},
+		diagnostics: map[string]lspDiagnostics{},
 		diagSignals: map[string]chan struct{}{},
 		pending:     map[int64]chan lspMessage{},
 		openDocs:    map[string]*lspOpenDoc{},
@@ -708,57 +721,72 @@ func (s *lspSession) refreshOneDoc(ctx context.Context, uri string, doc *lspOpen
 	}
 	text, err := readBoundedLSPFile(doc.absPath)
 	if err != nil {
-		delete(s.openDocs, uri)
-		s.clearDiagnostics(uri)
-		return s.notify(ctx, "textDocument/didClose", map[string]any{
-			"textDocument": map[string]string{"uri": uri},
-		})
+		return s.closeDocument(ctx, uri)
 	}
-	hash := sha256.Sum256([]byte(text))
+	return s.changeDocument(ctx, uri, doc, text, sha256.Sum256([]byte(text)))
+}
+
+func (s *lspSession) changeDocument(ctx context.Context, uri string, doc *lspOpenDoc, text string, hash [32]byte) error {
 	if doc.hash == hash {
 		return nil
 	}
-	doc.version++
-	doc.hash = hash
-	s.clearDiagnostics(uri)
-	return s.notify(ctx, "textDocument/didChange", map[string]any{
-		"textDocument":   map[string]any{"uri": uri, "version": doc.version},
+	previous := s.swapDiagnostics(uri, lspDiagnostics{version: s.docVersion + 1})
+	if err := s.notify(ctx, "textDocument/didChange", map[string]any{
+		"textDocument":   map[string]any{"uri": uri, "version": s.docVersion + 1},
 		"contentChanges": []map[string]string{{"text": text}},
-	})
+	}); err != nil {
+		s.swapDiagnostics(uri, previous)
+		return err
+	}
+	s.docVersion++
+	doc.hash = hash
+	return nil
 }
 
 func (s *lspSession) syncDocument(ctx context.Context, absPath, uri, language, text string) error {
 	hash := sha256.Sum256([]byte(text))
-	s.docClock++
-	if doc, opened := s.openDocs[uri]; opened {
-		doc.absPath = absPath
-		doc.lastUsed = s.docClock
-		if doc.hash == hash {
-			return nil
+	doc := s.openDocs[uri]
+	if doc != nil {
+		if err := s.changeDocument(ctx, uri, doc, text, hash); err != nil {
+			return err
 		}
-		doc.version++
-		doc.hash = hash
-		s.clearDiagnostics(uri)
-		return s.notify(ctx, "textDocument/didChange", map[string]any{
-			"textDocument":   map[string]any{"uri": uri, "version": doc.version},
-			"contentChanges": []map[string]string{{"text": text}},
-		})
+	} else {
+		if err := s.openDocument(ctx, uri, language, text); err != nil {
+			return err
+		}
+		doc = &lspOpenDoc{hash: hash}
+		s.openDocs[uri] = doc
 	}
+	s.docClock++
+	doc.absPath = absPath
+	doc.lastUsed = s.docClock
+	return nil
+}
+
+func (s *lspSession) openDocument(ctx context.Context, uri, language, text string) error {
 	if len(s.openDocs) >= maxLSPOpenDocs {
-		s.evictOldestDoc(ctx)
+		if err := s.evictOldestDoc(ctx); err != nil {
+			return err
+		}
 	}
-	s.openDocs[uri] = &lspOpenDoc{absPath: absPath, version: 1, hash: hash, lastUsed: s.docClock}
-	return s.notify(ctx, "textDocument/didOpen", map[string]any{
+	previous := s.swapDiagnostics(uri, lspDiagnostics{version: s.docVersion + 1})
+	err := s.notify(ctx, "textDocument/didOpen", map[string]any{
 		"textDocument": map[string]any{
 			"uri":        uri,
 			"languageId": language,
-			"version":    1,
+			"version":    s.docVersion + 1,
 			"text":       text,
 		},
 	})
+	if err != nil {
+		s.swapDiagnostics(uri, previous)
+		return err
+	}
+	s.docVersion++
+	return nil
 }
 
-func (s *lspSession) evictOldestDoc(ctx context.Context) {
+func (s *lspSession) evictOldestDoc(ctx context.Context) error {
 	var oldestURI string
 	var oldestClock int64
 	for uri, doc := range s.openDocs {
@@ -767,20 +795,33 @@ func (s *lspSession) evictOldestDoc(ctx context.Context) {
 			oldestClock = doc.lastUsed
 		}
 	}
-	if oldestURI == "" {
-		return
-	}
-	delete(s.openDocs, oldestURI)
-	s.clearDiagnostics(oldestURI)
-	_ = s.notify(ctx, "textDocument/didClose", map[string]any{
-		"textDocument": map[string]string{"uri": oldestURI},
-	})
+	return s.closeDocument(ctx, oldestURI)
 }
 
-func (s *lspSession) clearDiagnostics(uri string) {
+func (s *lspSession) closeDocument(ctx context.Context, uri string) error {
+	if err := s.notify(ctx, "textDocument/didClose", map[string]any{
+		"textDocument": map[string]string{"uri": uri},
+	}); err != nil {
+		return err
+	}
+	delete(s.openDocs, uri)
+	s.swapDiagnostics(uri, lspDiagnostics{})
+	return nil
+}
+
+func (s *lspSession) swapDiagnostics(uri string, next lspDiagnostics) lspDiagnostics {
 	s.mu.Lock()
-	delete(s.diagnostics, uri)
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	previous := s.diagnostics[uri]
+	if next.version == 0 {
+		delete(s.diagnostics, uri)
+		return previous
+	}
+	if s.diagnostics == nil {
+		s.diagnostics = make(map[string]lspDiagnostics)
+	}
+	s.diagnostics[uri] = next
+	return previous
 }
 
 func (s *lspSession) dispatch(ctx context.Context, root, uri string, p rpc.LSPQueryParams) (rpc.LSPQueryResult, error) {
@@ -867,8 +908,8 @@ func (s *lspSession) waitPublishedDiagnostics(ctx context.Context, uri string) (
 func (s *lspSession) subscribeDiagnostics(uri string) (<-chan struct{}, []string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if diags, ok := s.diagnostics[uri]; ok {
-		return nil, slices.Clone(diags), true
+	if diags := s.diagnostics[uri]; diags.received {
+		return nil, slices.Clone(diags.items), true
 	}
 	ch, ok := s.diagSignals[uri]
 	if !ok {
@@ -881,9 +922,6 @@ func (s *lspSession) subscribeDiagnostics(uri string) (<-chan struct{}, []string
 func (s *lspSession) publishedDiagnostics(uri string) ([]string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	diags, ok := s.diagnostics[uri]
-	if !ok {
-		return nil, false
-	}
-	return slices.Clone(diags), true
+	diags := s.diagnostics[uri]
+	return slices.Clone(diags.items), diags.received
 }

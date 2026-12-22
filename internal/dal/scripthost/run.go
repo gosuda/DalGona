@@ -669,36 +669,54 @@ func dependencyPrefix(text string) string {
 }
 
 func (st *runState) settleWave(ctx context.Context, outcomes []nodeOutcome) error {
-	patches, firstErr := st.collectWaveResults(outcomes)
+	patches, firstErr := st.collectWaveResults(ctx, outcomes)
 	if firstErr != nil {
 		return firstErr
 	}
 	if err := context.Cause(ctx); err != nil {
 		return err
 	}
-	if len(patches) > 0 {
-		if err := ApplyPatchesAtomic(ctx, st.workspace.Root, patches); err != nil {
-			st.markFailed(outcomes...)
-			return err
-		}
+	if err := st.applyWavePatches(ctx, patches, outcomes); err != nil {
+		return err
 	}
-	if len(st.worktrees) != 0 && st.fx != nil && st.spec.Worker == nil {
-		if err := st.fx.Record(st.appliedSlot(), jsontext.Value("true")); err != nil {
-			st.worktrees = nil
-			return err
-		}
+	if err := st.recordWorktreesApplied(); err != nil {
+		return err
 	}
 	st.recordWaveSuccess(outcomes)
 	st.emitSnapshot()
 	return nil
 }
 
-func (st *runState) collectWaveResults(outcomes []nodeOutcome) ([][]byte, error) {
+func (st *runState) applyWavePatches(ctx context.Context, patches [][]byte, outcomes []nodeOutcome) error {
+	if len(patches) == 0 {
+		return nil
+	}
+	err := ApplyPatchesAtomic(ctx, st.workspace.Root, patches)
+	if err != nil && !errors.Is(err, context.Cause(ctx)) && !errors.Is(err, ctx.Err()) {
+		st.markFailed(outcomes...)
+	}
+	return err
+}
+
+func (st *runState) recordWorktreesApplied() error {
+	if len(st.worktrees) == 0 || st.fx == nil || st.spec.Worker != nil {
+		return nil
+	}
+	if err := st.fx.Record(st.appliedSlot(), jsontext.Value("true")); err != nil {
+		st.worktrees = nil
+		return err
+	}
+	return nil
+}
+
+func (st *runState) collectWaveResults(ctx context.Context, outcomes []nodeOutcome) ([][]byte, error) {
 	var patches [][]byte
 	var firstErr error
 	for _, o := range outcomes {
 		if o.err != nil {
-			st.markFailed(o)
+			if !errors.Is(o.err, context.Cause(ctx)) {
+				st.markFailed(o)
+			}
 			if firstErr == nil {
 				firstErr = o.err
 			}

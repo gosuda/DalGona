@@ -104,7 +104,7 @@ func TestLiveScriptParses(t *testing.T) {
 	if !slices.Equal(got, []string{"qwen-test", "qwen-small"}) {
 		t.Fatalf("models = %v, want the two scripted models", got)
 	}
-	if len(script.Turns) != 43 {
+	if len(script.Turns) != 45 {
 		t.Fatalf("turns = %d, want the full battery script", len(script.Turns))
 	}
 	seen := map[string]bool{}

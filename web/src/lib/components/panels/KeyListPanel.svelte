@@ -109,6 +109,9 @@ const groups: readonly KeyGroup[] = [
 			{/each}
 		{/if}
 	{/snippet}
+	{#snippet footer()}
+		<button type="button" class="point" onclick={onClose}>Close</button>
+	{/snippet}
 </Panel>
 
 <style>

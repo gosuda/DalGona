@@ -107,6 +107,7 @@ func TestWorkspaceSearchBoundsOrderAndExclusions(t *testing.T) {
 }
 
 func TestWorkspaceSearchReportsExhaustedVisitBudget(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	for _, dir := range []string{"a", "b"} {
 		target := filepath.Join(r.cwd, dir)

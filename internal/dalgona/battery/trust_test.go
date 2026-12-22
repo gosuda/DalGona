@@ -81,16 +81,25 @@ func loadDaemon(t *testing.T, daemon *battery.Daemon, cfg config.Config) app.Bat
 	return extra
 }
 
+func batteryTools(t *testing.T, extra app.Batteries, cwd string) []tool.Tool {
+	t.Helper()
+	tools, err := extra.Tools(t.Context(), cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tools
+}
+
 func requireWorkspaceEcho(t *testing.T, extra app.Batteries, cwd string) {
 	t.Helper()
-	if !hasToolName(extra.Tools(t.Context(), cwd), "wsfix__echo") {
+	if !hasToolName(batteryTools(t, extra, cwd), "wsfix__echo") {
 		t.Fatal("workspace MCP tool is absent")
 	}
 }
 
 func requireNoWorkspaceEcho(t *testing.T, extra app.Batteries, cwd string) {
 	t.Helper()
-	if hasToolName(extra.Tools(t.Context(), cwd), "wsfix__echo") {
+	if hasToolName(batteryTools(t, extra, cwd), "wsfix__echo") {
 		t.Fatal("workspace MCP tool is present")
 	}
 }
@@ -213,7 +222,7 @@ func TestHomeDiscoveredServersStartWithoutTrust(t *testing.T) {
 		t.Fatal(err)
 	}
 	extra := loadDaemon(t, &battery.Daemon{}, cfg)
-	if !hasToolName(extra.Tools(t.Context(), cwd), "homefix__echo") {
+	if !hasToolName(batteryTools(t, extra, cwd), "homefix__echo") {
 		t.Fatal("home MCP tool is absent without any trust prompt")
 	}
 }

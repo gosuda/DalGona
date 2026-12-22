@@ -147,7 +147,7 @@ func fakeDeps(t *testing.T, home string) Dependencies {
 	_, client := newFakeGitHub(t)
 	return Dependencies{
 		Home: home, Client: client, Auth: testStore(t), Clock: testClock,
-		Graphs: &fakeGraphs{output: "The nil map in parse.go causes the crash."}, Worktrees: &fakeWorktrees{dir: t.TempDir()},
+		Graphs: &fakeGraphs{output: "The nil map in parse.go causes the crash."}, Worktrees: &fakeWorktrees{dir: seedCharterDir(t)},
 	}
 }
 
@@ -270,7 +270,7 @@ func (f *fakeGitHub) issueComments(r *http.Request, number int64) (int, any) {
 	}
 	f.commentPosts++
 	f.nextID++
-	comment := map[string]any{"id": f.nextID, "body": payload.Body, "html_url": "https://github.test/c/" + strconv.FormatInt(f.nextID, 10)}
+	comment := map[string]any{"id": f.nextID, "body": payload.Body, "html_url": "https://github.test/c/" + strconv.FormatInt(f.nextID, 10), "user": map[string]any{"login": testBotLogin, "type": "Bot"}}
 	f.comments[number] = append(f.comments[number], comment)
 	return http.StatusCreated, comment
 }
@@ -476,16 +476,18 @@ func requireReceiptAndTriageJobs(t *testing.T, obs Observation, wantJobs int) {
 
 func TestFixNeedsAttributedMaintainerLabel(t *testing.T) {
 	cases := []struct {
-		name    string
-		events  []map[string]any
-		missing bool
-		want    int
+		name      string
+		events    []map[string]any
+		missing   bool
+		labeledAt time.Time
+		want      int
 	}{
-		{"maintainer label", []map[string]any{labelEvent("labeled", "maria")}, false, 1},
-		{"reader label", []map[string]any{labelEvent("labeled", "mallory")}, false, 0},
-		{"label removed", []map[string]any{labelEvent("labeled", "maria"), labelEvent("unlabeled", "maria")}, false, 0},
-		{"closed issue", []map[string]any{labelEvent("labeled", "maria"), {"id": 2, "event": "closed"}}, false, 0},
-		{"history unavailable", nil, true, 0},
+		{"maintainer label", []map[string]any{labelEvent("labeled", "maria")}, false, testNow, 1},
+		{"label before first enable", []map[string]any{labelEvent("labeled", "maria")}, false, testNow.Add(-365 * 24 * time.Hour), 0},
+		{"reader label", []map[string]any{labelEvent("labeled", "mallory")}, false, testNow, 0},
+		{"label removed", []map[string]any{labelEvent("labeled", "maria"), labelEvent("unlabeled", "maria")}, false, testNow, 0},
+		{"closed issue", []map[string]any{labelEvent("labeled", "maria"), {"id": 2, "event": "closed"}}, false, testNow, 0},
+		{"history unavailable", nil, true, testNow, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -499,7 +501,7 @@ func TestFixNeedsAttributedMaintainerLabel(t *testing.T) {
 			defer func() { _ = svc.Close(context.Background()) }()
 			obs := Observation{
 				Kind: "event", Repository: github.Repository{Owner: "octo", Name: "repo"}, ID: "77", IssueNumber: 9,
-				Actor: "maria", Action: "labeled", Labels: []string{daltokiLabel}, CreatedAt: testNow, UpdatedAt: testNow,
+				Actor: "maria", Action: "labeled", Labels: []string{daltokiLabel}, CreatedAt: tc.labeledAt, UpdatedAt: tc.labeledAt,
 			}
 			if admitted, err := svc.admitObservation(context.Background(), obs); err != nil || !admitted {
 				t.Fatalf("admitted=%v err=%v", admitted, err)
@@ -666,7 +668,7 @@ func TestRestartReconcilesInterruptedSendWithoutResend(t *testing.T) {
 		home := t.TempDir()
 		crashMidSend(t, home)
 		gh, client := newFakeGitHub(t)
-		gh.comments[7] = []map[string]any{{"id": 4242, "body": "Looks like a nil map.\n\n" + draftMarker("d-1"), "html_url": "https://github.test/c/4242"}}
+		gh.comments[7] = []map[string]any{{"id": 4242, "body": "Looks like a nil map.\n\n" + draftMarker("d-1"), "html_url": "https://github.test/c/4242", "user": map[string]any{"login": testBotLogin, "type": "Bot"}}}
 		deps := fakeDeps(t, home)
 		deps.Client = client
 		svc := newService(t, enabledConfig(), deps)
@@ -1082,7 +1084,7 @@ func TestPublishRejectsStaleRevision(t *testing.T) {
 
 func TestApprovedRetryRecordsReceiptWithoutResend(t *testing.T) {
 	gh, client := newFakeGitHub(t)
-	gh.comments[7] = []map[string]any{{"id": 4242, "body": "Looks like a nil map.\n\n" + draftMarker("d-1"), "html_url": "https://github.test/c/4242"}}
+	gh.comments[7] = []map[string]any{{"id": 4242, "body": "Looks like a nil map.\n\n" + draftMarker("d-1"), "html_url": "https://github.test/c/4242", "user": map[string]any{"login": testBotLogin, "type": "Bot"}}}
 	deps := fakeDeps(t, t.TempDir())
 	deps.Client = client
 	svc := newService(t, enabledConfig(), deps)
@@ -1105,6 +1107,31 @@ func TestApprovedRetryRecordsReceiptWithoutResend(t *testing.T) {
 	}
 	if posts := gh.posts(); posts != 0 {
 		t.Fatalf("retry resent the draft: posts=%d", posts)
+	}
+}
+
+func TestApprovedRetryIgnoresForeignMarkerComment(t *testing.T) {
+	gh, client := newFakeGitHub(t)
+	gh.comments[7] = []map[string]any{{
+		"id": 4242, "body": "Planted.\n\n" + draftMarker("d-1"), "html_url": "https://github.test/c/4242",
+		"user": map[string]any{"login": "alice", "type": "User"},
+	}}
+	deps := fakeDeps(t, t.TempDir())
+	deps.Client = client
+	svc := newService(t, enabledConfig(), deps)
+	defer func() { _ = svc.Close(context.Background()) }()
+	svc.publishing = true
+	_, revision := setupApprovedCommentDraft(t, svc, "Looks like a nil map.")
+	retry := driveApprovedRetry(t, svc, revision)
+	if err := svc.publish(context.Background(), retry); err != nil {
+		t.Fatalf("publish retry: %v", err)
+	}
+	draft := draftState(svc, "d-1")
+	if draft.State != DraftPosted || draft.ReceiptID == 4242 {
+		t.Fatalf("draft adopted the planted comment: %+v", draft)
+	}
+	if posts := gh.posts(); posts != 1 {
+		t.Fatalf("posts = %d, want 1", posts)
 	}
 }
 
@@ -1235,6 +1262,37 @@ func TestRecoverReclaimsInterruptedThreadsBeforeRequeue(t *testing.T) {
 	}
 	if jobs[0].Usage.Tokens != 80 || jobs[0].Usage.CostUSDMicros != 14 {
 		t.Fatalf("usage after recovery = %+v, want reclaimed total", jobs[0].Usage)
+	}
+}
+
+func TestRecoverReclaimsOnlyThreadsOfTheInterruptedRun(t *testing.T) {
+	ctx := t.Context()
+	deps := fakeDeps(t, t.TempDir())
+	svc := newService(t, enabledConfig(), deps)
+	defer func() { _ = svc.Close(ctx) }()
+	first := startRunningJobWithThreads(t, svc, "plan", "fix")
+	stub := &stubReclaimer{usage: Usage{Tokens: 40, CostUSDMicros: 7}}
+	svc.reclaimer = stub
+	if err := svc.recoverJob(ctx, first); err != nil {
+		t.Fatalf("first recoverJob: %v", err)
+	}
+	limits := BudgetLimits{JobsPerDay: 5, Job: Usage{Tokens: 1000, CostUSDMicros: 1000}, Daily: Usage{Tokens: 5000, CostUSDMicros: 5000}}
+	if _, started, err := svc.store.StartNext(ctx, limits); err != nil || !started {
+		t.Fatalf("StartNext again: started=%v err=%v", started, err)
+	}
+	if err := svc.store.RecordThread(ctx, "j-1", "fix", "thread-rerun"); err != nil {
+		t.Fatalf("RecordThread: %v", err)
+	}
+	second, _ := svc.store.Job("j-1")
+	if err := svc.recoverJob(ctx, second); err != nil {
+		t.Fatalf("second recoverJob: %v", err)
+	}
+	if got := stub.stoppedThreads(); !slices.Equal(got, []string{"thread-0", "thread-1", "thread-rerun"}) {
+		t.Fatalf("reclaimed threads = %v", got)
+	}
+	after, _ := svc.store.Job("j-1")
+	if after.Usage.Tokens != 120 || after.Usage.CostUSDMicros != 21 {
+		t.Fatalf("usage after second recovery = %+v, want 120 tokens and 21 micros", after.Usage)
 	}
 }
 

@@ -41,7 +41,7 @@ func settleFrames(m model) model {
 		case m.out.settling:
 			msg = settledMsg{n: m.out.settleN}
 		case m.out.printing:
-			msg = printedMsg{}
+			msg = printedMsg{prints: m.anchorState().prints}
 		default:
 			return m
 		}
@@ -174,8 +174,8 @@ func TestDockHeightChangesOnlyOnKeys(t *testing.T) {
 		{"plan", invFixed(invNotify("turn/plan/updated", `{"threadId":"t1","turnId":"turn-1","plan":[{"step":"Read the code","status":"inProgress"},{"step":"Fix the decoder","status":"pending"}]}`)), "0/2 plan", ""},
 		{"plan change", invFixed(invNotify("turn/plan/updated", `{"threadId":"t1","turnId":"turn-1","plan":[{"step":"Read the code","status":"completed"},{"step":"Fix the decoder","status":"inProgress"},{"step":"Run the tests","status":"pending"}]}`)), "1/3 plan", "0/2 plan"},
 		{"notice", invFixed(invNotify("error", `{"threadId":"t1","turnId":"turn-1","willRetry":true,"error":{"message":"stream reset"}}`)), "stream reset", ""},
-		{"retry wait", invFixed(invNotify("dalgona/retry/wait", `{"threadId":"t1","turnId":"turn-1","remainingMs":125000}`)), "rate limited", "stream reset"},
-		{"tick during the wait", invFixed(spinner.TickMsg{}), "rate limited", ""},
+		{"retry wait", invFixed(invNotify("dalgona/retry/wait", `{"threadId":"t1","turnId":"turn-1","remainingMs":125000}`)), "Esc stops · retry in 2m 05s", "stream reset"},
+		{"tick during the wait", invFixed(spinner.TickMsg{}), "Esc stops · retry in 2m 05s", ""},
 		{"hint", invFixed(press('c', tea.ModCtrl, "")), "Ctrl+C again to exit", "1/3 plan"},
 		{"hint expiry", func(m model) tea.Msg { return hintExpiredMsg{id: m.hint.id} }, "1/3 plan", "Ctrl+C again to exit"},
 		{"turn end", invFixed(invNotify("turn/completed", `{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"completed"}}`)), "", "1/3 plan"},
@@ -360,7 +360,7 @@ func TestViewIsFrozenWhilePrintInFlight(t *testing.T) {
 	if got := len(strings.Split(m.View().Content, "\n")); got != frame {
 		t.Fatalf("frozen view has %d rows during the print, want %d", got, frame)
 	}
-	m = rawUpdate(t, m, printedMsg{})
+	m = rawUpdate(t, m, printedMsg{prints: m.anchorState().prints})
 	if !m.out.settling {
 		t.Fatal("panel change after the print did not wait for a settled frame")
 	}
