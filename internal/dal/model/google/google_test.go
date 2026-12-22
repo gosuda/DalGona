@@ -251,6 +251,79 @@ func TestMalformedEventRetainsBody(t *testing.T) {
 	}
 }
 
+func TestNullUsageCountKeepsTheEarlierValue(t *testing.T) {
+	t.Parallel()
+	kept := model.Usage{Input: 16, Output: 9, CacheRead: 4}
+	for _, tc := range []struct {
+		name  string
+		event string
+		want  model.Usage
+	}{
+		{"null prompt", `{"usageMetadata":{"promptTokenCount":null,"candidatesTokenCount":11}}`, model.Usage{Input: 16, Output: 13, CacheRead: 4}},
+		{"null candidates", `{"usageMetadata":{"promptTokenCount":30,"candidatesTokenCount":null}}`, model.Usage{Input: 26, Output: 9, CacheRead: 4}},
+		{"null thoughts", `{"usageMetadata":{"candidatesTokenCount":11,"thoughtsTokenCount":null}}`, model.Usage{Input: 16, Output: 13, CacheRead: 4}},
+		{"null cached", `{"usageMetadata":{"promptTokenCount":30,"cachedContentTokenCount":null}}`, model.Usage{Input: 26, Output: 9, CacheRead: 4}},
+		{"missing counts", `{"usageMetadata":{"thoughtsTokenCount":5}}`, model.Usage{Input: 16, Output: 12, CacheRead: 4}},
+		{"null usage", `{"usageMetadata":null}`, kept},
+		{"array data", `[{"usageMetadata":{"promptTokenCount":null,"candidatesTokenCount":11}}]`, model.Usage{Input: 16, Output: 13, CacheRead: 4}},
+		{"explicit zeros", `{"usageMetadata":{"cachedContentTokenCount":0,"candidatesTokenCount":0,"thoughtsTokenCount":0}}`, model.Usage{Input: 20}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			summary := collectUsageStream(t, tc.event)
+			if summary.failure != nil || summary.stop != "stop" || summary.usage != tc.want {
+				t.Fatalf("summary = %+v, want usage %+v", summary, tc.want)
+			}
+		})
+	}
+}
+
+func TestMalformedUsageFailsTheStream(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{`7`, `"5"`, `{"promptTokenCount":"5"}`, `{"candidatesTokenCount":true}`, `{"cachedContentTokenCount":[]}`, `{"thoughtsTokenCount":{}}`} {
+		t.Run(value, func(t *testing.T) {
+			t.Parallel()
+			event := `{"usageMetadata":` + value + `}`
+			summary := collectUsageStream(t, event)
+			if summary.failure == nil || string(summary.failure.Body) != event || summary.stop != "" {
+				t.Fatalf("summary = %+v; want a failure retaining %s", summary, event)
+			}
+		})
+	}
+}
+
+func collectUsageStream(t *testing.T, event string) streamSummary {
+	t.Helper()
+	const earlier = `data: {"usageMetadata":{"promptTokenCount":20,"cachedContentTokenCount":4,"candidatesTokenCount":7,"thoughtsTokenCount":2}}` + "\n\n"
+	const finish = `data: {"candidates":[{"finishReason":"STOP"}]}` + "\n\n"
+	server := newStreamServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(earlier + "data: " + event + "\n\n" + finish))
+	})
+	provider := New(Config{BaseURL: server.URL, APIKey: testKey, Retry: fastRetry()})
+	return collectStream(t, provider, model.Request{Model: "gemini-test"})
+}
+
+func TestRetryDoesNotInheritUsageCounts(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	server := newStreamServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requests.Add(1) == 1 {
+			_, _ = w.Write([]byte(`data: {"usageMetadata":{"promptTokenCount":20,"cachedContentTokenCount":4,"candidatesTokenCount":7,"thoughtsTokenCount":2}}` + "\n\n" +
+				`data: {"error":{"code":429,"message":"slow down"}}` + "\n\n"))
+			return
+		}
+		_, _ = w.Write([]byte(`data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"candidatesTokenCount":1}}` + "\n\n"))
+	})
+	provider := New(Config{BaseURL: server.URL, APIKey: testKey, Retry: fastRetry()})
+	summary := collectStream(t, provider, model.Request{Model: "gemini-test"})
+	want := model.Usage{Output: 1}
+	if requests.Load() != 2 || summary.failure != nil || summary.usage != want {
+		t.Fatalf("requests = %d, summary = %+v; want 2 requests and usage %+v", requests.Load(), summary, want)
+	}
+}
+
 type retryScenario struct {
 	name         string
 	handler      http.HandlerFunc

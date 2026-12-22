@@ -14,6 +14,7 @@ import (
 
 type Decoder struct {
 	stream     *model.EventStream
+	usage      usage
 	freeform   map[string]bool
 	ids        map[string]bool
 	counter    int
@@ -34,7 +35,6 @@ func (s *Decoder) SawContent() bool { return s.sawContent }
 
 type responseEvent struct {
 	Candidates  []candidate
-	Usage       usage
 	HasUsage    bool
 	Error       *model.ProviderError
 	BlockReason string
@@ -98,7 +98,7 @@ func (s *Decoder) Decode(data []byte) error {
 }
 
 func (s *Decoder) decodeAndProcess(decoder *jsontext.Decoder) error {
-	value, err := decodeResponseEvent(decoder)
+	value, err := decodeResponseEvent(decoder, &s.usage)
 	if err != nil {
 		return err
 	}
@@ -113,7 +113,7 @@ func (s *Decoder) process(value responseEvent) error {
 		return errors.New("google: prompt blocked: " + value.BlockReason)
 	}
 	if value.HasUsage {
-		s.stream.Emit(value.Usage.normalized())
+		s.stream.Emit(s.usage.normalized())
 	}
 	if len(value.Candidates) == 0 {
 		return nil
@@ -216,7 +216,7 @@ func (u usage) normalized() model.Usage {
 	}
 }
 
-func decodeResponseEvent(decoder *jsontext.Decoder) (responseEvent, error) {
+func decodeResponseEvent(decoder *jsontext.Decoder, usage *usage) (responseEvent, error) {
 	var value responseEvent
 	err := model.ReadObjectFields(decoder, func(key string) error {
 		var err error
@@ -225,7 +225,7 @@ func decodeResponseEvent(decoder *jsontext.Decoder) (responseEvent, error) {
 			err = readCandidates(decoder, &value.Candidates)
 		case "usageMetadata":
 			value.HasUsage = true
-			err = readUsage(decoder, &value.Usage)
+			err = readUsage(decoder, usage)
 		case "promptFeedback":
 			err = readPromptFeedback(decoder, &value.BlockReason)
 		case "error":
@@ -336,13 +336,13 @@ func readUsage(decoder *jsontext.Decoder, usage *usage) error {
 		var err error
 		switch key {
 		case "promptTokenCount":
-			usage.Input, err = model.ReadInt(decoder)
+			err = readCount(decoder, &usage.Input)
 		case "candidatesTokenCount":
-			usage.Output, err = model.ReadInt(decoder)
+			err = readCount(decoder, &usage.Output)
 		case "cachedContentTokenCount":
-			usage.Cached, err = model.ReadInt(decoder)
+			err = readCount(decoder, &usage.Cached)
 		case "thoughtsTokenCount":
-			usage.Thoughts, err = model.ReadInt(decoder)
+			err = readCount(decoder, &usage.Thoughts)
 		default:
 			err = decoder.SkipValue()
 		}
@@ -357,4 +357,15 @@ func readPromptFeedback(decoder *jsontext.Decoder, blockReason *string) error {
 		}
 		return model.ReadNullableString(decoder, blockReason)
 	})
+}
+
+func readCount(decoder *jsontext.Decoder, target *int) error {
+	if decoder.PeekKind() == 'n' {
+		return decoder.SkipValue()
+	}
+	value, err := model.ReadInt(decoder)
+	if err == nil {
+		*target = value
+	}
+	return err
 }

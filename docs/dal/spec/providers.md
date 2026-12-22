@@ -162,7 +162,7 @@ Usage MUST separate uncached input, cached reads, and cache writes. OpenAI and c
 
 Stop reasons MUST use `stop`, `length`, or `toolUse`. Provider safety, refusal, unknown, and terminal error reasons MUST fail the stream. OpenAI refusal events and Google `promptFeedback.blockReason` MUST fail the stream. A stream without its required terminal event MUST fail. A stream that emitted a tool call, text, or reasoning MUST NOT retry, because the retry would re-emit the partial content after the failed attempt. A stream failure MUST retain the raw event that caused it.
 
-Google SSE data MAY contain one response object or an array of response objects. Only the first candidate MUST produce events.
+Google SSE data MAY contain one response object or an array of response objects. Only the first candidate MUST produce events. A null or missing count in Google `usageMetadata` MUST keep its earlier value from the same attempt, while other counts still apply.
 
 When Google returns a function call without an id, the decoder MUST generate an id with a decoder-unique prefix. When Google returns an id that the decoder already saw, the decoder MUST generate an id with a decoder-unique prefix. A first-seen provider-supplied id MUST stay unchanged.
 
