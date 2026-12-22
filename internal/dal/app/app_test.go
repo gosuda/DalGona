@@ -9,11 +9,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -712,10 +715,204 @@ func TestNewHostForwardsGateCommand(t *testing.T) {
 }
 
 func TestBackgroundJobSurvivesModelSwitchOnSameThread(t *testing.T) {
+	run, worker := startModelSwitchJob(t)
+	poll := run("poll")
+	if !poll.OK || !strings.Contains(poll.Output, "job_id=job-switch") || !strings.Contains(poll.Output, "status=running") {
+		t.Fatalf("poll after model switch = %+v, want job-switch still running", poll)
+	}
+	if _, err := io.WriteString(worker, "?"); err != nil {
+		t.Fatal(err)
+	}
+	expectWorkerSignal(t, worker, "alive")
+
+	stop := run("stop")
+	if !stop.OK || !strings.Contains(stop.Output, "status=stopped") {
+		t.Fatalf("stop after model switch = %+v, want OK with status=stopped", stop)
+	}
+	expectWorkerDisconnected(t, worker)
+}
+
+func TestBackgroundJobFinalPollRetiresNormallyExitedWorker(t *testing.T) {
+	run, worker := startModelSwitchJob(t)
+	if _, err := io.WriteString(worker, "x"); err != nil {
+		t.Fatal(err)
+	}
+	expectWorkerDisconnected(t, worker)
+	poll, finished := awaitModelSwitchWorkerExit(t, run)
+	header, _, _ := strings.Cut(poll.Output, "\n")
+	if !finished || !strings.Contains(header+" ", "status=exited exit_code=0 ") {
+		t.Fatalf("want status=exited exit_code=0 and worker-finished, got %+v (finished=%t)", poll, finished)
+	}
+	again := run("poll")
+	retired := !again.OK && strings.Contains(again.Output, "unknown background job \"job-switch\"")
+	if !retired {
+		t.Fatalf("poll after final poll = %+v, want unknown background job \"job-switch\"", again)
+	}
+}
+
+func awaitModelSwitchWorkerExit(t *testing.T, run func(string) event.ToolCompleted) (event.ToolCompleted, bool) {
+	t.Helper()
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	finished := false
+	for {
+		poll := run("poll")
+		header, output, _ := strings.Cut(poll.Output, "\n")
+		if !poll.OK || !strings.Contains(header, "job_id=job-switch") {
+			t.Fatalf("poll of released worker = %+v, want job-switch until final poll", poll)
+		}
+		finished = finished || strings.Contains(output, "worker-finished")
+		if !strings.Contains(header, "status=running") {
+			return poll, finished
+		}
+		select {
+		case <-deadline.C:
+			t.Fatalf("released worker still running: %+v", poll)
+		case <-tick.C:
+		}
+	}
+}
+
+func TestModelSwitchWorker(t *testing.T) {
+	if len(os.Args) < 3 || os.Args[len(os.Args)-2] != "model-switch-worker" {
+		return
+	}
+	port, parseErr := strconv.Atoi(os.Args[len(os.Args)-1])
+	if parseErr != nil || port < 1 || port > 65535 {
+		t.Fatalf("invalid model-switch worker port %q", os.Args[len(os.Args)-1])
+	}
+	addr := net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: port}
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(t.Context(), "tcp4", addr.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, "ready"); err != nil {
+		t.Fatal(err)
+	}
+	serveModelSwitchWorker(t, conn)
+}
+
+func serveModelSwitchWorker(t *testing.T, conn net.Conn) {
+	t.Helper()
+	var command [1]byte
+	for {
+		if _, err := io.ReadFull(conn, command[:]); err != nil {
+			t.Fatal(err)
+		}
+		switch command[0] {
+		case '?':
+			if _, err := io.WriteString(conn, "alive"); err != nil {
+				t.Fatal(err)
+			}
+		case 'x':
+			if _, err := io.WriteString(os.Stdout, "worker-finished\n"); err != nil {
+				t.Fatal(err)
+			}
+			return
+		default:
+			t.Fatalf("unexpected worker command %q", command)
+		}
+	}
+}
+
+func expectWorkerSignal(t *testing.T, conn net.Conn, want string) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, len(want))
+	if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != want {
+		t.Fatalf("worker signal = %q, %v; want %q", buf, err, want)
+	}
+}
+
+func expectWorkerDisconnected(t *testing.T, conn net.Conn) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var buf [1]byte
+	if n, err := conn.Read(buf[:]); n != 0 || err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("worker connection still open: read %d bytes, err=%v", n, err)
+	}
+}
+
+func modelSwitchWorkerCommand(t *testing.T, cwd string, port int) string {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var command string
+	if runtime.GOOS == "windows" {
+		copyWindowsModelSwitchWorker(t, exe, filepath.Join(cwd, "switch-worker.exe"))
+		command = `.\switch-worker.exe`
+	} else {
+		command = "exec '" + strings.ReplaceAll(exe, "'", `'\''`) + "'"
+	}
+	return fmt.Sprintf("%s -test.run=TestModelSwitchWorker -- model-switch-worker %d", command, port)
+}
+
+func copyWindowsModelSwitchWorker(t *testing.T, exe, path string) {
+	t.Helper()
+	src, err := os.Open(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, copyErr := io.Copy(dst, src)
+	if closeErr := errors.Join(copyErr, dst.Close()); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+}
+
+func startModelSwitchJob(t *testing.T) (func(string) event.ToolCompleted, net.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	t.Cleanup(cancel)
 	clearProviderKeys(t)
-	srv := newModelSwitchExecServer(t)
-	home, cwd := t.TempDir(), t.TempDir()
+	cwd := t.TempDir()
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	command := modelSwitchWorkerCommand(t, cwd, listener.Addr().(*net.TCPAddr).Port)
+	run := newModelSwitchRunner(ctx, t, cwd, command)
+	if start := run("start"); !start.OK || !strings.Contains(start.Output, "job_id=job-switch") {
+		t.Fatalf("start on model A = %+v, want job-switch", start)
+	}
+	if deadlineErr := listener.SetDeadline(time.Now().Add(5 * time.Second)); deadlineErr != nil {
+		t.Fatal(deadlineErr)
+	}
+	worker, err := listener.Accept()
+	if err != nil {
+		t.Fatalf("waiting for model A worker: %v", err)
+	}
+	t.Cleanup(func() { _ = worker.Close() })
+	if err := worker.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	expectWorkerSignal(t, worker, "ready")
+	return run, worker
+}
+
+func newModelSwitchHost(ctx context.Context, t *testing.T, cwd string, replies <-chan modelSwitchCall) *agent.Host {
+	t.Helper()
+	home := t.TempDir()
 	t.Setenv("DAL_HOME", home)
+	srv := newModelSwitchExecServer(t, replies)
 	body := `
 tool_mode = "normal"
 
@@ -729,67 +926,115 @@ base_url = "` + srv.URL + `"
 	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	host, closeHost, err := NewHost(t.Context(), Options{Product: config.ProductDal, Cwd: cwd})
+	host, closeHost, err := NewHost(ctx, Options{Product: config.ProductDal, Cwd: cwd})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = closeHost() })
 	_ = host.Auth().AddSlot("primary", auth.Credential{Type: "api_key", Key: "sk-switch"})
+	return host
+}
 
-	thread, err := host.Start(t.Context(), agent.ThreadSpec{Cwd: cwd, Model: "primary/model-a", Approval: config.ApprovalYolo})
+func newModelSwitchRunner(ctx context.Context, t *testing.T, cwd, command string) func(string) event.ToolCompleted {
+	t.Helper()
+	replies := make(chan modelSwitchCall, 1)
+	host := newModelSwitchHost(ctx, t, cwd, replies)
+	thread, err := host.Start(ctx, agent.ThreadSpec{Cwd: cwd, Model: "primary/model-a", Approval: config.ApprovalYolo})
 	if err != nil {
 		t.Fatal(err)
 	}
 	updates := thread.Subscribe()
-	defer thread.Unsubscribe(updates)
+	t.Cleanup(func() { thread.Unsubscribe(updates) })
 
-	if submitErr := thread.Submit(t.Context(), agent.Input{Text: "start job", Model: "primary/model-a"}); submitErr != nil {
-		t.Fatal(submitErr)
+	var turn int
+	return func(action string) event.ToolCompleted {
+		t.Helper()
+		turn++
+		callID := fmt.Sprintf("call-%s-%d", action, turn)
+		call := modelSwitchRequest(t, command, action, callID)
+		queueModelSwitchCall(t, replies, call)
+		if err := thread.Submit(ctx, agent.Input{Text: action + " job", Model: "primary/" + call.model}); err != nil {
+			t.Fatal(err)
+		}
+		awaitTurnCompleted(t, updates)
+		records, _, err := thread.Records()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result event.ToolCompleted
+		count := 0
+		for _, rec := range records {
+			if done, ok := rec.Event.(event.ToolCompleted); ok && done.CallID == callID {
+				result = done
+				count++
+			}
+		}
+		if count != 1 {
+			t.Fatalf("%s completions = %d, want exactly one", callID, count)
+		}
+		return result
 	}
-	awaitTurnCompleted(t, updates)
-	if submitErr := thread.Submit(t.Context(), agent.Input{Text: "poll job on model b", Model: "primary/model-b"}); submitErr != nil {
-		t.Fatal(submitErr)
-	}
-	awaitTurnCompleted(t, updates)
+}
 
-	records, _, err := thread.Records()
+func queueModelSwitchCall(t *testing.T, replies chan<- modelSwitchCall, call modelSwitchCall) {
+	t.Helper()
+	select {
+	case replies <- call:
+	default:
+		t.Fatal("previous model call was not consumed")
+	}
+}
+
+func modelSwitchRequest(t *testing.T, command, action, callID string) modelSwitchCall {
+	t.Helper()
+	modelID := "model-b"
+	args := map[string]any{"job_id": "job-switch"}
+	if action == "start" {
+		modelID = "model-a"
+		args["command"] = command
+		args["background"] = true
+		args["lease_ms"] = 60000
+	} else {
+		args["action"] = action
+	}
+	payload, err := json.Marshal(args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertModelSwitchJobRecords(t, records)
+	return modelSwitchCall{modelID, execCallSSE(callID, string(payload))}
 }
 
-func newModelSwitchExecServer(t *testing.T) *httptest.Server {
+type modelSwitchCall struct {
+	model string
+	reply string
+}
+
+func newModelSwitchExecServer(t *testing.T, replies <-chan modelSwitchCall) *httptest.Server {
 	t.Helper()
-	var step atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/models":
 			_, _ = io.WriteString(w, `{"data":[{"id":"model-a"},{"id":"model-b"}]}`)
 		case "/responses":
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, modelSwitchReply(step.Add(1)))
+			select {
+			case call := <-replies:
+				var request struct {
+					Model string `json:"model"`
+				}
+				if err := json.UnmarshalRead(r.Body, &request); err != nil || request.Model != call.model {
+					t.Errorf("exec request model = %q, %v; want %q", request.Model, err, call.model)
+				}
+				_, _ = io.WriteString(w, call.reply)
+			default:
+				_, _ = io.WriteString(w, textSSE("done"))
+			}
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	t.Cleanup(srv.Close)
 	return srv
-}
-
-func modelSwitchReply(n int32) string {
-	switch n {
-	case 1:
-		return execCallSSE("call-start", `{"command":"echo switch-marker; sleep 60","background":true,"job_id":"job-switch","lease_ms":60000}`)
-	case 2:
-		return textSSE("started")
-	case 3:
-		return execCallSSE("call-poll", `{"action":"poll","job_id":"job-switch"}`)
-	case 4:
-		return execCallSSE("call-stop", `{"action":"stop","job_id":"job-switch"}`)
-	default:
-		return textSSE("stopped")
-	}
 }
 
 func execCallSSE(callID, args string) string {
@@ -801,22 +1046,4 @@ func execCallSSE(callID, args string) string {
 
 func textSSE(text string) string {
 	return "data: {\"type\":\"response.output_text.delta\",\"delta\":\"" + text + "\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
-}
-
-func assertModelSwitchJobRecords(t *testing.T, records []event.Seqd) {
-	t.Helper()
-	outputs := map[string]event.ToolCompleted{}
-	for _, rec := range records {
-		if done, ok := rec.Event.(event.ToolCompleted); ok {
-			outputs[done.CallID] = done
-		}
-	}
-	poll := outputs["call-poll"]
-	if !poll.OK || !strings.Contains(poll.Output, "job_id=job-switch") {
-		t.Fatalf("poll after model switch = %+v, want OK with job_id=job-switch", poll)
-	}
-	stop := outputs["call-stop"]
-	if !stop.OK || !strings.Contains(stop.Output, "status=stopped") {
-		t.Fatalf("stop after model switch = %+v, want OK with status=stopped", stop)
-	}
 }
