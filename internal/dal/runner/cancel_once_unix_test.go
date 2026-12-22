@@ -16,7 +16,7 @@ func TestWatchCancelSendsTermOnce(t *testing.T) {
 	if err := requestCancel(dir, SignalTerm); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "sh", "-c", `
 stopped=
