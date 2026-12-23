@@ -1095,6 +1095,118 @@ func TestJournalDamageWithoutMirror(t *testing.T) {
 	closeStore(t, store)
 }
 
+type oversizedFixture struct {
+	dir        string
+	events     [][]byte
+	original   []byte
+	start      int
+	quarantine []byte
+}
+
+func writeOversizedMiddle(t *testing.T) oversizedFixture {
+	t.Helper()
+	dir := t.TempDir()
+	store := mustOpen(t, dir)
+	events := appendEvents(t, store, "s", 3)
+	appendEvents(t, store, "other", 2)
+	closeStore(t, store)
+	original := readFile(t, journalFile(dir))
+	starts := lineStarts(original)
+	_, firstHash := specLine(1, strings.Repeat("0", 64), event(0))
+	oversized, _ := specLine(2, firstHash, paddedEvent(specLineLimit+1-specEnvelopeBytes))
+	if len(oversized) != specLineLimit+1 {
+		t.Fatalf("fixture line holds %d bytes, want %d", len(oversized), specLineLimit+1)
+	}
+	suffix := slices.Concat(oversized, original[starts[2]:])
+	writeFile(t, journalFile(dir), slices.Concat(original[:starts[1]], suffix))
+	return oversizedFixture{dir: dir, events: events, original: original, start: starts[1], quarantine: suffix}
+}
+
+func appendOwned(t *testing.T, store *Store, session string, ev []byte) (uint64, error) {
+	t.Helper()
+	if store.shared {
+		defer mustRelease(t, mustLockOwnedSession(t, store, session))
+	}
+	return store.Append(t.Context(), session, ev)
+}
+
+func requireOtherWritable(t *testing.T, store *Store, want uint64) {
+	t.Helper()
+	seq, err := appendOwned(t, store, "other", event(9))
+	if err != nil || seq != want {
+		t.Fatalf("Append to the other thread = %d, %v; want %d, nil", seq, err, want)
+	}
+	if got := replayEvents(t, store, "other"); uint64(len(got)) != want {
+		t.Fatalf("other thread replayed %d events, want %d", len(got), want)
+	}
+}
+
+func (f oversizedFixture) requireQuarantined(t *testing.T) {
+	t.Helper()
+	path := filepath.Join(f.dir, "quarantine", fmt.Sprintf("s-%d.bin", f.start))
+	if !bytes.Equal(readFile(t, path), f.quarantine) {
+		t.Fatal("quarantined suffix differs from the original journal bytes")
+	}
+}
+
+func TestOpenRestoresOversizedLineFromMirror(t *testing.T) {
+	t.Parallel()
+	for name, open := range map[string]shiftOpener{"exclusive": mustOpen, "shared": mustOpenShared} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fixture := writeOversizedMiddle(t)
+			store := open(t, fixture.dir)
+			requireOtherWritable(t, store, 3)
+			requireHead(t, store, 3)
+			requireEvents(t, replayEvents(t, store, "s"), fixture.events)
+			if !bytes.Equal(readFile(t, journalFile(fixture.dir)), fixture.original) {
+				t.Fatal("restored journal differs from the original")
+			}
+			fixture.requireQuarantined(t)
+			if seq, err := appendOwned(t, store, "s", event(3)); err != nil || seq != 4 {
+				t.Fatalf("Append to the restored thread = %d, %v; want 4, nil", seq, err)
+			}
+			closeStore(t, store)
+		})
+	}
+}
+
+func TestOpenKeepsPrefixBeforeUncoveredOversizedLine(t *testing.T) {
+	t.Parallel()
+	for name, open := range map[string]shiftOpener{"exclusive": mustOpen, "shared": mustOpenShared} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fixture := writeOversizedMiddle(t)
+			deleteMirrorFrom(t, fixture.dir, 2)
+			for want := uint64(3); want <= 5; want++ {
+				store := open(t, fixture.dir)
+				requireOtherWritable(t, store, want)
+				requireDamageHead(t, store, 1)
+				requireDamageReplay(t, store)
+				if _, err := appendOwned(t, store, "s", event(9)); err == nil || err.Error() != "journal: thread s is damaged at seq 2" {
+					t.Fatalf("Append to the damaged thread = %v, want damage at seq 2", err)
+				}
+				if !bytes.Equal(readFile(t, journalFile(fixture.dir)), fixture.original[:fixture.start]) {
+					t.Fatal("damaged thread does not hold exactly its verified prefix")
+				}
+				closeStore(t, store)
+			}
+			fixture.requireQuarantined(t)
+		})
+	}
+}
+
+func TestOversizedLineBeforeLaterRecordMarksDamage(t *testing.T) {
+	t.Parallel()
+	first, firstHash := specLine(1, strings.Repeat("0", 64), event(0))
+	second, secondHash := specLine(2, firstHash, event(1))
+	oversized, _ := specLine(3, secondHash, paddedEvent(specLineLimit+1-specEnvelopeBytes))
+	dir := writeUnmirroredJournal(t, slices.Concat(first, oversized, second))
+	store := mustOpen(t, dir)
+	requireShiftDamage(t, store, [][]byte{event(0), event(1)})
+	closeStore(t, store)
+}
+
 func TestJournalGarbageDB(t *testing.T) {
 	dir := t.TempDir()
 	store := mustOpen(t, dir)

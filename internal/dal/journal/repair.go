@@ -27,6 +27,7 @@ type reconcileResult struct {
 
 type scanState struct {
 	orig       []byte
+	omitted    int64
 	rebuilt    []byte
 	mirrorFork []byte
 	emits      []emitRec
@@ -184,13 +185,13 @@ func scanCleanJournal(sid string, file *os.File, si *sessIndex) (reconcileResult
 	prev := genesisPrev
 	var seq uint64
 	for {
-		line, hadNL, readErr := readJournalLine(reader, &scratch)
-		if line != nil {
-			if !hadNL {
+		line, readErr := readJournalLine(reader, &scratch)
+		if line.data != nil {
+			if !line.ended {
 				return empty, false, nil
 			}
 			seq++
-			next, ok := checkCleanLine(si, line, seq, prev)
+			next, ok := checkCleanLine(si, line.data, seq, prev)
 			if !ok {
 				return empty, false, nil
 			}
@@ -202,7 +203,7 @@ func scanCleanJournal(sid string, file *os.File, si *sessIndex) (reconcileResult
 		if errors.Is(readErr, io.EOF) {
 			break
 		}
-		return empty, false, readErr
+		return empty, false, fmt.Errorf("journal: read %s: %w", sid, readErr)
 	}
 	return cleanResult(sid, si, seq, prev)
 }
@@ -249,9 +250,9 @@ func fileExists(path string) (bool, error) {
 }
 
 func (s *Store) reconcileSession(sid string, mirror *sessIndex) (reconcileResult, error) {
-	data, err := os.ReadFile(s.journalPath(sid))
+	scan, badSeq, err := s.scanJournalFile(sid)
 	if err != nil {
-		return reconcileResult{}, fmt.Errorf("journal: read %s: %w", sid, err)
+		return reconcileResult{}, err
 	}
 	markerSeq, hasMarker, err := readMarker(s.sessionDir(sid))
 	if err != nil {
@@ -260,7 +261,6 @@ func (s *Store) reconcileSession(sid string, mirror *sessIndex) (reconcileResult
 	if hasMarker {
 		mirror = nil
 	}
-	scan, badSeq := scanJournalPrefix(data)
 	spec := loadSessionSpec{sid: sid, scan: &scan, badSeq: badSeq, hasMarker: hasMarker, markerSeq: markerSeq}
 	step, err := s.scanSessionInDB(spec, mirror)
 	if err != nil {
@@ -369,6 +369,45 @@ func sessionHeadFromScan(sid string, scan *scanState) SessionHead {
 		head.DamagedSeq = scan.damagedSeq
 	}
 	return head
+}
+
+func (s *Store) scanJournalFile(sid string) (scanState, uint64, error) {
+	file, err := os.Open(s.journalPath(sid))
+	if err != nil {
+		return scanState{}, 0, fmt.Errorf("journal: read %s: %w", sid, err)
+	}
+	defer func() { _ = file.Close() }()
+	kept, omitted, err := readBoundedJournal(file)
+	if err != nil {
+		return scanState{}, 0, fmt.Errorf("journal: read %s: %w", sid, err)
+	}
+	scan, badSeq := scanJournalPrefix(kept)
+	scan.omitted = omitted
+	return scan, badSeq, nil
+}
+
+func readBoundedJournal(source io.Reader) ([]byte, int64, error) {
+	reader := bufio.NewReaderSize(source, 64*1024)
+	var scratch, kept []byte
+	var omitted int64
+	for {
+		line, err := readJournalLine(reader, &scratch)
+		kept = append(kept, line.data...)
+		if line.ended {
+			kept = append(kept, '\n')
+		}
+		omitted += line.omitted
+		if errors.Is(err, io.EOF) {
+			return kept, omitted, nil
+		}
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+}
+
+func (scan *scanState) size() int64 {
+	return int64(len(scan.orig)) + scan.omitted
 }
 
 func scanJournalPrefix(data []byte) (scanState, uint64) {
@@ -702,26 +741,42 @@ func (s *Store) persistRepair(sid string, scan *scanState, hasMarker bool) error
 func (s *Store) quarantineSuffix(sid string, scan *scanState) error {
 	offset := scan.stopOff
 	if offset < 0 {
-		offset = int64(len(scan.orig))
+		offset = scan.size()
 	}
-	var name string
-	for _, data := range [][]byte{scan.orig[offset:], scan.mirrorFork} {
-		if len(data) == 0 {
-			continue
-		}
-		written, err := s.quarantineBytes(sid, offset, data)
-		if err != nil {
-			return err
-		}
-		name = cmp.Or(name, written)
+	name, err := s.quarantineJournal(sid, scan, offset)
+	if err != nil {
+		return err
 	}
-	if message := quarantineMessage(sid, scan, name); message != "" {
+	forkName, err := s.quarantineBytes(sid, offset, memorySection(scan.mirrorFork))
+	if err != nil {
+		return err
+	}
+	if message := quarantineMessage(sid, scan, cmp.Or(name, forkName)); message != "" {
 		slog.Warn(strings.ReplaceAll(strings.ReplaceAll(message, "\r", `\r`), "\n", `\n`))
 	}
 	return nil
 }
 
-func (s *Store) quarantineBytes(sid string, offset int64, data []byte) (string, error) {
+func (s *Store) quarantineJournal(sid string, scan *scanState, offset int64) (string, error) {
+	if scan.omitted == 0 {
+		return s.quarantineBytes(sid, offset, memorySection(scan.orig[offset:]))
+	}
+	file, err := os.Open(s.journalPath(sid))
+	if err != nil {
+		return "", fmt.Errorf("journal: quarantine %s: %w", sid, err)
+	}
+	defer func() { _ = file.Close() }()
+	return s.quarantineBytes(sid, offset, io.NewSectionReader(file, offset, scan.size()-offset))
+}
+
+func memorySection(content []byte) *io.SectionReader {
+	return io.NewSectionReader(bytes.NewReader(content), 0, int64(len(content)))
+}
+
+func (s *Store) quarantineBytes(sid string, offset int64, source *io.SectionReader) (string, error) {
+	if source.Size() == 0 {
+		return "", nil
+	}
 	dir := s.quarantineDir()
 	base := fmt.Sprintf("%s-%d", sid, offset)
 	for attempt := range 100 {
@@ -729,7 +784,7 @@ func (s *Store) quarantineBytes(sid string, offset int64, data []byte) (string, 
 		if attempt > 0 {
 			candidate = fmt.Sprintf("%s-%d.bin", base, quarantineSeq.Add(1))
 		}
-		writeErr := writeQuarantine(dir, candidate, data)
+		writeErr := writeQuarantine(dir, candidate, source)
 		if writeErr == nil {
 			return candidate, nil
 		}
@@ -742,7 +797,7 @@ func (s *Store) quarantineBytes(sid string, offset int64, data []byte) (string, 
 
 func quarantineMessage(sid string, scan *scanState, name string) string {
 	if scan.torn {
-		return fmt.Sprintf("journal: %s: torn tail of %d bytes quarantined", sid, len(scan.orig)-int(scan.stopOff))
+		return fmt.Sprintf("journal: %s: torn tail of %d bytes quarantined", sid, scan.size()-scan.stopOff)
 	}
 	if scan.damagedSeq > 0 {
 		return fmt.Sprintf("journal: %s: damaged at seq %d; quarantined at quarantine/%s", sid, scan.damagedSeq, name)
@@ -885,7 +940,7 @@ func truncateJournal(path string, size int) (retErr error) {
 	return syncDir(filepath.Dir(path))
 }
 
-func writeQuarantine(dir, name string, data []byte) (retErr error) {
+func writeQuarantine(dir, name string, source *io.SectionReader) (retErr error) {
 	path := filepath.Join(dir, name)
 	file, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if openErr != nil {
@@ -894,12 +949,8 @@ func writeQuarantine(dir, name string, data []byte) (retErr error) {
 	defer func() {
 		retErr = errors.Join(retErr, file.Close())
 	}()
-	written, writeErr := file.Write(data)
-	if writeErr != nil {
-		return writeErr
-	}
-	if written != len(data) {
-		return ioShortWrite(path, written, len(data))
+	if _, copyErr := io.CopyN(file, source, source.Size()); copyErr != nil {
+		return fmt.Errorf("journal: copy to %s: %w", path, copyErr)
 	}
 	if syncErr := file.Sync(); syncErr != nil {
 		return syncErr

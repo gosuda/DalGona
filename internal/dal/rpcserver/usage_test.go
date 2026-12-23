@@ -364,7 +364,7 @@ func assertRevertedForkUsage(t *testing.T, c *wireClient, parentID, childID stri
 	}
 }
 
-func TestUsageReadExcludesRevertedAndInheritedForkSpendAndRejectsOversizedRecords(t *testing.T) {
+func TestUsageReadExcludesRevertedAndInheritedForkSpendAndSurvivesOversizedRecords(t *testing.T) {
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Models = map[string]config.ModelSpec{
 		"openai/gpt-test": {Price: &model.Price{InputMicros: 1_000_000, OutputMicros: 2_000_000}},
@@ -394,10 +394,7 @@ func TestUsageReadExcludesRevertedAndInheritedForkSpendAndRejectsOversizedRecord
 
 	bigThread := startThread(t, r, c, nil)
 	appendOversizedJournalLine(t, r.home, bigThread)
-	res := c.call(rpc.MethodUsageRead, map[string]any{})
-	if res.Error == nil {
-		t.Fatalf("usage/read with oversized journal line succeeded (%s), want a journal read error", res.Result)
-	}
+	assertRevertedForkUsage(t, c, parentID, forked.Thread.ID)
 }
 
 func TestUsageReadStopsAtDamagedRecordWithoutCachingThePrefix(t *testing.T) {

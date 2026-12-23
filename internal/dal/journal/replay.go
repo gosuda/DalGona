@@ -2,6 +2,7 @@ package journal
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -102,8 +103,8 @@ func replayFile(file *os.File, limit int64, cursor *replayCursor) error {
 		reader: bufio.NewReaderSize(io.LimitReader(file, limit), 64*1024),
 	}
 	for {
-		line, hadNL, readErr := readJournalLine(scanner.reader, &scanner.scratch)
-		stop, err := scanner.chunk(line, hadNL, readErr)
+		line, readErr := readJournalLine(scanner.reader, &scanner.scratch)
+		stop, err := scanner.chunk(line.data, line.ended, readErr)
 		if err != nil {
 			return err
 		}
@@ -165,34 +166,50 @@ func (c *replayCursor) replayLine(line []byte, hadNL bool) error {
 	return nil
 }
 
-func readJournalLine(reader *bufio.Reader, scratch *[]byte) ([]byte, bool, error) {
+type journalLine struct {
+	data    []byte
+	ended   bool
+	omitted int64
+}
+
+func readJournalLine(reader *bufio.Reader, scratch *[]byte) (journalLine, error) {
 	acc := (*scratch)[:0]
 	for {
 		frag, err := reader.ReadSlice('\n')
 		acc = append(acc, frag...)
+		*scratch = acc
 		if len(acc) > maxLine {
-			return nil, false, errors.New("journal: line exceeds 16 MiB")
+			return skipOversizedLine(reader, acc, err)
 		}
 		if !errors.Is(err, bufio.ErrBufferFull) {
-			*scratch = acc
 			return finishJournalLine(acc, err)
 		}
 	}
 }
 
-func finishJournalLine(line []byte, err error) ([]byte, bool, error) {
-	hadNL := len(line) > 0 && line[len(line)-1] == '\n'
-	if hadNL {
-		line = line[:len(line)-1]
+func finishJournalLine(line []byte, err error) (journalLine, error) {
+	if err != nil && !errors.Is(err, io.EOF) {
+		return journalLine{}, err
 	}
-	if err == nil {
-		return line, hadNL, nil
+	data, ended := bytes.CutSuffix(line, []byte{'\n'})
+	if err != nil && len(data) == 0 {
+		return journalLine{}, err
 	}
-	if errors.Is(err, io.EOF) && len(line) > 0 {
-		return line, hadNL, io.EOF
+	return journalLine{data: data, ended: ended}, err
+}
+
+func skipOversizedLine(reader *bufio.Reader, head []byte, err error) (journalLine, error) {
+	var size int64
+	frag := head
+	for {
+		body, ended := bytes.CutSuffix(frag, []byte{'\n'})
+		size += int64(len(body))
+		if err == nil || errors.Is(err, io.EOF) {
+			return journalLine{data: head[:1], ended: ended, omitted: size - 1}, err
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return journalLine{}, err
+		}
+		frag, err = reader.ReadSlice('\n')
 	}
-	if errors.Is(err, io.EOF) {
-		return nil, false, io.EOF
-	}
-	return nil, false, err
 }

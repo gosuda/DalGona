@@ -48,6 +48,8 @@ On Linux, when `DALGONA_SYNCFS` is set, the journal `fsync` MUST be followed by 
 | The mirror is behind JSONL | Replace the mirror rows of the thread with the JSONL rows. |
 | The mirror is ahead of a complete JSONL file | Append the mirror suffix only when every row verifies from the JSONL head. When only some rows verify, mark the thread damaged after the JSONL head and quarantine the verified rows. When no row verifies, rebuild the mirror from JSONL. |
 
+A JSONL line longer than 16 MiB, including its newline, MUST count as an unreadable line of its own thread. The store MUST skip such a line without holding it in memory. The repair table MUST apply to that thread. Every other thread MUST stay writable. The store MUST copy the original bytes of the line to quarantine before it changes the file. A read error from the disk MUST NOT count as damage. The store MUST return that error without a quarantine file, a damage marker, or a change to the JSONL file.
+
 The store MUST treat a missing active manifest, malformed `CURRENT`, or an unknown or malformed format major version as mirror damage. For open errors unrelated to damage, including permission failures, the store MUST return the error without quarantining the mirror.
 
 Before it moves a damaged mirror, the store MUST close every handle that its failed open left inside `state.db`. On Windows the move MUST retry a sharing violation for at most one second.
