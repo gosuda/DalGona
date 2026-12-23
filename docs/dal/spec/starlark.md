@@ -217,6 +217,8 @@ Both `dal run` and `dalgona run` MUST treat a target ending in `.star` as a file
 
 An absolute `.star` target MUST resolve its directory through symlinks and short names before the workspace check. A target whose directory cannot resolve MUST fail.
 
+`dal run` MUST write the exact final message to stdout. `dal run` MUST add one newline when the final message lacks one. `dal run` MUST produce no output when the final text is empty. `dal run` MUST exit nonzero and write to stderr when delivery fails or is short. `dal run` MUST NOT repeat execution after a delivery failure.
+
 Child spawning MUST enforce `maxChildren = 4` with FIFO slot parking when all slots are busy. The `"post"` tool MUST stay exempt from child tool ceilings. `Postbox` routing MUST stay scoped to threads within the same orchestration run.
 
 Persisted `script.started` and `script.completed` events and their blobs MUST mask registered secrets before writing to storage. Empty-writes DAG nodes MUST run with read-only child authority. Cancelled supervision MUST interrupt and drain the child thread before returning. External turn recovery MUST return the recorded failure error when `script.completed` has `OK == false`. Writing DAG nodes in `internal/dal/scripthost` MUST run inside isolated git worktrees and MUST verify every touched path against declared `writes` claims before atomic patch application. Non-git workspaces MUST fail closed when a recipe declares writing nodes.

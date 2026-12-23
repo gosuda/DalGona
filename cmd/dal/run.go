@@ -47,14 +47,28 @@ func runRecipe(ctx context.Context, home string, args []string, stdout, stderr i
 		fmt.Fprintf(stderr, "%s: %v\n", binary, err)
 		return 1
 	}
-	if res.Final != "" {
-		if !strings.HasSuffix(res.Final, "\n") {
-			fmt.Fprintln(stdout, res.Final)
-		} else {
-			_, _ = io.WriteString(stdout, res.Final)
-		}
+	if err := writeDalRunOutput(stdout, res.Final); err != nil {
+		fmt.Fprintf(stderr, "%s: recipe completed but output delivery failed: %v\n", binary, err)
+		return 1
 	}
 	return 0
+}
+
+func writeDalRunOutput(stdout io.Writer, final string) error {
+	if final == "" {
+		return nil
+	}
+	write := func(text string) error {
+		n, err := io.WriteString(stdout, text)
+		if err == nil && n != len(text) {
+			return io.ErrShortWrite
+		}
+		return err
+	}
+	if err := write(final); err != nil || strings.HasSuffix(final, "\n") {
+		return err
+	}
+	return write("\n")
 }
 
 func parseDalRunInvocation(args []string) (dalRunInvocation, error) {

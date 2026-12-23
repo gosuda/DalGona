@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -195,6 +197,109 @@ func TestRecipeFileNeverFallsBackToBuiltin(t *testing.T) {
 				runRecipeFileCase(t, recipeFileRun{builtin: builtin, tc: tc, path: path, custom: custom, recorder: recorder})
 			})
 		}
+	}
+}
+
+type recipeDeliveryWriter struct {
+	accepted bytes.Buffer
+	limit    int
+	err      error
+	writes   int
+	failed   bool
+	retried  bool
+}
+
+func (w *recipeDeliveryWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.failed {
+		w.retried = true
+		return w.accepted.Write(p)
+	}
+	remaining := w.limit - w.accepted.Len()
+	if len(p) <= remaining {
+		return w.accepted.Write(p)
+	}
+	w.failed = true
+	w.accepted.Write(p[:remaining])
+	return remaining, w.err
+}
+
+func runRecipeDelivery(t *testing.T, text string, stdout io.Writer) (int, string) {
+	t.Helper()
+	work := setupRecipeRunWorkspace(t)
+	source := []byte(`plan = {"nodes": [{"id": "report", "role": "explorer", "prompt": "report findings"}]}`)
+	writeRecipeFileCaseSource(t, filepath.Join(work, "delivery.star"), source)
+	var executions atomic.Int32
+	withDalRunWorker(t, func(context.Context, scripthost.WorkerInput) (scripthost.WorkerOutput, error) {
+		executions.Add(1)
+		return scripthost.WorkerOutput{Text: text}, nil
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var stderr bytes.Buffer
+	code := run(ctx, []string{"run", "delivery.star", "inspect"}, strings.NewReader(""), stdout, &stderr)
+	if got := executions.Load(); got != 1 {
+		t.Errorf("worker executions = %d, want 1 (exit = %d, stderr = %q)", got, code, stderr.String())
+	}
+	return code, stderr.String()
+}
+
+func assertRecipeDeliveryError(t *testing.T, code int, stderr string, cause error) {
+	t.Helper()
+	if code == 0 {
+		t.Errorf("exit = 0 after failed delivery, stderr = %q", stderr)
+	}
+	message := strings.ToLower(stderr)
+	for _, detail := range []string{"completed", "deliver", "fail", cause.Error()} {
+		if !strings.Contains(message, detail) {
+			t.Errorf("stderr = %q, missing %q", stderr, detail)
+		}
+	}
+}
+
+func TestDalRunOutputDeliveryFailsWithoutReplay(t *testing.T) {
+	writeErr := errors.New("report sink unavailable")
+	for _, tc := range []struct {
+		name, text, prefix string
+		err, cause         error
+	}{
+		{"error", "findings", "", writeErr, writeErr},
+		{"error_with_newline", "findings\n", "", writeErr, writeErr},
+		{"short", "findings", "fin", nil, io.ErrShortWrite},
+		{"short_with_newline", "findings\n", "fin", nil, io.ErrShortWrite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := &recipeDeliveryWriter{limit: len(tc.prefix), err: tc.err}
+			code, stderr := runRecipeDelivery(t, tc.text, out)
+			if !out.failed || out.retried || out.accepted.String() != tc.prefix {
+				t.Errorf("failed = %t, retried = %t, accepted = %q; want failure without replay, accepted = %q", out.failed, out.retried, out.accepted.String(), tc.prefix)
+			}
+			assertRecipeDeliveryError(t, code, stderr, tc.cause)
+		})
+	}
+}
+
+func TestDalRunOutputDeliveryPreservesNewline(t *testing.T) {
+	for _, tc := range []struct{ name, text, want string }{
+		{"append", "findings", "findings\n"},
+		{"preserve", "findings\n", "findings\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			code, stderr := runRecipeDelivery(t, tc.text, &out)
+			if code != 0 || out.String() != tc.want {
+				t.Errorf("exit = %d, stdout = %q, stderr = %q; want success and %q", code, out.String(), stderr, tc.want)
+			}
+		})
+	}
+}
+
+func TestDalRunOutputDeliverySkipsEmptyResult(t *testing.T) {
+	out := &recipeDeliveryWriter{err: errors.New("unexpected output")}
+	code, stderr := runRecipeDelivery(t, "", out)
+	if code != 0 || out.writes != 0 {
+		t.Errorf("exit = %d, writes = %d, stderr = %q; want success without any write", code, out.writes, stderr)
 	}
 }
 
