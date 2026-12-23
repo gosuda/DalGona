@@ -2698,9 +2698,13 @@ export function parseBugBundleResponse(value: unknown): BugBundleResult {
 	const rawIssueUrl = optNonEmptyString(body, "issueUrl");
 	const issueUrl = parseAllowedUrl(rawIssueUrl, AUTH_URL_SCHEMES);
 	if (issueUrl === null) fail(label);
+	const title = optNonEmptyString(body, "title");
+	const bodyText = optNonEmptyString(body, "body");
 	return {
 		bundlePath: requiredString(body, "bundlePath", label),
 		...(digest === undefined ? {} : { digest }),
+		...(title === undefined ? {} : { title }),
+		...(bodyText === undefined ? {} : { body: bodyText }),
 		redactedCount: requiredNumber(body, "redactedCount", label),
 		...(issueUrl === undefined ? {} : { issueUrl }),
 	};

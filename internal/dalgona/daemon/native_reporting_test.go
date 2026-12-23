@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/failure"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/rpcserver"
+	"github.com/gosuda/dalgona/internal/dalgona/github"
 	"github.com/gosuda/dalgona/internal/dalgona/report"
 )
 
@@ -380,4 +382,15 @@ func mustCanonical(t *testing.T, value jsontext.Value) jsontext.Value {
 		t.Fatal(err)
 	}
 	return canonical
+}
+
+func TestBugSendErrorMarksOnlyProvenRefusalsAsNotSent(t *testing.T) {
+	ambiguous := fmt.Errorf("publish: %w", &github.AmbiguousWriteError{Operation: "create issue"})
+	if errors.Is(bugSendError(ambiguous), rpcserver.ErrBugNotSent) {
+		t.Fatal("an ambiguous GitHub write was reported as not sent")
+	}
+	refusal := errors.New("bug bundle submission requires failure reporting consent")
+	if !errors.Is(bugSendError(refusal), rpcserver.ErrBugNotSent) {
+		t.Fatal("a refusal before the write was reported as unknown")
+	}
 }

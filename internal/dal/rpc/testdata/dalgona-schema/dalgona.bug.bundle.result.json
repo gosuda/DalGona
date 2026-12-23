@@ -18,6 +18,12 @@
     },
     "digest": {
       "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "body": {
+      "type": "string"
     }
   }
 }

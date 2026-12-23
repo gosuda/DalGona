@@ -943,6 +943,8 @@ export interface ThreadExportResult {
 export interface BugBundleResult {
 	readonly bundlePath: string;
 	readonly digest?: string;
+	readonly title?: string;
+	readonly body?: string;
 	readonly issueUrl?: string;
 	readonly redactedCount: number;
 }

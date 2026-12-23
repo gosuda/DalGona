@@ -109,6 +109,26 @@ func PanelBundleReady(masked int) string {
 	return counted(masked, "Bundle ready · 1 secret masked", "Bundle ready · {count} secrets masked")
 }
 
+func PanelBugIssueTitle(title string) string {
+	return strings.Replace("Issue title: {title}", "{title}", title, 1)
+}
+
+func PanelBugSubmitted(url string) string {
+	return strings.Replace("Diagnostic bundle submitted with consent. {url}", "{url}", url, 1)
+}
+
+func PanelBugRefused(cause string) string {
+	return strings.Replace("Report not sent: {cause}", "{cause}", cause, 1)
+}
+
+func PanelBugUnknown(detail string) string {
+	return strings.Replace("The result is unknown: the report may or may not have been sent. {detail}", "{detail}", detail, 1)
+}
+
+func PanelBugUnknownCheck(detail string) string {
+	return strings.Replace("The result is unknown: the report may or may not have been sent. {detail}. Open /bug to check again.", "{detail}", detail, 1)
+}
+
 func PanelEndpointPhase(endpoint, phase string) string {
 	return strings.NewReplacer("{endpoint}", endpoint, "{phase}", phase).Replace("Endpoint: {endpoint} · {phase}")
 }

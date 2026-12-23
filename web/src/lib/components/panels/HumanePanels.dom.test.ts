@@ -421,6 +421,8 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 			const bundle = {
 				bundlePath: "/tmp/preview",
 				digest: "b".repeat(64),
+				title: "stale title",
+				body: "stale body",
 				redactedCount: 1,
 			};
 			const pending = Promise.withResolvers<typeof bundle>();
@@ -447,11 +449,37 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 		},
 	);
 
+	test("BugPanel shows the labelled server digest as plain text before consent", async () => {
+		const session = fakeSession();
+		const digest = "0123456789abcdef".repeat(4);
+		vi.spyOn(session, "createBugBundle").mockResolvedValue({
+			bundlePath: "/tmp/preview",
+			digest,
+			title: "[dalgona test] bug report",
+			body: "# [dalgona test] bug report\n- Redacted values: 1",
+			redactedCount: 1,
+		});
+		render(BugPanel, { props: { session, open: true } });
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Build redacted preview" }),
+		);
+		const label = await screen.findByText("Digest");
+		expect(label.tagName).toBe("DT");
+		const value = label.nextElementSibling;
+		expect(value?.tagName).toBe("DD");
+		expect(value?.textContent).toBe(digest);
+		expect(value?.closest("button, [role=button]")).toBeNull();
+		expect(value?.querySelector("button, input, [role=button]")).toBeNull();
+		expect(screen.getByRole<HTMLInputElement>("checkbox").checked).toBe(false);
+	});
+
 	test("BugPanel invalidates consent and the reviewed bundle on edits", async () => {
 		const session = fakeSession();
 		vi.spyOn(session, "createBugBundle").mockResolvedValue({
 			bundlePath: "/tmp/preview",
 			digest: "b".repeat(64),
+			title: "[dalgona test] bug report",
+			body: "# [dalgona test] bug report\n- Redacted values: 1",
 			redactedCount: 1,
 		});
 		render(BugPanel, { props: { session, open: true } });
@@ -672,6 +700,8 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 			.mockResolvedValueOnce({
 				bundlePath: "/tmp/redacted.tar.gz",
 				digest: "a".repeat(64),
+				title: "[dalgona test] bug report: Crash",
+				body: "# [dalgona test] bug report: Crash\n- Redacted values: 3\n\n## Note\n\nCrash",
 				redactedCount: 3,
 			})
 			.mockResolvedValueOnce({

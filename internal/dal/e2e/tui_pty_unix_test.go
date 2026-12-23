@@ -1313,6 +1313,19 @@ func startHumanePTYSession(t *testing.T, cols, rows uint16) *humanePTYEnv {
 func startHumanePTYSessionWithHandler(t *testing.T, cols, rows uint16, handler func(string) rpc.Handler, ready func(history, screen string) bool) *humanePTYEnv {
 	t.Helper()
 	ws := newPTYWorkspace(t)
+	clientPipe, serverPipe := net.Pipe()
+	serverConn := rpc.NewConn(t.Context(), serverPipe, handler(ws))
+	env := startPipedTUI(t, ws, clientPipe, cols, rows)
+	env.server = serverConn
+	env.session.waitUntil(t, "in-process PTY startup", ptyWaitTimeout, func(history, screen, _ string) bool {
+		return ready(history, screen)
+	})
+	env.session.waitSettled(t, ptySettleQuiet)
+	return env
+}
+
+func startPipedTUI(t *testing.T, ws string, clientPipe net.Conn, cols, rows uint16) *humanePTYEnv {
+	t.Helper()
 	ptmx, pts, err := pty.Open()
 	if err != nil {
 		t.Fatalf("open pty: %v", err)
@@ -1340,8 +1353,6 @@ func startHumanePTYSessionWithHandler(t *testing.T, cols, rows uint16, handler f
 	go s.replyPumpLoop()
 
 	ctx, cancel := context.WithCancel(t.Context())
-	clientPipe, serverPipe := net.Pipe()
-	serverConn := rpc.NewConn(ctx, serverPipe, handler(ws))
 	go func() {
 		defer close(s.exitedDone)
 		_ = tui.Run(ctx, tui.Local(func(context.Context) (io.ReadWriteCloser, error) {
@@ -1354,18 +1365,16 @@ func startHumanePTYSessionWithHandler(t *testing.T, cols, rows uint16, handler f
 			Height: int(rows),
 		})
 	}()
-	env := &humanePTYEnv{session: s, server: serverConn, cancel: cancel}
+	env := &humanePTYEnv{session: s, cancel: cancel}
 	t.Cleanup(env.close)
-	s.waitUntil(t, "in-process PTY startup", ptyWaitTimeout, func(history, screen, _ string) bool {
-		return ready(history, screen)
-	})
-	s.waitSettled(t, ptySettleQuiet)
 	return env
 }
 
 func (e *humanePTYEnv) close() {
 	e.cancel()
-	_ = e.server.Close()
+	if e.server != nil {
+		_ = e.server.Close()
+	}
 	select {
 	case <-e.session.exitedDone:
 	case <-time.After(ptyExitTimeout):

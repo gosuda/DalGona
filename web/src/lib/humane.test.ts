@@ -1085,6 +1085,8 @@ describe("Session humane-harness RPC integration", () => {
 								parse({
 									bundlePath: "/tmp/bug.zip",
 									digest: "a".repeat(64),
+									title: "[dalgona test] bug report: help",
+									body: "# [dalgona test] bug report: help",
 									redactedCount: 2,
 									issueUrl: "https://github.com/gosuda/dalgona/issues/9",
 								}),

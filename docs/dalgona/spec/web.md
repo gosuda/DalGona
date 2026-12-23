@@ -1003,9 +1003,12 @@ On a stale refusal the panel MUST state that the preview is out of date.
 It MUST offer a refresh that loads a new dry-run preview.
 A failed refresh MUST show the error, keep Restore files disabled, and keep Refresh preview available.
 After a successful refresh, focus on Refresh preview MUST move to Close and MUST NOT move to Restore files.
-The `/bug` panel MUST build a Tier 1 local redacted preview with `dalgona/bug/bundle` and require explicit consent before Tier 2 submission.
+The `/bug` panel MUST build a Tier 1 local redacted preview with `dalgona/bug/bundle`.
+The preview MUST return the `digest` of the exact bundle shown for review.
+The panel MUST show that `digest` with a visible label as selectable text. A long `digest` MUST wrap on narrow screens.
+Tier 2 submission MUST NOT start until the preview succeeds and the user gives explicit consent.
 Submission MUST send the reviewed `bundlePath` and `digest` without rebuilding the bundle.
-Changing the note or thread, rebuilding the preview, or attempting submission MUST clear the previous preview and consent. Rebuild preview and Submit report MUST stay mounted and report `aria-disabled` while their requests run.
+Changing the note or thread, rebuilding the preview, or attempting submission MUST clear the consent. Rebuild preview and Submit report MUST stay mounted and report `aria-disabled` while their requests run.
 The `/handoff` panel MUST call `dalgona/thread/handoff`.
 Fork and handoff MUST open the new thread only when the user has made no newer selection.
 Rewind, leaf switch, and file undo MUST refresh their thread only when the user has made no newer selection.
@@ -1026,6 +1029,8 @@ Copy and side question panels MUST report success only after the clipboard accep
 The copy panel MUST offer the full reply or export in a selectable field after a failed write.
 The `/mcp` panel MUST inspect servers from `mcpServerStatus/list` and `dalgona/mcp/config/read`, reconnect with `dalgona/mcp/reconnect`, and remove editable entries with `dalgona/mcp/config/write`.
 The `/keywords` panel MUST list active keywords, test matches with `dalgona/keywords/match`, and insert keywords into the composer.
+
+The `/bug` preview MUST show the returned issue `title` and `body` before consent is offered. A preview without `title` and `body` MUST NOT be submitted and MUST ask for a daemon update. The reviewed `title` and `body` MUST stay on screen after a send starts, until a new preview. Only a `-32600` or `-32602` answer MUST read as not sent. Any other failure MUST read "The result is unknown" and offer Check again with the same `digest`. Closing the panel, editing the note, or switching threads MUST keep the send result. A new preview MUST clear it. The note field MUST be disabled while a send runs. A disabled Submit report MUST state its reason.
 
 ### Accessibility
 

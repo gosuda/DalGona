@@ -1,6 +1,10 @@
 package rpc
 
-import "encoding/json/jsontext"
+import (
+	"encoding/json/jsontext"
+	"strings"
+	"unicode/utf8"
+)
 
 const (
 	MethodBtwAsk          = "dalgona/btw/ask"
@@ -13,6 +17,22 @@ const (
 	MethodBugBundle       = "dalgona/bug/bundle"
 	MethodLSPQuery        = "dalgona/lsp/query"
 )
+
+const (
+	BugBundleMaxBytes      = 32768
+	BugBundleMaxTitleBytes = 240
+)
+
+func ClipBugBundleTitle(title string) string {
+	if len(title) <= BugBundleMaxTitleBytes {
+		return title
+	}
+	end := BugBundleMaxTitleBytes
+	for end > 0 && !utf8.RuneStart(title[end]) {
+		end--
+	}
+	return strings.TrimSpace(title[:end])
+}
 
 const (
 	RecipeRunStatusStarted   = "started"
@@ -119,6 +139,8 @@ type (
 		IssueURL      string `json:"issueUrl,omitzero"`
 		RedactedCount int    `json:"redactedCount"`
 		Digest        string `json:"digest,omitzero"`
+		Title         string `json:"title,omitzero"`
+		Body          string `json:"body,omitzero"`
 	}
 	LSPQueryParams struct {
 		Cwd  string `json:"cwd,omitzero"`
@@ -319,6 +341,8 @@ func (r BugBundleResult) MarshalJSONTo(enc *jsontext.Encoder) error { return mar
 
 func (r BugBundleResult) Encode(o *Writer) {
 	o.Open()
+	o.OptStr("title", r.Title)
+	o.OptStr("body", r.Body)
 	o.Str("bundlePath", r.BundlePath)
 	o.OptStr("issueUrl", r.IssueURL)
 	o.Int("redactedCount", int64(r.RedactedCount))

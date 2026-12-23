@@ -10,13 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/secrets"
 	"github.com/gosuda/dalgona/internal/dalgona/github"
 )
-
-const maxBugBundleBodyBytes = 32768
 
 type BugBundleSubmitOptions struct {
 	Home           string
@@ -32,6 +30,16 @@ type BugBundleSubmitOptions struct {
 	NewAppSource   func(home string, now func() time.Time) (CredentialSource, error)
 	NewClient      func(version string, source CredentialSource) (GitHub, error)
 	Now            func() time.Time
+}
+
+const (
+	bugSettleAge = 2 * time.Minute
+	bugListSlack = 5 * time.Minute
+	bugListPage  = 100
+)
+
+type issueLister interface {
+	Issues(context.Context, github.IssuesRequest) (github.IssuesPage, github.ResponseMeta, error)
 }
 
 func SubmitBugBundle(ctx context.Context, opts BugBundleSubmitOptions) (string, error) {
@@ -68,26 +76,55 @@ func SubmitBugBundle(ctx context.Context, opts BugBundleSubmitOptions) (string, 
 	return cmp.Or(issue.URL, fmt.Sprintf("https://github.com/%s/%s/issues/%d", reportOwner, reportRepo, issue.Number)), nil
 }
 
-func sanitizeBugBundlePayload(rawTitle, rawBody string) (string, string, error) {
+func FindBugBundle(ctx context.Context, opts BugBundleSubmitOptions, marker string, started time.Time) (string, error) {
+	client, err := resolveBugBundleClient(opts)
+	if err != nil {
+		return "", err
+	}
+	lister, ok := client.(issueLister)
+	if !ok {
+		return "", errors.New("bug bundle: this client cannot list issues")
+	}
+	page, _, err := lister.Issues(ctx, github.IssuesRequest{
+		Repository: github.Repository{Owner: reportOwner, Name: reportRepo},
+		Since:      started.Add(-bugListSlack),
+	})
+	if err != nil {
+		return "", err
+	}
+	for _, item := range page.Items {
+		if item.PullRequest == nil && strings.Contains(item.Body, marker) {
+			return cmp.Or(item.HTMLURL, fmt.Sprintf("https://github.com/%s/issues/%d", reportFullName, item.Number)), nil
+		}
+	}
+	return "", bugAbsence(opts.Now, started, len(page.Items))
+}
+
+func bugAbsence(now func() time.Time, started time.Time, listed int) error {
+	if now == nil {
+		now = time.Now
+	}
+	switch {
+	case listed >= bugListPage:
+		return errors.New("bug bundle: too many newer issues to rule the report out")
+	case now().Sub(started) < bugSettleAge:
+		return errors.New("bug bundle: the send is too recent to rule the report out")
+	}
+	return nil
+}
+
+func sanitizeBugBundlePayload(rawTitle, body string) (string, string, error) {
 	title := cmp.Or(strings.TrimSpace(rawTitle), "dalgona bug bundle")
-	body := strings.TrimSpace(rawBody)
-	if body == "" {
+	if strings.TrimSpace(body) == "" {
 		return "", "", errors.New("bug bundle: empty body")
 	}
 	if len(secrets.Scan(title)) > 0 || len(secrets.Scan(body)) > 0 {
 		return "", "", errors.New("bug bundle: refused unredacted secret in issue payload")
 	}
-	return truncateUTF8(title, maxTitleBytes), truncateUTF8(body, maxBugBundleBodyBytes), nil
-}
-
-func truncateUTF8(s string, limit int) string {
-	if len(s) <= limit {
-		return s
+	if len(body) > rpc.BugBundleMaxBytes {
+		return "", "", errors.New("bug bundle: refused a body longer than the preview bound")
 	}
-	for limit > 0 && !utf8.RuneStart(s[limit]) {
-		limit--
-	}
-	return s[:limit]
+	return rpc.ClipBugBundleTitle(title), body, nil
 }
 
 func bugBundleLatched(home string) error {

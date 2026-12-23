@@ -276,6 +276,7 @@ func (m *machineModel) phaseChanged(change MachinePhase) tea.Cmd {
 		return nil
 	}
 	s.observed, s.model.conn.machinePhase = change.Link.Generation, change.Phase
+	s.model.loseBugSend()
 	copyTerminal(&s.model, &m.active.model)
 	var start tea.Cmd
 	if change.Phase == "connected" {

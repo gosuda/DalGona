@@ -57,10 +57,32 @@ Title and body follow the shared rendering: `[dalgona-failure:v1:<fingerprint>] 
 
 Tier 1 always writes a local bundle under `<home>/bug-bundles/` with mode `0600`.
 Before writing, the server MUST redact stored credentials, secret environment values, scanned secret patterns, email addresses, bearer tokens, URL credentials, and home paths.
-The response returns `bundlePath` and `redactedCount`.
+A text over 32768 bytes MUST be refused with the number of bytes the note is over. Nothing is cut.
+The response returns `bundlePath`, `redactedCount`, the SHA-256 `digest` of the written bytes, and the exact issue `title` and `body`.
 When `submit` is `false` or omitted, the server MUST make no network call and MUST omit `issueUrl`.
 
-Tier 2 runs only when `submit` is `true`.
+Tier 2 runs only when `submit` is `true` and the request names the `bundlePath` and `digest` of a preview.
+The server MUST send exactly the previewed title and body, without rebuilding, trimming, or truncating them.
+It MUST refuse a missing, changed, or replaced bundle with `-32602` and send nothing. The `digest` decides, so an identical copy of the file is accepted. A submit that names no preview MUST be refused with advice to update the client.
 The daemon calls `report.SubmitBugBundle`, which enforces explicit `submit` consent, valid failure-reporting consent, and home eligibility.
 `report.SubmitBugBundle` MUST refuse any title or body that still matches a secret pattern.
+It MUST refuse a body longer than 32768 bytes. It MUST cut a title on a character boundary at 240 bytes.
 It submits to `gosuda/dalgona` through the `reporter` policy using title and body only, and returns the created issue URL in `issueUrl`.
+A submit has three outcomes: sent with its link, refused with nothing sent, or unknown.
+Before it contacts GitHub, the daemon MUST write a send record under `<home>/bug-bundles/`, named by `digest`, atomically and synced.
+The record holds the bundle path, the report marker, the start time, and the attempt count. The daemon adds the issue link after the send.
+The report marker is a random `Report ID: dalgona-report-<32 hex>` line in the previewed body.
+A repeat with a recorded link MUST return that link and send nothing.
+A repeat without a link MUST first look for the marker in issues updated since five minutes before the start.
+The daemon MUST record and return a found issue.
+The daemon MUST send once more only when the issue is definitely absent.
+Absence is definite when the send is at least two minutes old and fewer than 100 issues were listed.
+The daemon MUST NOT send one `digest` more than twice.
+Otherwise it MUST answer `-32017` with kind `unknown_outcome` and name the marker, so the user can search.
+An empty, partial, or unreadable record counts as unknown.
+A refusal before GitHub is contacted removes the record and answers `-32600` or `-32602`.
+A GitHub answer that leaves the outcome open keeps the record.
+A send that is running MUST outlive the client connection.
+The daemon MUST send only `bug-*.md` preview files, never a send record.
+Control characters and bidirectional controls are removed, and line breaks become newlines, so the shown text is the sent text.
+Redaction MUST also mask values assigned to password, passphrase, secret, token, key, or credential names.

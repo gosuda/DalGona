@@ -1509,7 +1509,7 @@ Overridden homes and testing modes remain ineligible for remote reporting.
 Neither restarting nor changing authentication clears an HTTP restriction.
 The panel MUST show uncertain reports without offering an automatic duplicate submission.
 
-The daemon also wires `dalgona/bug/bundle {threadId?, submit?, note?}` through `report.SubmitBugBundle`.
+The daemon also wires `dalgona/bug/bundle {threadId?, submit?, note?, bundlePath?, digest?}` through `report.SubmitBugBundle`. The daemon records each send by digest before it contacts GitHub. It answers a repeat with the recorded link, or looks for the report before one more send. It answers an unproven outcome with `unknown_outcome`.
 Local redacted bundle creation runs without network access when `submit` is `false`.
 Remote submission to `gosuda/dalgona` runs only when `submit` is `true` and reporting consent and home eligibility hold.
 

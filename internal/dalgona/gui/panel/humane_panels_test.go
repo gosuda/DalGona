@@ -385,39 +385,6 @@ func TestUndoFilesPanelFailedRefreshOffersRefreshAgain(t *testing.T) {
 	wantRestoreDisabled(t, h, false)
 }
 
-func TestBugPanelTwoTierLocalBundleAndConsentedSubmit(t *testing.T) {
-	h := newHarness(t)
-	h.snap.Threads = []*state.ThreadView{idleThread(threadA, "Main")}
-	h.thread = threadA
-	var openedURL string
-	h.panels.SetOpenLink(func(u string) error { openedURL = u; return nil })
-	h.open(shell.Route{Panel: "bug", Thread: threadA})
-	h.typeInto(&h.panels.bug.note, "Layout clipped on narrow screen")
-	h.take()
-	h.click("Create masked bundle")
-	localCall := h.call(rpc.MethodBugBundle)
-	if got := params[rpc.BugBundleParams](t, localCall); got.Submit || got.Note != "Layout clipped on narrow screen" {
-		t.Fatalf("Tier 1 BugBundleParams = %+v", got)
-	}
-	h.answer(localCall, rpc.BugBundleResult{
-		BundlePath:    "/tmp/dalgona-bug.json",
-		IssueURL:      "https://github.com/gosuda/dalgona/issues/new?title=bug",
-		RedactedCount: 4,
-	})
-	h.want("Bundle ready · 4 secrets masked", "/tmp/dalgona-bug.json")
-	h.click("Open issue draft")
-	if openedURL != "https://github.com/gosuda/dalgona/issues/new?title=bug" {
-		t.Fatalf("openedURL = %q", openedURL)
-	}
-	h.clickNode(semantic.CheckBox, "I consent to sending the masked diagnostic bundle")
-	h.take()
-	h.click("Submit with consent")
-	subCall := h.call(rpc.MethodBugBundle)
-	if got := params[rpc.BugBundleParams](t, subCall); !got.Submit {
-		t.Fatalf("Tier 2 BugBundleParams = %+v, want submit=true", got)
-	}
-}
-
 func TestHandoffAndCopyPanels(t *testing.T) {
 	h := newHarness(t)
 	h.snap.Threads = []*state.ThreadView{idleThread(threadA, "Main")}

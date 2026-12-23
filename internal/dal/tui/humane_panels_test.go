@@ -18,25 +18,26 @@ import (
 
 type humaneCaller struct {
 	fakeCaller
-	presets   rpc.PresetListResult
-	usage     rpc.UsageReadResult
-	flow      rpc.FlowQueryResult
-	topology  rpc.TopologyReadResult
-	btw       rpc.BtwAskResult
-	undoDry   rpc.UndoFilesResult
-	undoRun   rpc.UndoFilesResult
-	undoApply rpc.UndoFilesParams
-	undoErr   error
-	bugPre    rpc.BugBundleResult
-	bugSub    rpc.BugBundleResult
-	handoff   rpc.HandoffResult
-	mcpHealth mcpHealthResult
-	mcpToggle mcpToggleResult
-	mcpReconn mcpReconnectResult
-	symbols   rpc.SymbolSearchResult
-	files     []fileHit
-	resumed   rpc.ThreadResumeResponse
-	shellRes  rpc.CommandExecResponse
+	presets    rpc.PresetListResult
+	usage      rpc.UsageReadResult
+	flow       rpc.FlowQueryResult
+	topology   rpc.TopologyReadResult
+	btw        rpc.BtwAskResult
+	undoDry    rpc.UndoFilesResult
+	undoRun    rpc.UndoFilesResult
+	undoApply  rpc.UndoFilesParams
+	undoErr    error
+	bugPre     rpc.BugBundleResult
+	bugSub     rpc.BugBundleResult
+	bugFailure error
+	handoff    rpc.HandoffResult
+	mcpHealth  mcpHealthResult
+	mcpToggle  mcpToggleResult
+	mcpReconn  mcpReconnectResult
+	symbols    rpc.SymbolSearchResult
+	files      []fileHit
+	resumed    rpc.ThreadResumeResponse
+	shellRes   rpc.CommandExecResponse
 }
 
 func (c *humaneCaller) Call(ctx context.Context, method string, params, result any) error {
@@ -44,6 +45,9 @@ func (c *humaneCaller) Call(ctx context.Context, method string, params, result a
 	if undo, ok := params.(rpc.UndoFilesParams); ok && !undo.DryRun && c.undoErr != nil {
 		c.undoApply = undo
 		return c.undoErr
+	}
+	if p, ok := params.(rpc.BugBundleParams); ok && p.Submit && c.bugFailure != nil {
+		return c.bugFailure
 	}
 	if c.callReadMethod(method, result) || c.callActionMethod(method, params, result) {
 		return nil
@@ -583,39 +587,6 @@ func TestUndoFilesStaleRefusalPointsToANewPreview(t *testing.T) {
 	if m.confirm == nil || m.confirm.id != "turn-8" {
 		t.Fatalf("confirm = %#v, want a new preview of turn-8", m.confirm)
 	}
-}
-
-func TestBugTwoTierPreviewAndOptInSubmit(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
-	caller := &humaneCaller{
-		bugPre: rpc.BugBundleResult{BundlePath: "/tmp/dal-bug-1.tar.gz", IssueURL: "https://github.com/example/repo/issues/new", RedactedCount: 4},
-		bugSub: rpc.BugBundleResult{BundlePath: "/tmp/dal-bug-1.tar.gz", IssueURL: "https://github.com/example/repo/issues/99", RedactedCount: 4},
-	}
-	m := humaneModel(t, caller, "")
-	m.conn.clock = func() time.Time { return now }
-	m, cmd := submitSlash(t, m, "/bug dock drift")
-	m = runCommand(t, m, cmd, "/bug preview produced no command")
-	if m.info == nil || m.info.kind != infoBug || m.info.bugSubmitted {
-		t.Fatalf("expected tier-1 bug preview panel, got %#v", m.info)
-	}
-	assertContains(t, dockText(m), "Tier 1 · Redacted local bundle ready", "/tmp/dal-bug-1.tar.gz", "4 secrets", "Tier 2 · GitHub issue (opt-in)")
-
-	m, cmd = drive(t, m, press('c', 0, "c"))
-	if got := clipboardText(t, cmd); got != "/tmp/dal-bug-1.tar.gz" {
-		t.Fatalf("c copied %q, want bundle path", got)
-	}
-	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
-	if cmd != nil {
-		t.Fatal("disarmed Enter submitted GitHub issue before arming window")
-	}
-	now = now.Add(decisionArmWindow)
-	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
-	m = runCommand(t, m, cmd, "armed Enter on /bug produced no submit command")
-	if !m.info.bugSubmitted {
-		t.Fatal("bug panel did not transition to submitted state")
-	}
-	assertContains(t, dockText(m), "https://github.com/example/repo/issues/99")
 }
 
 func TestHandoffGoalPromptSwitchesThread(t *testing.T) {

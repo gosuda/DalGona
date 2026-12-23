@@ -138,6 +138,7 @@ type ServeOptions struct {
 	RecipeRunHook       func(context.Context, rpc.RecipeRunParams) (rpc.RecipeRunResult, error)
 	TopologySubscribe   func(threadID string, fn func(rpc.TopologyUpdatedNotification)) func()
 	BugSubmit           func(ctx context.Context, req BugSubmitRequest) (string, error)
+	BugLookup           func(ctx context.Context, req BugLookupRequest) (string, error)
 	LSPQuery            func(ctx context.Context, params rpc.LSPQueryParams) (rpc.LSPQueryResult, error)
 	OnThreadStarted     func(ctx context.Context, thread *agent.Thread)
 }

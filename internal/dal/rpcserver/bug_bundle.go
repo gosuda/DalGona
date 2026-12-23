@@ -14,43 +14,38 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/failure"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/secrets"
+	"github.com/gosuda/dalgona/internal/dal/textinput"
 )
 
 const (
-	bugBundleDirName  = "bug-bundles"
-	bugBundleMaxFails = 5
-	bugBundleMaxTitle = 180
+	bugBundleDirName       = "bug-bundles"
+	bugBundleMaxFails      = 5
+	bugBundlePrefix        = "bug-"
+	bugBundleExt           = ".md"
+	bugBundleTitleMark     = "# "
+	bugBundleRedactedLabel = "\n- Redacted values: "
+	bugMarkerLabel         = "\n- Report ID: "
+	bugMarkerPrefix        = "dalgona-report-"
 )
 
 var (
 	secretPlaceholderRe = regexp.MustCompile(`\{\{secret:[^}]+\}\}`)
 	urlCredentialRe     = regexp.MustCompile(`https?://[^/\s:@]+:[^/\s@]+@`)
 	bearerTokenRe       = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`)
+	secretAssignmentRe  = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|credentials?|[_-]pwd))(["']?[ \t]*(?::=|[:=])[ \t]*)("[^"\n]+"|'[^'\n]+'|[^\s"',;&\[<{][^\s"',;&]*)`)
 	emailAddressRe      = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	userHomePathRe      = regexp.MustCompile(`(?:/Users/|/home/|C:\\Users\\)[A-Za-z0-9._-]+`)
 )
-
-type BugSubmitRequest struct {
-	Title      string
-	Body       string
-	BundlePath string
-	ThreadID   string
-}
-
-type bugBundleDraft struct {
-	path          string
-	body          string
-	redactedCount int
-	digest        string
-}
 
 func (s *server) bugBundle(ctx context.Context, params jsontext.Value) (jsontext.Value, error) {
 	p, err := decodeBugBundleParams(params)
@@ -60,113 +55,52 @@ func (s *server) bugBundle(ctx context.Context, params jsontext.Value) (jsontext
 	if err = s.requireOptionalThread(p.ThreadID); err != nil {
 		return nil, err
 	}
-	cfg := s.host.Config()
-	if p.Submit && s.opts.BugSubmit == nil {
-		return nil, invalidRequest("bug submission requires dalgona daemon with failure reporting configured")
+	if p.Submit {
+		return s.submitBugBundle(ctx, p)
 	}
-	draft, err := s.prepareBugBundleDraft(ctx, cfg, p)
-	if err != nil {
-		return nil, err
-	}
-	if !p.Submit {
-		return rpc.Marshal(rpc.BugBundleResult{
-			BundlePath:    draft.path,
-			RedactedCount: draft.redactedCount,
-			Digest:        draft.digest,
-		})
-	}
-	return s.submitBugBundle(ctx, p, draft)
+	return s.previewBugBundle(ctx, p)
 }
 
-func (s *server) prepareBugBundleDraft(ctx context.Context, cfg config.Config, p rpc.BugBundleParams) (bugBundleDraft, error) {
-	if p.Submit && (p.BundlePath != "" || p.Digest != "") {
-		stored, err := readVerifiedBugBundle(cfg.Home, p.BundlePath, p.Digest)
-		if err != nil {
-			return bugBundleDraft{}, err
-		}
-		redacted, _, err := redactBugBundle(stored.body, s.host.Auth(), cfg)
-		if err != nil {
-			return bugBundleDraft{}, internalError(err)
-		}
-		if redacted != stored.body {
-			return bugBundleDraft{}, invalidParams("bug bundle contains unredacted content")
-		}
-		return stored, nil
-	}
+func (s *server) previewBugBundle(ctx context.Context, p rpc.BugBundleParams) (jsontext.Value, error) {
+	cfg := s.host.Config()
 	raw := s.buildRawBugBundle(ctx, cfg, p)
 	redacted, redactedCount, err := redactBugBundle(raw, s.host.Auth(), cfg)
 	if err != nil {
-		return bugBundleDraft{}, internalError(err)
+		return nil, internalError(err)
 	}
-	bundlePath, err := writeBugBundleFile(cfg.Home, redacted)
+	title := bugBundleTitle(cfg, s.host.Auth(), p.Note, redactedCount)
+	marker, err := newBugMarker()
 	if err != nil {
-		return bugBundleDraft{}, internalError(err)
+		return nil, internalError(err)
 	}
-	return bugBundleDraft{
-		path:          bundlePath,
-		body:          redacted,
-		redactedCount: redactedCount,
-		digest:        bugBundleDigest(redacted),
-	}, nil
-}
-
-func (s *server) submitBugBundle(ctx context.Context, p rpc.BugBundleParams, draft bugBundleDraft) (jsontext.Value, error) {
-	title := bugBundleTitle(s.host.Config(), s.host.Auth(), p.Note, draft.redactedCount)
-	issueURL, err := s.opts.BugSubmit(ctx, BugSubmitRequest{
-		Title:      title,
-		Body:       draft.body,
-		BundlePath: draft.path,
-		ThreadID:   p.ThreadID,
-	})
+	body := bugBundleBody(title, marker, redacted, redactedCount)
+	if over := len(body) - rpc.BugBundleMaxBytes; over > 0 {
+		return nil, invalidParams(fmt.Sprintf("the note is %d bytes over the report limit: shorten it and build a new preview", over))
+	}
+	bundlePath, err := writeBugBundleFile(cfg.Home, body)
 	if err != nil {
 		return nil, internalError(err)
 	}
 	return rpc.Marshal(rpc.BugBundleResult{
-		BundlePath:    draft.path,
-		IssueURL:      issueURL,
-		RedactedCount: draft.redactedCount,
-		Digest:        draft.digest,
+		Title:         title,
+		Body:          body,
+		BundlePath:    bundlePath,
+		RedactedCount: redactedCount,
+		Digest:        bugBundleDigest(body),
 	})
 }
 
-func readVerifiedBugBundle(home, rawPath, wantDigest string) (bugBundleDraft, error) {
-	trimmedDigest := strings.ToLower(strings.TrimSpace(wantDigest))
-	if trimmedDigest == "" {
-		return bugBundleDraft{}, invalidParams("bundlePath and digest are required together")
+func newBugMarker() (string, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("bug report id: %w", err)
 	}
-	targetReal, err := verifyBugBundlePath(home, rawPath)
-	if err != nil {
-		return bugBundleDraft{}, err
-	}
-	data, err := os.ReadFile(targetReal)
-	if err != nil {
-		return bugBundleDraft{}, internalError(err)
-	}
-	gotDigest := bugBundleDigest(string(data))
-	if !digestsEqual(gotDigest, trimmedDigest) {
-		return bugBundleDraft{}, invalidParams("bug bundle digest mismatch")
-	}
-	return bugBundleDraft{path: targetReal, body: string(data), digest: gotDigest}, nil
+	return bugMarkerPrefix + hex.EncodeToString(raw), nil
 }
 
-func verifyBugBundlePath(home, rawPath string) (string, error) {
-	trimmedPath := strings.TrimSpace(rawPath)
-	if trimmedPath == "" {
-		return "", invalidParams("bundlePath and digest are required together")
-	}
-	dirReal, err := evalAbsPath(filepath.Join(home, bugBundleDirName))
-	if err != nil {
-		return "", invalidParams("bug bundle directory unavailable")
-	}
-	info, err := os.Lstat(trimmedPath)
-	if err != nil || !info.Mode().IsRegular() {
-		return "", invalidParams("invalid bundlePath")
-	}
-	targetReal, err := evalAbsPath(trimmedPath)
-	if err != nil || !withinAuthorizedRoot(dirReal, targetReal) {
-		return "", invalidParams("bundlePath must be inside bug-bundles")
-	}
-	return targetReal, nil
+func bugBundleBody(title, marker, redacted string, redactedCount int) string {
+	body := bugBundleTitleMark + title + "\n" + bugMarkerLabel + marker + bugBundleRedactedLabel + strconv.Itoa(redactedCount) + "\n" + redacted
+	return strings.TrimSpace(strings.ToValidUTF8(body, "\uFFFD"))
 }
 
 func digestsEqual(got, want string) bool {
@@ -203,7 +137,6 @@ func decodeBugBundleParams(params jsontext.Value) (rpc.BugBundleParams, error) {
 
 func (s *server) buildRawBugBundle(ctx context.Context, cfg config.Config, p rpc.BugBundleParams) string {
 	var b strings.Builder
-	b.WriteString("# Dalgona Bug Bundle\n\n")
 	fmt.Fprintf(&b, "- Product: %s\n", cfg.Product)
 	fmt.Fprintf(&b, "- Version: %s\n", config.Version())
 	fmt.Fprintf(&b, "- Build: %s\n", config.Build())
@@ -250,8 +183,22 @@ func (s *server) appendFailureBundleSummary(b *strings.Builder, ctx context.Cont
 	}
 }
 
+func printableReport(text string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '\n' || r == '\t':
+			return r
+		case textinput.IsLineBreak(r):
+			return '\n'
+		case unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r):
+			return -1
+		}
+		return r
+	}, textinput.NewlinesToLF(text))
+}
+
 func redactBugBundle(raw string, store *auth.Store, cfg config.Config) (string, int, error) {
-	text := raw
+	text := printableReport(raw)
 	count := 0
 	text, n := replacePathRoots(text, cfg)
 	count += n
@@ -334,6 +281,7 @@ func redactPII(text string) (string, int) {
 	}{
 		{urlCredentialRe, "https://[REDACTED:url_cred]@"},
 		{bearerTokenRe, "Bearer [REDACTED:token]"},
+		{secretAssignmentRe, "${1}${2}[REDACTED:secret_assignment]"},
 		{emailAddressRe, "[REDACTED:email]"},
 		{userHomePathRe, "<USER_HOME>"},
 	}
@@ -363,7 +311,7 @@ func writeBugBundleFile(home, content string) (string, error) {
 	if _, err := rand.Read(suffix); err != nil {
 		return "", fmt.Errorf("bug bundle id: %w", err)
 	}
-	name := fmt.Sprintf("bug-%s-%s.md", time.Now().UTC().Format("20060102T150405Z"), hex.EncodeToString(suffix))
+	name := bugBundlePrefix + time.Now().UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(suffix) + bugBundleExt
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		return "", fmt.Errorf("write bug bundle: %w", err)
@@ -378,7 +326,7 @@ func bugBundleTitle(cfg config.Config, store *auth.Store, note string, redactedC
 }
 
 func bugBundleTitleWith(cfg config.Config, note string, redactedCount int, redact func(string) (string, int, error)) string {
-	firstLine, _, _ := strings.Cut(strings.TrimSpace(note), "\n")
+	firstLine, _, _ := strings.Cut(strings.TrimSpace(printableReport(note)), "\n")
 	if firstLine != "" {
 		clean, _, err := redact(firstLine)
 		if err != nil {
@@ -393,13 +341,5 @@ func bugBundleTitleWith(cfg config.Config, note string, redactedCount int, redac
 	} else if redactedCount > 0 {
 		title += " (redacted bundle)"
 	}
-	return truncateRunes(title, bugBundleMaxTitle)
-}
-
-func truncateRunes(s string, maxRunes int) string {
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
-	}
-	return string(runes[:maxRunes])
+	return rpc.ClipBugBundleTitle(title)
 }

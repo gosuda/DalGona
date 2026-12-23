@@ -604,7 +604,7 @@ The native client MUST add these compact panel commands.
 | `/agents` | Inspect subagent topology and status through `dalgona/topology/read` and C43. |
 | `/btw` | Ask a zero-journal side question through `chrome.FrostedBar` and `dalgona/btw/ask`. |
 | `/undo-files` | Preview and explicitly restore changed files through `dalgona/thread/undoFiles`. |
-| `/bug` | Create a local secret-masked bundle or submit with consent through `dalgona/bug/bundle`. |
+| `/bug` | Create a local secret-masked bundle through `dalgona/bug/bundle`, then submit exactly that title and body with consent. The panel shows the title and body before consent. A note edit or a new preview clears the consent. A note edited while a preview loads discards that preview without announcing it as created. The note field is read-only while a send runs. A disabled submit states its reason. A reply without title and body asks for a daemon update. Only a refusal reads as not sent. A lost reply reads "The result is unknown" and offers Check again for the same digest. The report stays through close and reopen until a new bundle. A result that arrives after close is posted as a notice with its link. |
 | `/handoff` | Create a fresh thread with a compact brief through `dalgona/thread/handoff`. |
 | `/copy` | Copy the latest reply, diff, or exported thread through `dalgona/thread/export`. |
 | `/keywords` | Inspect active keywords and preview matches through `dalgona/keywords/list` and `dalgona/keywords/match`. |

@@ -80,12 +80,16 @@ type (
 		Arrival uint64
 		Result  jsontext.Value
 	}
-	RetryDetails     struct{ Request RequestKey }
-	Retry            struct{ OperationID string }
-	Check            struct{ OperationID string }
-	Dismiss          struct{ OperationID string }
-	Restore          struct{ OperationID string }
-	DismissNotice    struct{ ID uint64 }
+	RetryDetails  struct{ Request RequestKey }
+	Retry         struct{ OperationID string }
+	Check         struct{ OperationID string }
+	Dismiss       struct{ OperationID string }
+	Restore       struct{ OperationID string }
+	DismissNotice struct{ ID uint64 }
+	PostNotice    struct {
+		Text    string
+		Failure bool
+	}
 	SetThreadSandbox struct {
 		Thread ThreadKey
 		Mode   string
@@ -449,6 +453,14 @@ func (i Restore) apply(m *machine) {
 	if m.place(mu.key, mu.payload) {
 		m.settle(mu)
 	}
+}
+
+func (i PostNotice) apply(m *machine) {
+	tone := NoticeStatus
+	if i.Failure {
+		tone = NoticeError
+	}
+	m.notify(Notice{Text: i.Text, Tone: tone})
 }
 
 func (i DismissNotice) apply(m *machine) {

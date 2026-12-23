@@ -833,7 +833,7 @@ Kitty and iTerm2 MUST receive PNG images with alpha. Kitty MUST delete the image
 | `/agents` | `dalgona/topology/read` panel showing workers and opening the topology review via `o` or `Ctrl+O` |
 | `/btw [question]` | Zero-journal `dalgona/btw/ask` modal that does not alter transcript rows, scrollback, or prompt history |
 | `/undo-files` | `dalgona/thread/undoFiles` dry-run preview followed by an armed confirmation before restoring files. The armed confirmation MUST send the previewed `turnId` |
-| `/bug [note]` | Two-tier `dalgona/bug/bundle` flow showing the redacted local bundle first and requiring armed Enter to submit a GitHub issue |
+| `/bug [note]` | Two-tier `dalgona/bug/bundle` flow showing the exact issue title and body first. Armed Enter submits exactly that text as a GitHub issue, and `r` builds a new preview. A reply without title and body is not submitted and asks for a daemon update. The result of a send is reported after Esc as well. A lost reply reads "The result is unknown", and Enter checks the same report again. Only `r` drops an unresolved report |
 | `/handoff [goal]` | `dalgona/thread/handoff` goal prompt that switches to the returned linked thread |
 | `/mcp` | `dalgona/mcp/health`, `dalgona/mcp/toggle`, and `dalgona/mcp/reconnect` panel to inspect, toggle, or reconnect MCP servers |
 | `/keywords` | Inspector showing loaded magic keywords and active matches in the current draft |

@@ -71,6 +71,9 @@ func (m *model) infoView() panelView {
 	p := m.info
 	icons := m.iconSet()
 	body := p.body
+	if p.kind == infoBug {
+		body = m.wrapBugBody(body)
+	}
 	if p.loading && len(body) == 0 {
 		body = []string{m.screen.dockTheme().paint(roleDim, "Loading"+icons.ellipsis)}
 	}
@@ -92,6 +95,19 @@ func (m *model) infoView() panelView {
 		cursor:  p.cursor,
 		scroll:  p.scroll,
 	}
+}
+
+func (m *model) wrapBugBody(lines []string) []string {
+	width := panelBodyWidth(&m.screen)
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if m.screen.cells(line) <= width {
+			out = append(out, line)
+			continue
+		}
+		out = append(out, m.screen.wrap(line, width)...)
+	}
+	return out
 }
 
 func infoPanelName(kind infoKind) string {

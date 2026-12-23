@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json/jsontext"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"sync"
@@ -11,6 +13,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/rpcserver"
+	"github.com/gosuda/dalgona/internal/dalgona/github"
 	"github.com/gosuda/dalgona/internal/dalgona/report"
 )
 
@@ -62,21 +65,49 @@ func LiveReporterOpener(notice io.Writer) func(context.Context, string) (*report
 	}
 }
 
+func bugReportOptions(home string, homeOverridden bool) (report.BugBundleSubmitOptions, error) {
+	cfg, err := config.LoadWithHome(config.ProductDalgona, home, "", config.Flags{})
+	if err != nil {
+		return report.BugBundleSubmitOptions{}, err
+	}
+	return report.BugBundleSubmitOptions{
+		Home:           home,
+		Method:         cfg.FailureReports.Auth,
+		Version:        config.Version(),
+		Submit:         true,
+		HomeOverridden: homeOverridden,
+	}, nil
+}
+
 func bugBundleSubmitter(home string, homeOverridden bool) func(context.Context, rpcserver.BugSubmitRequest) (string, error) {
 	return func(ctx context.Context, req rpcserver.BugSubmitRequest) (string, error) {
-		cfg, err := config.LoadWithHome(config.ProductDalgona, home, "", config.Flags{})
+		opts, err := bugReportOptions(home, homeOverridden)
+		if err != nil {
+			return "", bugSendError(err)
+		}
+		opts.Title, opts.Body = req.Title, req.Body
+		issueURL, err := report.SubmitBugBundle(ctx, opts)
+		if err != nil {
+			return "", bugSendError(err)
+		}
+		return issueURL, nil
+	}
+}
+
+func bugSendError(err error) error {
+	if _, ambiguous := errors.AsType[*github.AmbiguousWriteError](err); ambiguous {
+		return err
+	}
+	return fmt.Errorf("%w: %w", rpcserver.ErrBugNotSent, err)
+}
+
+func bugBundleFinder(home string, homeOverridden bool) func(context.Context, rpcserver.BugLookupRequest) (string, error) {
+	return func(ctx context.Context, req rpcserver.BugLookupRequest) (string, error) {
+		opts, err := bugReportOptions(home, homeOverridden)
 		if err != nil {
 			return "", err
 		}
-		return report.SubmitBugBundle(ctx, report.BugBundleSubmitOptions{
-			Home:           home,
-			Method:         cfg.FailureReports.Auth,
-			Version:        config.Version(),
-			Submit:         true,
-			HomeOverridden: homeOverridden,
-			Title:          req.Title,
-			Body:           req.Body,
-		})
+		return report.FindBugBundle(ctx, opts, req.Marker, req.Since)
 	}
 }
 

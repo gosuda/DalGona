@@ -199,7 +199,8 @@ func termMatrixPrimaryReady(s *ptySession, size termMatrixSize) bool {
 		return true
 	}
 	if size.rows >= 5 && size.cols >= 5 {
-		return ptyDockTopRow(s) < s.rows
+		top := ptyDockTopRow(s)
+		return top > 0 && top < s.rows
 	}
 	_, cy := s.cursorPos()
 	return cy > 0 && cy < s.rows

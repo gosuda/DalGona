@@ -89,6 +89,7 @@ type model struct {
 	review         *reviewState
 	settings       *settingsPanel
 	saving         *settingsPanel
+	bugSend        *bugSend
 	prefs          map[string]string
 	prefsSeq       uint64
 	pending        *pendingResume
