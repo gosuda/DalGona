@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gosuda/dalgona/internal/dal/agent"
+	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -172,6 +173,32 @@ func TestBtwAskIsZeroJournalAndHandoffCreatesChild(t *testing.T) {
 	}
 	if !strings.Contains(handed.Brief, "continue refactoring") {
 		t.Fatalf("handoff brief = %q, want goal text", handed.Brief)
+	}
+}
+
+func TestUndoFilesReportsAnUnprovenEditAsAnInvalidRequest(t *testing.T) {
+	r := newRig(t, config.ApprovalYolo)
+	thread, err := r.host.Start(t.Context(), agent.ThreadSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, err := r.cfg.Journal.PutBlob([]byte("new\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := []event.FileChange{{Path: "a.txt", PostSHA: sha}}
+	err = thread.Append(t.Context(),
+		event.TurnStarted{TurnID: "u"},
+		event.ToolStarted{TurnID: "u", CallID: "p", Tool: "patch", Class: "edit", Args: []byte(`{}`), Files: files},
+		event.ToolCompleted{CallID: "p", Recovered: "none"},
+		event.TurnCompleted{TurnID: "u", Status: "completed"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := r.connect().call("dalgona/thread/undoFiles", map[string]any{"threadId": thread.ID(), "dryRun": true})
+	if reply.Error == nil || reply.Error.Code != rpc.CodeInvalidRequest || !strings.Contains(reply.Error.Message, "no proven outcome") {
+		t.Fatalf("unproven edit refusal: %+v", reply.Error)
 	}
 }
 

@@ -2,9 +2,12 @@ package agent
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/tool"
 	"github.com/gosuda/dalgona/internal/dal/tool/snapshot"
 )
 
@@ -23,6 +27,7 @@ var (
 	ErrUndoUnsafePath      = errors.New("undo-files: refused unsafe target path")
 	ErrUndoStalePreview    = errors.New("undo-files: refused because the previewed turn is no longer the latest completed turn")
 	ErrUndoTurnRequired    = errors.New("undo-files: turnId is required")
+	ErrUndoUncertainEdit   = errors.New("undo-files: refused because an edit of the last turn has no proven outcome")
 )
 
 type UndoFileEntry struct {
@@ -195,18 +200,17 @@ func lastCompletedTurnEvents(path []event.Seqd) (string, []event.Event, bool) {
 }
 
 func collectUndoTargets(turnEvents []event.Event) ([]undoTarget, error) {
-	completedOK := completedOKCalls(turnEvents)
+	results := make(map[string]event.ToolCompleted)
 	byPath := make(map[string]*undoTarget)
-	for _, item := range turnEvents {
-		started, ok := item.(event.ToolStarted)
-		if !ok {
-			continue
-		}
-		if started.Class == "exec" {
-			return nil, ErrUndoExecRan
-		}
-		if completedOK[started.CallID] {
-			recordTurnFileChanges(byPath, started.Files)
+	for _, item := range slices.Backward(turnEvents) {
+		switch item := item.(type) {
+		case event.ToolCompleted:
+			results[item.CallID] = item
+		case event.ToolStarted:
+			if err := recordUndoCall(byPath, item, results[item.CallID]); err != nil {
+				return nil, err
+			}
+			delete(results, item.CallID)
 		}
 	}
 	targets := sortedUndoTargets(byPath)
@@ -216,35 +220,35 @@ func collectUndoTargets(turnEvents []event.Event) ([]undoTarget, error) {
 	return targets, nil
 }
 
-func completedOKCalls(turnEvents []event.Event) map[string]bool {
-	out := make(map[string]bool)
-	for _, item := range turnEvents {
-		if done, ok := item.(event.ToolCompleted); ok && done.OK {
-			out[done.CallID] = true
-		}
+func recordUndoCall(byPath map[string]*undoTarget, started event.ToolStarted, result event.ToolCompleted) error {
+	if started.Class == "exec" {
+		return ErrUndoExecRan
 	}
-	return out
+	if result.OK {
+		return prependFileChanges(byPath, started.Files)
+	}
+	if len(started.Files) == 0 || installedNothing(result.Meta) {
+		return nil
+	}
+	return fmt.Errorf("%w: %s", ErrUndoUncertainEdit, started.Files[0].Path)
 }
 
-func sortedUndoTargets(byPath map[string]*undoTarget) []undoTarget {
-	paths := make([]string, 0, len(byPath))
-	for path, target := range byPath {
-		if target.firstPreSHA == "" && target.lastPostSHA == "" {
-			continue
-		}
-		paths = append(paths, path)
+func installedNothing(meta jsontext.Value) bool {
+	var record struct {
+		Hashline struct {
+			CommitState tool.CommitState `json:"commit_state"`
+		} `json:"hashline"`
 	}
-	slices.Sort(paths)
-	out := make([]undoTarget, 0, len(paths))
-	for _, path := range paths {
-		out = append(out, *byPath[path])
+	if err := json.Unmarshal(meta, &record); err != nil {
+		return false
 	}
-	return out
+	state := record.Hashline.CommitState
+	return state == tool.CommitNone || state == tool.CommitRestored
 }
 
-func recordTurnFileChanges(byPath map[string]*undoTarget, files []event.FileChange) {
-	for _, fc := range files {
-		existing, ok := byPath[fc.Path]
+func prependFileChanges(byPath map[string]*undoTarget, files []event.FileChange) error {
+	for _, fc := range slices.Backward(files) {
+		later, ok := byPath[fc.Path]
 		if !ok {
 			byPath[fc.Path] = &undoTarget{
 				path:         fc.Path,
@@ -254,8 +258,20 @@ func recordTurnFileChanges(byPath map[string]*undoTarget, files []event.FileChan
 			}
 			continue
 		}
-		existing.lastPostSHA = fc.PostSHA
+		if fc.PostSHA != later.firstPreSHA {
+			return fmt.Errorf("%w: %s: changed between two edits of the last turn", ErrUndoFileDrift, fc.Path)
+		}
+		later.firstPreSHA, later.firstPreBlob = fc.PreSHA, fc.PreBlob
 	}
+	return nil
+}
+
+func sortedUndoTargets(byPath map[string]*undoTarget) []undoTarget {
+	out := make([]undoTarget, 0, len(byPath))
+	for _, path := range slices.Sorted(maps.Keys(byPath)) {
+		out = append(out, *byPath[path])
+	}
+	return out
 }
 
 func (t *Thread) checkUndoBoundary(ctx context.Context, v view, targets []undoTarget) error {
@@ -297,8 +313,14 @@ func (t *Thread) verifyUndoTargets(ctx context.Context, v view, targets []undoTa
 		if err != nil {
 			return nil, nil, err
 		}
+		if plan.remove && !plan.liveExisted {
+			continue
+		}
 		plans = append(plans, plan)
 		entries = append(entries, UndoFileEntry{Path: plan.relPath, RestoredSHA: plan.restoredSHA})
+	}
+	if len(plans) == 0 {
+		return nil, nil, ErrUndoNothing
 	}
 	return plans, entries, nil
 }

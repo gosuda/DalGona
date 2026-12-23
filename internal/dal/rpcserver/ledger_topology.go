@@ -128,6 +128,7 @@ func undoFilesError(err error, threadID string) error {
 	case errors.Is(err, agent.ErrUndoNothing),
 		errors.Is(err, agent.ErrUndoExecRan),
 		errors.Is(err, agent.ErrUndoFileDrift),
+		errors.Is(err, agent.ErrUndoUncertainEdit),
 		errors.Is(err, agent.ErrUndoMissingPreImage),
 		errors.Is(err, agent.ErrUndoUnsafePath):
 		return invalidRequest(err.Error())
