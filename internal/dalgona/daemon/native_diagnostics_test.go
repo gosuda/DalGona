@@ -132,7 +132,11 @@ func clearProviderEnvironment(t *testing.T) {
 func TestDiagnosticsRunReturnsDoctorRowsWithoutWriting(t *testing.T) {
 	clearProviderEnvironment(t)
 	var probes atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/" && r.Header.Get("Authorization") == "" && r.UserAgent() == "Go-http-client/1.1" && r.Close {
+			http.NotFound(w, r)
+			return
+		}
 		probes.Add(1)
 		fmt.Fprint(w, `{"data":[{"id":"m1"},{"id":"m2"}]}`)
 	}))
