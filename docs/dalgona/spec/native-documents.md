@@ -237,6 +237,8 @@ An inline formula reserves the box that `Typography.Inline` measures, and it bre
 `Viewport.LineUp` and `Viewport.LineDown` move by visual line and keep the horizontal goal across rows and documents.
 `Viewport.LineStart` and `Viewport.LineEnd` stop at the visual line edges, and `Document.LineSelection` selects the visual line for a triple-click.
 `CopyText`, `CopyMarkdown`, and `CopySource` obtain the complete content before they write it through the platform clipboard adapter, which refuses NUL and text above 32 MiB.
+A copy that holds NUL writes nothing and reports `disallowed_control`, on every platform.
+Save Markdown keeps every byte of that source.
 
 ## D06. Virtualize documents without losing position
 
