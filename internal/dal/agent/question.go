@@ -15,6 +15,7 @@ type pendingQuestion struct {
 	prompt  QuestionPrompt
 	replies chan asktool.Reply
 	opened  uint64
+	offered bool
 	refused map[<-chan Update]struct{}
 	timer   *time.Timer
 }
@@ -151,6 +152,7 @@ func (a *actor) offerQuestion(prompt QuestionPrompt, replies chan asktool.Reply)
 	pending := &pendingQuestion{prompt: prompt, replies: replies, opened: a.requestSeq, refused: map[<-chan Update]struct{}{}}
 	a.questions[prompt.RequestID] = pending
 	a.publish(Update{Kind: UpdateQuestion, Thread: a.t.id, Question: prompt})
+	pending.offered = true
 	pending.timer = time.AfterFunc(time.Until(prompt.ExpiresAt), func() { a.t.expireQuestion(prompt.RequestID) })
 	return true
 }
@@ -199,6 +201,9 @@ func (a *actor) resolveQuestion(requestID string, reply asktool.Reply) bool {
 
 func (a *actor) settleQuestions() {
 	for requestID, pending := range a.questions {
+		if !pending.offered {
+			continue
+		}
 		if a.allRefused(pending.refused) {
 			a.resolveQuestion(requestID, asktool.Reply{Outcome: asktool.OutcomeNoClient})
 		}
@@ -275,4 +280,5 @@ func (a *actor) drop(ch chan Update) {
 	for _, pending := range a.approvals {
 		delete(pending.refused, ch)
 	}
+	a.settleQuestions()
 }
