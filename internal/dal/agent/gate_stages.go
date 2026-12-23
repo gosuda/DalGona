@@ -153,36 +153,46 @@ func (w *worker) gateAutomated(ctx context.Context, gc gateCall) verdict {
 	return v
 }
 
+func (w *worker) finishAskError(ctx context.Context, requestID string, prompt ApprovalPrompt, forwarded bool) verdict {
+	w.t.discardApproval(requestID, ApprovalResolution("cancel", interruptedReason))
+	if forwarded {
+		prompt.Resolved = true
+		prompt.Resolution = ApprovalResolution("cancel", interruptedReason)
+		w.t.forwardApproval(prompt, nil)
+	}
+	if ctx.Err() != nil {
+		return verdict{decision: "cancel", by: "user", reason: interruptedReason}
+	}
+	return decline("mode:ask", declineNoClient)
+}
+
+func (w *worker) finishAskUser(prompt ApprovalPrompt, offered, forwarded bool, v verdict) {
+	if forwarded {
+		prompt.Resolved = true
+		prompt.Resolution = ApprovalResolution(v.decision, v.reason)
+		w.t.forwardApproval(prompt, nil)
+	}
+	if offered {
+		w.t.discardApproval(prompt.RequestID, ApprovalResolution(v.decision, v.reason))
+	}
+}
+
 func (w *worker) gateAskUser(ctx context.Context, gc gateCall, requestID string) verdict {
 	replies := make(chan Reply, 1)
 	prompt, ok := w.approvalPrompt(gc, requestID)
 	if !ok {
 		return decline("mode:ask", "declined: secret masking failed")
 	}
-	offered, err := ask(ctx, w.t, func(a *actor) bool { return a.offerApproval(prompt, replies) })
+	offered, err := ask(ctx, w.t, func(a *actor) bool { return a.offerApproval(prompt, replies, true) })
 	forwarded, linked := w.t.forwardApproval(prompt, replies)
 	if err != nil {
-		w.t.discardApproval(requestID)
-		if forwarded {
-			prompt.Resolved = true
-			prompt.Resolution = ApprovalResolution("cancel", interruptedReason)
-			w.t.forwardApproval(prompt, nil)
-		}
-		if ctx.Err() != nil {
-			return verdict{decision: "cancel", by: "user", reason: interruptedReason}
-		}
-		return decline("mode:ask", declineNoClient)
+		return w.finishAskError(ctx, requestID, prompt, forwarded)
 	}
 	v := decline("mode:ask", declineNoClient)
 	if forwarded || (offered && !linked) {
 		v = w.decideCancel(awaitReply(ctx, replies))
 	}
-	if forwarded {
-		prompt.Resolved = true
-		prompt.Resolution = ApprovalResolution(v.decision, v.reason)
-		w.t.forwardApproval(prompt, nil)
-		w.t.discardApproval(prompt.RequestID)
-	}
+	w.finishAskUser(prompt, offered, forwarded, v)
 	return v
 }
 

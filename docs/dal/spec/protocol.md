@@ -135,6 +135,7 @@ A client MAY validate every message against the schemas. A client MUST ignore an
 - `item/fileChange/patchUpdated` for an edit approval MUST precede its `item/fileChange/requestApproval`.
 - `warning` MUST precede the sandbox choice request.
 - `dalgona/sandbox/chosen` for `Accept` MUST follow the answer to the approval request of the same call.
+- When a client attaches to a thread, the server MUST send every server request that is still open for that thread. The server MUST send each such request exactly once per connection. The server MUST reuse the original request id and any original deadline. Any attached client MUST be able to answer the request, and the server MUST close it everywhere after one answers. A request that closes during the attach MAY reach the client as an open request followed by its resolution in order. The client MUST NOT be left showing it as open after the resolution.
 - A server request MUST close with `serverRequest/resolved` when another client or the server settles it.
 - Before the server sends `serverRequest/resolved`, it MUST withdraw that request and wait until no part of the request can reach a client.
 - Text, diffs, and outputs MUST be masked before they leave the server. The exception is `command/exec` output.

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"net/url"
 	"slices"
 	"time"
@@ -147,9 +146,9 @@ func (a *actor) offerQuestion(prompt QuestionPrompt, replies chan asktool.Reply)
 	if a.closing || len(a.subs) == 0 {
 		return false
 	}
-	a.questionSeq++
+	a.requestSeq++
 	prompt.ExpiresAt = time.Now().Add(asktool.Timeout)
-	pending := &pendingQuestion{prompt: prompt, replies: replies, opened: a.questionSeq, refused: map[<-chan Update]struct{}{}}
+	pending := &pendingQuestion{prompt: prompt, replies: replies, opened: a.requestSeq, refused: map[<-chan Update]struct{}{}}
 	a.questions[prompt.RequestID] = pending
 	a.publish(Update{Kind: UpdateQuestion, Thread: a.t.id, Question: prompt})
 	pending.timer = time.AfterFunc(time.Until(prompt.ExpiresAt), func() { a.t.expireQuestion(prompt.RequestID) })
@@ -224,29 +223,45 @@ func (a *actor) attached(window <-chan Update) bool {
 	return false
 }
 
+type openRequest struct {
+	opened uint64
+	update Update
+}
+
 func (a *actor) subscribe(ch chan Update) {
 	if a.closing {
 		close(ch)
 		return
 	}
 	a.subs[ch] = struct{}{}
-	open := slices.SortedFunc(maps.Values(a.questions), func(x, y *pendingQuestion) int {
+	var open []openRequest
+	for _, pending := range a.questions {
+		open = append(open, openRequest{opened: pending.opened, update: Update{Kind: UpdateQuestion, Thread: a.t.id, Question: pending.prompt}})
+	}
+	for _, pending := range a.approvals {
+		open = append(open, openRequest{opened: pending.opened, update: Update{Kind: UpdateApproval, Thread: pending.thread, Approval: pending.prompt}})
+	}
+	slices.SortFunc(open, func(x, y openRequest) int {
 		return cmp.Compare(x.opened, y.opened)
 	})
-	for _, pending := range open {
-		a.sendUpdate(ch, Update{Kind: UpdateQuestion, Thread: a.t.id, Question: pending.prompt})
+	for _, req := range open {
+		if !a.sendUpdate(ch, req.update) {
+			break
+		}
 	}
 }
 
-func (a *actor) sendUpdate(ch chan Update, update Update) {
+func (a *actor) sendUpdate(ch chan Update, update Update) bool {
 	select {
 	case ch <- update:
+		return true
 	default:
 		if overflowed := a.seededSubs[ch]; overflowed != nil {
 			overflowed.Store(true)
 		}
 		a.drop(ch)
 		a.t.host.log.Warn("agent: closing slow subscriber", "thread", a.t.id)
+		return false
 	}
 }
 

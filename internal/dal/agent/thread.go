@@ -93,7 +93,7 @@ type actor struct {
 	cancel             context.CancelCauseFunc
 	approvals          map[string]*pendingApproval
 	questions          map[string]*pendingQuestion
-	questionSeq        uint64
+	requestSeq         uint64
 	autoContinue       bool
 	hook               BoundaryHook
 	interruptOperation string

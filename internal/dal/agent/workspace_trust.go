@@ -35,17 +35,17 @@ func (t *Thread) RequestWorkspaceApproval(ctx context.Context, req WorkspaceAppr
 		Commands:  WorkspaceCommands(req.Servers),
 		Paths:     []string{req.Cwd},
 	}
-	offered, err := ask(ctx, t, func(a *actor) bool { return a.offerApproval(prompt, replies) })
+	offered, err := ask(ctx, t, func(a *actor) bool { return a.offerApproval(prompt, replies, false) })
 	if err != nil {
 		if ctx.Err() != nil {
-			t.discardApproval(requestID)
+			t.discardApproval(requestID, replyResolution(ReplyCancel))
 			return ReplyCancel, ctx.Err()
 		}
 		return ReplyDecline, err
 	}
 	forwarded, linked := t.forwardApproval(prompt, replies)
 	if !forwarded && (!offered || linked) {
-		t.discardApproval(requestID)
+		t.discardApproval(requestID, replyResolution(ReplyDecline))
 		return ReplyDecline, nil
 	}
 	return t.awaitWorkspaceReply(ctx, requestID, prompt, replies, forwarded)
@@ -54,6 +54,7 @@ func (t *Thread) RequestWorkspaceApproval(ctx context.Context, req WorkspaceAppr
 func (t *Thread) awaitWorkspaceReply(ctx context.Context, requestID string, prompt ApprovalPrompt, replies chan Reply, forwarded bool) (Reply, error) {
 	select {
 	case reply := <-replies:
+		t.discardApproval(requestID, replyResolution(reply))
 		if ctx.Err() != nil {
 			return ReplyCancel, ctx.Err()
 		}
@@ -63,7 +64,7 @@ func (t *Thread) awaitWorkspaceReply(ctx context.Context, requestID string, prom
 		}
 		return reply, nil
 	case <-ctx.Done():
-		t.discardApproval(requestID)
+		t.discardApproval(requestID, replyResolution(ReplyCancel))
 		if forwarded {
 			prompt.Resolved = true
 			t.forwardApproval(prompt, nil)
@@ -72,9 +73,19 @@ func (t *Thread) awaitWorkspaceReply(ctx context.Context, requestID string, prom
 	}
 }
 
-func (t *Thread) discardApproval(requestID string) {
+func (t *Thread) discardApproval(requestID, resolution string) {
 	_, _ = ask(context.Background(), t, func(a *actor) struct{} {
+		pending, ok := a.approvals[requestID]
+		if !ok {
+			return struct{}{}
+		}
 		delete(a.approvals, requestID)
+		if !pending.journaled {
+			prompt := pending.prompt
+			prompt.Resolved = true
+			prompt.Resolution = resolution
+			a.publish(Update{Kind: UpdateApproval, Thread: pending.thread, Approval: prompt})
+		}
 		return struct{}{}
 	})
 }

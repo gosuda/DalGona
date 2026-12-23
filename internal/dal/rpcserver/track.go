@@ -52,35 +52,36 @@ type sink interface {
 }
 
 type tracker struct {
-	threadID   string
-	created    event.SessionCreated
-	load       func(*event.BlobRef) ([]byte, error)
-	loadArgs   func(*event.BlobRef) ([]byte, error)
-	pathMasker *auth.Store
-	childCwd   func(id string) string
-	keywords   func(threadID, text string, kind agent.InputKind) []agent.KeywordMatch
-	log        *slog.Logger
-	sink       sink
-	turn       string
-	turnEffort *string
-	autoEffort bool
-	lastTurn   string
-	turnAt     time.Time
-	items      map[string]*rpc.Item
-	calls      map[string]event.ToolCall
-	classes    map[string]string
-	approvals  map[string]string
-	declined   map[string]bool
-	settled    map[string]bool
-	executions map[string]toolExecution
-	usage      rpc.ThreadTokenUsage
-	price      func(modelID string) (model.Price, bool)
-	modelID    string
-	cost       costTally
-	seq        uint64
-	statusSeq  uint64
-	deferred   bool
-	blobs      map[string]fieldBlobs
+	threadID          string
+	created           event.SessionCreated
+	load              func(*event.BlobRef) ([]byte, error)
+	loadArgs          func(*event.BlobRef) ([]byte, error)
+	pathMasker        *auth.Store
+	childCwd          func(id string) string
+	keywords          func(threadID, text string, kind agent.InputKind) []agent.KeywordMatch
+	log               *slog.Logger
+	sink              sink
+	turn              string
+	turnEffort        *string
+	autoEffort        bool
+	lastTurn          string
+	turnAt            time.Time
+	items             map[string]*rpc.Item
+	calls             map[string]event.ToolCall
+	classes           map[string]string
+	approvals         map[string]string
+	resolvedApprovals map[string]bool
+	declined          map[string]bool
+	settled           map[string]bool
+	executions        map[string]toolExecution
+	usage             rpc.ThreadTokenUsage
+	price             func(modelID string) (model.Price, bool)
+	modelID           string
+	cost              costTally
+	seq               uint64
+	statusSeq         uint64
+	deferred          bool
+	blobs             map[string]fieldBlobs
 }
 
 type costTally struct {
@@ -93,7 +94,7 @@ func newTracker(threadID string, load func(*event.BlobRef) ([]byte, error), chil
 	return &tracker{
 		threadID: threadID, load: load, loadArgs: load, childCwd: childCwd, keywords: keywords, log: log,
 		items: map[string]*rpc.Item{}, calls: map[string]event.ToolCall{}, classes: map[string]string{},
-		approvals: map[string]string{}, declined: map[string]bool{}, settled: map[string]bool{},
+		approvals: map[string]string{}, resolvedApprovals: map[string]bool{}, declined: map[string]bool{}, settled: map[string]bool{},
 		executions: map[string]toolExecution{}, blobs: map[string]fieldBlobs{},
 	}
 }
@@ -254,6 +255,7 @@ func (t *tracker) beginTurn(e event.TurnStarted) {
 	t.turn, t.lastTurn, t.turnAt = e.TurnID, e.TurnID, e.StartedAt
 	t.turnEffort, t.autoEffort = nil, false
 	clear(t.settled)
+	clear(t.resolvedApprovals)
 }
 
 func (t *tracker) resolvedEffort(_ uint64, ev event.Event) {
@@ -784,6 +786,7 @@ func (t *tracker) approvalRequested(_ uint64, ev event.Event) {
 
 func (t *tracker) approvalResolved(_ uint64, ev event.Event) {
 	e, _ := ev.(event.ApprovalResolved)
+	t.resolvedApprovals[e.RequestID] = true
 	callID := t.approvals[e.RequestID]
 	delete(t.approvals, e.RequestID)
 	if e.Decision != "accept" && e.Decision != "accept_session" {
@@ -795,6 +798,10 @@ func (t *tracker) approvalResolved(_ uint64, ev event.Event) {
 	if t.turn != "" {
 		t.setStatus("active")
 	}
+}
+
+func (t *tracker) sawApprovalResolved(requestID string) bool {
+	return t.resolvedApprovals[requestID]
 }
 
 func (t *tracker) compaction(seq uint64, ev event.Event) {
