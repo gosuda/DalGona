@@ -40,6 +40,10 @@ function promptField(): HTMLElement | undefined {
 					>{shown[chip.id] ? "Hide" : "Show"}</button>
 				{:else if chip.kind === "shell"}
 					<span class="label">[Shell #{chip.n} exit {chip.exitCode}, {countLabel(chip.lines, "line", "lines")}]</span>
+				{:else if chip.kind === "image-reading"}
+					<span class="label">Reading image · <EscapedText text={chip.name} /></span>
+				{:else if chip.kind === "image-failed"}
+					<span class="label">Image read failed · <EscapedText text={chip.name} /></span>
 				{:else}
 					<span class="label">Image · <EscapedText text={chip.name} /> · {sizeLabel(chip.size)}</span>
 				{/if}

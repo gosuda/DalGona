@@ -639,6 +639,33 @@ Text of 10 or more lines pasted into the message field MUST become a chip that s
 Line counting MUST occur after the shared line-ending conversion. The chip MUST preserve the final LF and every other accepted scalar.
 Chip identities MUST remain separate from Unicode text. Expanding a chip MUST recover its exact accepted text.
 Pasted images MUST be PNG, JPEG, WebP, or GIF files of at most 5 MiB. The composer MUST keep at most 10 images. When a model cannot accept images, the composer MUST refuse the image and direct the user to `/model`.
+The composer MUST reserve each pasted image in paste order before its read finishes.
+Each reading image MUST show a chip with its name, the words `Reading image`, and a Remove button.
+Removing a reading image MUST discard its read. A queued submit MUST then continue without that image.
+A queued submit with nothing left to send MUST be cancelled.
+Reading and finished images MUST count toward the limit of 10. Failed images MUST NOT count.
+Unless the submit is cancelled, Enter MUST send or steer exactly once after every image present at Enter settles, in paste order.
+A failed read MUST keep the draft and name the failed image. It MUST cancel a queued submit that includes that image.
+A failed image MUST stay as a chip marked `Image read failed` until the user removes it or sends the draft.
+A failed image MUST NOT be part of the sent message.
+A queued submit MUST follow the turn state when the reads settle.
+It MUST steer while a turn runs, and MUST send when no turn runs.
+A follow-up MUST wait for the reads in the same way as Enter. It MUST replace an earlier queued submit.
+A waiting follow-up MUST carry only the text and keep the images in the draft, even when the turn ends first.
+A shell line or slash command MUST run without waiting for image reads, and MUST clear only its own text.
+It MUST leave the images and their reads in the draft, and MUST NOT send a queued submit.
+Changing the text after Enter MUST cancel the queued submit. The composer MUST keep the text and images.
+A queued submit MUST carry only the text and attachments that were present when the user pressed Enter.
+Shell output, pasted text chips, and images added later MUST NOT join, delay, or cancel that submit. They MUST stay in the draft.
+A failed read of an image added later MUST NOT cancel that submit.
+Text inserted from a panel or review while a submit waits MUST become a removable text chip in the remaining draft.
+Submitting again MUST queue the changed draft while reads are pending.
+If the composer is disabled when the reads settle, it MUST cancel the queued submit and keep the draft.
+Unmounting the composer MUST cancel a queued submit, discard its image reads, and keep the draft text.
+The composer status region MUST announce a waiting submit and a submit cancelled by an edit or a disabled composer.
+A late read MUST NOT change another thread draft, or send or steer there.
+Changing to a model that cannot accept images MUST drop only the unfinished image reads of that draft without sending.
+Finished images MUST stay in the draft and in the image count after a model change.
 
 Enter MUST send or steer with the typed text, then the pasted texts, then the images, as one message. A follow-up MUST keep the chips for the next send.
 An empty typed text MUST NOT add a text item to the message.
@@ -666,7 +693,7 @@ During a command, shell line, or active mention, the composer MUST reject insert
 Inserted text classified alone as a command, shell line, or escaped slash MUST become a removable text chip.
 Text ending in a mention at the insertion caret MUST also become a chip.
 The chip MUST send the original text unchanged.
-Other insertions MUST append editable message text.
+Unless a submit waits, other insertions MUST append editable message text.
 
 In unified and split review views, each diff line number MUST offer a button that starts or extends a quote range.
 Button names MUST distinguish old and new lines with the same number.

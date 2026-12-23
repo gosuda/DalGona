@@ -5,13 +5,17 @@ import {
 	type Attachments,
 	attachmentsOf,
 	type Chip,
+	type FailedImage,
 	IMAGE_TYPES,
+	type ImageChip,
+	imageReadError,
 	MAX_IMAGE_BYTES,
 	MAX_IMAGES,
 	MAX_MESSAGE_BYTES,
 	messageBytes,
 	NO_ATTACHMENTS,
 	PASTE_CHIP_LINES,
+	type ReadingImage,
 	readDataUrl,
 	type ShellRun,
 } from "#lib/attachments.ts";
@@ -61,8 +65,19 @@ const FILE_SEARCH_DEBOUNCE_MS = 120;
 const KEYWORD_MATCH_DEBOUNCE_MS = 120;
 const FILE_LIMIT = 20;
 const APPROVAL_CHOICES = ["ask", "auto", "yolo"] as const;
+const SUBMIT_WAITING = "The draft is waiting for its images to finish reading.";
+const SUBMIT_EDITED =
+	"The draft changed, so it was not submitted. Submit it again when it is ready.";
+const SUBMIT_UNAVAILABLE =
+	"The composer was unavailable, so the draft was not submitted. Submit it again when it is ready.";
 
 type PickerKind = "effort" | "approval" | "sandbox";
+type QueuedAction = "submit" | "followup";
+
+interface QueuedSubmit {
+	readonly action: QueuedAction;
+	readonly lastChipId: number;
+}
 
 interface Mention {
 	readonly start: number;
@@ -219,16 +234,26 @@ const compact = new MediaQuery("(max-width: 28rem)");
 const showExtras = $derived(!compact.current || optionsOpen);
 let guardUntil = $state(0);
 let guardTimer: ReturnType<typeof setTimeout> | undefined;
-let chips = $state<readonly Chip[]>([]);
+let chips = $state.raw<readonly Chip[]>([]);
 let nextChipId = 0;
-let pendingReads = 0;
+let queued = $state.raw<QueuedSubmit | null>(null);
+let unmounted = false;
+let submitNotice = $state("");
+const submitStatus = $derived(queued === null ? submitNotice : SUBMIT_WAITING);
+const readingImages = $derived(
+	chips.some((chip) => chip.kind === "image-reading"),
+);
+const imageCount = $derived(
+	chips.filter((chip) => chip.kind === "image" || chip.kind === "image-reading")
+		.length,
+);
 let openPicker = $state<PickerKind | null>(null);
 let pickerGroup = $state<HTMLElement>();
 let effortTrigger = $state<HTMLButtonElement>();
 let approvalTrigger = $state<HTMLButtonElement>();
 let sandboxTrigger = $state<HTMLButtonElement>();
 const interruptArmed = $derived(running && guardUntil > 0);
-const hasDraft = $derived(!isBlank(text) || chips.length > 0);
+const hasDraft = $derived(hasContent(chips));
 const primaryMode = $derived<"send" | "stop" | "steer">(
 	!running ? "send" : hasDraft ? "steer" : "stop",
 );
@@ -532,7 +557,12 @@ $effect(() => {
 	if (deciding || !connected) openPicker = null;
 });
 
-onDestroy(() => clearTimeout(guardTimer));
+onDestroy(() => {
+	clearTimeout(guardTimer);
+	unmounted = true;
+	queued = null;
+	chips = [];
+});
 
 function pickerTriggerOf(kind: PickerKind): HTMLButtonElement | undefined {
 	if (kind === "effort") return effortTrigger;
@@ -659,6 +689,8 @@ $effect(() => {
 	text = restored;
 	caret = restored.length;
 	chips = [];
+	queued = null;
+	submitNotice = "";
 	error = "";
 	browsing = null;
 	savedDraft = "";
@@ -670,7 +702,11 @@ $effect(() => {
 	paletteActive = 0;
 	fileActive = 0;
 	fileResult = null;
-	pendingReads = 0;
+});
+
+$effect(() => {
+	if (acceptsImages) return;
+	untrack(dropPendingReads);
 });
 
 $effect(() => {
@@ -685,6 +721,7 @@ $effect(() => {
 	error = "";
 	const input = parseComposerText(next.text);
 	if (
+		queued !== null ||
 		input.kind !== "message" ||
 		input.text !== next.text ||
 		mentionAt(next.text, next.text.length) !== null
@@ -870,61 +907,128 @@ function refused(parts: readonly string[]): boolean {
 function clearDraft(): void {
 	text = "";
 	browsing = null;
+	queued = null;
+	submitNotice = "";
 	clearLocalDraft(draftKey);
 }
 
-function imageCount(): number {
-	return chips.filter((chip) => chip.kind === "image").length;
+function hasContent(included: readonly Chip[]): boolean {
+	return (
+		!isBlank(text) || included.some((chip) => chip.kind !== "image-failed")
+	);
+}
+
+function chipsThrough(lastChipId: number): readonly Chip[] {
+	return chips.filter((chip) => chip.id <= lastChipId);
 }
 
 function removeChip(id: number): void {
 	chips = chips.filter((chip) => chip.id !== id);
+	if (queued === null) return;
+	if (hasContent(chipsThrough(queued.lastChipId))) flushQueued();
+	else queued = null;
 }
 
-async function attachImage(file: File): Promise<void> {
+function attachImage(file: File): void {
+	if (!acceptsImage(file)) return;
+	const image: ReadingImage = {
+		kind: "image-reading",
+		id: ++nextChipId,
+		name: file.name,
+		mime: file.type,
+		size: file.size,
+	};
+	chips = [...chips, image];
+	error = "";
+	void readDataUrl(file).then(
+		(dataUrl) => {
+			if (settleImage({ ...image, kind: "image", dataUrl })) flushQueued();
+		},
+		(failure: unknown) => {
+			if (!settleImage({ ...image, kind: "image-failed" })) return;
+			if (queued !== null && image.id <= queued.lastChipId) queued = null;
+			error = imageReadError(image.name, failure);
+		},
+	);
+}
+
+function settleImage(settled: ImageChip | FailedImage): boolean {
+	if (!chips.some((chip) => chip.id === settled.id)) return false;
+	chips = chips.map((chip) => (chip.id === settled.id ? settled : chip));
+	return true;
+}
+
+function acceptsImage(file: File): boolean {
 	if (!acceptsImages) {
 		error =
 			"This model does not accept images. Choose an image model with /model.";
-		return;
+		return false;
 	}
 	if (!IMAGE_TYPES.includes(file.type)) {
 		error = `Unsupported image type: ${file.type}. Use PNG, JPEG, WebP or GIF.`;
-		return;
+		return false;
 	}
 	if (file.size > MAX_IMAGE_BYTES) {
 		error = "Image too large. Choose an image of 5 MiB or less.";
-		return;
+		return false;
 	}
-	if (imageCount() + pendingReads >= MAX_IMAGES) {
+	if (imageCount >= MAX_IMAGES) {
 		error = "This message has 10 images. Remove one to add another.";
+		return false;
+	}
+	return true;
+}
+
+function cancelQueued(): void {
+	if (queued === null) return;
+	queued = null;
+	submitNotice = SUBMIT_EDITED;
+}
+
+function flushQueued(): void {
+	if (unmounted || queued === null || draftKey !== lastDraftKey) return;
+	const submit = queued;
+	if (
+		chipsThrough(submit.lastChipId).some(
+			(chip) => chip.kind === "image-reading",
+		)
+	)
+		return;
+	queued = null;
+	if (disabled) {
+		submitNotice = SUBMIT_UNAVAILABLE;
 		return;
 	}
-	const targetKey = draftKey;
-	const targetEpoch = draftEpoch;
-	error = "";
-	pendingReads += 1;
-	try {
-		const dataUrl = await readDataUrl(file);
-		if (draftKey !== targetKey || draftEpoch !== targetEpoch) return;
-		chips = [
-			...chips,
-			{
-				kind: "image",
-				id: ++nextChipId,
-				name: file.name,
-				mime: file.type,
-				size: file.size,
-				dataUrl,
-			},
-		];
-	} catch (failure) {
-		if (draftKey !== targetKey || draftEpoch !== targetEpoch) return;
-		error = `Unable to read the image: ${failure instanceof Error ? failure.message : String(failure)}. Attach it again or choose another file.`;
-	} finally {
-		if (draftKey === targetKey && draftEpoch === targetEpoch) {
-			pendingReads = Math.max(0, pendingReads - 1);
-		}
+	deliverDraft(submit);
+}
+
+function requestDelivery(action: QueuedAction): void {
+	submitNotice = "";
+	const submit: QueuedSubmit = { action, lastChipId: nextChipId };
+	if (readingImages) {
+		queued = submit;
+		error = "";
+		return;
 	}
+	deliverDraft(submit);
+}
+
+function deliverDraft({ action, lastChipId }: QueuedSubmit): void {
+	if (action === "followup") followupDraft();
+	else if (running) steerDraft(lastChipId);
+	else sendDraft(lastChipId);
+}
+
+function clearAttachments(lastChipId: number): void {
+	chips = chips.filter((chip) => chip.id > lastChipId);
+}
+
+function dropPendingReads(): void {
+	if (!readingImages) return;
+	queued = null;
+	chips = chips.filter((chip) => chip.kind !== "image-reading");
+	error =
+		"This model does not accept images. Choose an image model with /model.";
 }
 
 function onPaste(event: ClipboardEvent): void {
@@ -935,7 +1039,7 @@ function onPaste(event: ClipboardEvent): void {
 	);
 	if (images.length > 0) {
 		event.preventDefault();
-		for (const file of images) void attachImage(file);
+		for (const file of images) attachImage(file);
 		return;
 	}
 	const pasted = newlinesToLF(data.getData("text/plain"));
@@ -950,10 +1054,10 @@ function addPaste(pasted: string, lines: number): void {
 	chips = [...chips, { kind: "paste", id: ++nextChipId, text: pasted, lines }];
 }
 
-function sendDraft(): void {
+function sendDraft(lastChipId: number): void {
 	const typed = messageText();
 	if (typed === null) return;
-	const attachments = attachmentsOf(chips);
+	const attachments = attachmentsOf(chipsThrough(lastChipId));
 	if (
 		isBlank(typed) &&
 		attachments.texts.length === 0 &&
@@ -967,13 +1071,13 @@ function sendDraft(): void {
 	error = "";
 	onSend(typed, attachments);
 	clearDraft();
-	chips = [];
+	clearAttachments(lastChipId);
 }
 
-function steerDraft(): void {
+function steerDraft(lastChipId: number): void {
 	const typed = messageText();
 	if (typed === null) return;
-	const attachments = attachmentsOf(chips);
+	const attachments = attachmentsOf(chipsThrough(lastChipId));
 	if (
 		isBlank(typed) &&
 		attachments.texts.length === 0 &&
@@ -987,7 +1091,7 @@ function steerDraft(): void {
 	error = "";
 	onSteer(typed, attachments);
 	clearDraft();
-	chips = [];
+	clearAttachments(lastChipId);
 }
 
 function runShell(command: string): void {
@@ -1023,15 +1127,18 @@ function runLocalShell(command: string): void {
 function submitPrimary(): void {
 	if (disabled && !exiting) return;
 	if (parsed.kind === "localShell") {
+		cancelQueued();
 		runLocalShell(parsed.command);
 		return;
 	}
 	if (parsed.kind === "shell") {
-		void runShell(parsed.command);
+		cancelQueued();
+		runShell(parsed.command);
 		return;
 	}
 	if (parsed.kind === "command") {
 		if (runCommand !== null) {
+			cancelQueued();
 			void submitRunCommand(runCommand);
 			return;
 		}
@@ -1040,11 +1147,7 @@ function submitPrimary(): void {
 		else error = "";
 		return;
 	}
-	if (running) {
-		steerDraft();
-		return;
-	}
-	sendDraft();
+	requestDelivery("submit");
 }
 
 function queueFollowup(): void {
@@ -1054,15 +1157,20 @@ function queueFollowup(): void {
 		return;
 	}
 	if (parsed.kind === "command") return;
+	if (readingImages && validText() === null) return;
+	requestDelivery("followup");
+}
+
+function followupDraft(): void {
 	const value = validText();
-	if (value === null) return;
-	if (onFollowup(value)) clearDraft();
+	if (value !== null && onFollowup(value)) clearDraft();
 }
 
 function editFollowup(index: number): void {
 	const restored = onEditFollowup(index);
 	if (restored !== undefined) {
 		browsing = null;
+		cancelQueued();
 		text = restored;
 		paletteClosed = false;
 	}
@@ -1070,6 +1178,7 @@ function editFollowup(index: number): void {
 }
 
 function showRecall(value: string): void {
+	cancelQueued();
 	text = value;
 	paletteClosed = false;
 	void tick().then(() => textarea?.setSelectionRange(0, 0));
@@ -1129,6 +1238,7 @@ function closeHistorySearch(apply: boolean): void {
 	historySearchQuery = "";
 	historySearchIndex = 0;
 	if (chosen !== null) {
+		cancelQueued();
 		text = chosen;
 		caret = chosen.length;
 		paletteClosed = false;
@@ -1341,7 +1451,9 @@ function onKeydown(event: KeyboardEvent): void {
 						browsing = null;
 						paletteClosed = false;
 						dismissedFileRoot = null;
-						if (!localOnly) saveLocalDraft(draftKey, event.currentTarget.value);
+						if (localOnly) return;
+						cancelQueued();
+						saveLocalDraft(draftKey, event.currentTarget.value);
 					}}
 					onkeyup={(event) => syncCaret(event.currentTarget)}
 					onclick={(event) => syncCaret(event.currentTarget)}
@@ -1541,7 +1653,10 @@ function onKeydown(event: KeyboardEvent): void {
 				<button type="button" onclick={() => roleAttempt++}>Try again</button>
 			{/if}</p>
 	</form>
-	<span class="sr-only" role="status">{rolesPending ? "Loading roles…" : ""}</span>
+	<span
+		class={rolesPending || submitStatus === "" ? "sr-only" : "submit-status"}
+		role="status"
+	>{rolesPending ? "Loading roles…" : submitStatus}</span>
 </section>
 
 <style>
@@ -1761,6 +1876,14 @@ function onKeydown(event: KeyboardEvent): void {
 
 	.error:empty {
 		margin: 0;
+	}
+
+	.submit-status {
+		display: block;
+		width: min(100%, 52rem);
+		margin: var(--space-2) auto 0;
+		color: var(--dim);
+		font-size: var(--size-caption);
 	}
 
 	.actions {
