@@ -51,6 +51,7 @@ func userMessages(t *testing.T, r *rig, threadID string) []event.UserMessage {
 }
 
 func TestTurnStartLocalImagePath(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -74,6 +75,7 @@ func TestTurnStartLocalImagePath(t *testing.T) {
 }
 
 func TestTurnStartImageDataURL(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -142,6 +144,7 @@ func requireResumedNameAndAlt(t *testing.T, contents [][]map[string]any) {
 }
 
 func TestTurnStartImagePreservesNameAndAlt(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -162,6 +165,7 @@ func TestTurnStartImagePreservesNameAndAlt(t *testing.T) {
 }
 
 func TestTurnImageErrors(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -196,6 +200,7 @@ func TestTurnImageErrors(t *testing.T) {
 }
 
 func TestImageReadFailure(t *testing.T) {
+	parallelRig(t)
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("the unreadable file needs a non-root Unix user")
 	}
@@ -218,6 +223,7 @@ func TestImageReadFailure(t *testing.T) {
 }
 
 func TestTurnSteerAcceptsImage(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	gate := make(chan struct{})
 	r.llm.push(llmReply{body: sseText("slow"), gate: gate})
@@ -238,6 +244,7 @@ func TestTurnSteerAcceptsImage(t *testing.T) {
 }
 
 func TestImagePathRejectsFIFO(t *testing.T) {
+	parallelRig(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("a FIFO needs mkfifo, which Windows lacks")
 	}
@@ -270,6 +277,7 @@ func callWithin(c *wireClient, method string, params any, limit time.Duration) (
 }
 
 func TestImageCountRefusedBeforeReading(t *testing.T) {
+	parallelRig(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("a FIFO needs mkfifo, which Windows lacks")
 	}
@@ -295,6 +303,7 @@ func TestImageCountRefusedBeforeReading(t *testing.T) {
 }
 
 func TestImageTotalRefusedBeforeReading(t *testing.T) {
+	parallelRig(t)
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("the unreadable file needs a non-root Unix user")
 	}
@@ -313,6 +322,7 @@ func TestImageTotalRefusedBeforeReading(t *testing.T) {
 }
 
 func TestImageSizeNamesItsIndex(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -418,6 +428,7 @@ func resumedUserContents(t *testing.T, r *rig, threadID string) ([][]map[string]
 }
 
 func TestUserMessageItemEchoesImage(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -429,6 +440,7 @@ func TestUserMessageItemEchoesImage(t *testing.T) {
 }
 
 func TestResumedUserItemCarriesNoImageBytes(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)

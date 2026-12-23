@@ -124,6 +124,7 @@ func requireOutcome(t *testing.T, q rejectedQuestion, outcome asktool.Outcome, r
 }
 
 func TestServeQuestionRejectedAnswerKeepsTheOriginalDeadline(t *testing.T) {
+	t.Parallel()
 	t.Run("the question times out five minutes after its offer", func(t *testing.T) {
 		r := prepareDalgonaRig(t, exec.New())
 		synctest.Test(t, func(t *testing.T) {

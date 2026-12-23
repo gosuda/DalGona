@@ -14,6 +14,7 @@ func awaitThreadNote(t *testing.T, c *wireClient, method, threadID string) {
 }
 
 func TestUnarchiveNotifies(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	subscriber := r.connect()
 	caller := r.connect()
@@ -44,6 +45,7 @@ func countNotes(t *testing.T, notes []message, method, threadID string) int {
 }
 
 func TestArchiveNotifiesAWatchingCallerOnce(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	watcher := r.connect()
 	threadID := startThread(t, r, watcher, nil)

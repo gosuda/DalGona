@@ -36,6 +36,7 @@ func searchTurn(t *testing.T, r *rig, c *wireClient, extra map[string]any, text 
 }
 
 func TestThreadSearchFindsText(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	id := searchTurn(t, r, c, nil, "needle prose here")
@@ -66,6 +67,7 @@ func requireFoundSearchRow(t *testing.T, r *rig, row searchRow, id string) {
 }
 
 func TestThreadSearchValidation(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	searchTurn(t, r, c, nil, "needle prose here")
@@ -94,6 +96,7 @@ func TestThreadSearchValidation(t *testing.T) {
 }
 
 func TestThreadSearchPages(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	searchTurn(t, r, c, nil, "needle one")
@@ -119,6 +122,7 @@ func TestThreadSearchPages(t *testing.T) {
 }
 
 func TestThreadSearchFiltersArchivedAndCwd(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	kept := searchTurn(t, r, c, nil, "needle kept")
@@ -144,6 +148,7 @@ func TestThreadSearchFiltersArchivedAndCwd(t *testing.T) {
 }
 
 func TestThreadSearchMirrorErrorIsInternal(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	searchTurn(t, r, c, nil, "needle prose here")

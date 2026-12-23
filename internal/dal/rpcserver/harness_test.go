@@ -66,7 +66,14 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	code := m.Run()
+	exitTests(m.Run())
+}
+
+func exitTests(code int) {
+	if err := checkScratchHomes(scratchHome); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
 	claudetest.Cleanup()
 	os.Exit(code)
 }
@@ -101,7 +108,44 @@ func prepareTestEnvironment() error {
 	if err := os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0")); err != nil {
 		return fmt.Errorf("configure race detector for child processes: %w", err)
 	}
+	return prepareScratchHomes()
+}
+
+var scratchHome string
+
+func prepareScratchHomes() error {
+	root, err := os.MkdirTemp("", "rpcserver-home-")
+	if err != nil {
+		return fmt.Errorf("create scratch homes: %w", err)
+	}
+	scratchHome = root
+	for name, variable := range map[string]string{"dal": "DAL_HOME", "dalgona": "DALGONA_HOME"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o500); err != nil {
+			return fmt.Errorf("create scratch home %s: %w", name, err)
+		}
+		if err := os.Setenv(variable, filepath.Join(root, name)); err != nil {
+			return fmt.Errorf("point %s at the scratch home: %w", variable, err)
+		}
+	}
 	return nil
+}
+
+func checkScratchHomes(root string) error {
+	var written []string
+	for _, home := range []string{"dal", "dalgona"} {
+		dir := filepath.Join(root, home)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return fmt.Errorf("read scratch home %s: %w", home, err)
+		}
+		for _, entry := range entries {
+			written = append(written, filepath.Join(dir, entry.Name()))
+		}
+	}
+	if len(written) > 0 {
+		return fmt.Errorf("tests wrote into the shared scratch homes: %s", strings.Join(written, ", "))
+	}
+	return os.RemoveAll(root)
 }
 
 var rigSlots = make(chan struct{}, 8)

@@ -12,6 +12,7 @@ import (
 )
 
 func TestCapabilitiesReportTheExecutableBuild(t *testing.T) {
+	parallelRig(t)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

@@ -39,6 +39,7 @@ func setupConfinedWorkspaceRig(t *testing.T) (*rig, string) {
 }
 
 func TestRecipeRunAndScriptRunConfineWorkspacePaths(t *testing.T) {
+	parallelRig(t)
 	r, outside := setupConfinedWorkspaceRig(t)
 	var recipeHooks atomic.Int32
 	var scriptHooks atomic.Int32
@@ -127,6 +128,7 @@ func assertRejectedScriptEntries(t *testing.T, c *wireClient, cwd, outside strin
 }
 
 func TestRecipeRunDelegatesToHook(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	var captured rpc.RecipeRunParams
 	c := r.connectWith(ServeOptions{
@@ -159,6 +161,7 @@ func TestRecipeRunDelegatesToHook(t *testing.T) {
 }
 
 func TestRecipeRunStandaloneScripthostFallback(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	writeTestFile(t, r.cwd, "local.star", "plan = {\"recipe\": \"local\", \"nodes\": [{\"id\": \"step1\", \"role\": \"default\", \"prompt\": \"check\"}]}\n")
 	release := pushGatedReply(t, r, "step1 done")
@@ -227,6 +230,7 @@ func awaitTopologyCondition(t *testing.T, c *wireClient, threadID string, match 
 }
 
 func TestRecipeRunEnforcesDeadline(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	s := &server{host: r.host, ctx: t.Context(), log: slog.New(slog.DiscardHandler)}
 	cancelledCtx, cancel := context.WithCancel(t.Context())
@@ -278,6 +282,7 @@ func (b *topologyBusFixture) publish(threadID string, note rpc.TopologyUpdatedNo
 }
 
 func TestTopologySubscribeBroadcastsFlatUpdatesAndUnsubscribes(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	bus := newTopologyBusFixture()
 	c := r.connectWith(ServeOptions{TopologySubscribe: bus.subscribe})
@@ -346,6 +351,7 @@ func awaitAtomicCount(t *testing.T, counter *atomic.Int32, want int32) {
 }
 
 func TestTextParamsRejectsControlBytesForRoleSetAndRecipeRun(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	var recipeRuns atomic.Int32
 	c := r.connectWith(ServeOptions{
@@ -392,6 +398,7 @@ func TestTextParamsRejectsControlBytesForRoleSetAndRecipeRun(t *testing.T) {
 }
 
 func TestRoleSetGlobalUpdatesLiveConfigAndResolvesWithoutRestart(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	var setRes rpc.RoleSetResult
@@ -419,6 +426,7 @@ func TestRoleSetGlobalUpdatesLiveConfigAndResolvesWithoutRestart(t *testing.T) {
 }
 
 func TestScriptRunPermitsBuiltinEntriesDespiteOutsideSymlink(t *testing.T) {
+	parallelRig(t)
 	r, outside := setupConfinedWorkspaceRig(t)
 	builtins := []string{"boost", "teamwork", "swarm"}
 	for _, name := range builtins {

@@ -9,6 +9,7 @@ import (
 )
 
 func TestAutoEffortPreservesConfiguredModeAndResolvedPickAtCut(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	gate := make(chan struct{})
 	defer close(gate)
@@ -40,6 +41,7 @@ func TestAutoEffortPreservesConfiguredModeAndResolvedPickAtCut(t *testing.T) {
 }
 
 func TestAutoEffortThreadRoleAndSettingsWrites(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	recordRequestsListing(t, r, `{"data":[{"id":"gpt-6.1-sol"}]}`)
 	c := r.connect()
@@ -65,6 +67,7 @@ func TestAutoEffortThreadRoleAndSettingsWrites(t *testing.T) {
 }
 
 func TestAutoEffortThreadOverrideAppliesToNextTurnOnlyInThatThread(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	ids := make([]string, 2)

@@ -49,6 +49,7 @@ func settingsLookupServer(t *testing.T, provider settingsLister, others ...strin
 const settingsBatch = `{"edits":[{"keyPath":"verbosity","value":"low","mergeStrategy":"replace"},{"keyPath":"reasoning","value":"xhigh","mergeStrategy":"replace"}]}`
 
 func TestBatchCannotCommitWithoutEffortValidation(t *testing.T) {
+	parallelRig(t)
 	unavailable := errors.New("catalog offline")
 	for _, tc := range []struct {
 		name    string
@@ -97,6 +98,7 @@ func checkBatchOutcome(t *testing.T, ctx context.Context, s *server, path string
 }
 
 func TestCancelledAutoEffortCannotBypassCommitCheck(t *testing.T) {
+	parallelRig(t)
 	s, path := settingsLookupServer(t, settingsLister{lookup: func(context.Context) ([]model.Model, error) {
 		t.Fatal("auto must not query the catalog")
 		return nil, nil

@@ -115,6 +115,7 @@ func TestFileChangeItemCarriesUnifiedDiff(t *testing.T) {
 }
 
 func TestNoOpPatchCarriesNoDiff(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	editStyleTools(t, r)
 	writeWorkspaceFile(t, r, "b.txt", "x\n")

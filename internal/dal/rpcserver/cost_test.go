@@ -58,6 +58,7 @@ func requireCost(t *testing.T, label string, usage rpc.ThreadTokenUsage, micros 
 }
 
 func TestUsageCostPartial(t *testing.T) {
+	t.Parallel()
 	prices := map[string]model.Price{
 		"openai/a": {InputMicros: 1_000_000, OutputMicros: 2_000_000},
 		"openai/c": {InputMicros: 4_000_000, OutputMicros: 8_000_000},
@@ -80,6 +81,7 @@ func TestUsageCostPartial(t *testing.T) {
 }
 
 func TestUsageCostAbsentUntilAMessageIsPriced(t *testing.T) {
+	t.Parallel()
 	prices := map[string]model.Price{"openai/a": {InputMicros: 1_000_000, OutputMicros: 2_000_000}}
 	tr, sink := costTracker(prices, "openai/b")
 	costMessage(tr, "", event.Usage{Input: 100})
@@ -100,6 +102,7 @@ func TestUsageCostAbsentUntilAMessageIsPriced(t *testing.T) {
 }
 
 func TestUsageCostExcludesCompactionChildAndAdvisorSpend(t *testing.T) {
+	t.Parallel()
 	prices := map[string]model.Price{"openai/a": {InputMicros: 1_000_000, OutputMicros: 2_000_000}}
 	tr, sink := costTracker(prices, "openai/a")
 	tr.childCwd = func(string) string { return "" }
@@ -124,6 +127,7 @@ func TestUsageCostExcludesCompactionChildAndAdvisorSpend(t *testing.T) {
 }
 
 func TestUsageCostCountsCacheTokensAtTheirOwnRates(t *testing.T) {
+	t.Parallel()
 	prices := map[string]model.Price{"openai/a": {InputMicros: 3_000_000, OutputMicros: 15_000_000, CacheReadMicros: 300_000, CacheWriteMicros: 3_750_000}}
 	tr, sink := costTracker(prices, "openai/a")
 	costMessage(tr, "", event.Usage{Input: 1000, Output: 500, CacheRead: 2000, CacheWrite: 100})
@@ -131,6 +135,7 @@ func TestUsageCostCountsCacheTokensAtTheirOwnRates(t *testing.T) {
 }
 
 func TestTokenUsageCarriesCostOnEveryWirePath(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Models = map[string]config.ModelSpec{"openai/gpt-test": {Price: &model.Price{
 		InputMicros: 3_000_000, OutputMicros: 15_000_000, CacheReadMicros: 300_000, CacheWriteMicros: 3_750_000,
@@ -170,6 +175,7 @@ func TestTokenUsageCarriesCostOnEveryWirePath(t *testing.T) {
 }
 
 func TestTokenUsageHasNoCostWithoutAPrice(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.llm.push(llmReply{body: sseText("hi")})
 	first := r.connect()
@@ -194,6 +200,7 @@ func TestTokenUsageHasNoCostWithoutAPrice(t *testing.T) {
 }
 
 func TestUsageCostUsesAssistantServingModel(t *testing.T) {
+	t.Parallel()
 	prices := map[string]model.Price{
 		"primary/m1":  {InputMicros: 100_000_000, OutputMicros: 100_000_000},
 		"fallback/m2": {InputMicros: 2_000_000, OutputMicros: 10_000_000},

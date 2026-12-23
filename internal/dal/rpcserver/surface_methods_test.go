@@ -27,6 +27,7 @@ import (
 )
 
 func TestPresetListAndSetRoundTrip(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	if err := os.WriteFile(filepath.Join(r.home, "config.toml"), []byte("[presets.Focus]\ndefault = \"openai/gpt-test\"\nslow = \"openai/gpt-test\"\nsmol = \"openai/gpt-test\"\neffort = \"low\"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -126,6 +127,7 @@ func assertUsageCostsAndQuotas(t *testing.T, usage rpc.UsageReadResult) {
 }
 
 func TestFlowQueryAndSymbolSearch(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	writeTestFile(t, r.cwd, "lib.go", "package sample\n\nfunc ComputeScore(x int) int {\n\treturn x + 1\n}\n")
 	writeTestFile(t, r.cwd, "caller.go", "package sample\n\nfunc RunScore() int {\n\treturn ComputeScore(4)\n}\n")
@@ -149,6 +151,7 @@ func TestFlowQueryAndSymbolSearch(t *testing.T) {
 }
 
 func TestBtwAskIsZeroJournalAndHandoffCreatesChild(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	r.llm.push(llmReply{body: sseText("main turn answer")}, llmReply{body: sseText("side answer only")})
@@ -213,6 +216,7 @@ func undoFilesRig(t *testing.T) *rig {
 }
 
 func TestUndoFilesRestoresLastTurnEdits(t *testing.T) {
+	parallelRig(t)
 	r := undoFilesRig(t)
 	target := writeTestFile(t, r.cwd, "note.txt", "before line\n")
 	args := `{"changes":[{"path":"note.txt","old":"before line","new":"after line"}]}`
@@ -429,6 +433,7 @@ func requireStaleUndo(t *testing.T, m message) {
 }
 
 func TestTopologyReadMergesDaemonOrchestration(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connectWith(ServeOptions{
 		TopologyHook: func(_ context.Context, threadID string) (rpc.TopologyReadResult, bool, error) {
@@ -458,6 +463,7 @@ func TestTopologyReadMergesDaemonOrchestration(t *testing.T) {
 }
 
 func TestThreadExportMarkdownAndJSON(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	r.llm.push(llmReply{body: sseText("exported response")})
@@ -484,6 +490,7 @@ func TestThreadExportMarkdownAndJSON(t *testing.T) {
 }
 
 func TestBugBundleRedactsAndRespectsSubmitConsent(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	var submitCalls atomic.Int32
 	var submittedBody string
@@ -528,6 +535,7 @@ func assertNoSensitiveLeak(t *testing.T, label, content string, secrets ...strin
 }
 
 func TestLSPQueryDefaultAndHookAndOnThreadStarted(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	var startedCount atomic.Int32
 	c := r.connectWith(ServeOptions{
@@ -562,6 +570,7 @@ func TestLSPQueryDefaultAndHookAndOnThreadStarted(t *testing.T) {
 }
 
 func TestFileChangeEmitsASTSummaryOnItemCompleted(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	editStyleTools(t, r)
 	writeWorkspaceFile(t, r, "calc.go", "package calc\n\nfunc InRange(n, limit int) bool {\n\treturn n <= limit\n}\n")
@@ -637,6 +646,7 @@ func assertOperatorBodyASTSummary(t *testing.T, sum *rpc.ASTDiffSummary) {
 }
 
 func TestBugBundleTitleFailsClosedAndTruncatesUTF8ByRune(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{Product: config.ProductDalgona}
 	secretNote := "raw-secret-token-should-not-appear"
 	failedTitle := bugBundleTitleWith(cfg, secretNote, 2, func(string) (string, int, error) {
@@ -731,6 +741,7 @@ func setupAuthorizedWorkspaceTest(t *testing.T) authorizedWorkspaceFixture {
 }
 
 func TestSymbolSearchAndLSPQueryConfineCwdToAuthorizedRoots(t *testing.T) {
+	parallelRig(t)
 	fx := setupAuthorizedWorkspaceTest(t)
 
 	for _, bad := range []string{fx.outside, filepath.Join(fx.rootCwd, "escape")} {
@@ -755,6 +766,7 @@ func TestSymbolSearchAndLSPQueryConfineCwdToAuthorizedRoots(t *testing.T) {
 }
 
 func TestDeadlinesEnforcedOnBtwUndoHandoffAndPresetSet(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	s := &server{host: r.host, ctx: t.Context(), log: slog.New(slog.DiscardHandler)}
 	cancelledCtx, cancel := context.WithCancel(t.Context())

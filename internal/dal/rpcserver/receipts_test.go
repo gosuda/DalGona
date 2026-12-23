@@ -25,6 +25,7 @@ func operationPrompt(threadID, text, operationID string) map[string]any {
 }
 
 func TestReceiptAnswersRepeatAfterReconnectWithoutSecondEffect(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	first := r.connectNative(ServeOptions{})
 	threadID := first.startThread(r)
@@ -56,6 +57,7 @@ func requireOperationError(t *testing.T, failure *rpc.RPCError, operationID stri
 }
 
 func TestUnknownOutcomeIsNeverDispatchedAgain(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	seed := r.connectNative(ServeOptions{})
 	threadID := seed.startThread(r)
@@ -85,6 +87,7 @@ func TestUnknownOutcomeIsNeverDispatchedAgain(t *testing.T) {
 }
 
 func TestOperationIDNeedsNativeNegotiationAndFreshTimestamp(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	legacy := r.connect()
 	threadID := startThread(t, r, legacy, nil)
@@ -98,6 +101,7 @@ func TestOperationIDNeedsNativeNegotiationAndFreshTimestamp(t *testing.T) {
 }
 
 func TestDamagedReceiptGuardsItsOperationWithoutBlockingOthers(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	damaged := rpc.NewOperationID()
 	dir := filepath.Join(home, receiptDirName)

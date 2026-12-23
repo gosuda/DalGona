@@ -70,6 +70,7 @@ func failureIDs(numbers ...int) []string {
 }
 
 func TestFailuresListPagesNewestFirst(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	base := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 	for n := 1; n <= 5; n++ {
@@ -128,6 +129,7 @@ func checkBadListParams(t *testing.T, c *wireClient, cursor string) {
 }
 
 func TestFailuresReadReturnsThePublicRecordOnly(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	captured := captureFailure(t, r, 7, time.Now().UTC().Add(-time.Minute))
 	c := r.connect()
@@ -167,6 +169,7 @@ func checkBadReadIDs(t *testing.T, c *wireClient) {
 }
 
 func TestFailureCursorExpiresAfterFiveMinutes(t *testing.T) {
+	t.Parallel()
 	issued := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
 	position := failure.Position{Time: issued.Add(-time.Hour), ID: strings.Repeat("a", 32)}
 	cursor := encodeFailureCursor(position, issued)

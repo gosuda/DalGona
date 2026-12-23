@@ -7,6 +7,7 @@ import (
 )
 
 func TestLegacyUnsubscribeWithdrawsThatWindowsPendingApproval(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	r.llm.push(llmReply{body: sseCall("call-exec", "exec", `{"command":"echo hi"}`)})
 	first, second, threadID := openApprovalInTwoWindows(t, r)

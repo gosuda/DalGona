@@ -75,6 +75,7 @@ func assertNoTurnEvents(t *testing.T, c *nativeClient) {
 }
 
 func TestInvalidAnswerTextKeepsQuestionCorrectable(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connectNative(ServeOptions{})
 	args := `{"questions":[{"header":"Database","question":"Which database?","options":[{"label":"SQLite","description":"One file."},{"label":"Postgres","description":"A server."}]}]}`

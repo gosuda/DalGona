@@ -238,6 +238,7 @@ func TestTurnsListItemsViews(t *testing.T) {
 }
 
 func TestTurnsListShowsInProgressTurn(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	gate := make(chan struct{})
 	r.llm.push(llmReply{body: sseText("slow"), gate: gate})
@@ -258,6 +259,7 @@ func TestTurnsListShowsInProgressTurn(t *testing.T) {
 }
 
 func TestTurnsListOfEmptyThread(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -273,6 +275,7 @@ func TestTurnsListOfEmptyThread(t *testing.T) {
 }
 
 func TestTurnsListRejectsBadParams(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -355,6 +358,7 @@ func TestTurnsListRejectsCursorOffActivePath(t *testing.T) {
 }
 
 func TestTurnPageQueryDefaultsAndCaps(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		limit int
 		want  int
@@ -383,6 +387,7 @@ type windowCase struct {
 }
 
 func TestTurnWindowBoundaries(t *testing.T) {
+	t.Parallel()
 	spans := []turnSpan{{seq: 10}, {seq: 20}, {seq: 30}, {seq: 40}, {seq: 50}}
 	cases := []windowCase{
 		{"desc from the newest", "desc", "", spans, 3, 5, ""},
@@ -530,6 +535,7 @@ func blobRecords(closed int) ([]event.Seqd, [][]string) {
 }
 
 func TestTurnsListLoadsOnlyPageBlobs(t *testing.T) {
+	t.Parallel()
 	const closed, pageSize = 200, 5
 	records, digests := blobRecords(closed)
 	paged := &blobLoader{}
@@ -561,6 +567,7 @@ type pageLimitCase struct {
 }
 
 func TestTurnsListAppliesDefaultAndCappedPageLimits(t *testing.T) {
+	t.Parallel()
 	records, _ := blobRecords(105)
 	for _, tc := range []pageLimitCase{
 		{name: "default", count: 20, last: "turn-85"},
@@ -608,6 +615,7 @@ func checkPageLimitContinuation(t *testing.T, records []event.Seqd, page rpc.Thr
 }
 
 func TestTurnsListNotLoadedLoadsNoBlob(t *testing.T) {
+	t.Parallel()
 	records, _ := blobRecords(20)
 	loader := &blobLoader{}
 	got, err := turnsPage(records, blobTracker(loader), turnPageQuery{limit: 3, notLoaded: true})
@@ -633,6 +641,7 @@ func (s *probeSink) item(_, turnID string, _ *rpc.Item) {
 func (s *probeSink) notify(string, func() rpc.Encoder) {}
 
 func TestReplayLiveLoadsOnlyOpenTurnBlobs(t *testing.T) {
+	t.Parallel()
 	const closed = 200
 	records, _ := blobRecords(closed)
 	withOpen := appendOpenTurn(slices.Clone(records))
@@ -748,6 +757,7 @@ func requireSameState(t *testing.T, live, all *tracker) {
 }
 
 func TestReplayLiveMatchesReplayAllWhenIdle(t *testing.T) {
+	t.Parallel()
 	records := usageRecords()
 	all, live := pricedTracker(), pricedTracker()
 	replayed(all, records, (*tracker).replayAll)
@@ -786,6 +796,7 @@ func requireUsage(t *testing.T, usage *rpc.ThreadTokenUsage, input, output int, 
 }
 
 func TestReplayLiveKeepsOpenTurnState(t *testing.T) {
+	t.Parallel()
 	records := appendOpenCall(usageRecords())
 	path := event.ActivePath(records)
 	tail := event.ToolCompleted{CallID: "c1", OK: true, Output: "a b"}
@@ -860,6 +871,7 @@ func interTurnRecords() []event.Seqd {
 }
 
 func TestTurnsPageEqualsFullReplayAcrossInterTurnEvents(t *testing.T) {
+	t.Parallel()
 	records := interTurnRecords()
 	full := blobTracker(&blobLoader{}).replayAll(event.ActivePath(records))
 	if len(full) != 5 || len(full[0].Items) != 4 || len(full[1].Items) != 4 || full[4].Status != rpc.StatusInProgress {

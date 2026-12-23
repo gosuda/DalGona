@@ -260,6 +260,7 @@ func (h *leaseHarness) finish() {
 }
 
 func TestTerminalFinalOutputCollectionEndsAtTheFixedRetentionDeadline(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		proc := newScriptedTerminal()
 		proc.onSignal = func(signal runner.Signal) {
@@ -352,6 +353,7 @@ func checkGoneAfterRetention(t *testing.T, h *leaseHarness, offset, ordinal stri
 }
 
 func TestTerminalLeaseExpiryStopsAnAbandonedTerminalWithoutExtension(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		proc := newScriptedTerminal()
 		proc.onSignal = func(runner.Signal) {
@@ -388,6 +390,7 @@ func TestTerminalLeaseExpiryStopsAnAbandonedTerminalWithoutExtension(t *testing.
 }
 
 func TestDetachedNewerLeaseDoesNotExtendLastAttachment(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		proc := newScriptedTerminal()
 		proc.onSignal = func(runner.Signal) { proc.end(0) }
@@ -411,6 +414,7 @@ func TestDetachedNewerLeaseDoesNotExtendLastAttachment(t *testing.T) {
 }
 
 func TestDetachedCheckpointRetainsCapacityUntilReadCompletes(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newLeaseHarness(t, newScriptedTerminal())
 		h.term.mu.Lock()
@@ -448,6 +452,7 @@ func (s *countedCheckpointScreen) Checkpoint() ([]byte, error) {
 }
 
 func TestCheckpointCapacityIsReservedBeforeEncoding(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newLeaseHarness(t, newScriptedTerminal())
 		h.term.mu.Lock()
@@ -478,6 +483,7 @@ func TestCheckpointCapacityIsReservedBeforeEncoding(t *testing.T) {
 }
 
 func TestTerminalCloseWithoutConfirmedExitReturnsUnknownOutcome(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newLeaseHarness(t, newScriptedTerminal())
 		started := time.Now()
@@ -504,6 +510,7 @@ func requireNoClaimedExit(t *testing.T, h *leaseHarness) {
 }
 
 func TestTerminalLostRunnerReportsExitedWithoutExitCodeAndTruncatedOutput(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newLeaseHarness(t, newScriptedTerminal())
 		h.proc.output <- []byte("partial;")

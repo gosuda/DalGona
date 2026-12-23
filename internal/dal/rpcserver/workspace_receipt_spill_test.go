@@ -20,6 +20,7 @@ import (
 )
 
 func TestWorkspaceSearchRejectsListingCursor(t *testing.T) {
+	t.Parallel()
 	s, h := &server{}, &workspaceHandle{}
 	id, err := s.workspace.remember(&workspaceCursor{handle: h, path: "docs", offset: 1})
 	if err != nil {
@@ -30,6 +31,7 @@ func TestWorkspaceSearchRejectsListingCursor(t *testing.T) {
 }
 
 func TestWorkspaceSearchCursorRejectsChangedNestedPaths(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		dir := filepath.Join(r.cwd, "docs")
 		if err := os.Mkdir(dir, 0o700); err != nil {
@@ -63,6 +65,7 @@ func TestWorkspaceSearchCursorRejectsChangedNestedPaths(t *testing.T) {
 }
 
 func TestWorkspaceExecInvalidTextDoesNotReserveOperation(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	w := openWorkspaceWindow(t, r)
 	opened := w.open(startWorkspaceThread(t, r, r.cwd), "terminal")
@@ -77,6 +80,7 @@ func TestWorkspaceExecInvalidTextDoesNotReserveOperation(t *testing.T) {
 }
 
 func TestWorkspaceUnsubscribeWithdrawsPendingPermission(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	threadID := startWorkspaceThread(t, r, r.cwd)
 	w := openWorkspaceWindow(t, r)
@@ -106,6 +110,7 @@ func TestWorkspaceUnsubscribeWithdrawsPendingPermission(t *testing.T) {
 }
 
 func TestFullSubscriptionsDoNotCreateThreads(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connectNative(ServeOptions{})
 	var threadID string
@@ -134,6 +139,7 @@ func TestFullSubscriptionsDoNotCreateThreads(t *testing.T) {
 }
 
 func TestExistingWatchWaitsForJournalReplay(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	id := startWorkspaceThread(t, r, r.cwd)
 	thread, err := r.host.Resume(t.Context(), id)
@@ -192,6 +198,7 @@ func TestClosedHistoryKeepsAdmittedSpillRead(t *testing.T) {
 }
 
 func TestReceiptAdmissionAccountsForFinalOutcome(t *testing.T) {
+	parallelRig(t)
 	r := pagingServer(t)
 	store, err := r.receipts()
 	if err != nil {
@@ -211,6 +218,7 @@ func TestReceiptAdmissionAccountsForFinalOutcome(t *testing.T) {
 }
 
 func TestReceiptFinalizationFailureReturnsUnknownOperation(t *testing.T) {
+	parallelRig(t)
 	r := pagingServer(t)
 	store, err := r.receipts()
 	if err != nil {
@@ -232,6 +240,7 @@ func TestReceiptFinalizationFailureReturnsUnknownOperation(t *testing.T) {
 }
 
 func TestReceiptReservationAndReplacementSurviveReopen(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	store, err := receiptsFor(home, func(rec receipt) (receipt, bool) { return rec, false })
 	if err != nil {
@@ -268,6 +277,7 @@ func readDiskReceipt(t *testing.T, path string) receipt {
 }
 
 func TestNativeMCPStatusUsesExactStaleKind(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	r.cfg.MCPInventory = func(context.Context, string) (agent.MCPInventory, error) {
 		return agent.MCPInventory{Version: "current"}, nil
@@ -282,6 +292,7 @@ func TestNativeMCPStatusUsesExactStaleKind(t *testing.T) {
 }
 
 func TestLiveEventSpillRespectsDaemonCapacity(t *testing.T) {
+	t.Parallel()
 	native := &nativeSession{streamID: "stream", contents: newLiveContents()}
 	for _, thread := range []string{"held-a", "held-b", "held-c", "held-d"} {
 		if !agent.ReserveActiveSpill(thread, 256<<20) {
@@ -294,6 +305,7 @@ func TestLiveEventSpillRespectsDaemonCapacity(t *testing.T) {
 }
 
 func TestLiveEventSpillRemainsChargedWhileAdmittedReadRuns(t *testing.T) {
+	t.Parallel()
 	native := &nativeSession{streamID: "stream", contents: newLiveContents()}
 	defer native.contents.close()
 	const threadBytes = 256 << 20

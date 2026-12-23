@@ -14,6 +14,7 @@ import (
 )
 
 func TestCatchUpSettlesReplayedApproval(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	ctx := t.Context()
 	thread, err := r.host.Start(ctx, agent.ThreadSpec{Cwd: r.cwd, Model: "openai/gpt-test"})

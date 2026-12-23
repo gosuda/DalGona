@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -58,6 +59,7 @@ func (h *shutdownCountingHandle) Close() error {
 }
 
 func TestWorkspaceShutdownClosesOpenHandles(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	counter := &shutdownHandleCounter{}
 	base := r.cfg.Runner
@@ -287,10 +289,22 @@ func TestWorkspaceShutdownDefersCloseUntilUploadReleased(t *testing.T) {
 }
 
 func TestWorkspaceShutdownClosesWhenUploadNeverReleases(t *testing.T) {
-	t.Parallel()
+	parallelRig(t)
 	r := newRig(t, "")
+	synctest.Test(t, func(t *testing.T) {
+		r.t = t
+		requireShutdownWhileUploadHeld(t, r)
+	})
+}
+
+const heldUploadQuiet = 10 * time.Second
+
+func requireShutdownWhileUploadHeld(t *testing.T, r *rig) {
+	t.Helper()
 	started := make(chan struct{})
 	release := make(chan struct{})
+	unhold := sync.OnceFunc(func() { close(release) })
+	defer unhold()
 	finished := make(chan struct{})
 	var blocker *blockingStageRunner
 	base := r.cfg.Runner
@@ -322,6 +336,9 @@ func TestWorkspaceShutdownClosesWhenUploadNeverReleases(t *testing.T) {
 		commitDone <- w.conn.Call(t.Context(), "dalgona/workspace/write", map[string]any{"stage": "commit", "uploadId": begun.UploadID, "operationId": rpc.NewOperationID()}, &raw)
 	}()
 	<-started
+
+	synctest.Sleep(heldUploadQuiet)
+	requireUploadStillHeld(t, commitDone, finished)
 	if err := w.conn.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -338,12 +355,23 @@ func TestWorkspaceShutdownClosesWhenUploadNeverReleases(t *testing.T) {
 	default:
 		t.Fatal("workspace root not closed before ServeWith returned")
 	}
-	close(release)
+	unhold()
 	joinUploadCommit(t, commitDone)
 	blocker.mu.Lock()
 	closes := blocker.closes
 	blocker.mu.Unlock()
 	if closes != 1 {
 		t.Fatalf("workspace closed %d times, want 1", closes)
+	}
+}
+
+func requireUploadStillHeld(t *testing.T, commitDone <-chan error, finished <-chan struct{}) {
+	t.Helper()
+	select {
+	case err := <-commitDone:
+		t.Fatalf("held upload commit answered early: %v", err)
+	case <-finished:
+		t.Fatal("workspace root closed while the upload was still held")
+	default:
 	}
 }

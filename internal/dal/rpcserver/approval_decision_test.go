@@ -8,6 +8,7 @@ import (
 )
 
 func TestDecisionReplyMapsEveryDecisionForm(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		response string
 		want     agent.Reply

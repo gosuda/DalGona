@@ -79,6 +79,7 @@ func TestWorkspaceHandleExpiresAfterFifteenIdleMinutes(t *testing.T) {
 }
 
 func TestWorkspaceWatchStopsWhenItsHandleExpires(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	s, w := inspectedWorkspaceWindow(t, r)
 	opened := w.open(startWorkspaceThread(t, r, r.cwd), "read")
@@ -101,6 +102,7 @@ func TestWorkspaceWatchStopsWhenItsHandleExpires(t *testing.T) {
 }
 
 func TestWorkspaceHandleRevokedWhenRunnerBindingChanges(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	threadID := startWorkspaceThread(t, r, r.cwd)
 	w := openWorkspaceWindow(t, r)
@@ -129,6 +131,7 @@ func TestWorkspaceHandleRevokedWhenRunnerBindingChanges(t *testing.T) {
 type processOnlyRunner struct{ runner.Runner }
 
 func TestWorkspaceOpenRefusesRunnerWithoutConfinedOperations(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	r.cfg.Runner = func(_ context.Context, id, _ string) (runner.Runner, error) {
 		local, err := runner.NewLocal(filepath.Join(r.home, "sessions", id, "runs"))
@@ -147,6 +150,7 @@ func TestWorkspaceOpenRefusesRunnerWithoutConfinedOperations(t *testing.T) {
 }
 
 func TestWorkspaceOpenRefusesUnknownThread(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	startWorkspaceThread(t, r, r.cwd)
 	w := openWorkspaceWindow(t, r)

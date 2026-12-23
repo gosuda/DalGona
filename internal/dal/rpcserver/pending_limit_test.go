@@ -17,6 +17,7 @@ func pendingHeaders(count int) []rpc.PendingRequest {
 }
 
 func TestPendingRequestsHoldAtMost64Headers(t *testing.T) {
+	t.Parallel()
 	if err := checkPending(pendingHeaders(64)); err != nil {
 		t.Fatalf("64 pending headers: %v, want accepted", err)
 	}
@@ -24,6 +25,7 @@ func TestPendingRequestsHoldAtMost64Headers(t *testing.T) {
 }
 
 func TestPendingRequestsHoldAtMost256KiB(t *testing.T) {
+	t.Parallel()
 	header := func(idLength int) []rpc.PendingRequest {
 		return []rpc.PendingRequest{{RequestID: strings.Repeat("r", idLength), Method: "m", Details: rpc.ContentSummary{Total: "0", Digest: "d"}}}
 	}

@@ -25,6 +25,7 @@ import (
 )
 
 func TestCommandExecTerminate(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	finished := make(chan message, 1)
@@ -101,6 +102,7 @@ func awaitNativeCall(t *testing.T, ch <-chan message, desc string) message {
 }
 
 func TestCommandExecCancelRequestStopsProcess(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connectNative(ServeOptions{})
 	id, done := startNativeCall(c, "command/exec", map[string]any{
@@ -184,6 +186,7 @@ func TestCommandExecAnonymousIDIsIsolatedFromTerminate(t *testing.T) {
 }
 
 func TestCommandExecShutdownCancelsAndDrainsActiveProcess(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	serveCtx, cancelServe := context.WithCancel(t.Context())
 	defer cancelServe()

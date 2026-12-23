@@ -45,6 +45,7 @@ func journaledMessage(t *testing.T, r *rig, threadID, operationID string) event.
 }
 
 func TestReceiptCoveredEffectsJournalTheirOperationID(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connectNative(ServeOptions{})
 	opened := rpc.NewOperationID()
@@ -131,6 +132,7 @@ func TestInterruptedThreadReceiptsSettleFromTheJournal(t *testing.T) {
 }
 
 func TestInterruptedThreadStartSettlesFromTheJournal(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connectNative(ServeOptions{})
 	opened, lost := rpc.NewOperationID(), rpc.NewOperationID()
@@ -157,6 +159,7 @@ func TestInterruptedThreadStartSettlesFromTheJournal(t *testing.T) {
 }
 
 func TestInterruptedHandoffSettlesFromTheJournal(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connectNative(ServeOptions{})
 	source := c.startThread(r)
@@ -181,6 +184,7 @@ func TestInterruptedHandoffSettlesFromTheJournal(t *testing.T) {
 }
 
 func TestBugBundleOperationIdempotencyAndTOCTOU(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	var submitCalls atomic.Int32
 	var submittedBody string

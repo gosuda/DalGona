@@ -12,6 +12,7 @@ import (
 )
 
 func TestNativeSlowSubscriptionClosesTheConnection(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	var captured atomic.Pointer[server]
 	serverEnd, clientEnd := net.Pipe()

@@ -61,6 +61,7 @@ func recordBodies(t *testing.T, r *rig) *bodyLog {
 }
 
 func TestReviewStartRunsAReviewTurn(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	bodies := recordBodies(t, r)
 	r.llm.push(llmReply{body: sseText("reviewed")})
@@ -92,6 +93,7 @@ func TestReviewStartRunsAReviewTurn(t *testing.T) {
 }
 
 func TestReviewStartTargetKinds(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	bodies := recordBodies(t, r)
 	c := r.connect()

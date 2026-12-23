@@ -28,6 +28,7 @@ func listedModelByID(t *testing.T, models []listedModel, id string) listedModel 
 }
 
 func TestModelListCarriesContextAndPresets(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	recordRequestsListing(t, r, `{"data":[{"id":"gpt-6.2-sol"},{"id":"gpt-test"}]}`)
 	r.cfg.Config.Models = map[string]config.ModelSpec{"openai/gpt-test": {ContextWindow: 50000}}
@@ -49,6 +50,7 @@ func TestModelListCarriesContextAndPresets(t *testing.T) {
 }
 
 func TestPresetReadersAgreeWithProviderTable(t *testing.T) {
+	t.Parallel()
 	for provider, row := range model.Presets {
 		t.Run(provider, func(t *testing.T) {
 			balanced := config.BuiltinPresets(provider)[0]

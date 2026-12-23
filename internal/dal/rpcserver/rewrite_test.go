@@ -71,6 +71,7 @@ func TestRewriteAskApprovalSendsDiff(t *testing.T) {
 }
 
 func TestDeclinedRewriteLeavesDiskUnchanged(t *testing.T) {
+	parallelRig(t)
 	r, c, request := awaitRewriteApproval(t)
 	c.respond(request.ID, `{"decision":"decline"}`)
 	c.await("turn/completed", nil)
@@ -79,6 +80,7 @@ func TestDeclinedRewriteLeavesDiskUnchanged(t *testing.T) {
 }
 
 func TestRewriteCompletesAsFileChange(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	rewriteTools(t, r)
 	writeWorkspaceFile(t, r, "a.go", renameBefore)

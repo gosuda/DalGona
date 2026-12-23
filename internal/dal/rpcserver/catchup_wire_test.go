@@ -111,6 +111,7 @@ func (st servedThread) requireStaleUpdatesDropped(t *testing.T) {
 }
 
 func TestSlowSubscriptionReplaysMissedEventsOnceInOrder(t *testing.T) {
+	parallelRig(t)
 	st := serveThread(t, newRig(t, config.ApprovalYolo))
 	events, want := burstOfEvents(6000)
 	st.overflow(t, events)

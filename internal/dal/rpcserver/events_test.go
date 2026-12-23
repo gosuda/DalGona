@@ -295,6 +295,7 @@ func eventDelta(t *testing.T, event rpc.Event) (string, string) {
 }
 
 func TestNativeStreamCarriesThreadNotificationsOnlyAsOrderedEvents(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connectNative(ServeOptions{})
 	threadID := c.startThread(r)

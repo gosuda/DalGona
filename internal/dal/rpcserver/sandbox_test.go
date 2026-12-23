@@ -60,6 +60,7 @@ func awaitRequestNamed(t *testing.T, c *wireClient, method string) message {
 }
 
 func TestWarningNotification(t *testing.T) {
+	parallelRig(t)
 	r := newSandboxRig(t)
 	c := r.connect()
 	threadID, question := startSandboxTurn(t, r, c)
@@ -80,6 +81,7 @@ func TestWarningNotification(t *testing.T) {
 }
 
 func TestSandboxQuestionHasNoOtherRow(t *testing.T) {
+	parallelRig(t)
 	r := newSandboxRig(t)
 	c := r.connect()
 	_, question := startSandboxTurn(t, r, c)
@@ -104,6 +106,7 @@ func TestSandboxQuestionHasNoOtherRow(t *testing.T) {
 }
 
 func TestSandboxChoiceOverTheWire(t *testing.T) {
+	parallelRig(t)
 	r := newSandboxRig(t)
 	c := r.connect()
 	threadID, question := startSandboxTurn(t, r, c)
@@ -158,6 +161,7 @@ func TestCommandExecNeverAsksForSandbox(t *testing.T) {
 }
 
 func TestCommandExecDecodesAndHonorsSandboxPolicy(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		policy string
 		want   config.SandboxMode

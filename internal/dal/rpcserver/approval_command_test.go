@@ -8,6 +8,7 @@ import (
 )
 
 func TestServeApprovalShowsExactCommand(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	const exact = `echo a; echo b`

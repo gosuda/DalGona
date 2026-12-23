@@ -96,6 +96,7 @@ func expect(t *testing.T, ok bool, what string, got any) {
 }
 
 func TestServeTurnEmitsSchemaValidItems(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	r.llm.push(llmReply{body: sseCall("call-1", "exec", `{"command":"echo hi"}`)}, llmReply{body: sseText("hel", "lo")})
 	c := r.connect()
@@ -120,6 +121,7 @@ func TestServeTurnEmitsSchemaValidItems(t *testing.T) {
 }
 
 func TestServeThreadMethods(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -156,6 +158,7 @@ func TestServeThreadMethods(t *testing.T) {
 }
 
 func TestServeConfigAccountAndLists(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	var models rpc.ModelListResponse
@@ -191,6 +194,7 @@ func checkConfigWrites(t *testing.T, r *rig, c *wireClient) rpc.ThreadStartRespo
 }
 
 func TestServeRunningThreadErrors(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	gate := make(chan struct{})
 	r.llm.push(llmReply{body: sseText("slow"), gate: gate})
@@ -298,6 +302,7 @@ func checkAccount(t *testing.T, c *wireClient) {
 }
 
 func TestServeArchiveHookRunsOnlyForIdleThreads(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	gate := make(chan struct{})
 	r.llm.push(llmReply{body: sseText("slow"), gate: gate})
@@ -321,6 +326,7 @@ func TestServeArchiveHookRunsOnlyForIdleThreads(t *testing.T) {
 }
 
 func TestServeDeviceLoginReportsCodeAndURL(t *testing.T) {
+	parallelRig(t)
 	device := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, `{"device_auth_id":"dev-1","user_code":"ABCD-1234","verification_uri":"https://auth.example/verify","interval":60}`)
 	}))
@@ -356,6 +362,7 @@ func TestServeDeviceLoginReportsCodeAndURL(t *testing.T) {
 }
 
 func TestServeQualifiesBareCodexModel(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	var started rpc.ThreadStartResponse
@@ -370,6 +377,7 @@ func TestServeQualifiesBareCodexModel(t *testing.T) {
 }
 
 func TestServeArchiveHookBlocksTurnsAndRollsBack(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	var submitErr error
 	c := r.connectWith(ServeOptions{BeforeArchive: func(ctx context.Context, id string) error {
@@ -392,6 +400,7 @@ func TestServeArchiveHookBlocksTurnsAndRollsBack(t *testing.T) {
 }
 
 func TestServeAnswersRequestsReceivedBeforeClientEOF(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	client, served := serveUnix(t, r)
 	request := `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"x","version":"1"}}}` + "\n" + `{"id":2,"method":"thread/list","params":{}}` + "\n"
@@ -494,6 +503,7 @@ func turnApprovalReachesClient(t *testing.T, threadParams map[string]any, turnPo
 }
 
 func TestSettingKeyRejectsBadEffort(t *testing.T) {
+	t.Parallel()
 	if _, _, err := settingKey("model_reasoning_effort", "loud"); err == nil {
 		t.Fatal("loud effort accepted")
 	}
@@ -503,6 +513,7 @@ func TestSettingKeyRejectsBadEffort(t *testing.T) {
 }
 
 func TestSettingKeyRejectsNonStringPolicy(t *testing.T) {
+	t.Parallel()
 	if _, _, err := settingKey("approval_policy", true); err == nil {
 		t.Fatal("bool approval accepted")
 	}
@@ -512,6 +523,7 @@ func TestSettingKeyRejectsNonStringPolicy(t *testing.T) {
 }
 
 func TestSettingKeyRejectsUnmappedAndNumeric(t *testing.T) {
+	t.Parallel()
 	if _, _, err := settingKey("compaction_threshold", 0.5); err == nil {
 		t.Fatal("unmapped numeric key accepted")
 	}
@@ -535,6 +547,7 @@ func checkDirectSettingKey(t *testing.T, keyPath, input, wantKey, wantValue stri
 }
 
 func TestSettingKeyAcceptsDirectKeys(t *testing.T) {
+	t.Parallel()
 	checkDirectSettingKey(t, "model", "openai/gpt-x", "model", "openai/gpt-x")
 	checkDirectSettingKey(t, "approval", "yolo", "approval", "yolo")
 	checkDirectSettingKey(t, "sandbox.mode", "off", "sandbox.mode", string(config.SandboxOff))
@@ -551,6 +564,7 @@ func TestSettingKeyAcceptsDirectKeys(t *testing.T) {
 }
 
 func TestConfigWriteRejectsUnsupportedKeepsFile(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	c.fails("config/value/write", map[string]any{"keyPath": "compaction_threshold", "value": 0.5}, rpc.CodeInvalidParams, "unsupported keyPath compaction_threshold")
@@ -563,6 +577,7 @@ func TestConfigWriteRejectsUnsupportedKeepsFile(t *testing.T) {
 }
 
 func TestPlatformOSTypeClampsToSpec(t *testing.T) {
+	t.Parallel()
 	for _, goos := range []string{"freebsd", "openbsd", "netbsd", "solaris"} {
 		if got := platformOSType(goos); got != "linux" {
 			t.Fatalf("platformOSType(%q)=%q, want linux", goos, got)
@@ -580,6 +595,7 @@ func TestPlatformOSTypeClampsToSpec(t *testing.T) {
 }
 
 func TestBuiltInMethodTakesPrecedenceOverExtension(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	var calls atomic.Int32
 	c := r.connectWith(ServeOptions{Extensions: map[string]Extension{
@@ -601,6 +617,7 @@ func TestBuiltInMethodTakesPrecedenceOverExtension(t *testing.T) {
 }
 
 func TestLogoutRequiresTargetAndLeavesCredentialsUnchanged(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	c.fails(rpc.MethodAuthLogout, map[string]any{"operationId": rpc.NewOperationID()}, rpc.CodeInvalidParams, "target is required")
@@ -629,6 +646,7 @@ func TestLogoutRequiresTargetAndLeavesCredentialsUnchanged(t *testing.T) {
 }
 
 func TestInitializeIgnoresClientHomeAndInitializedIsSilent(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	var hello rpc.InitializeResult

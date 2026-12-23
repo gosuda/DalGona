@@ -49,6 +49,7 @@ type selectionSubset struct {
 }
 
 func TestStructuredAskSubsetsKeepNotesInOfferOrder(t *testing.T) {
+	t.Parallel()
 	questions := []asktool.Question{{MultiSelect: true, Options: []asktool.Option{{Label: "A"}, {Label: "B", Recommended: true}, {Label: "C"}}}}
 	a, b, c := labelNote{"A", "alpha"}, labelNote{"B", "beta"}, labelNote{"C", "gamma"}
 	subsets := []selectionSubset{

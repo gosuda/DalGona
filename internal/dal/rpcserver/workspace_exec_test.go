@@ -140,6 +140,7 @@ func TestWorkspaceExecLimitsConcurrentCommandsToFour(t *testing.T) {
 }
 
 func TestWorkspaceExecMapsRunnerFailures(t *testing.T) {
+	parallelRig(t)
 	r, fault := execFaultRig(t)
 	w := openWorkspaceWindow(t, r)
 	opened := w.open(startWorkspaceThread(t, r, r.cwd), "terminal")
@@ -226,6 +227,7 @@ func TestWorkspaceExecReportsCancelledTermination(t *testing.T) {
 }
 
 func TestWorkspaceExecReportsTimedOutAtTheDeadline(t *testing.T) {
+	parallelRig(t)
 	requireWorkspaceExecTimedOut(t, rpc.WorkspaceExecDeadline-rpc.ExecTimeout, 0)
 }
 

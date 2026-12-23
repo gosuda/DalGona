@@ -65,6 +65,7 @@ func expectedDalgonaSchemaFiles(method string) []string {
 }
 
 func TestDalgonaMessagesHaveSchemas(t *testing.T) {
+	t.Parallel()
 	compiler := jsonschema.NewCompiler()
 	for _, method := range allDalgonaSchemaMethods() {
 		for _, file := range expectedDalgonaSchemaFiles(method) {
@@ -117,6 +118,7 @@ func mutateDalgona(t *testing.T, schema string, raw []byte, member string) {
 }
 
 func TestDalgonaSchemaValidationRejectsBrokenMessages(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	response := c.call("dalgona/keywords/match", map[string]any{"text": "hello"})

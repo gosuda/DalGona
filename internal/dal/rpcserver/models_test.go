@@ -21,6 +21,7 @@ func (p listingProvider) Stream(context.Context, model.Request) (model.Stream, e
 func (p listingProvider) Models(context.Context) ([]model.Model, error) { return p.models, nil }
 
 func TestModelListOffersAutoWithoutLiveEffortChanges(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	registry := model.NewRegistry()
 	r.cfg.ProviderIDs = []string{"openai", "google"}
@@ -51,6 +52,7 @@ func TestModelListOffersAutoWithoutLiveEffortChanges(t *testing.T) {
 }
 
 func TestModelListCarriesInputModalities(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	registry := model.NewRegistry()
 	provider := listingProvider{models: []model.Model{{ID: "text-only"}, {ID: "vision", Images: true}}}

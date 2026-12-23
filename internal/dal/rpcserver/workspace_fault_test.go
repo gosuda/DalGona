@@ -59,6 +59,7 @@ func requireDropped(t *testing.T, conn *droppingConn) {
 }
 
 func TestWorkspaceReadFailsClosedWhenRunnerDisconnects(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	writeTree(t, r.cwd, map[string]string{"a.txt": "local bytes"})
 	conn := droppingRemoteRunner(r, `"op":"read"`)
@@ -74,6 +75,7 @@ func TestWorkspaceReadFailsClosedWhenRunnerDisconnects(t *testing.T) {
 }
 
 func TestWorkspaceCommitReportsUnknownOutcomeWhenRunnerDisconnects(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	conn := droppingRemoteRunner(r, `"op":"publish"`)
 	w := openWorkspaceWindow(t, r)
@@ -140,6 +142,7 @@ func raceWrites(base string, writers []*workspaceWindow, ids []string) []racedWr
 }
 
 func TestWorkspaceConcurrentWritersAtOneRevision(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		writeTree(t, r.cwd, map[string]string{"a.txt": "base"})
 		threadID := startWorkspaceThread(t, r, r.cwd)

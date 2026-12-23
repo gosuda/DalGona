@@ -114,6 +114,7 @@ func refuseAll(t *testing.T, c *wireClient, cases []refusal, state func() any, s
 }
 
 func TestTextRefusalPrecedesJournalAppends(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -146,6 +147,7 @@ func TestTextRefusalPrecedesJournalAppends(t *testing.T) {
 }
 
 func TestTextRefusalPrecedesFileWrites(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	settings := r.cfg.Config.SettingsPath()
@@ -161,6 +163,7 @@ func TestTextRefusalPrecedesFileWrites(t *testing.T) {
 }
 
 func TestTextRefusalPrecedesCredentialUpdates(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	tx := startAPIKeyLogin(t, c, "openai")
@@ -199,6 +202,7 @@ func TestTextRefusalPrecedesCredentialUpdates(t *testing.T) {
 }
 
 func TestTextRefusalPrecedesReceiptReservation(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connectNative(ServeOptions{})
 	threadID := c.startThread(r)
@@ -219,6 +223,7 @@ func TestTextRefusalPrecedesReceiptReservation(t *testing.T) {
 }
 
 func TestTextRefusalPrecedesDraftEdit(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	var edits atomic.Int32
 	edit := func(context.Context, jsontext.Value) (jsontext.Value, error) {
@@ -263,6 +268,7 @@ func checkAcceptedDraft(t *testing.T, c *nativeClient, draft func(string, string
 }
 
 func TestTextRefusalPrecedesScriptRun(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	var runs atomic.Int32
 	run := func(context.Context, jsontext.Value) (jsontext.Value, error) {

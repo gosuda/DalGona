@@ -57,6 +57,7 @@ func randomItem(r *rand.Rand) rpc.Item {
 }
 
 func TestItemCodecRoundTripsAndValidates(t *testing.T) {
+	t.Parallel()
 	r := rand.New(rand.NewPCG(7, 11))
 	for i := range 400 {
 		original := randomItem(r)

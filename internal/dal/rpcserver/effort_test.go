@@ -42,6 +42,7 @@ func effortTurn(t *testing.T, c *wireClient, threadID, effort, text string) {
 }
 
 func TestThreadStartConfigEffortDefaultsTurns(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	requests := recordRequests(t, r)
 	r.llm.push(llmReply{body: sseText("one")}, llmReply{body: sseText("two")}, llmReply{body: sseText("three")})
@@ -70,6 +71,7 @@ func TestThreadStartConfigEffortDefaultsTurns(t *testing.T) {
 }
 
 func TestActiveResumeRetainsResolvedEmptyEffort(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	gate := make(chan struct{})
 	defer close(gate)
@@ -93,6 +95,7 @@ func TestActiveResumeRetainsResolvedEmptyEffort(t *testing.T) {
 }
 
 func TestThreadStartRejectsUnknownConfigEffort(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	c.fails("thread/start", map[string]any{
@@ -102,6 +105,7 @@ func TestThreadStartRejectsUnknownConfigEffort(t *testing.T) {
 }
 
 func TestTurnStartRejectsUnknownEffortValue(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)

@@ -21,6 +21,7 @@ import (
 )
 
 func TestTokenUsageCarriesContextWindowAndSurvivesResume(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Models = map[string]config.ModelSpec{"openai/gpt-test": {ContextWindow: 200000}}
 	reopen(t, r)
@@ -62,6 +63,7 @@ func TestTokenUsageCarriesContextWindowAndSurvivesResume(t *testing.T) {
 }
 
 func TestTokenUsageOmittedWithoutUsage(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Models = map[string]config.ModelSpec{"openai/gpt-test": {ContextWindow: 200000}}
 	reopen(t, r)
@@ -273,6 +275,7 @@ func requireReplayResumeEstimate(t *testing.T, c *wireClient, threadID string) {
 }
 
 func TestCompactionEstimateReplacesStaleUsage(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	r.cfg.Config.Models = map[string]config.ModelSpec{"openai/gpt-test": {ContextWindow: 32000}}
 	reopen(t, r)
@@ -365,6 +368,7 @@ func assertRevertedForkUsage(t *testing.T, c *wireClient, parentID, childID stri
 }
 
 func TestUsageReadExcludesRevertedAndInheritedForkSpendAndSurvivesOversizedRecords(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Models = map[string]config.ModelSpec{
 		"openai/gpt-test": {Price: &model.Price{InputMicros: 1_000_000, OutputMicros: 2_000_000}},
@@ -398,6 +402,7 @@ func TestUsageReadExcludesRevertedAndInheritedForkSpendAndSurvivesOversizedRecor
 }
 
 func TestUsageReadStopsAtDamagedRecordWithoutCachingThePrefix(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	const modelID = "openai/gpt-test"
 	r.cfg.Config.Models = map[string]config.ModelSpec{modelID: {Price: &model.Price{InputMicros: 1_000_000}}}
@@ -443,6 +448,7 @@ func TestUsageReadStopsAtDamagedRecordWithoutCachingThePrefix(t *testing.T) {
 }
 
 func TestUsageReadTotalCostUnchangedAfterThreadFork(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Models = map[string]config.ModelSpec{
 		"openai/gpt-test": {Price: &model.Price{InputMicros: 1_000_000, OutputMicros: 2_000_000}},
@@ -566,6 +572,7 @@ func newPresetTestRig(t *testing.T) (*rig, *wireClient, string) {
 }
 
 func TestPresetSetThreadAndGlobalScopeWithReset(t *testing.T) {
+	parallelRig(t)
 	r, c, threadID := newPresetTestRig(t)
 
 	listed := callPresetListValidated(t, c, map[string]any{"threadId": threadID})
@@ -668,6 +675,7 @@ func callRoleSetValidated(t *testing.T, c *wireClient, params map[string]any) rp
 }
 
 func TestRoleSetFourRolesScopedAndNegativeControls(t *testing.T) {
+	parallelRig(t)
 	r, c, threadID := newPresetTestRig(t)
 	assertRoleSetNegativeControls(t, c, threadID)
 
@@ -906,6 +914,7 @@ func assertGlobalRoleEffortListAndReset(t *testing.T, r *rig, c *wireClient) {
 }
 
 func TestConcurrentAuthLogoutSlotByIdentityNeverDeletesNeighbor(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	store := r.host.Auth()
 	credA := auth.Credential{Type: "api_key", Key: "key-rpc-a"}

@@ -25,6 +25,7 @@ func requireProtocolError(t *testing.T, reply message, code int) {
 }
 
 func TestRPCRejectionsPreserveNamedThreadAcrossClients(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	client, observer := r.connect(), r.connect()
 	id := startThread(t, r, client, nil)
@@ -56,6 +57,7 @@ func TestRPCRejectionsPreserveNamedThreadAcrossClients(t *testing.T) {
 }
 
 func TestRPCRepeatedInitializeAndReusedIDsDoNotReplayWrites(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	observer, client := r.connect(), r.connect()
 	id := startThread(t, r, observer, nil)
@@ -90,6 +92,7 @@ func requireDeclinedCalls(t *testing.T, thread rpc.Thread, turn string) {
 }
 
 func TestRPCLateApprovalCannotAcceptNextCall(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	r.llm.push(
 		llmReply{body: sseCall("first", "exec", `{"command":"echo first"}`)},

@@ -13,6 +13,7 @@ import (
 )
 
 func TestEditApprovalSendsTheDiffFirst(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	editStyleTools(t, r)
 	writeWorkspaceFile(t, r, "a.txt", "one\ntwo\n")
@@ -49,6 +50,7 @@ func TestEditApprovalSendsTheDiffFirst(t *testing.T) {
 }
 
 func TestDeclinedEditLeavesDiskUnchanged(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	editStyleTools(t, r)
 	writeWorkspaceFile(t, r, "a.txt", "one\ntwo\n")
@@ -70,6 +72,7 @@ func TestDeclinedEditLeavesDiskUnchanged(t *testing.T) {
 }
 
 func TestReadOnlyCallEmitsNoPatchUpdated(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	editStyleTools(t, r)
 	writeWorkspaceFile(t, r, "a.txt", "one\ntwo\n")

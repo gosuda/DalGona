@@ -20,6 +20,7 @@ func (s *statusSink) item(string, string, *rpc.Item) {}
 func (s *statusSink) notify(_ string, build func() rpc.Encoder) { s.notes = append(s.notes, build) }
 
 func TestTurnStartedStatusCarriesTrackerSeq(t *testing.T) {
+	t.Parallel()
 	sink := &statusSink{}
 	tr := newTracker("t1", nil, nil, nil, slog.New(slog.DiscardHandler))
 	tr.sink = sink
@@ -67,6 +68,7 @@ func trackerStatusSequence(t *testing.T, note func() rpc.Encoder) uint64 {
 }
 
 func TestServeWireTurnStartedStatusCarriesEventSeq(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)

@@ -156,6 +156,7 @@ func expectSession(t *testing.T, c *wireClient, threadID string, want rpc.Thread
 }
 
 func TestTurnStartOverridesFollowActivePath(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	editStyleTools(t, r)
 	requests := recordRequests(t, r)
@@ -195,6 +196,7 @@ func TestTurnStartOverridesFollowActivePath(t *testing.T) {
 }
 
 func TestThreadStartGranularApprovalAsks(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	r.llm.push(llmReply{body: sseCall("call-g", "exec", `{"command":"echo granular"}`)}, llmReply{body: sseText("after")})
 	c := r.connect()
@@ -219,6 +221,7 @@ func TestThreadStartGranularApprovalAsks(t *testing.T) {
 }
 
 func TestTurnStartRejectsUnknownOverrides(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -232,6 +235,7 @@ func TestTurnStartRejectsUnknownOverrides(t *testing.T) {
 }
 
 func TestTurnStartAfterYoloInheritsRecordedSandbox(t *testing.T) {
+	parallelRig(t)
 	r := newSandboxInspectionRig(t)
 	c := r.connect()
 	for _, tc := range []struct{ sandbox, approval, want string }{
@@ -257,6 +261,7 @@ func TestTurnStartAfterYoloInheritsRecordedSandbox(t *testing.T) {
 }
 
 func TestTurnStartLiveSandboxSwitchingDoesNotMutateSettings(t *testing.T) {
+	parallelRig(t)
 	r := newSandboxInspectionRig(t)
 	c := r.connect()
 	var cfgRead rpc.ConfigReadResponse

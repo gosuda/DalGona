@@ -94,6 +94,7 @@ func TestDeclinedDirectTargetRequiresValidBoundedPath(t *testing.T) {
 }
 
 func TestDeclinedTargetsRespectEncodedDisplayBudget(t *testing.T) {
+	parallelRig(t)
 	quoted := strings.Repeat(`\"`, 64<<10)
 	raw := `{"input":"*** Begin Patch\n*** Delete File: a/` + quoted + `\n*** Delete File: b/` + quoted + `\n*** End Patch\n"}`
 	requireDeclineWithoutTargets(t, "apply_patch", raw)
@@ -139,6 +140,7 @@ func (p projectionPair) requireNativeRefusal(t *testing.T, header rpc.ItemHeader
 }
 
 func TestDeclinedPatchWithholdsTargetsOnBlobFailure(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	s := &server{host: r.host, log: r.cfg.Logger}
 	raw := `"*** Begin Patch\n*** Add File: old.txt\n+` + strings.Repeat("x", 300<<10) + `\n*** End Patch\n"`

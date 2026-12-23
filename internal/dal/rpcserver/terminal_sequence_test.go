@@ -41,6 +41,7 @@ func (w leaseWriter) resizes(seq, columns int, want terminalResizedWire) {
 }
 
 func TestTerminalInputSequenceFollowsTheRetainedLog(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newLeaseHarness(t, newScriptedTerminal())
 		w := h.writer()
@@ -65,6 +66,7 @@ func TestTerminalInputSequenceFollowsTheRetainedLog(t *testing.T) {
 }
 
 func TestTerminalPendingInputDuplicateIsBusy(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newLeaseHarness(t, newScriptedTerminal())
 		w := h.writer()
@@ -94,6 +96,7 @@ func TestTerminalPendingInputDuplicateIsBusy(t *testing.T) {
 }
 
 func TestTerminalResizeSequenceAppendsOneRecordPerAcceptedResize(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newLeaseHarness(t, newScriptedTerminal())
 		w := h.writer()
@@ -182,6 +185,7 @@ func provokeByAutomaticReply(t *testing.T, h *leaseHarness) {
 }
 
 func TestTerminalUnprovenInputLeavesTheTerminalUncertain(t *testing.T) {
+	t.Parallel()
 	cases := []uncertainCase{
 		{"partial write", provokeByWrite(shortWrite), 2, 1},
 		{"unproven write", provokeByWrite(unprovenWrite), 2, 1},
@@ -273,6 +277,7 @@ func checkUncertainTerminalCloses(t *testing.T, h *leaseHarness, owner *server) 
 }
 
 func TestTerminalWriterLeaseStaysReservedUntilItsLeaseExpires(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newLeaseHarness(t, newScriptedTerminal())
 		h.writer().accepts(1, "one")
@@ -303,6 +308,7 @@ func TestTerminalWriterLeaseStaysReservedUntilItsLeaseExpires(t *testing.T) {
 }
 
 func TestTerminalAttachAndListMatchEveryIdentityField(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newLeaseHarness(t, newScriptedTerminal())
 		foreign := map[string]terminalIdentity{
@@ -338,6 +344,7 @@ func checkForeignIdentity(t *testing.T, h *leaseHarness, field string, identity 
 }
 
 func TestTerminalAutomaticReplyReachesThePTYOnceWithoutAnInputSequence(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newLeaseHarness(t, newScriptedTerminal())
 		h.proc.output <- []byte("\x1b[c")
@@ -372,6 +379,7 @@ func TestTerminalAutomaticReplyReachesThePTYOnceWithoutAnInputSequence(t *testin
 }
 
 func TestTerminalEvictedResizeRecordGivesReplayGapAndCheckpointRecovers(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newLeaseHarness(t, newScriptedTerminal())
 		h.proc.output <- []byte("ab")

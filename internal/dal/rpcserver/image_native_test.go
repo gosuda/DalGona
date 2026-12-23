@@ -65,6 +65,7 @@ func pngPayload(size int, fill byte) []byte {
 }
 
 func TestItemImageReadRefusesAnotherThreadsItem(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	mine := sendImageTurn(t, r, c, startThread(t, r, c, nil), pngPayload(64, 'a'))

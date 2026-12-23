@@ -48,6 +48,7 @@ func checkFileRanking(t *testing.T, paths []string, query string) {
 }
 
 func TestFileRankingPreservesFieldsTiesAndHighlights(t *testing.T) {
+	t.Parallel()
 	for _, size := range []int{17, 1051} {
 		paths := []string{"cfg", "K.go", "c/f/g", "İ.go", "c/fG", "é/Çfg", "x/abc", "q/ſ.go"}
 		for i := range size {
@@ -63,6 +64,7 @@ func TestFileRankingPreservesFieldsTiesAndHighlights(t *testing.T) {
 }
 
 func TestFileRankingReportsOriginalGraphemeIndices(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		query, path string
 		want        []int

@@ -88,6 +88,7 @@ func assertFramedThreads(t *testing.T, r *rig, wantID string) {
 }
 
 func TestFrameCutAtEOFDoesNotCreateThread(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	p := openFramePeer(t, r)
 	p.expectHome(t, r)
@@ -97,6 +98,7 @@ func TestFrameCutAtEOFDoesNotCreateThread(t *testing.T) {
 }
 
 func TestFrameParseErrorPreservesSessionAndJournal(t *testing.T) {
+	parallelRig(t)
 	for name, fragment := range map[string]string{
 		"invalidUTF8": "\"\xff\"},\"id\":17}",
 		"truncated":   `"ok"},"id":`,
@@ -164,6 +166,7 @@ func (p *framePeer) startedThread(t *testing.T) string {
 }
 
 func TestFrameDeepUnknownParameterStillInitializes(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	p := openFramePeer(t, r)
 	deep := strings.Repeat("[", 4096) + "0" + strings.Repeat("]", 4096)
@@ -175,6 +178,7 @@ func TestFrameDeepUnknownParameterStillInitializes(t *testing.T) {
 }
 
 func TestFrameBurstRoutesEveryReplyOnce(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	p := openFramePeer(t, r)
 	var burst strings.Builder

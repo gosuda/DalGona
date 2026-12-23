@@ -114,6 +114,7 @@ func requireTerminalAttachmentPreserved(t *testing.T, h *terminalShutdownHarness
 }
 
 func TestServerShutdownReleasesTerminalWorkspaceOwners(t *testing.T) {
+	t.Parallel()
 	h := newTerminalShutdownHarness(t)
 	awaitTerminalShutdown(t, h.srv)
 	requireTerminalWorkspaceReleased(t, h)

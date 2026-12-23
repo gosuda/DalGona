@@ -118,6 +118,7 @@ func (s *durationSink) item(method, _ string, it *rpc.Item) {
 func (s *durationSink) notify(string, func() rpc.Encoder) {}
 
 func TestRecordsWithoutTimesOmitDurations(t *testing.T) {
+	t.Parallel()
 	sink := &durationSink{}
 	tr := newTracker("t1", nil, nil, nil, slog.New(slog.DiscardHandler))
 	tr.sink = sink

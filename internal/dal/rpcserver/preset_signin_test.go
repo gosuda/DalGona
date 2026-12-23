@@ -9,6 +9,7 @@ import (
 )
 
 func TestPresetSignInGuidance(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	r.cfg.ProviderIDs = nil
 	reopen(t, r)

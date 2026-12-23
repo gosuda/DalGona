@@ -77,6 +77,7 @@ func seedListing(t *testing.T, root string) {
 }
 
 func TestWorkspaceListPagesOneFrozenDirectory(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		seedListing(t, r.cwd)
 		threadID := startWorkspaceThread(t, r, r.cwd)
@@ -133,6 +134,7 @@ func checkListingStale(t *testing.T, r *rig, w *workspaceWindow, id string) {
 }
 
 func TestWorkspaceRenameMovesOnlyAtTheExpectedRevision(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		from := filepath.Join(r.cwd, "a.txt")
 		writeTree(t, r.cwd, map[string]string{"a.txt": "first", "b.txt": "taken"})
@@ -194,6 +196,7 @@ func (w *workspaceWindow) remove(workspaceID, rel, expected string, recursive an
 }
 
 func TestWorkspaceRemoveAsksBeforeRecursiveDeletion(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		writeTree(t, r.cwd, map[string]string{"a.txt": "first", "d/x.txt": "kept"})
 		threadID := startWorkspaceThread(t, r, r.cwd)
@@ -297,6 +300,7 @@ func onlyWatchReports(t *testing.T, w *workspaceWindow, watchID string) {
 }
 
 func TestWorkspaceUnwatchStopsNotificationsAndFreesTheSlot(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	writeTree(t, r.cwd, map[string]string{"a.txt": "aaaa"})
 	w := openWorkspaceWindow(t, r)

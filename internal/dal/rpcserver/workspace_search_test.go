@@ -93,6 +93,7 @@ func checkSearchPages(t *testing.T, w *workspaceWindow, workspaceID string) {
 }
 
 func TestWorkspaceSearchBoundsOrderAndExclusions(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		seedSearchTree(t, r.cwd)
 		w := openWorkspaceWindow(t, r)

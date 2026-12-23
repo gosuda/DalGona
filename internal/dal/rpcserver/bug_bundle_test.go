@@ -14,6 +14,7 @@ import (
 )
 
 func TestBugBundleSubmitRefusesTamperedUnredactedBundle(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	var submitCalls atomic.Int32
 	var submittedBody string

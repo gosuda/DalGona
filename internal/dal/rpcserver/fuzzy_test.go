@@ -48,6 +48,7 @@ func fuzzyPaths(files []fuzzyFile) []string {
 }
 
 func TestFuzzyFileSearchRanksAndHonoursGitignore(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	root := t.TempDir()
@@ -83,6 +84,7 @@ func TestFuzzyFileSearchRanksAndHonoursGitignore(t *testing.T) {
 }
 
 func TestFuzzyFileSearchBreaksTiesByFieldPathAndRoot(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	roots := []string{t.TempDir(), t.TempDir()}

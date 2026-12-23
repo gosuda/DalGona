@@ -73,6 +73,7 @@ func TestCommandExecTimeout(t *testing.T) {
 }
 
 func TestCommandExecRejectsTTY(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	c.fails("command/exec", map[string]any{"command": []string{os.Args[0]}, "tty": true}, -32602, "tty is not supported")
@@ -231,6 +232,7 @@ func assertExecFails(t *testing.T, c *wireClient, method string, params any, wan
 }
 
 func TestCommandExecRejectsHardenedInputs(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	argv := []string{os.Args[0]}
@@ -275,6 +277,7 @@ func TestCommandExecRejectsHardenedInputs(t *testing.T) {
 }
 
 func TestCommandExecPreservesRequestedModeWhenSandboxUnavailable(t *testing.T) {
+	parallelRig(t)
 	cases := []struct {
 		name     string
 		approval config.Approval

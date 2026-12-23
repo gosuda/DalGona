@@ -221,6 +221,7 @@ func postgresAnswer() map[string]any {
 }
 
 func TestServeQuestionTimedOutResolution(t *testing.T) {
+	t.Parallel()
 	t.Run("both windows receive timedOut at the timeout", func(t *testing.T) {
 		r := prepareDalgonaRig(t, exec.New())
 		synctest.Test(t, func(t *testing.T) {
@@ -318,6 +319,7 @@ func openQuestions(t *testing.T, thread *agent.Thread) int {
 }
 
 func TestServeQuestionRefusalAfterResubscribeDeclines(t *testing.T) {
+	t.Parallel()
 	t.Run("an error reply after the window resubscribed declines", func(t *testing.T) {
 		r := prepareDalgonaRig(t, exec.New())
 		synctest.Test(t, func(t *testing.T) {
@@ -355,6 +357,7 @@ func TestServeQuestionRefusalAfterResubscribeDeclines(t *testing.T) {
 }
 
 func TestServeQuestionRefusalBeforeResubscribeSurvives(t *testing.T) {
+	t.Parallel()
 	t.Run("a refusal given before the resubscribe still counts", func(t *testing.T) {
 		r := prepareDalgonaRig(t, exec.New())
 		synctest.Test(t, func(t *testing.T) {
@@ -401,6 +404,7 @@ func TestServeQuestionRefusalBeforeResubscribeSurvives(t *testing.T) {
 }
 
 func TestApprovalRefusalAfterResubscribeDeclines(t *testing.T) {
+	parallelRig(t)
 	t.Run("an error reply after the window resubscribed declines the command", func(t *testing.T) {
 		thread, window := approvalWindowUnderPrompt(t)
 		window.resubscribe(t.Context(), t)

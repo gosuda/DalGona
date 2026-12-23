@@ -8,6 +8,7 @@ import (
 )
 
 func TestExecApprovalCarriesEscalationOnlyWhenEscalated(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	r.llm.push(
