@@ -610,10 +610,9 @@ func (p *Pool) refreshUnless(ctx context.Context, provider, slotID string, mark 
 	}
 	lookup := grantLookup{def: def, provider: provider, slotID: slotID, mark: mark}
 	done := make(chan refreshOutcome, 1)
+	exchangeCtx, cancelExchange := context.WithTimeout(context.WithoutCancel(ctx), exchangeLimit)
 	err := p.startExchange(func() {
-		waiting, cancel := context.WithTimeout(context.WithoutCancel(ctx), exchangeLimit)
-		defer cancel()
-		credential, err := p.store.RefreshSlotUnderLock(waiting, provider, slotID, func(callCtx context.Context, current auth.Credential) (auth.Credential, bool, error) {
+		credential, err := p.store.RefreshSlotUnderLock(exchangeCtx, provider, slotID, func(callCtx context.Context, current auth.Credential) (auth.Credential, bool, error) {
 			if err := p.refusalOf(provider+":"+slotID, current); err != nil {
 				return auth.Credential{}, false, err
 			}
@@ -625,12 +624,15 @@ func (p *Pool) refreshUnless(ctx context.Context, provider, slotID string, mark 
 		done <- refreshOutcome{credential: credential, err: err}
 	})
 	if err != nil {
+		cancelExchange()
 		return auth.Credential{}, err
 	}
 	select {
 	case outcome := <-done:
+		cancelExchange()
 		return outcome.credential, outcome.err
 	case <-ctx.Done():
+		cancelExchange()
 		return auth.Credential{}, ctx.Err()
 	}
 }
