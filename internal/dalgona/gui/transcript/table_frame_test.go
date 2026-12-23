@@ -149,6 +149,30 @@ func showTableTop(h *harness) (*pane, []placed) {
 	return p, tableRows(p)
 }
 
+func (h *harness) exerciseTableWheels(p *pane, scroll *hscroll, offset float64, limit float32) {
+	for _, step := range []struct {
+		name string
+		dx   float32
+		mods key.Modifiers
+		want float32
+	}{
+		{"wheel right", 120, 0, 120},
+		{"Shift wheel down", 90, key.ModShift, 210},
+		{"Shift wheel up", -40, key.ModShift, 170},
+		{"wheel right past the end", 1 << 20, 0, limit},
+		{"wheel left past the start", -(1 << 20), 0, 0},
+		{"wheel right again", 120, 0, 120},
+	} {
+		h.wheelTable(p, step.dx, step.mods)
+		if p.vp.Offset() != offset {
+			h.t.Errorf("%s moved the transcript from offset %v to %v", step.name, offset, p.vp.Offset())
+		}
+		if scroll.scrollX != step.want {
+			h.t.Errorf("%s left the table at %v px, want %v px", step.name, scroll.scrollX, step.want)
+		}
+	}
+}
+
 func TestWideTableScrollsWithoutMovingTheTranscript(t *testing.T) {
 	withTranscript(t, assistantTurn(scrollableTable(wideTable(60))), func(t *testing.T, h *harness) {
 		h.size = image.Pt(320, 400)
@@ -162,28 +186,7 @@ func TestWideTableScrollsWithoutMovingTheTranscript(t *testing.T) {
 		if !ok || offset <= 0 {
 			t.Fatalf("hit %v at transcript offset %v, want a hit inside a scrolled transcript", ok, offset)
 		}
-		limit := scroll.maxWidth - float32(rows[0].clipWidth)
-		for _, step := range []struct {
-			name string
-			dx   float32
-			mods key.Modifiers
-			want float32
-		}{
-			{"wheel right", 120, 0, 120},
-			{"Shift wheel down", 90, key.ModShift, 210},
-			{"Shift wheel up", -40, key.ModShift, 170},
-			{"wheel right past the end", 1 << 20, 0, limit},
-			{"wheel left past the start", -(1 << 20), 0, 0},
-			{"wheel right again", 120, 0, 120},
-		} {
-			h.wheelTable(p, step.dx, step.mods)
-			if p.vp.Offset() != offset {
-				t.Errorf("%s moved the transcript from offset %v to %v", step.name, offset, p.vp.Offset())
-			}
-			if scroll.scrollX != step.want {
-				t.Errorf("%s left the table at %v px, want %v px", step.name, scroll.scrollX, step.want)
-			}
-		}
+		h.exerciseTableWheels(p, scroll, offset, scroll.maxWidth-float32(rows[0].clipWidth))
 		after, ok := p.hit(probe)
 		if !ok || after.Offset <= before.Offset {
 			t.Fatalf("the hit at one point moved from %d to %d after 120 px of scroll, want a later cell", before.Offset, after.Offset)
@@ -237,6 +240,23 @@ func caretInRow(h *harness, row placed) (float32, bool) {
 	return 0, false
 }
 
+func (h *harness) checkAccessibleWideTable(p *pane, want []string, dx float32) {
+	h.wheelTable(p, dx, 0)
+	s := h.ax.Tree.Snapshot()
+	first := h.ax.Find(h.t, "H0", platform.RoleColumnHeader)
+	last := h.ax.Find(h.t, "H59", platform.RoleColumnHeader)
+	if values := accessibleCells(h.t, p, s, first.Parent); !slices.Equal(values, want) {
+		h.t.Fatalf("after a %v px wheel the table holds %d cells starting %q, want %d cells in order", dx, len(values), values[:min(4, len(values))], len(want))
+	}
+	if first.Bounds.Empty() != (dx != 0) || last.Bounds.Empty() != (dx == 0) {
+		h.t.Fatalf("after a %v px wheel the first cell %v and the last cell %v are placed, want exactly one end on screen", dx, first.Bounds, last.Bounds)
+	}
+	text, err := h.ax.Tree.QueryTextRange(s, nativeRange(first, 0, last, len(last.Value)))
+	if err != nil || text != strings.Join(cellValues("H", 60), "\t") {
+		h.t.Fatalf("the header range reads %q, %v; want every cell in order", text, err)
+	}
+}
+
 func TestWideTableKeepsEveryCellAccessibleInOrder(t *testing.T) {
 	withTranscript(t, assistantTurn(wideTable(60)), func(t *testing.T, h *harness) {
 		h.size = image.Pt(320, 400)
@@ -248,20 +268,7 @@ func TestWideTableKeepsEveryCellAccessibleInOrder(t *testing.T) {
 			want = append(want, cellValues(label, 60)...)
 		}
 		for _, dx := range []float32{0, 1 << 20} {
-			h.wheelTable(p, dx, 0)
-			s := h.ax.Tree.Snapshot()
-			first := h.ax.Find(t, "H0", platform.RoleColumnHeader)
-			last := h.ax.Find(t, "H59", platform.RoleColumnHeader)
-			if values := accessibleCells(t, p, s, first.Parent); !slices.Equal(values, want) {
-				t.Fatalf("after a %v px wheel the table holds %d cells starting %q, want %d cells in order", dx, len(values), values[:min(4, len(values))], len(want))
-			}
-			if first.Bounds.Empty() != (dx != 0) || last.Bounds.Empty() != (dx == 0) {
-				t.Fatalf("after a %v px wheel the first cell %v and the last cell %v are placed, want exactly one end on screen", dx, first.Bounds, last.Bounds)
-			}
-			text, err := h.ax.Tree.QueryTextRange(s, nativeRange(first, 0, last, len(last.Value)))
-			if err != nil || text != strings.Join(cellValues("H", 60), "\t") {
-				t.Fatalf("the header range reads %q, %v; want every cell in order", text, err)
-			}
+			h.checkAccessibleWideTable(p, want, dx)
 		}
 	})
 }

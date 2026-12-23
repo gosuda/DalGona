@@ -57,17 +57,21 @@ func (h *harness) paintedCaret() {
 		}
 	}
 	if caretRow != nil {
-		pl := *caretRow
-		at, _ := pl.layout.Caret(s.text, p.sel.Selection.Focus.Affinity)
-		if x := at.X - float32(pl.scrollX); x < pl.layout.Inset || x >= float32(pl.tableView()) {
-			h.t.Fatalf("the caret at byte %d is painted at %v px, outside the %d px view (scroll %d)", s.text, x, pl.tableView(), pl.scrollX)
-		}
-		if pl.scroll != nil && pl.scrollX != int(math.Round(float64(pl.scroll.scrollX))) {
-			h.t.Fatalf("the row is painted at scroll %d and stores %v", pl.scrollX, pl.scroll.scrollX)
-		}
+		h.checkPaintedCaret(*caretRow, s.text, p.sel.Selection.Focus.Affinity)
 		return
 	}
 	h.t.Fatalf("no painted row holds the caret at byte %d", s.text)
+}
+
+func (h *harness) checkPaintedCaret(pl placed, text int, affinity document.Affinity) {
+	h.t.Helper()
+	at, _ := pl.layout.Caret(text, affinity)
+	if x := at.X - float32(pl.scrollX); x < pl.layout.Inset || x >= float32(pl.tableView()) {
+		h.t.Fatalf("the caret at byte %d is painted at %v px, outside the %d px view (scroll %d)", text, x, pl.tableView(), pl.scrollX)
+	}
+	if pl.scroll != nil && pl.scrollX != int(math.Round(float64(pl.scroll.scrollX))) {
+		h.t.Fatalf("the row is painted at scroll %d and stores %v", pl.scrollX, pl.scroll.scrollX)
+	}
 }
 
 func (h *harness) tapCell(row placed, column int) {
@@ -104,6 +108,37 @@ func TestWideCellKeepsTheCaretInViewWhileExtendingTheSelection(t *testing.T) {
 	})
 }
 
+func focusInPlacedRow(p *pane, header placed) bool {
+	s, ok := p.resolve(p.sel.Selection.Focus)
+	return ok && s.text >= header.layout.Row.Start && s.text < header.layout.Row.End
+}
+
+func (h *harness) stepCaretAcrossRow(p *pane, header placed) int {
+	maxScroll := 0
+	for range 100 {
+		if !focusInPlacedRow(p, header) {
+			break
+		}
+		h.keyPress(key.NameRightArrow, 0)
+		h.paintedCaret()
+		maxScroll = max(maxScroll, tableRows(p)[0].scrollX)
+	}
+	return maxScroll
+}
+
+func (h *harness) stepCaretBackAcrossRow(p *pane, header placed) {
+	for range 100 {
+		if !focusInPlacedRow(p, header) {
+			break
+		}
+		h.keyPress(key.NameLeftArrow, 0)
+		h.paintedCaret()
+		if tableRows(p)[0].scrollX == 0 {
+			break
+		}
+	}
+}
+
 func TestQuotedWideTableKeepsTheKeyboardCaretInView(t *testing.T) {
 	withTranscript(t, assistantTurn(quoted(table(12, named("H"), named("r")))), func(t *testing.T, h *harness) {
 		h.size = image.Pt(320, 400)
@@ -111,32 +146,11 @@ func TestQuotedWideTableKeepsTheKeyboardCaretInView(t *testing.T) {
 		p := h.tr.panes[h.key]
 		h.tapCell(tableRows(p)[0], 0)
 		header := tableRows(p)[0]
-		inRow := func() bool {
-			s, ok := p.resolve(p.sel.Selection.Focus)
-			return ok && s.text >= header.layout.Row.Start && s.text < header.layout.Row.End
-		}
-		maxScroll := 0
-		for range 100 {
-			if !inRow() {
-				break
-			}
-			h.keyPress(key.NameRightArrow, 0)
-			h.paintedCaret()
-			maxScroll = max(maxScroll, tableRows(p)[0].scrollX)
-		}
+		maxScroll := h.stepCaretAcrossRow(p, header)
 		if maxScroll <= 0 {
 			t.Fatalf("stepping across the header row never scrolled the quoted table")
 		}
-		for range 100 {
-			if !inRow() {
-				break
-			}
-			h.keyPress(key.NameLeftArrow, 0)
-			h.paintedCaret()
-			if tableRows(p)[0].scrollX == 0 {
-				break
-			}
-		}
+		h.stepCaretBackAcrossRow(p, header)
 		if at := tableRows(p)[0].scroll.scrollX; at != 0 {
 			t.Fatalf("stepping back to the first column leaves the table at %v px, want 0", at)
 		}
@@ -165,6 +179,82 @@ func strip(img *image.RGBA, area image.Rectangle) []color.RGBA {
 	return out
 }
 
+func (h *harness) scrolledTableAreas(p *pane) ([]image.Rectangle, int) {
+	h.wheelTable(p, 1, 0)
+	h.wheelTable(p, -(1 << 20), 0)
+	rows := tableRows(p)
+	indent := int(rows[0].layout.Inset)
+	if indent <= 0 || rows[0].scroll == nil {
+		h.t.Fatalf("want an indented wide table, got indent %d and scroll %v", indent, rows[0].scroll)
+	}
+	var areas []image.Rectangle
+	for _, pl := range rows {
+		origin := pl.text.Add(image.Pt(0, pl.y))
+		areas = append(areas, image.Rectangle{Min: origin, Max: origin.Add(image.Pt(indent, pl.layout.Size().Y))})
+	}
+	return areas, indent
+}
+
+func (h *harness) checkScrolledRowsStayTogether(p *pane) {
+	h.wheelTable(p, 1<<20, 0)
+	for _, pl := range tableRows(p) {
+		if head := tableRows(p)[0]; pl.scrollX != head.scrollX || pl.clipWidth != head.clipWidth {
+			h.t.Errorf("row %d shows %d px at %d, the header row shows %d px at %d", pl.ref.Row, pl.clipWidth, pl.scrollX, head.clipWidth, head.scrollX)
+		}
+	}
+}
+
+func (h *harness) checkIndentStripStable(p *pane, shots *frameShots, areas []image.Rectangle) {
+	h.wheelTable(p, -(1 << 20), 0)
+	still := h.shot(shots)
+	h.wheelTable(p, 40, 0)
+	moved := h.shot(shots)
+	for row, area := range areas {
+		if !reflect.DeepEqual(strip(still, area), strip(moved, area)) {
+			h.t.Errorf("row %d changes inside its indent %v when the table scrolls", row, area)
+		}
+	}
+}
+
+func (h *harness) tapScrolledTableIndent(name string, p *pane, indent int, opened *[]string) {
+	if name != "quotation" {
+		return
+	}
+	body := tableRows(p)[1]
+	h.tap(f32.Pt(float32(body.text.X+indent-4), float32(body.y+body.text.Y)+body.layout.Height/2))
+	h.frame()
+	h.wait()
+	if len(*opened) != 0 {
+		h.t.Errorf("a click in the indent opened %q from text scrolled out of view", *opened)
+	}
+}
+
+func (h *harness) checkScrolledTableHomeEnd(p *pane) {
+	h.wheelTable(p, -(1 << 20), 0)
+	h.tapCell(tableRows(p)[0], 0)
+	h.keyPress(key.NameEnd, key.ModShift)
+	if at := tableRows(p)[0].scrollX; at <= 0 {
+		h.t.Fatalf("End leaves the table at %d px", at)
+	}
+	h.keyPress(key.NameHome, key.ModShift)
+	if at := tableRows(p)[0].scroll.scrollX; at != 0 {
+		h.t.Errorf("Home leaves the table at %v px, want 0", at)
+	}
+}
+
+func (h *harness) exerciseScrolledTable(name string, opened *[]string) {
+	h.size = image.Pt(320, 400)
+	h.settle()
+	p := h.tr.panes[h.key]
+	shots := newFrameShots(h.t, 320)
+	defer shots.release()
+	areas, indent := h.scrolledTableAreas(p)
+	h.checkScrolledRowsStayTogether(p)
+	h.checkIndentStripStable(p, shots, areas)
+	h.tapScrolledTableIndent(name, p, indent, opened)
+	h.checkScrolledTableHomeEnd(p)
+}
+
 func TestScrolledTableKeepsItsQuoteBarAndListMarker(t *testing.T) {
 	const address = "https://example.org/edge"
 	linked := func(column int) string {
@@ -182,60 +272,66 @@ func TestScrolledTableKeepsItsQuoteBarAndListMarker(t *testing.T) {
 			var opened []string
 			deps := Deps{OpenLink: func(target string) error { opened = append(opened, target); return nil }}
 			withTranscriptDeps(t, "", deps, assistantTurn(tc.source), func(t *testing.T, h *harness) {
-				h.size = image.Pt(320, 400)
-				h.settle()
-				p := h.tr.panes[h.key]
-				shots := newFrameShots(t, 320)
-				defer shots.release()
-				h.wheelTable(p, 1, 0)
-				h.wheelTable(p, -(1 << 20), 0)
-				rows := tableRows(p)
-				indent := int(rows[0].layout.Inset)
-				if indent <= 0 || rows[0].scroll == nil {
-					t.Fatalf("want an indented wide table, got indent %d and scroll %v", indent, rows[0].scroll)
-				}
-				var areas []image.Rectangle
-				for _, pl := range rows {
-					origin := pl.text.Add(image.Pt(0, pl.y))
-					areas = append(areas, image.Rectangle{Min: origin, Max: origin.Add(image.Pt(indent, pl.layout.Size().Y))})
-				}
-				h.wheelTable(p, 1<<20, 0)
-				for _, pl := range tableRows(p) {
-					if head := tableRows(p)[0]; pl.scrollX != head.scrollX || pl.clipWidth != head.clipWidth {
-						t.Errorf("row %d shows %d px at %d, the header row shows %d px at %d", pl.ref.Row, pl.clipWidth, pl.scrollX, head.clipWidth, head.scrollX)
-					}
-				}
-				h.wheelTable(p, -(1 << 20), 0)
-				still := h.shot(shots)
-				h.wheelTable(p, 40, 0)
-				moved := h.shot(shots)
-				for row, area := range areas {
-					if !reflect.DeepEqual(strip(still, area), strip(moved, area)) {
-						t.Errorf("row %d changes inside its indent %v when the table scrolls", row, area)
-					}
-				}
-				if tc.name == "quotation" {
-					body := tableRows(p)[1]
-					h.tap(f32.Pt(float32(body.text.X+indent-4), float32(body.y+body.text.Y)+body.layout.Height/2))
-					h.frame()
-					h.wait()
-					if len(opened) != 0 {
-						t.Errorf("a click in the indent opened %q from text scrolled out of view", opened)
-					}
-				}
-				h.wheelTable(p, -(1 << 20), 0)
-				h.tapCell(tableRows(p)[0], 0)
-				h.keyPress(key.NameEnd, key.ModShift)
-				if at := tableRows(p)[0].scrollX; at <= 0 {
-					t.Fatalf("End leaves the table at %d px", at)
-				}
-				h.keyPress(key.NameHome, key.ModShift)
-				if at := tableRows(p)[0].scroll.scrollX; at != 0 {
-					t.Errorf("Home leaves the table at %v px, want 0", at)
-				}
+				h.exerciseScrolledTable(tc.name, &opened)
 			})
 		})
 	}
+}
+
+func findTargetBlock(doc *document.Document, needle string) (int, int) {
+	block, offset := -1, -1
+	for i := range doc.Len() {
+		if at := strings.Index(doc.Block(i).Projection.Text, needle); at >= 0 {
+			block, offset = i, at
+		}
+	}
+	return block, offset
+}
+
+func checkTargetNotPainted(t *testing.T, p *pane, block int) {
+	t.Helper()
+	for _, pl := range p.placed {
+		if pl.ref.Block == block {
+			t.Fatal("the target block is already painted")
+		}
+	}
+}
+
+func findRevealSelection(t *testing.T, doc *document.Document, block, offset int) document.Selection {
+	t.Helper()
+	from, err := doc.At(block, offset, document.After)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := doc.At(block, offset+3, document.Before)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return document.Selection{Anchor: from, Focus: to}
+}
+
+func placedHoldsByte(pl placed, block, offset int) bool {
+	return pl.ref.Block == block && pl.layout != nil && offset >= pl.layout.Row.Start && offset < pl.layout.Row.End
+}
+
+func checkRevealCaret(t *testing.T, pl placed, offset int) {
+	t.Helper()
+	at, _ := pl.layout.Caret(offset, document.After)
+	if x := at.X - float32(pl.scrollX); x < 0 || x >= float32(pl.clipWidth) {
+		t.Fatalf("the first frame paints the match at %v px of a %d px view (painted scroll %d, stored %v)", x, pl.clipWidth, pl.scrollX, pl.scroll.scrollX)
+	}
+}
+
+func findRevealPainted(t *testing.T, p *pane, block, offset int) bool {
+	t.Helper()
+	for _, pl := range p.placed {
+		if !placedHoldsByte(pl, block, offset) {
+			continue
+		}
+		checkRevealCaret(t, pl, offset)
+		return true
+	}
+	return false
 }
 
 func TestFindRevealPaintsTheMatchOnTheFirstFrame(t *testing.T) {
@@ -252,38 +348,13 @@ func TestFindRevealPaintsTheMatchOnTheFirstFrame(t *testing.T) {
 				p := h.tr.panes[h.key]
 				h.wheelTranscript(p, -(1 << 20))
 				doc := p.order[0].doc
-				block, offset := -1, -1
-				for i := range doc.Len() {
-					if at := strings.Index(doc.Block(i).Projection.Text, "r20"); at >= 0 {
-						block, offset = i, at
-					}
-				}
-				for _, pl := range p.placed {
-					if pl.ref.Block == block {
-						t.Fatal("the target block is already painted")
-					}
-				}
-				from, err := doc.At(block, offset, document.After)
-				if err != nil {
-					t.Fatal(err)
-				}
-				to, err := doc.At(block, offset+3, document.Before)
-				if err != nil {
-					t.Fatal(err)
-				}
-				p.reveal(document.Selection{Anchor: from, Focus: to})
+				block, offset := findTargetBlock(doc, "r20")
+				checkTargetNotPainted(t, p, block)
+				p.reveal(findRevealSelection(t, doc, block, offset))
 				h.frame()
-				for _, pl := range p.placed {
-					if pl.ref.Block != block || pl.layout == nil || offset < pl.layout.Row.Start || offset >= pl.layout.Row.End {
-						continue
-					}
-					at, _ := pl.layout.Caret(offset, document.After)
-					if x := at.X - float32(pl.scrollX); x < 0 || x >= float32(pl.clipWidth) {
-						t.Fatalf("the first frame paints the match at %v px of a %d px view (painted scroll %d, stored %v)", x, pl.clipWidth, pl.scrollX, pl.scroll.scrollX)
-					}
-					return
+				if !findRevealPainted(t, p, block, offset) {
+					t.Fatal("the first frame does not paint the matched row")
 				}
-				t.Fatal("the first frame does not paint the matched row")
 			})
 		})
 	}

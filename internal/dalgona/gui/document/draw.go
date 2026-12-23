@@ -199,13 +199,22 @@ func (r *RowLayout) shapeSegment(gtx layout.Context, shaper *text.Shaper, t Typo
 		c.Advance, c.Ascent, c.Descent, c.Object = box.Width, box.Ascent, box.Descent, true
 		return append(clusters, c)
 	}
+	first := len(clusters)
+	clusters = r.shapeGlyphClusters(gtx, shaper, t, s, clusters)
+	if s.style&InlineCode != 0 || monospaced(r.block.Kind) {
+		r.alignWide(gtx, shaper, t, clusters[first:])
+	}
+	return clusters
+}
+
+func (r *RowLayout) shapeGlyphClusters(gtx layout.Context, shaper *text.Shaper, t Typography, s segment, clusters []Cluster) []Cluster {
+	source := r.block.Projection.Text
 	shaper.LayoutString(text.Parameters{
 		Font:     t.fontFor(r.block, s.style),
 		PxPerEm:  em(text.Parameters{}.PxPerEm, gtx.Sp(t.sizeFor(r.block, s.style))),
 		MaxWidth: 1 << 24,
 		Locale:   gtx.Locale,
 	}, source[s.text.Start:s.text.End])
-	first := len(clusters)
 	at := s.text.Start
 	current := r.emptyCluster(segment{text: Span{Start: at, End: at}, style: s.style})
 	for g, ok := shaper.NextGlyph(); ok; g, ok = shaper.NextGlyph() {
@@ -225,9 +234,6 @@ func (r *RowLayout) shapeSegment(gtx layout.Context, shaper *text.Shaper, t Typo
 	}
 	if n := len(clusters); n > 0 && clusters[n-1].Text.End < s.text.End {
 		clusters[n-1].Text.End = s.text.End
-	}
-	if s.style&InlineCode != 0 || monospaced(r.block.Kind) {
-		r.alignWide(gtx, shaper, t, clusters[first:])
 	}
 	return clusters
 }

@@ -42,37 +42,51 @@ func tableSource(columns int, cell func(row, column int) string) string {
 }
 
 func shortCell(row, column int) string {
-	return string(rune('a'+row)) + strconv.Itoa(column%10)
+	at := row % 26
+	return "abcdefghijklmnopqrstuvwxyz"[at:at+1] + strconv.Itoa(column%10)
 }
 
 func TestTableKeepsMinimumColumnsWhenTheyDoNotFit(t *testing.T) {
 	shaper := testShaper()
 	for _, columns := range []int{12, 60, 200} {
-		t.Run(strconv.Itoa(columns), func(t *testing.T) {
-			gtx := testContext(320, system.LTR)
-			b := markdown(t, "wide", tableSource(columns, shortCell)).Block(0)
-			minCol := float32(gtx.Dp(tableMinColWidth))
-			cols := MeasureTableColumns(gtx, shaper, b, testTypography())
-			if len(cols) != columns+1 {
-				t.Fatalf("got %d column edges, want %d", len(cols), columns+1)
-			}
-			for column := range columns {
-				if edge := float32(column) * minCol; cols[column] != edge {
-					t.Errorf("column %d starts at %v px in a 320 px block, want %v px so that every column keeps its %v px minimum", column, cols[column], edge, minCol)
-					break
-				}
-			}
-			r := ShapeRow(gtx, shaper, b, 1, testTypography())
-			for column := range columns {
-				if bounds := r.TableCellBounds(column); bounds.Empty() {
-					t.Errorf("column %d clips to %v and paints nothing", column, bounds)
-					break
-				}
-			}
-			if got := r.Size().X; got <= 320 {
-				t.Errorf("a %d column table is %d px wide in a 320 px block, want a table wider than the block", columns, got)
-			}
-		})
+		t.Run(strconv.Itoa(columns), func(t *testing.T) { checkMinimumColumns(t, shaper, columns) })
+	}
+}
+
+func checkMinimumColumns(t *testing.T, shaper *text.Shaper, columns int) {
+	t.Helper()
+	gtx := testContext(320, system.LTR)
+	b := markdown(t, "wide", tableSource(columns, shortCell)).Block(0)
+	minCol := float32(gtx.Dp(tableMinColWidth))
+	cols := MeasureTableColumns(gtx, shaper, b, testTypography())
+	if len(cols) != columns+1 {
+		t.Fatalf("got %d column edges, want %d", len(cols), columns+1)
+	}
+	assertMinimumColumnEdges(t, cols, columns, minCol)
+	r := ShapeRow(gtx, shaper, b, 1, testTypography())
+	assertVisibleTableColumns(t, r, columns)
+	if got := r.Size().X; got <= 320 {
+		t.Errorf("a %d column table is %d px wide in a 320 px block, want a table wider than the block", columns, got)
+	}
+}
+
+func assertMinimumColumnEdges(t *testing.T, cols []float32, columns int, minCol float32) {
+	t.Helper()
+	for column := range columns {
+		if edge := float32(column) * minCol; cols[column] != edge {
+			t.Errorf("column %d starts at %v px in a 320 px block, want %v px so that every column keeps its %v px minimum", column, cols[column], edge, minCol)
+			break
+		}
+	}
+}
+
+func assertVisibleTableColumns(t *testing.T, r *RowLayout, columns int) {
+	t.Helper()
+	for column := range columns {
+		if bounds := r.TableCellBounds(column); bounds.Empty() {
+			t.Errorf("column %d clips to %v and paints nothing", column, bounds)
+			break
+		}
 	}
 }
 

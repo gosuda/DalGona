@@ -259,7 +259,7 @@ func (t *Transcript) paintText(f *frame, info *placed, b document.Block, diff di
 		rl.PaintChrome(cgtx, f.env.Shaper, palette)
 		view := clip.Rect{Min: image.Pt(inset, 0), Max: image.Pt(width, rl.Size().Y)}.Push(gtx.Ops)
 		shift := op.Offset(image.Pt(-x, 0)).Push(gtx.Ops)
-		t.paintContent(cgtx, f, b, rl, ink, palette)
+		t.paintContent(cgtx, f, b, rl, ink)
 		shift.Pop()
 		view.Pop()
 		info.scroll, info.scrollX, info.clipLeft, info.clipWidth = scroll, x, inset, width
@@ -277,10 +277,11 @@ func (t *Transcript) paintText(f *frame, info *placed, b document.Block, diff di
 func (t *Transcript) paintRow(gtx layout.Context, f *frame, b document.Block, rl *document.RowLayout, ink color.NRGBA) {
 	palette := documentPalette(t.palette, ink)
 	rl.PaintChrome(gtx, f.env.Shaper, palette)
-	t.paintContent(gtx, f, b, rl, ink, palette)
+	t.paintContent(gtx, f, b, rl, ink)
 }
 
-func (t *Transcript) paintContent(gtx layout.Context, f *frame, b document.Block, rl *document.RowLayout, ink color.NRGBA, palette document.Palette) {
+func (t *Transcript) paintContent(gtx layout.Context, f *frame, b document.Block, rl *document.RowLayout, ink color.NRGBA) {
+	palette := documentPalette(t.palette, ink)
 	rl.PaintContent(gtx, f.env.Shaper, palette, f.pane.selectedSpan(f.row, f.ref.Block, b.Rows[f.ref.Row]))
 	t.paintFormulas(gtx, b, rl, ink)
 	t.underline(f.gtx, f.row, b, f.ref.Row, rl)

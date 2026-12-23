@@ -102,6 +102,7 @@ func (r *row) blockScroll(block int, kind document.Kind) *hscroll {
 		}
 	case document.KindTable:
 		return r.sourceActions.tables[block]
+	case document.KindParagraph, document.KindHeading, document.KindRule, document.KindHTML, document.KindFigure, document.KindMath, document.KindNotice, document.KindDiff:
 	}
 	return nil
 }
