@@ -1,5 +1,6 @@
 <script lang="ts">
-import { messageOrTranscript } from "#lib/focus.ts";
+import { untrack } from "svelte";
+import { openLayer } from "#lib/focus.ts";
 import { isImeKey } from "#lib/ime.ts";
 import { errorMessage } from "#lib/session/connection.svelte.ts";
 import type { Session } from "#lib/session.svelte.ts";
@@ -20,7 +21,6 @@ let { session, open }: Props = $props();
 const titleId = $props.id();
 let dialog = $state<HTMLDialogElement>();
 let input = $state<HTMLInputElement>();
-let opener: HTMLElement | null = null;
 let composing = $state(false);
 let heldEscape = false;
 let question = $state("");
@@ -29,43 +29,19 @@ let busy = $state(false);
 let error = $state("");
 let seq = 0;
 
+const shown = $derived(open);
+
+function show(node: HTMLDialogElement): () => void {
+	const release = openLayer(() => node);
+	node.show();
+	(input ?? node).focus();
+	return () => release(() => node.close());
+}
+
 $effect(() => {
 	const node = dialog;
-	if (node === undefined) return;
-	if (open && !node.open) {
-		opener =
-			document.activeElement instanceof HTMLElement
-				? document.activeElement
-				: null;
-		node.show();
-		(input ?? node).focus();
-	} else if (!open && node.open) {
-		const activeElement = document.activeElement;
-		const focusWasInside =
-			activeElement instanceof Node && node.contains(activeElement);
-		node.close();
-		if (
-			focusWasInside ||
-			activeElement === null ||
-			activeElement === document.body ||
-			document.activeElement !== activeElement
-		) {
-			if (
-				opener !== null &&
-				opener !== document.body &&
-				opener.isConnected &&
-				!opener.matches(":disabled")
-			) {
-				opener.focus();
-			} else {
-				const fallback = messageOrTranscript();
-				fallback?.focus({
-					preventScroll: fallback.id === "transcript",
-				});
-			}
-		}
-		opener = null;
-	}
+	if (node === undefined || !shown) return;
+	return untrack(() => show(node));
 });
 
 function revealFocus(event: FocusEvent): void {
@@ -90,7 +66,6 @@ function revealFocus(event: FocusEvent): void {
 		)
 	)
 		return;
-	opener = target;
 	session.closePanel();
 }
 

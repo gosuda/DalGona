@@ -1,5 +1,5 @@
 <script lang="ts">
-import { tick } from "svelte";
+import { tick, untrack } from "svelte";
 import { MediaQuery, SvelteMap } from "svelte/reactivity";
 import DiffCard from "#lib/components/DiffCard.svelte";
 import { hunkLineIndexes, parseDiff } from "#lib/diff.ts";
@@ -13,6 +13,7 @@ import {
 	stepSpring,
 	type VelocitySample,
 } from "#lib/fluid.ts";
+import { openLayer } from "#lib/focus.ts";
 import { isImeKey } from "#lib/ime.ts";
 import { countLabel } from "#lib/labels.ts";
 import { approvalText } from "#lib/text/display.ts";
@@ -28,6 +29,7 @@ interface Props {
 	readonly threadId?: string | null;
 	readonly files: readonly ChangedFileEntry[];
 	readonly onClose: () => void;
+	readonly trigger?: () => HTMLElement | undefined;
 	readonly onInspectFlow?: (symbol?: string, path?: string) => void;
 	readonly onOpenSource?: (source: {
 		threadId: string;
@@ -44,6 +46,7 @@ let {
 	threadId = null,
 	files,
 	onClose,
+	trigger,
 	onInspectFlow,
 	onOpenSource,
 }: Props = $props();
@@ -303,6 +306,16 @@ $effect(() => {
 	) {
 		selectedPath = null;
 	}
+});
+
+const shown = $derived(open);
+
+$effect(() => {
+	if (!shown) return;
+	return untrack(() => {
+		const release = openLayer(() => sheetDialog ?? drawerEl, trigger);
+		return () => release(() => sheetDialog?.close());
+	});
 });
 
 $effect(() => {

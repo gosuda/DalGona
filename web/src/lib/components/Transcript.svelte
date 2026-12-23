@@ -10,7 +10,7 @@ import ThinkingRow from "#lib/components/rows/ThinkingRow.svelte";
 import ToolCard from "#lib/components/rows/ToolCard.svelte";
 import type { RowProps } from "#lib/components/rows/types.ts";
 import StateTag from "#lib/components/StateTag.svelte";
-import { handoffFocus, messageOrTranscript } from "#lib/focus.ts";
+import { handoffFocus, messageOrTranscript, openLayer } from "#lib/focus.ts";
 import { isImeKey } from "#lib/ime.ts";
 import {
 	initialScrollFollow,
@@ -194,7 +194,14 @@ let searchOpen = $state(false);
 let searchQuery = $state("");
 let searchIndex = $state(0);
 let searchInput = $state<HTMLInputElement>();
-let searchOpener: HTMLElement | null = null;
+let searchBar = $state<HTMLElement>();
+$effect(() => {
+	if (!searchOpen) return;
+	return untrack(() => {
+		const release = openLayer(() => searchBar);
+		return () => release();
+	});
+});
 const matchKeys = $derived(
 	searchOpen ? findTranscriptMatches(entries.slice(0, -1), searchQuery) : [],
 );
@@ -457,20 +464,9 @@ function openReview(index: number): void {
 	reviewKey = key === undefined ? null : { threadId, key };
 }
 
-function validSearchOpener(element: Element | null): HTMLElement | null {
-	if (!(element instanceof HTMLElement)) return null;
-	if (!element.isConnected || element === document.body) return null;
-	if (element.closest("dialog") !== null) return null;
-	if (element.matches(":disabled")) return null;
-	return element;
-}
-
 export function openSearch(): void {
 	if (threadId === null) return;
-	if (!searchOpen) {
-		searchOpener = validSearchOpener(document.activeElement);
-		searchOpen = true;
-	}
+	searchOpen = true;
 	void tick().then(() => {
 		searchInput?.focus();
 		searchInput?.select();
@@ -481,17 +477,6 @@ function closeSearch(): void {
 	searchOpen = false;
 	searchQuery = "";
 	searchIndex = 0;
-	const opener = searchOpener ?? messageOrTranscript();
-	searchOpener = null;
-	if (
-		opener?.isConnected &&
-		!opener.matches(":disabled") &&
-		opener.closest("dialog:not([open])") === null
-	) {
-		opener.focus({ preventScroll: opener.id === "transcript" });
-		if (document.activeElement === opener) return;
-	}
-	viewport?.focus({ preventScroll: true });
 }
 
 function stepSearch(delta: number): void {
@@ -582,7 +567,7 @@ function jumpToLatest(): void {
 
 <section id="transcript" class="transcript" aria-label="Transcript" tabindex="-1" bind:this={viewport}>
 	{#if searchOpen && threadId !== null}
-		<div class="transcript-search frosted-chrome" role="search" aria-label="Search transcript">
+		<div bind:this={searchBar} class="transcript-search frosted-chrome" role="search" aria-label="Search transcript">
 			<input
 				bind:this={searchInput}
 				type="search"

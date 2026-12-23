@@ -21,7 +21,7 @@ import SubagentDock from "#lib/components/SubagentDock.svelte";
 import ThreadHeader from "#lib/components/ThreadHeader.svelte";
 import ThreadList from "#lib/components/ThreadList.svelte";
 import Transcript from "#lib/components/Transcript.svelte";
-import { messageOrTranscript } from "#lib/focus.ts";
+import { messageOrTranscript, openLayer, restoreFocus } from "#lib/focus.ts";
 import { threadHue } from "#lib/hue.ts";
 import { isImeKey } from "#lib/ime.ts";
 import { type StateKey, stateKey, threadTitle } from "#lib/labels.ts";
@@ -149,19 +149,6 @@ function savePosition(): () => void {
 	};
 }
 
-function restoreFocus(opener: HTMLElement | null): void {
-	if (
-		opener?.isConnected &&
-		opener !== document.body &&
-		!opener.closest("[inert], [hidden], dialog:not([open])") &&
-		!opener.matches(":disabled")
-	) {
-		opener.focus({ preventScroll: true });
-		if (document.activeElement === opener) return;
-	}
-	messageOrTranscript()?.focus({ preventScroll: true });
-}
-
 interface ReaderReturn {
 	thread: string | null;
 	restore: () => Promise<void>;
@@ -193,7 +180,7 @@ function saveReader(): ReaderReturn {
 			drawerOpen = drawer && narrowViewport.current;
 			await tick();
 			if (thread !== session.activeThreadId || reviewRequest !== null) return;
-			restoreFocus(opener instanceof HTMLElement ? opener : null);
+			restoreFocus([opener]);
 			if (selection?.field.isConnected)
 				selection.field.setSelectionRange(
 					selection.start,
@@ -251,8 +238,9 @@ function backToReader(): void {
 }
 
 function showReview(dialog: HTMLDialogElement): () => void {
+	const release = openLayer(() => dialog);
 	dialog.showModal();
-	return () => dialog.close();
+	return () => release(() => dialog.close());
 }
 let reviewDialog = $state<HTMLDialogElement>();
 $effect(() => {
@@ -338,11 +326,9 @@ function backToFiles(): void {
 function closeFileSurface(): void {
 	if (filesSheetSuspended) return;
 	fileReturn = null;
-	closeFilesDrawer(true);
+	filesDrawerOpen = false;
 }
-let sidebarTrigger = $state<HTMLButtonElement>();
 let filesTrigger = $state<HTMLButtonElement>();
-let moreTrigger = $state<HTMLButtonElement>();
 let transcriptView = $state<{ openSearch: () => void }>();
 let headerHeight = $state(0);
 let dockHeight = $state(0);
@@ -574,7 +560,7 @@ $effect.pre(() => {
 					session.currentRequest === null &&
 					!reviewRequest
 				)
-					restoreFocus(opener);
+					restoreFocus([opener]);
 			});
 		}
 	});
@@ -616,7 +602,7 @@ async function dismissNotice(id: number): Promise<void> {
 			return;
 		}
 	}
-	restoreFocus(opener);
+	restoreFocus([opener]);
 }
 $effect.pre(() => {
 	if (focusHeldFor && !modalOpen && !readerDeferred && !returning)
@@ -652,7 +638,7 @@ function isTyping(target: EventTarget | null): boolean {
 }
 
 $effect(() => {
-	if (!narrowViewport.current && drawerOpen) closeDrawer();
+	if (!narrowViewport.current) drawerOpen = false;
 });
 
 function toggleSidebar(): void {
@@ -667,13 +653,7 @@ function toggleSidebar(): void {
 		sidebarOpen = !sidebarOpen;
 		return;
 	}
-	if (drawerOpen) closeDrawer();
-	else drawerOpen = true;
-}
-
-function closeDrawer(): void {
-	drawerOpen = false;
-	void tick().then(() => sidebarTrigger?.focus());
+	drawerOpen = !drawerOpen;
 }
 
 function leaveDrawer(): void {
@@ -693,20 +673,6 @@ function toggleFilesDrawer(): void {
 		return;
 	}
 	filesDrawerOpen = !filesDrawerOpen;
-}
-
-function closeFilesDrawer(restoreFocus = false): void {
-	filesDrawerOpen = false;
-	if (!restoreFocus) return;
-	void tick().then(() => {
-		const target = narrowViewport.current ? moreTrigger : filesTrigger;
-		if (target?.isConnected && !target.disabled) {
-			target.focus({ preventScroll: true });
-			if (document.activeElement === target) return;
-		}
-		const fallback = messageOrTranscript();
-		fallback?.focus({ preventScroll: fallback.id === "transcript" });
-	});
 }
 
 function selectSidebarThread(threadId: string): void {
@@ -885,7 +851,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 		!paletteOpen
 	) {
 		event.preventDefault();
-		closeDrawer();
+		drawerOpen = false;
 		return;
 	}
 	if (event.key !== "?") return;
@@ -923,7 +889,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 		<div
 			class="drawer-scrim"
 			aria-hidden="true"
-			onpointerdown={closeDrawer}
+			onpointerdown={() => (drawerOpen = false)}
 		></div>
 	{/if}
 	<ThreadList
@@ -946,7 +912,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 		onNew={startSidebarThread}
 		onSelect={selectSidebarThread}
 		onLoadMore={() => void session.loadMoreThreads()}
-		onCloseDrawer={closeDrawer}
+		onCloseDrawer={() => (drawerOpen = false)}
 		{drawerOpen}
 	/>
 
@@ -1013,7 +979,6 @@ function onWindowKeydown(event: KeyboardEvent): void {
 			{/snippet}
 			{#if stackedHeader.current}{@render heading()}{/if}
 			<button
-				bind:this={sidebarTrigger}
 				type="button"
 				class="quiet sidebar-toggle"
 				aria-controls="sidebar-nav"
@@ -1062,7 +1027,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				{/if}
 			{/snippet}
 			{#if !narrowViewport.current}{@render actions()}{/if}
-			<button class="quiet more-trigger" type="button" bind:this={moreTrigger} popovertarget="thread-actions">More</button>
+			<button class="quiet more-trigger" type="button" popovertarget="thread-actions">More</button>
 			<div id="thread-actions" popover="auto">
 				{#if narrowViewport.current}
 					{#if session.notices.length > 0 || session.waitingElsewhere.count > 0}
@@ -1081,10 +1046,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 							class="quiet"
 							popovertarget="thread-actions"
 							popovertargetaction="hide"
-							onclick={() => {
-								moreTrigger?.focus({ preventScroll: true });
-								transcriptView?.openSearch();
-							}}
+							onclick={() => transcriptView?.openSearch()}
 						>Search transcript</button>
 					{/if}
 					<button
@@ -1138,6 +1100,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				threadId={session.activeThreadId}
 				files={changedFiles}
 				onClose={closeFileSurface}
+				trigger={() => filesTrigger}
 				onOpenSource={openFileSource}
 				onInspectFlow={(symbol, path) => session.openFlow(symbol, path)}
 			/>

@@ -3,7 +3,7 @@ import { untrack } from "svelte";
 import DiffCard from "#lib/components/DiffCard.svelte";
 import { pressIdentity } from "#lib/decisionPress.ts";
 import { scrollDetails } from "#lib/decisionScroll.ts";
-import { handoffFocus } from "#lib/focus.ts";
+import { handoffFocus, isDrafting } from "#lib/focus.ts";
 import { isImeKey } from "#lib/ime.ts";
 import { approvalText } from "#lib/text/display.ts";
 import type {
@@ -185,7 +185,7 @@ let focusedRequest: ApprovalRequest | undefined;
 $effect(() => {
 	if (request === focusedRequest || holdFocus || !heading) return;
 	focusedRequest = request;
-	heading.focus();
+	if (!isDrafting()) heading.focus();
 });
 
 $effect(() => {
@@ -234,7 +234,7 @@ $effect(() => {
 function reportStale(): void {
 	staleNotice = true;
 	onStale?.();
-	if (!holdFocus) heading?.focus();
+	if (!holdFocus && !isDrafting()) heading?.focus();
 }
 
 function takePressed(event?: MouseEvent): {

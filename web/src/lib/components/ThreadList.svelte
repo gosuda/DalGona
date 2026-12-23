@@ -1,6 +1,7 @@
 <script lang="ts">
+import { untrack } from "svelte";
 import ThreadIdentity from "#lib/components/ThreadIdentity.svelte";
-import { handoffFocus, messageOrTranscript } from "#lib/focus.ts";
+import { handoffFocus, messageOrTranscript, openLayer } from "#lib/focus.ts";
 import { threadHue } from "#lib/hue.ts";
 import { waitingReason } from "#lib/labels.ts";
 import { oneLine } from "#lib/oneLine.ts";
@@ -69,11 +70,17 @@ let {
 
 const uid = $props.id();
 let closeButton = $state<HTMLButtonElement>();
+let sidebar = $state<HTMLElement>();
 function sidebarFocusTarget(): HTMLElement | undefined {
 	return drawerOpen ? closeButton : messageOrTranscript();
 }
 $effect(() => {
-	if (drawerOpen) closeButton?.focus();
+	if (!drawerOpen) return;
+	return untrack(() => {
+		const release = openLayer(() => sidebar);
+		closeButton?.focus();
+		return () => release();
+	});
 });
 const emptyRequests: readonly ServerRequest[] = [];
 const emptyKnownChildren: KnownChildThreads = {};
@@ -428,7 +435,7 @@ function reviewLabel(head: ServerRequest): string {
 	</li>
 {/snippet}
 <svelte:window onpointerup={releasePointer} onpointercancel={releasePointer} onblur={releasePointerAfterLoss} />
-<div id="sidebar-nav" class="sidebar" role={drawerOpen ? "dialog" : "complementary"} aria-modal={drawerOpen ? "true" : undefined} aria-label="Thread navigation">
+<div bind:this={sidebar} id="sidebar-nav" class="sidebar" role={drawerOpen ? "dialog" : "complementary"} aria-modal={drawerOpen ? "true" : undefined} aria-label="Thread navigation">
 	<header class="brand">
 		<h1>dalgona</h1>
 		<div class="brand-actions">

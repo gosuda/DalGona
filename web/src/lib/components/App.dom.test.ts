@@ -2165,7 +2165,7 @@ describe("return to reading", () => {
 		vi.stubGlobal("matchMedia", (media: string) => ({
 			media,
 			matches:
-				media.includes("max-width: 70rem") ||
+				(width <= 70 && media.includes("max-width: 70rem")) ||
 				(width <= 52 && media.includes("max-width: 52rem")),
 			addEventListener: () => undefined,
 			removeEventListener: () => undefined,
@@ -2236,15 +2236,49 @@ describe("return to reading", () => {
 		await user.tab();
 		await user.tab();
 		await user.tab();
-		expect(document.activeElement).toBe(
-			screen.getByRole("button", { name: "Files · 2" }),
-		);
+		const files = screen.getByRole("button", { name: "Files · 2" });
+		expect(document.activeElement).toBe(files);
 		await user.keyboard("{Enter}");
+		vi.spyOn(files, "focus").mockImplementation(() => undefined);
 		within(dialog()).getByRole("searchbox").focus();
 		await user.keyboard("{Escape}");
 		expect(document.activeElement).toBe(more);
 		session.stop();
 	});
+
+	test.each([
+		[48, "More"],
+		[60, "Files · 2"],
+		[80, "Files · 2"],
+	] as const)(
+		"Ctrl+Shift+D inside Changed Files at %irem returns focus to %s",
+		async (width, name) => {
+			const { session } = renderFileChanges(width);
+			const target = screen.getByRole("button", { name });
+			if (name === "More") {
+				vi.spyOn(
+					screen.getByRole("button", { name: "Files · 2" }),
+					"focus",
+				).mockImplementation(() => undefined);
+			}
+			const shortcut = { key: "D", ctrlKey: true, shiftKey: true };
+			const message = screen.getByRole("textbox", { name: "Message" });
+			message.focus();
+			await fireEvent.keyDown(message, shortcut);
+			await tick();
+			const filter = screen.getByRole("searchbox", {
+				name: "Filter changed files",
+			});
+			filter.focus();
+			expect(document.activeElement).toBe(filter);
+
+			await fireEvent.keyDown(filter, shortcut);
+			await tick();
+			expect(filter.isConnected).toBe(false);
+			expect(document.activeElement).toBe(target);
+			session.stop();
+		},
+	);
 
 	test.each(["collapsed", "duplicate"] as const)(
 		"Open source centers the selected raw hunk for a %s change",
@@ -3271,10 +3305,10 @@ describe("collapsible sidebar, mobile drawer, and subagent attention bubbling", 
 			more.focus();
 			await user.keyboard("{Enter}");
 			await user.tab();
-			expect(document.activeElement).toBe(
-				screen.getByRole("button", { name: "Search transcript" }),
-			);
+			const item = screen.getByRole("button", { name: "Search transcript" });
+			expect(document.activeElement).toBe(item);
 			await user.keyboard("{Enter}");
+			vi.spyOn(item, "focus").mockImplementation(() => undefined);
 			const search = screen.getByRole("searchbox", {
 				name: "Search transcript",
 			});

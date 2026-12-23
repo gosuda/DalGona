@@ -1,6 +1,6 @@
 <script lang="ts">
-import { getContext, onDestroy, type Snippet } from "svelte";
-import { messageOrTranscript } from "#lib/focus.ts";
+import { getContext, onDestroy, type Snippet, untrack } from "svelte";
+import { openLayer } from "#lib/focus.ts";
 import { isImeKey } from "#lib/ime.ts";
 import { Session } from "#lib/session.svelte.ts";
 
@@ -14,12 +14,6 @@ interface Props {
 	readonly wide?: boolean;
 }
 
-interface FieldSelection {
-	readonly start: number;
-	readonly end: number;
-	readonly direction: "forward" | "backward" | "none" | null;
-}
-
 let {
 	title,
 	open,
@@ -31,8 +25,6 @@ let {
 }: Props = $props();
 const titleId = $props.id();
 let dialog = $state<HTMLDialogElement>();
-let opener: HTMLElement | null = null;
-let openerSelection: FieldSelection | null = null;
 let composing = $state(false);
 const visible = $derived(open || composing);
 let heldEscape = false;
@@ -63,105 +55,29 @@ function endComposition(): void {
 
 onDestroy(endComposition);
 
-function fieldSelection(node: HTMLElement): FieldSelection | null {
-	if (
-		!(node instanceof HTMLTextAreaElement) &&
-		!(node instanceof HTMLInputElement)
-	)
-		return null;
-	const { selectionStart, selectionEnd, selectionDirection } = node;
-	if (selectionStart === null || selectionEnd === null) return null;
-	return {
-		start: selectionStart,
-		end: selectionEnd,
-		direction: selectionDirection,
-	};
-}
-
-function restoreSelection(node: HTMLElement): void {
-	if (openerSelection === null) return;
-	if (
-		!(node instanceof HTMLTextAreaElement) &&
-		!(node instanceof HTMLInputElement)
-	)
-		return;
-	const end = Math.min(openerSelection.end, node.value.length);
-	const start = Math.min(openerSelection.start, end);
-	node.setSelectionRange(start, end, openerSelection.direction ?? "none");
-}
-
-function topmostOpenDialog(): HTMLDialogElement | null {
-	const dialogs = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
-	return dialogs[dialogs.length - 1] ?? null;
-}
-
-function usableOpener(
-	node: HTMLElement | null,
-	top: HTMLDialogElement | null,
-): node is HTMLElement {
-	if (node === null) return false;
-	const ancestorDialog = node.closest("dialog");
-	if (
-		ancestorDialog !== null &&
-		!(ancestorDialog instanceof HTMLDialogElement && ancestorDialog.open)
-	)
-		return false;
-	return (
-		node !== document.body &&
-		node.isConnected &&
-		!node.matches(":disabled") &&
-		node.inert !== true &&
-		node.closest("[inert]") === null &&
-		(top === null || top.contains(node))
-	);
+function show(node: HTMLDialogElement): () => void {
+	heldEscape = false;
+	const release = openLayer(() => node);
+	node.showModal();
+	(
+		node.querySelector<HTMLElement>(
+			".panel-body button:not(:disabled), .panel-body a[href], .panel-body input:not(:disabled), .panel-body select:not(:disabled), .panel-body textarea:not(:disabled), .panel-body summary, .panel-body [tabindex]:not([tabindex='-1'])",
+		) ?? node
+	)?.focus();
+	return () =>
+		release(() => {
+			const selection = document.getSelection();
+			if (selection && node.contains(selection.anchorNode)) {
+				selection.removeAllRanges();
+			}
+			node.close();
+		});
 }
 
 $effect(() => {
 	const node = dialog;
-	if (node === undefined) return;
-	if (visible && !node.open) {
-		heldEscape = false;
-		opener =
-			document.activeElement instanceof HTMLElement
-				? document.activeElement
-				: null;
-		openerSelection = opener === null ? null : fieldSelection(opener);
-		node.showModal();
-		(
-			node.querySelector<HTMLElement>(
-				".panel-body button:not(:disabled), .panel-body a[href], .panel-body input:not(:disabled), .panel-body select:not(:disabled), .panel-body textarea:not(:disabled), .panel-body summary, .panel-body [tabindex]:not([tabindex='-1'])",
-			) ?? node
-		)?.focus();
-	} else if (!visible && node.open) {
-		const selection = document.getSelection();
-		if (selection && node.contains(selection.anchorNode)) {
-			selection.removeAllRanges();
-		}
-		node.close();
-		const top = topmostOpenDialog();
-		const active = document.activeElement;
-		const inTop =
-			top !== null &&
-			active instanceof HTMLElement &&
-			active !== top &&
-			top.contains(active);
-		if (!inTop || active === opener) {
-			if (usableOpener(opener, top)) {
-				opener.focus({ preventScroll: true });
-				restoreSelection(opener);
-			} else {
-				const fallback = messageOrTranscript();
-				if (
-					fallback !== undefined &&
-					(top === null || top.contains(fallback))
-				) {
-					fallback.focus({ preventScroll: true });
-				}
-			}
-		}
-		opener = null;
-		openerSelection = null;
-	}
+	if (node === undefined || !visible) return;
+	return untrack(() => show(node));
 });
 
 function onKey(event: KeyboardEvent): void {

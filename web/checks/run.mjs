@@ -944,6 +944,7 @@ async function run(browser, url) {
 		"mounts/CommandPalette.mjs",
 		"mounts/Composer.mjs",
 		"mounts/DecisionHost.mjs",
+		"mounts/Focus.mjs",
 		"mounts/Panel.mjs",
 		"mounts/ThreadHeader.mjs",
 		"mounts/ThreadIdentity.mjs",

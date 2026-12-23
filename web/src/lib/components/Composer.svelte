@@ -41,7 +41,7 @@ import {
 	saveLocalDraft,
 	searchHistoryReverse,
 } from "#lib/composer-power.ts";
-import { handoffFocus } from "#lib/focus.ts";
+import { handoffFocus, restoreFocus } from "#lib/focus.ts";
 import { isImeKey } from "#lib/ime.ts";
 import { errorSentence } from "#lib/session/connection.svelte.ts";
 import { effortView } from "#lib/session/effort.ts";
@@ -570,11 +570,11 @@ function pickerTriggerOf(kind: PickerKind): HTMLButtonElement | undefined {
 	return sandboxTrigger;
 }
 
-function closePicker(restoreFocus = false): void {
+function closePicker(refocus = false): void {
 	const current = openPicker;
 	openPicker = null;
-	if (restoreFocus && current !== null) {
-		pickerTriggerOf(current)?.focus();
+	if (refocus && current !== null) {
+		restoreFocus([pickerTriggerOf(current) ?? null]);
 	}
 }
 

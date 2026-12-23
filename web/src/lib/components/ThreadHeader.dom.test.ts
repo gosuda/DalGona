@@ -149,8 +149,12 @@ describe("ThreadHeader", () => {
 			name: /Waiting.*needs approval.*2 waiting threads.*1 more reason/,
 		});
 		expect(button.querySelector(".tag")).toBeNull();
-		expect(button.parentElement?.querySelector(".tag")?.textContent).toContain(
-			"Waiting",
+		expect(button.parentElement?.querySelector(".tag")?.textContent).toBe(
+			"? Waiting",
+		);
+		expect(button.querySelector(".waiting-mark")).toBeNull();
+		expect(button.getAttribute("aria-label")).toBe(
+			"Waiting · needs approval · 2 waiting threads · 1 more reason",
 		);
 		expect(container.querySelectorAll(".waiting-button")).toHaveLength(1);
 		const visibleText = (button.textContent ?? "").replace(/\s+/g, " ").trim();
@@ -189,13 +193,44 @@ describe("ThreadHeader", () => {
 				waitingCount: 1,
 			}),
 		});
-		expect(
-			getByRole("button", {
-				name: /Waiting.*needs an answer.*1 waiting thread/,
-			}),
-		).toBeTruthy();
+		const button = getByRole("button", {
+			name: /Waiting.*needs an answer.*1 waiting thread/,
+		});
+		expect(container.querySelector(".identity-row .tag")?.textContent).toBe(
+			"? Waiting",
+		);
+		expect(button.querySelector(".waiting-mark")).toBeNull();
+		const identityRowText =
+			container.querySelector(".identity-row")?.textContent ?? "";
+		expect(identityRowText.match(/Waiting/g) ?? []).toHaveLength(1);
+		expect(button.getAttribute("aria-label")).toBe(
+			"Waiting · needs an answer · 1 waiting thread",
+		);
 		expect(container.textContent).not.toContain("more reason");
 		expect(container.textContent).not.toContain("more waiting");
+	});
+
+	test("a question wait with no count still reads ? Waiting once and keeps the button name", () => {
+		const { container, getByRole } = render(ThreadHeader, {
+			props: props({
+				state: "awaitingApproval",
+				identity: identity({
+					state: "awaitingApproval",
+					reason: "needs an answer",
+				}),
+				waitingCount: 0,
+			}),
+		});
+		const button = getByRole("button", {
+			name: "Waiting · needs an answer",
+		});
+		expect(container.querySelector(".identity-row .tag")?.textContent).toBe(
+			"? Waiting",
+		);
+		const identityRowText =
+			container.querySelector(".identity-row")?.textContent ?? "";
+		expect(identityRowText.match(/Waiting/g) ?? []).toHaveLength(1);
+		expect(button.querySelector(".waiting-mark")).toBeNull();
 	});
 
 	test("one waiting thread with multiple remaining causes keeps the thread and reason counts independent", () => {
@@ -244,6 +279,7 @@ describe("ThreadHeader", () => {
 		const button = getByRole("button", {
 			name: "Waiting · 3 waiting threads",
 		});
+		expect(button.querySelector(".waiting-mark")?.textContent).toBe("?");
 		expect(container.querySelectorAll(".waiting-button")).toHaveLength(1);
 		expect(container.querySelector(".waiting-reason")).toBeNull();
 		expect(container.querySelector(".waiting-remaining")).toBeNull();
@@ -271,6 +307,7 @@ describe("ThreadHeader", () => {
 		const button = getByRole("button", {
 			name: /Waiting.*2 waiting threads/,
 		});
+		expect(button.querySelector(".waiting-mark")?.textContent).toBe("?");
 		expect(container.querySelectorAll(".waiting-button")).toHaveLength(1);
 		const visibleText = (button.textContent ?? "").replace(/\s+/g, " ").trim();
 		expect(visibleText).toContain("Waiting");
