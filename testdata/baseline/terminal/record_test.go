@@ -960,6 +960,7 @@ func (screens replayScreens) feed(t *testing.T, turn rpc.Turn, capture bool) str
 			screens.send(t, "item/agentMessage/delta", fmt.Sprintf(`{"threadId":"t1","turnId":%s,"itemId":"a1","delta":%s}`, id, replayQuote(t, chunk)))
 		}
 		if capture && item.Text != "" {
+			screens.drain(t)
 			tail = strings.TrimSpace(ansi.Strip(screens[0].m.View().Content))
 		}
 	}

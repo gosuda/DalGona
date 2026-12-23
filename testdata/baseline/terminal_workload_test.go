@@ -13,6 +13,7 @@ type workloadFixture struct {
 	name   string
 	depth  int
 	digest string
+	set    string
 }
 
 type workloadTerminal struct {
@@ -26,8 +27,21 @@ func TestTerminalWorkload(t *testing.T) {
 	if dir == "" {
 		t.Skip("set DALGONA_DEPTH_FIXTURES to the private approved input directory")
 	}
+	terminalWorkload(t, dir, workloadFixture{"hist-400.jsonl", 201, "4f0e1dbce118f6ad4ca58d522584c88bdeb84fae5e4b3b1d33aa0bacc9399c35", "approved"}, workloadFixture{"hist-100.jsonl", 51, "5ae82892c45b1421e6ad67dce27b6f8f5dc9331b093b32d8090c8c578c6c5b9c", "approved"})
+}
+
+func TestGeneratedTerminalWorkload(t *testing.T) {
+	if os.Getenv("DALGONA_GENERATED_WORKLOAD") == "" {
+		t.Skip("set DALGONA_GENERATED_WORKLOAD=1 to run the terminal workload on the generated threads")
+	}
+	deep, shallow := generatedThreads[4], generatedThreads[3]
+	terminalWorkload(t, generatedStage(t), workloadFixture{deep.file, deep.answers, deep.digest, "generated"}, workloadFixture{shallow.file, shallow.answers, shallow.digest, "generated"})
+}
+
+func terminalWorkload(t *testing.T, dir string, deep, shallow workloadFixture) {
+	t.Helper()
 	t.Run("depth201", func(t *testing.T) {
-		w := workloadPrepare(t, dir, workloadFixture{"hist-400.jsonl", 201, "4f0e1dbce118f6ad4ca58d522584c88bdeb84fae5e4b3b1d33aa0bacc9399c35"})
+		w := workloadPrepare(t, dir, deep)
 		_, live, _ := w.workloadCoverage(t, []answerRange{{1, 100}, {101, 200}, {201, 201}})
 		_, calibration := w.workloadCapture(t, "live", answerRange{201, 201}, nil)
 		prefix := (calibration[0].Prefix + 199) / 200
@@ -40,7 +54,7 @@ func TestTerminalWorkload(t *testing.T) {
 		}
 	})
 	t.Run("depth51", func(t *testing.T) {
-		w := workloadPrepare(t, dir, workloadFixture{"hist-100.jsonl", 51, "5ae82892c45b1421e6ad67dce27b6f8f5dc9331b093b32d8090c8c578c6c5b9c"})
+		w := workloadPrepare(t, dir, shallow)
 		whole, _, wall := w.workloadCoverage(t, []answerRange{{1, 51}})
 		if wall >= 157*time.Second {
 			t.Error("complete 51-answer workload must finish in less than 157s")
@@ -70,15 +84,15 @@ func workloadPrepare(t *testing.T, dir string, fixture workloadFixture) workload
 	root, work := referenceWorkspace(t)
 	paths, err := validatePaths(root, filepath.Join(dir, fixture.name), filepath.Join(work, "out"))
 	if err != nil {
-		t.Fatal("missing or unsafe approved fixture")
+		t.Fatalf("missing or unsafe %s fixture", fixture.set)
 	}
 	raw, err := readInputOnce(paths.source)
 	if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != fixture.digest {
-		t.Fatal("approved fixture digest mismatch or read failure")
+		t.Fatalf("%s fixture digest mismatch or read failure", fixture.set)
 	}
 	inputs, refs, err := parseTranscripts(raw)
 	if err != nil || len(inputs) != 1 || len(inputs[0].Turns) != 2*fixture.depth || len(refs) != fixture.depth {
-		t.Fatal("invalid approved fixture shape")
+		t.Fatalf("invalid %s fixture shape", fixture.set)
 	}
 	plans, err := planThreads(work, inputs)
 	if err != nil {

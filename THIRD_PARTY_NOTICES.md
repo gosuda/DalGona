@@ -2661,3 +2661,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## OpenAssistant oasst2 (Apache-2.0)
+
+The replay threads in `testdata/baseline/generated/` contain text from the `OpenAssistant/oasst2` dataset by the OpenAssistant contributors, revision `179dd21fc55192153d94adb0e0ce8f69e222bf75`. The dataset card states Apache-2.0. The files are modified: words are filtered, cut, joined with generated Markdown and renumbered. The Apache-2.0 licence text is in the `dompurify` section of this file.
