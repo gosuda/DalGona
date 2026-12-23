@@ -6,6 +6,7 @@ import (
 )
 
 func TestSearchExcludesStoredBlobText(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	defer closeStore(t, store)
 	const body = "needle in stored content"
@@ -20,6 +21,7 @@ func TestSearchExcludesStoredBlobText(t *testing.T) {
 }
 
 func TestSearchCapsMatchingThreads(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	defer closeStore(t, store)
 	message := searchUser("needle")

@@ -7,6 +7,7 @@ import (
 )
 
 func TestReplayStopsAtConsumerFailureWithoutPoisoningNextReplay(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	events := appendEvents(t, store, "s", 3)
 	refused := errors.New("consumer cannot restore snapshot")

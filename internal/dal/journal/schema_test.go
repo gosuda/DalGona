@@ -41,6 +41,7 @@ func assertLegacyRowsDamaged(t *testing.T, store *Store) {
 }
 
 func TestMirrorCoercesLegacyRows(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	closeStore(t, store)

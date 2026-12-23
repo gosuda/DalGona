@@ -5,6 +5,7 @@ import (
 )
 
 func TestStatusFindsForeignSharedSession(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	first := mustOpenShared(t, dir)
 	second := mustOpenShared(t, dir)

@@ -3,6 +3,7 @@ package journal
 import "testing"
 
 func TestRetryDoesNotSkipSearchableJournalRecords(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"zero", "boundary", "sync", "mirror", "boundaryThenMirror"} {
 		t.Run(failure, func(t *testing.T) {
 			dir := t.TempDir()

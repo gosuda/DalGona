@@ -19,6 +19,7 @@ func plantBlob(t *testing.T, store *Store, digest string, data []byte) {
 }
 
 func TestBlobStreamReplacesDamagedFile(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	defer closeStore(t, store)
 	good := []byte("streamed bytes that the digest names")
@@ -45,6 +46,7 @@ func TestBlobStreamReplacesDamagedFile(t *testing.T) {
 }
 
 func TestPutBlobReplacesDamagedFile(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	defer closeStore(t, store)
 	good := []byte("plain bytes that the digest names")
@@ -65,6 +67,7 @@ func TestPutBlobReplacesDamagedFile(t *testing.T) {
 }
 
 func TestBlobStreamSyncsReusedDigest(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	defer closeStore(t, store)
 	good := []byte("bytes stored without a directory sync")
@@ -92,6 +95,7 @@ func TestBlobStreamSyncsReusedDigest(t *testing.T) {
 }
 
 func TestPutBlobReusesSealedDigestWithoutSync(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	defer closeStore(t, store)
 	good := []byte("bytes sealed by the first store")
@@ -114,6 +118,7 @@ func TestPutBlobReusesSealedDigestWithoutSync(t *testing.T) {
 }
 
 func TestPutBlobReplacesChangedFile(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	defer closeStore(t, store)
 	good := []byte("bytes the digest names")
@@ -137,6 +142,7 @@ func TestPutBlobReplacesChangedFile(t *testing.T) {
 }
 
 func TestBlobStreamReplacesSameSizeDamagedFile(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	defer closeStore(t, store)
 	good := []byte("streamed bytes of a fixed size!!")
@@ -164,6 +170,7 @@ func TestBlobStreamReplacesSameSizeDamagedFile(t *testing.T) {
 }
 
 func TestBlobStreamFailsUntilDirSyncSucceeds(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	defer closeStore(t, store)
 	good := []byte("bytes waiting on a directory sync")
@@ -210,6 +217,7 @@ func TestBlobStreamFailsUntilDirSyncSucceeds(t *testing.T) {
 }
 
 func TestSecondStoreAdoptsPeerBlobOnRenameFailure(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	first := mustOpenShared(t, dir)
 	defer closeStore(t, first)
@@ -256,6 +264,7 @@ func assertAdoptedBlob(t *testing.T, store *Store, digest string, want []byte) {
 }
 
 func TestBlobStreamKeepsDamagedFileWhenRenameFails(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	defer closeStore(t, store)
 	good := []byte("bytes the digest names")

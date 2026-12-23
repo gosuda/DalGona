@@ -7,6 +7,7 @@ import (
 )
 
 func TestFreshnessDetectsSameSizeRewrite(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpenShared(t, dir)
 	defer closeStore(t, store)

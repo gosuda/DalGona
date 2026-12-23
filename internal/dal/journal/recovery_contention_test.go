@@ -8,6 +8,7 @@ import (
 )
 
 func TestBackupRecoveryDoesNotReplaceBusyCandidate(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "state.db")
 	writeFile(t, path, []byte("garbage"))

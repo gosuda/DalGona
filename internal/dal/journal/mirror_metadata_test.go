@@ -8,6 +8,7 @@ import (
 )
 
 func TestBackupRecoversDamagedMirrorMetadata(t *testing.T) {
+	t.Parallel()
 	for _, damage := range []string{"missing-manifest", "garbage-current", "invalid-format"} {
 		t.Run(damage, func(t *testing.T) {
 			dir := t.TempDir()

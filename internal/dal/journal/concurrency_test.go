@@ -102,6 +102,7 @@ func TestAppendSessionsProceedInParallel(t *testing.T) {
 }
 
 func TestReplayCallbackRunsWithoutStoreLock(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		store := mustOpen(t, t.TempDir())
 		defer closeStore(t, store)
@@ -123,6 +124,7 @@ func TestReplayCallbackRunsWithoutStoreLock(t *testing.T) {
 }
 
 func TestAppendSameSessionKeepsChain(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		store := mustOpen(t, t.TempDir())
 		defer closeStore(t, store)

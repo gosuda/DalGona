@@ -147,6 +147,7 @@ func TestSessionUnlockTimeoutWaitAndRetry(t *testing.T) {
 }
 
 func TestSessionUnlockConcurrent(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpenShared(t, dir)
 	sdir, err := sessionDirFor(dir, "g")
@@ -169,6 +170,7 @@ func TestSessionUnlockConcurrent(t *testing.T) {
 }
 
 func TestSessionUnlockReleaseErrorForgetsOwnership(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpenShared(t, dir)
 	sdir, err := sessionDirFor(dir, "g")
@@ -299,6 +301,7 @@ func TestOpenSharedRepairsDirtySessionsWithoutReopeningCleanOnes(t *testing.T) {
 }
 
 func TestOpenSharedConcurrentReadsWritesAndOpens(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	seed := mustOpenShared(t, dir)
 	for i := range 4 {
@@ -416,6 +419,7 @@ func TestLoadSessionConcurrentWithStatusNoDeadlock(t *testing.T) {
 }
 
 func TestStoreAppendInsideSynctestBubble(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	t.Cleanup(func() { closeStore(t, store) })

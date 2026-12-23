@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"slices"
 )
 
 func (s *Store) Replay(session string, fn func(seq uint64, ev []byte) error) error {
@@ -78,13 +77,15 @@ func (s *Store) openReplay(session string, known bool, snap replaySnapshot) (rep
 }
 
 type replayCursor struct {
-	session     string
-	seq         uint64
-	prevHash    string
-	fn          func(uint64, []byte) error
-	openTail    bool
-	collectFrom uint64
-	records     []emitRec
+	session  string
+	seq      uint64
+	prevHash string
+	fn       func(uint64, []byte) error
+	openTail bool
+	end      int64
+	bad      int64
+	omitted  int64
+	collect  func(emitRec)
 }
 
 type replayScanner struct {
@@ -104,6 +105,7 @@ func replayFile(file *os.File, limit int64, cursor *replayCursor) error {
 	}
 	for {
 		line, readErr := readJournalLine(scanner.reader, &scanner.scratch)
+		cursor.omitted = line.omitted
 		stop, err := scanner.chunk(line.data, line.ended, readErr)
 		if err != nil {
 			return err
@@ -151,6 +153,7 @@ func fileGrownBeyond(file *os.File, limit int64) (bool, error) {
 func (c *replayCursor) replayLine(line []byte, hadNL bool) error {
 	verified := verifyRecord(line, c.seq, c.prevHash)
 	if verified.kind != lineOK || !hadNL {
+		c.bad = int64(len(line)) + 1 + c.omitted
 		return &DamageError{Session: c.session, Seq: c.seq}
 	}
 	if c.fn != nil {
@@ -158,11 +161,12 @@ func (c *replayCursor) replayLine(line []byte, hadNL bool) error {
 			return err
 		}
 	}
-	if c.collectFrom != 0 && verified.seq >= c.collectFrom {
-		c.records = append(c.records, emitRec{seq: verified.seq, hash: verified.hash, ev: slices.Clone(verified.ev)})
+	if c.collect != nil {
+		c.collect(emitRec{seq: verified.seq, hash: verified.hash, ev: verified.ev})
 	}
 	c.prevHash = verified.hash
 	c.seq++
+	c.end += int64(len(line)) + 1
 	return nil
 }
 

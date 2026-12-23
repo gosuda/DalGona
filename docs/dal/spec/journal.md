@@ -29,7 +29,7 @@ The `error` field of `script.effect` and `script.completed` MUST hold at most 64
 
 ## Append
 
-`Append` MUST validate every event before writing. It MUST encode all events for one call and write them with one append write. It MUST `fsync` the journal before it returns. It MUST write the same records and thread head in one synced mirror batch. JSONL remains authoritative when the mirror write fails. The store MUST retain the new JSONL head and report the mirror error.
+`Append` MUST validate every event before writing. It MUST encode all events for one call and write them with one append write. It MUST `fsync` the journal before it returns. When no earlier record is pending for the mirror, it MUST write the same records and thread head in one synced mirror batch. JSONL remains authoritative when the mirror write fails. The store MUST retain the new JSONL head and report the mirror error.
 
 After a failed write or sync, the store and agent MUST retain the last verified complete record and report the failure. An intact journal MUST remain writable. A partial record MUST block further writes until recovery.
 
@@ -62,7 +62,7 @@ For a damaged thread, `Append` MUST fail with `journal: thread <id> is damaged a
 
 ## Pebble mirror
 
-The mirror is the Pebble directory `state.db`. The backup is `state.db.bak`. Every committed write MUST sync its batch. The store MUST hold `state.db.lock` before opening `state.db`, waiting up to 5000 ms before it fails an operation. An exclusive store holds that lock for its lifetime. A shared store holds it only across one open, write, or read batch.
+The mirror is the Pebble directory `state.db`. The backup is `state.db.bak`. Every committed write MUST sync its batch. The store MUST hold `state.db.lock` before opening `state.db`, waiting up to 5000 ms before it fails an operation. An exclusive store holds that lock for its lifetime. A shared store holds it only across one open, one write, or one read batch.
 
 If a restored mirror is busy, recovery MUST return the typed ownership error without moving, deleting, or replacing that mirror.
 
@@ -111,6 +111,33 @@ Recovery MUST report backup copy errors, preserve the source and rebuild from JS
 - Replay: `Replay` MUST stop without error at a final line that has no `\n`. Another owner can be in the middle of that append.
 
 In both modes, the store MUST keep the mirror rows of a thread when they hold exactly the JSONL sequence numbers and hashes. It MUST then update only the thread row. When that thread row already records `ok` at that head sequence, `OpenShared` MAY skip rewriting it.
+
+## Publication retry
+
+An append can reach JSONL and fail to update the mirror. That update stays pending. The following rules MUST apply to exclusive and shared stores.
+
+- The journal file MUST be the only source of unpublished records. Memory MUST NOT keep record bytes for a pending thread. It MUST keep at most the first unpublished sequence number.
+- A publication MUST read the journal file and verify the whole hash chain before it writes a row. It MUST NOT hold `state.db.lock` while it reads.
+- A batch MUST hold at most 64 records of one thread. It MUST end at the record that brings its event bytes to 256 KiB.
+- One `Status`, `Sessions` or `Append` call MUST publish at most one batch of pending records. The next call continues from the first unpublished sequence number.
+- An `Append` to a thread with nothing pending writes its own records in one write.
+- An `Append` to a pending thread MUST publish the next batch of that thread. When its records stay pending, it MUST report that the mirror is behind.
+- Publishing a row again MUST NOT change its content. A publication MUST NOT lower a later mirror head.
+- After a failed publication, the store MUST delay the next attempt. The delay starts at 250 ms, doubles after each failure, and MUST NOT exceed 30 s.
+- All threads of a store share the delay. A successful batch MUST end it. The delay MUST use a monotonic clock.
+- `Status` and `Sessions` MUST attempt a publication only after the delay ends. An `Append` to a pending thread MUST attempt it without a delay.
+- `Replay` of an unchanged journal MUST NOT write to the mirror.
+- `Status` and `Sessions` MUST NOT reload a thread through the repair table, and MUST NOT take `repair.lock`.
+- In a shared store, a publication MUST accept records that another owner appended when they extend the verified chain. Otherwise it MUST leave the update pending.
+- A publication that finds a damaged record MUST mark the thread damaged in memory and publish the records before it. An `Append` that finds it MUST fail.
+- A publication MUST NOT write the damage marker. A marker forbids repair from mirror rows, and the mirror can still hold the damaged record.
+- When the mirror rejects the writes of a reload, the store MUST still replace the thread state in memory. `Replay` and `Append` MUST continue with that state.
+- The update of that reload stays pending. It starts after the last mirror row when the mirror only lags, and at sequence 1 otherwise.
+- In a shared store, `Status` and `Sessions` MUST NOT report a head behind the journal file. This includes a thread that has no mirror row.
+- For a journal that changed since the last check, they MUST verify the appended bytes. They MUST NOT read an unchanged journal again.
+- In that check, a bad final line counts as a torn record and MUST NOT mark damage. An earlier bad line MUST report the thread as damaged.
+- A reported head MUST NOT decrease unless the thread is reported as damaged.
+- In a shared store, one `Status` or `Sessions` call MUST open `state.db` once and wait for `state.db.lock` at most once.
 
 ## Compaction
 

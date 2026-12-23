@@ -10,6 +10,7 @@ import (
 )
 
 func TestFailedMirrorOpenReleasesDirectoryHandles(t *testing.T) {
+	t.Parallel()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

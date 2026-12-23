@@ -80,6 +80,7 @@ func foldReplayed(t *testing.T, label string, got [][]byte) {
 }
 
 func TestDamagedJournalReplaysOnlyAFoldablePrefixAndStaysReadOnly(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	want := writeHostileThread(t, base)
 	info, err := os.Stat(journalFile(base))
@@ -90,20 +91,24 @@ func TestDamagedJournalReplaysOnlyAFoldablePrefixAndStaysReadOnly(t *testing.T) 
 	for _, dropMirror := range []bool{true, false} {
 		for cut := int64(0); cut < size; cut += 13 {
 			label := fmt.Sprintf("cut=%d dropMirror=%v", cut, dropMirror)
-			dir := t.TempDir()
-			copyHostileDir(t, base, dir)
-			if err := os.Truncate(journalFile(dir), cut); err != nil {
-				t.Fatal(err)
-			}
-			if dropMirror {
-				removeStateDB(t, dir)
-			}
-			checkReplayPrefix(t, label, dir, want)
+			t.Run(label, func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				copyHostileDir(t, base, dir)
+				if err := os.Truncate(journalFile(dir), cut); err != nil {
+					t.Fatal(err)
+				}
+				if dropMirror {
+					removeStateDB(t, dir)
+				}
+				checkReplayPrefix(t, label, dir, want)
+			})
 		}
 	}
 }
 
 func TestFlippedByteInJournalNeverReplaysForgedEvents(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	want := writeHostileThread(t, base)
 	original, err := os.ReadFile(journalFile(base))
@@ -112,15 +117,18 @@ func TestFlippedByteInJournalNeverReplaysForgedEvents(t *testing.T) {
 	}
 	for at := 0; at < len(original); at += 17 {
 		label := fmt.Sprintf("flip=%d", at)
-		dir := t.TempDir()
-		copyHostileDir(t, base, dir)
-		damaged := bytes.Clone(original)
-		damaged[at] ^= 0x41
-		if err := os.WriteFile(journalFile(dir), damaged, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		removeStateDB(t, dir)
-		checkReplayPrefix(t, label, dir, want)
+		t.Run(label, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			copyHostileDir(t, base, dir)
+			damaged := bytes.Clone(original)
+			damaged[at] ^= 0x41
+			if err := os.WriteFile(journalFile(dir), damaged, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			removeStateDB(t, dir)
+			checkReplayPrefix(t, label, dir, want)
+		})
 	}
 }
 
@@ -130,7 +138,7 @@ func checkReplayPrefix(t *testing.T, label, dir string, want [][]byte) {
 	if err != nil {
 		return
 	}
-	defer store.Close()
+	defer closeWithoutBackup(t, store)
 	var got [][]byte
 	replayErr := store.Replay("s", func(_ uint64, ev []byte) error {
 		got = append(got, bytes.Clone(ev))
@@ -149,5 +157,14 @@ func checkReplayPrefix(t *testing.T, label, dir string, want [][]byte) {
 		if _, err := store.Append(context.Background(), "s", event(1)); err == nil {
 			t.Fatalf("%s: damaged thread accepted an append", label)
 		}
+	}
+}
+
+func closeWithoutBackup(t *testing.T, store *Store) {
+	t.Helper()
+	mirror := store.mirror
+	store.mirror = nil
+	if err := errors.Join(mirror.Close(), store.Close()); err != nil {
+		t.Errorf("close without backup: %v", err)
 	}
 }

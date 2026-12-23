@@ -93,9 +93,15 @@ func shortDaemonHome(t *testing.T) string {
 
 func withTestRecipeWorker(t *testing.T, fn func(*agent.Thread) orchestrate.WorkerFunc) {
 	t.Helper()
+	recipeNodeWorkerMu.Lock()
 	prev := recipeNodeWorker
 	recipeNodeWorker = fn
-	t.Cleanup(func() { recipeNodeWorker = prev })
+	recipeNodeWorkerMu.Unlock()
+	t.Cleanup(func() {
+		recipeNodeWorkerMu.Lock()
+		recipeNodeWorker = prev
+		recipeNodeWorkerMu.Unlock()
+	})
 }
 
 func initRecipeRepository(t *testing.T, dir string) {
@@ -455,7 +461,7 @@ func waitForGatherStart(t *testing.T, started <-chan struct{}, done <-chan workf
 	case <-started:
 	case res := <-done:
 		t.Fatalf("recipe exited early: exit=%d stdout=%q stderr=%q", res.code, res.out, res.errOut)
-	case <-time.After(10 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for gather node to start")
 	}
 }

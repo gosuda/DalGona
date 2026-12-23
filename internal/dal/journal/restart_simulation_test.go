@@ -180,6 +180,7 @@ func simulateRestarts(t *testing.T, seed uint64) [sha256.Size]byte {
 }
 
 func TestJournalRestartSimulation(t *testing.T) {
+	t.Parallel()
 	first := simulateRestarts(t, 1)
 	replay := simulateRestarts(t, 1)
 	t.Logf("seed 1 hashes %x %x", first, replay)
@@ -192,6 +193,7 @@ func TestJournalRestartSimulation(t *testing.T) {
 }
 
 func TestRestartOracleViolations(t *testing.T) {
+	t.Parallel()
 	want := [][]byte{[]byte("original")}
 	state := &sessionState{seq: 1}
 	if writeOutcome("W", nil, 0) || writeOutcome("WS", nil, 2) {

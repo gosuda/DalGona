@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/gosuda/dalgona/internal/dal/agent"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -39,7 +40,16 @@ type workflowInvocation struct {
 	args   jsontext.Value
 }
 
-var recipeNodeWorker = defaultRecipeNodeWorker
+var (
+	recipeNodeWorkerMu sync.Mutex
+	recipeNodeWorker   = defaultRecipeNodeWorker
+)
+
+func currentRecipeNodeWorker() func(*agent.Thread) orchestrate.WorkerFunc {
+	recipeNodeWorkerMu.Lock()
+	defer recipeNodeWorkerMu.Unlock()
+	return recipeNodeWorker
+}
 
 func runWorkflow(ctx context.Context, args []string, std stdio) int {
 	inv, err := parseWorkflowInvocation(args)
@@ -186,7 +196,7 @@ func runOnThread(ctx context.Context, host *agent.Host, d *battery.Daemon, nativ
 		RunID:       thread.ID(),
 		RepoDir:     run.Cwd,
 		AllowNonGit: true,
-		Worker:      recipeNodeWorker(thread),
+		Worker:      currentRecipeNodeWorker()(thread),
 		Postbox:     postbox,
 		OnSnapshot:  onSnapshot,
 	}

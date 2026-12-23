@@ -9,6 +9,7 @@ import (
 )
 
 func TestBlobRangeReadsOnlyTheRequestedBytes(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	data := bytes.Repeat([]byte("0123456789abcdef"), 4096)
 	data[len(data)-1] = 'z'
@@ -50,6 +51,7 @@ func readAllRanges(t *testing.T, store *Store, sha string, size int) []byte {
 }
 
 func TestBlobRangeRefusesBadRequests(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	sha, err := store.PutBlob([]byte("small blob"))
 	if err != nil {

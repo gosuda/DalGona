@@ -261,6 +261,7 @@ func corruptSecondLine(t *testing.T, path string) int {
 }
 
 func TestJournalMidlineRepair(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	events := appendEvents(t, store, "s", 5)
@@ -278,6 +279,7 @@ func TestJournalMidlineRepair(t *testing.T) {
 }
 
 func TestJournalKeepsValidTailPastMirrorHead(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	events := appendEvents(t, store, "s", 5)
@@ -373,6 +375,7 @@ func requireShiftRecovery(t *testing.T, dir string, events [][]byte, original []
 }
 
 func TestRepairShiftKeepsUniqueContinuation(t *testing.T) {
+	t.Parallel()
 	fixture, events, original := shiftFixture(t)
 	rows := bytes.SplitAfterN(original, []byte{'\n'}, 4)
 	for _, tc := range []struct {
@@ -397,6 +400,7 @@ func TestRepairShiftKeepsUniqueContinuation(t *testing.T) {
 }
 
 func TestRepairShiftRecoversPastCorruptSequence(t *testing.T) {
+	t.Parallel()
 	dir, events, original := shiftFixture(t)
 	rows := bytes.SplitAfterN(original, []byte{'\n'}, 4)
 	corrupt := bytes.Replace(rows[1], []byte(`"seq":2`), []byte(`"seq":9`), 1)
@@ -408,6 +412,7 @@ func TestRepairShiftRecoversPastCorruptSequence(t *testing.T) {
 }
 
 func TestRepairShiftEarlierCompetingSequence(t *testing.T) {
+	t.Parallel()
 	events := [][]byte{event(1), event(2), event(3), event(4)}
 	original := writeShiftHistory(t, t.TempDir(), events)
 	a := bytes.SplitAfterN(original, []byte{'\n'}, 4)
@@ -450,6 +455,7 @@ func writeUnmirroredJournal(t *testing.T, data []byte) string {
 }
 
 func TestRepairShiftEarlierClaimWithCompleteMirror(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	events := [][]byte{event(1), event(2), event(3), event(4), event(5)}
 	a := bytes.SplitAfterN(writeShiftHistory(t, dir, events), []byte{'\n'}, 5)
@@ -476,6 +482,7 @@ func TestRepairShiftEarlierClaimWithCompleteMirror(t *testing.T) {
 }
 
 func TestRepairShiftPreservesMirrorOnlyRecordOnLateFork(t *testing.T) {
+	t.Parallel()
 	dir, events, original := shiftFixture(t)
 	rows := bytes.SplitAfterN(original, []byte{'\n'}, 4)
 	fork := writeShiftHistory(t, t.TempDir(), [][]byte{events[0], event(22)})
@@ -523,6 +530,7 @@ func readShiftMirrorRow(t *testing.T, dir string, seq uint64) []byte {
 }
 
 func TestRepairShiftProtectsUnverifiedContinuation(t *testing.T) {
+	t.Parallel()
 	fixture, events, original := shiftFixture(t)
 	rows := bytes.SplitAfterN(original, []byte{'\n'}, 4)
 	fork := writeShiftHistory(t, t.TempDir(), [][]byte{event(1), event(2), event(3), event(44)})
@@ -560,6 +568,7 @@ func corruptShiftCRC(t *testing.T, row []byte) {
 }
 
 func TestRepairShiftRejectsBadCRCBeyondMirrorHead(t *testing.T) {
+	t.Parallel()
 	dir, events, original := shiftFixture(t)
 	rows := bytes.SplitAfterN(original, []byte{'\n'}, 4)
 	corruptShiftCRC(t, rows[3])
@@ -573,6 +582,7 @@ func TestRepairShiftRejectsBadCRCBeyondMirrorHead(t *testing.T) {
 }
 
 func TestRepairShiftPreservesForkInValidPrefix(t *testing.T) {
+	t.Parallel()
 	fixture, events, original := shiftFixture(t)
 	a := bytes.SplitAfterN(original, []byte{'\n'}, 4)
 	fork := writeShiftHistory(t, t.TempDir(), [][]byte{events[0], event(22), event(33), event(44)})
@@ -605,6 +615,7 @@ func TestRepairShiftPreservesForkInValidPrefix(t *testing.T) {
 }
 
 func TestRepairShiftReportsGarbledFinalLineDespiteMirror(t *testing.T) {
+	t.Parallel()
 	fixture := t.TempDir()
 	events := numberedEvents(4)
 	rows := bytes.SplitAfterN(writeShiftHistory(t, fixture, events), []byte{'\n'}, 4)
@@ -625,6 +636,7 @@ func TestRepairShiftReportsGarbledFinalLineDespiteMirror(t *testing.T) {
 }
 
 func TestRepairShiftIgnoresInvalidMirrorRow(t *testing.T) {
+	t.Parallel()
 	fixture := t.TempDir()
 	events := numberedEvents(4)
 	original := writeShiftHistory(t, fixture, events)
@@ -642,6 +654,7 @@ func TestRepairShiftIgnoresInvalidMirrorRow(t *testing.T) {
 }
 
 func TestRepairShiftInterruptedRepairKeepsDamage(t *testing.T) {
+	t.Parallel()
 	fixture, events, original := shiftFixture(t)
 	a := bytes.SplitAfterN(original, []byte{'\n'}, 4)
 	fork := writeShiftHistory(t, t.TempDir(), [][]byte{events[0], event(22), event(33), event(44)})
@@ -687,6 +700,7 @@ func interruptShiftRewrite(t *testing.T, dir string) {
 }
 
 func TestRepairShiftRepeatsRepairAfterEmptyMarker(t *testing.T) {
+	t.Parallel()
 	fixture, events, original := shiftFixture(t)
 	a := bytes.SplitAfterN(original, []byte{'\n'}, 4)
 	fork := writeShiftHistory(t, t.TempDir(), [][]byte{events[0], event(22)})
@@ -714,6 +728,7 @@ func requireShiftDamageTwice(t *testing.T, open shiftOpener, dir string, prefix 
 }
 
 func TestRepairShiftRepairsRepeatOnlyWithMirrorCoverage(t *testing.T) {
+	t.Parallel()
 	events := numberedEvents(4)
 	original := writeShiftHistory(t, t.TempDir(), events)
 	rows := bytes.SplitAfterN(original, []byte{'\n'}, 4)
@@ -754,6 +769,7 @@ func TestRepairShiftRepairsRepeatOnlyWithMirrorCoverage(t *testing.T) {
 }
 
 func TestRepairShiftReportsPartialMirrorSuffix(t *testing.T) {
+	t.Parallel()
 	fixture := t.TempDir()
 	events := numberedEvents(5)
 	original := writeShiftHistory(t, fixture, events)
@@ -778,6 +794,7 @@ func TestRepairShiftReportsPartialMirrorSuffix(t *testing.T) {
 }
 
 func TestRepairShiftKeepsFileContinuationPastInvalidMirrorRow(t *testing.T) {
+	t.Parallel()
 	events := numberedEvents(4)
 	for _, seq := range []uint64{3, 4} {
 		t.Run(strconv.FormatUint(seq, 10), func(t *testing.T) {
@@ -793,6 +810,7 @@ func TestRepairShiftKeepsFileContinuationPastInvalidMirrorRow(t *testing.T) {
 }
 
 func TestRepairShiftReportsUnaccountedUnreadableLine(t *testing.T) {
+	t.Parallel()
 	events := numberedEvents(4)
 	original := writeShiftHistory(t, t.TempDir(), events)
 	rows := bytes.SplitAfterN(original, []byte{'\n'}, 4)
@@ -827,6 +845,7 @@ func TestRepairShiftReportsUnaccountedUnreadableLine(t *testing.T) {
 }
 
 func TestRepairShiftTreatsCorruptFinalSequenceAsTornTail(t *testing.T) {
+	t.Parallel()
 	fixture := t.TempDir()
 	events := numberedEvents(5)
 	kept := writeShiftHistory(t, fixture, events[:4])
@@ -848,6 +867,7 @@ func TestRepairShiftTreatsCorruptFinalSequenceAsTornTail(t *testing.T) {
 }
 
 func TestRepairShiftReportsUnreadableLineBeforeEarlierRecord(t *testing.T) {
+	t.Parallel()
 	fixture := t.TempDir()
 	events := numberedEvents(3)
 	rows := bytes.SplitAfterN(writeShiftHistory(t, t.TempDir(), events), []byte{'\n'}, 3)
@@ -869,6 +889,7 @@ func TestRepairShiftReportsUnreadableLineBeforeEarlierRecord(t *testing.T) {
 }
 
 func TestRepairShiftReportsUnreadableFinalLineAfterRepair(t *testing.T) {
+	t.Parallel()
 	fixture := t.TempDir()
 	events := numberedEvents(4)
 	rows := bytes.SplitAfterN(writeShiftHistory(t, t.TempDir(), events), []byte{'\n'}, 4)
@@ -902,6 +923,7 @@ func TestRepairShiftReportsUnreadableFinalLineAfterRepair(t *testing.T) {
 }
 
 func TestDamageMarkerSyncsSessionDirectory(t *testing.T) {
+	t.Parallel()
 	events := numberedEvents(3)
 	fork := writeShiftHistory(t, t.TempDir(), [][]byte{events[0], events[1], event(33)})
 	kept := writeShiftHistory(t, t.TempDir(), events[:2])
@@ -1208,6 +1230,7 @@ func TestOversizedLineBeforeLaterRecordMarksDamage(t *testing.T) {
 }
 
 func TestJournalGarbageDB(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	events := appendEvents(t, store, "s", 2)
@@ -1235,6 +1258,7 @@ func TestJournalGarbageDB(t *testing.T) {
 }
 
 func TestBackupRecoveryTriesOlderCandidates(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	events := appendEvents(t, store, "s", 3)
@@ -1270,6 +1294,7 @@ func TestBackupRecoveryTriesOlderCandidates(t *testing.T) {
 }
 
 func TestBackupRecoveryToleratesFallbackStatError(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	events := appendEvents(t, store, "s", 3)
@@ -1293,6 +1318,7 @@ func TestBackupRecoveryToleratesFallbackStatError(t *testing.T) {
 }
 
 func TestRetireStaleStagingKeepsLivePeer(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	fresh := filepath.Join(dir, "state.db.bak.tmp.staged.0.1")
 	stale := filepath.Join(dir, "state.db.bak.tmp.staged.0.2")
@@ -1345,6 +1371,7 @@ func staleBackupFixture(t *testing.T) backupFixture {
 }
 
 func TestInstallSkipsOutdatedCheckpoint(t *testing.T) {
+	t.Parallel()
 	fixture := staleBackupFixture(t)
 	trash, err := installBackupLocked(fixture.dir, fixture.staged, fixture.tmp, syncDir)
 	if err != nil {
@@ -1359,6 +1386,7 @@ func TestInstallSkipsOutdatedCheckpoint(t *testing.T) {
 }
 
 func TestInstallProceedsPastFutureBackup(t *testing.T) {
+	t.Parallel()
 	fixture := staleBackupFixture(t)
 	writeFile(t, filepath.Join(fixture.final, "MARKER"), []byte("backup"))
 	writeFile(t, filepath.Join(fixture.staged, "STAGED"), []byte("staged"))
@@ -1378,6 +1406,7 @@ func TestInstallProceedsPastFutureBackup(t *testing.T) {
 }
 
 func TestBackupInstallRestoresSuperseded(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	old := filepath.Join(dir, "state.db.bak.old")
 	if err := os.MkdirAll(old, 0o700); err != nil {
@@ -1416,6 +1445,7 @@ func testBackupReconciliation(t *testing.T) {
 }
 
 func TestJournalRestoreTail(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	events := appendEvents(t, store, "s", 5)
@@ -1438,6 +1468,7 @@ func TestJournalRestoreTail(t *testing.T) {
 }
 
 func TestJournalSecondOpen(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	second, err := Open(dir)
@@ -1475,6 +1506,7 @@ func TestJournalSyncfs(t *testing.T) {
 }
 
 func TestAppendFileRetriesDirSync(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	calls := 0
@@ -1499,6 +1531,7 @@ func TestAppendFileRetriesDirSync(t *testing.T) {
 }
 
 func TestMirrorCloseRacesWithCalls(t *testing.T) {
+	t.Parallel()
 	m, err := openDB(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
 		t.Fatalf("openDB: %v", err)

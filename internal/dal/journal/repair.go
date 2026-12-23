@@ -280,9 +280,10 @@ func (s *Store) reconcileSession(sid string, mirror *sessIndex) (reconcileResult
 }
 
 type sessionStepResult struct {
-	head    SessionHead
-	rebuild bool
-	applied bool
+	head        SessionHead
+	rebuild     bool
+	applied     bool
+	unpublished error
 }
 
 func (s *Store) scanSessionInDB(spec loadSessionSpec, mirror *sessIndex) (sessionStepResult, error) {
@@ -290,7 +291,7 @@ func (s *Store) scanSessionInDB(spec loadSessionSpec, mirror *sessIndex) (sessio
 	if err := s.mirror.withDB(func(db *pebble.DB) error {
 		var serr error
 		step, serr = s.completeSessionStep(db, spec, mirror)
-		return serr
+		return cmp.Or(serr, step.unpublished)
 	}); err != nil {
 		return sessionStepResult{}, err
 	}
@@ -323,7 +324,7 @@ func (s *Store) completeSessionStep(db *pebble.DB, spec loadSessionSpec, mirror 
 	}
 	plan := reconcilePlan{scan: spec.scan, head: head, hasMarker: spec.hasMarker, mirror: mirror}
 	rebuild, err := applyMirrorReconcile(db, spec.sid, plan, s.shared)
-	return sessionStepResult{head: head, rebuild: rebuild, applied: true}, err
+	return sessionStepResult{head: head, rebuild: rebuild, applied: true, unpublished: err}, nil
 }
 
 func mirrorBeforeMarker(db *pebble.DB, spec loadSessionSpec) (*sessIndex, error) {
