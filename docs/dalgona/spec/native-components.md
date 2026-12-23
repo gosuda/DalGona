@@ -145,6 +145,14 @@ The UI MUST preserve pending-request ownership when multiple windows or clients 
 The list MUST merge threads from every configured endpoint into one navigation surface.
 It MUST group threads by workspace directory under endpoint lane headers when multiple endpoints exist or an endpoint is not connected.
 The sidebar brand, New thread action, Menu trigger, collapse button, thread filter input, and Waiting filter pill MUST remain pinned above the scrollable list.
+A compact header MAY show the brand mark instead of the wordmark.
+A header whose wordmark does not fit MUST show the brand mark, which keeps the accessible name `dalgona`.
+A header control MUST NOT be narrower than 24 px, and the thread filter MUST keep room for its first three letters.
+Controls that do not fit on one row MUST take a second row, and the list MUST give up the height.
+When two header rows would leave fewer than two thread rows visible, the command palette trigger MUST move into the Menu.
+Here a thread row counts as visible when at least 24 px of it shows.
+Focus held by or returning to the moved trigger MUST go to the Menu trigger, and MUST return when the trigger does.
+The Waiting filter pill MAY then take its compact form, and the collapse button MUST stay in the header.
 Threads needing approval or an answer, including root threads with waiting subagents, MUST never hide under search or Waiting filters.
 Next request and `Cmd/Ctrl+Shift+A` MUST cycle through known waiting families across endpoints, selecting each family's oldest eligible request.
 Both MUST preserve navigation guards and MUST NOT present incomplete coverage as zero.

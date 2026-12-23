@@ -656,7 +656,7 @@ func compactHeaderButton(gtx layout.Context, shaper *text.Shaper, p theme.Palett
 		if b.note != "" {
 			semantic.DescriptionOp(b.note).Add(gtx.Ops)
 		}
-		return chrome.TextButtonFace(gtx, shaper, chrome.TextButton{Click: b.click, Label: b.display, Kind: chrome.ButtonQuiet, Disabled: b.off(), Still: b.still, Palette: p, Size: theme.SizeCaption, Height: theme.TargetMin, Inline: theme.Space1, MinWidth: chrome.Dp(gtx, theme.TargetMin)})
+		return chrome.TextButtonFace(gtx, shaper, chrome.TextButton{Click: b.click, Label: b.display, Kind: b.variant.chromeKind(), Disabled: b.off(), Still: b.still, Palette: p, Size: theme.SizeCaption, Height: theme.TargetMin, Inline: theme.Space1, MinWidth: chrome.Dp(gtx, theme.TargetMin)})
 	})
 	access.Add(gtx, image.Rectangle{Max: dims.Size}, b.semantic(), access.Actions{Click: b.click})
 	return dims

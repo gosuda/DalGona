@@ -233,7 +233,7 @@ func (s *Shell) togglePalette(opener event.Tag) {
 
 func (s *Shell) updatePalette(gtx layout.Context, f frame) {
 	if s.palette.trigger.Clicked(gtx) {
-		s.togglePalette(&s.palette.trigger)
+		s.togglePalette(s.paletteOpener())
 		gtx.Execute(op.InvalidateCmd{})
 	}
 	if !s.palette.open {
@@ -965,11 +965,17 @@ func (s *Shell) paletteTriggerButton(gtx layout.Context, p theme.Palette) layout
 		Shaper: s.shaper, Palette: p, Text: messages.CommandPaletteShortcut(hint), Hovered: s.palette.trigger.Hovered(),
 		Focused: gtx.Focused(&s.palette.trigger),
 	}, func(gtx layout.Context) layout.Dimensions {
-		return s.control(gtx, p, button{
-			click:   &s.palette.trigger,
-			label:   paletteButtonLabel,
-			display: hint,
-			variant: quiet,
-		})
+		return s.control(gtx, p, s.paletteButton())
 	})
+}
+
+func (s *Shell) paletteButton() button {
+	return button{click: &s.palette.trigger, label: paletteButtonLabel, display: shortcutText("Mod+K"), variant: quiet}
+}
+
+func (s *Shell) paletteOpener() event.Tag {
+	if s.apps.paletteFolded {
+		return &s.apps.toggle
+	}
+	return &s.palette.trigger
 }

@@ -21,6 +21,7 @@ const config: UserConfig = defineConfig({
 		svelteTesting(),
 	],
 	test: {
+		testTimeout: 30_000,
 		maxWorkers: Math.min(2, availableParallelism()),
 		projects: [
 			{

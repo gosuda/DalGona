@@ -183,7 +183,7 @@ func (c *changesPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	all, loading, readErr := c.collectChanges(tv, s.out)
 	c.resolveTarget(tv, all, loading, s.out)
 	filtered := filterFileDiffs(all, strings.TrimSpace(c.filter.Text()))
-	c.resolveSelection(filtered)
+	c.resolveSelection(filtered, loading)
 	c.handleControls(gtx, s, filtered)
 	rowsWidgets := c.buildBody(s, all, filtered, loading, readErr)
 	n, row := rows(rowsWidgets)
@@ -221,11 +221,11 @@ func selectedChange(files []fileDiffEntry, key changeKey) int {
 	return -1
 }
 
-func (c *changesPanel) resolveSelection(files []fileDiffEntry) {
+func (c *changesPanel) resolveSelection(files []fileDiffEntry, loading bool) {
 	idx := selectedChange(files, c.chosen)
 	if idx < 0 && len(files) > 0 && !c.detail {
 		idx = 0
-		if c.chosen == (changeKey{}) {
+		if c.chosen == (changeKey{}) && !loading {
 			c.chosen = files[idx].key
 		}
 	}

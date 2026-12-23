@@ -23,6 +23,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/editor"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -61,6 +62,7 @@ type sidebarState struct {
 	waitingOnly bool
 	filter      *editor.Editor
 	filterInput *platform.EditorInput
+	mark        *figure.Canvas
 	onChange    func(width int, collapsed bool)
 }
 
@@ -218,97 +220,17 @@ func (s *Shell) paintResizeEdge(gtx layout.Context, p theme.Palette, x, height i
 	}
 }
 
-func (s *Shell) sidebarHeader(gtx layout.Context, f frame) layout.Dimensions {
-	p := f.palette
-	title := chrome.TextStyle{
-		Face: platform.TitleFace, Weight: theme.WeightTitle, Size: theme.SizeHeading,
-		Leading: theme.LeadingTight, Tracking: theme.TrackingTitle, Color: p.Text, MaxLines: 1,
-	}
-	gap := theme.Space2
-	if s.nav.compact {
-		gap = theme.Space1
-	}
-	space := layout.Rigid(layout.Spacer{Height: logical(gap)}.Layout)
-	sep := layout.Rigid(layout.Spacer{Width: logical(theme.Space1)}.Layout)
-	brand := layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-		return layout.Inset{Left: logical(theme.Space2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return chrome.DrawText(gtx, s.shaper, title, "dalgona")
-		})
-	})
-	collapse := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return s.collapseButton(gtx, p)
-	})
-	palette := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return s.paletteTriggerButton(gtx, p)
-	})
-	start := func(gtx layout.Context) layout.Dimensions {
-		return s.control(gtx, p, button{
-			click:   &s.nav.start,
-			label:   startLabel,
-			display: "+ " + startLabel,
-			variant: secondary,
-			wide:    gtx.Constraints.Max.X,
-		})
-	}
-	filter := func(gtx layout.Context) layout.Dimensions {
-		return s.filterField(gtx, p)
-	}
-	waiting := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return s.waitingPill(gtx, p, f.view.KnownRequests())
-	})
-	row := layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}
-	column := layout.Flex{Axis: layout.Vertical}
-	trailing := 0
-	menu := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		d := s.appMenuButton(gtx, f)
-		trailing = d.Size.X
-		return d
-	})
-	if gtx.Constraints.Max.X < gtx.Sp(unit.Sp(theme.RailDefault-2*navInline)) {
-		identity := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return row.Layout(gtx, brand, collapse)
-		})
-		tools := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return layout.Flex{Alignment: layout.Middle, Spacing: layout.SpaceBetween}.Layout(gtx, palette, menu)
-		})
-		top := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			d := column.Layout(gtx, identity, space, tools)
-			s.anchorAppMenu(gtx, d.Size, trailing)
-			return d
-		})
-		return column.Layout(gtx, top, space, layout.Rigid(start), space, layout.Rigid(filter), space, waiting)
-	}
-	tools := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		d := row.Layout(gtx, menu, sep, collapse)
-		trailing = d.Size.X
-		return d
-	})
-	top := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		d := row.Layout(gtx, brand, tools)
-		s.anchorAppMenu(gtx, d.Size, trailing)
-		return d
-	})
-	create := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return row.Layout(gtx, layout.Flexed(1, start), sep, palette)
-	})
-	triage := layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-		return row.Layout(gtx, layout.Flexed(1, filter), layout.Rigid(layout.Spacer{Width: logical(theme.Space2)}.Layout), waiting)
-	})
-	return column.Layout(gtx, top, space, create, space, triage)
-}
-
 func (s *Shell) collapseButton(gtx layout.Context, p theme.Palette) layout.Dimensions {
 	tip := messages.StatusHideSidebar(shortcutText("Mod+B"))
 	return s.sidebar.collapseTip.Layout(gtx, chrome.TooltipSpec{
 		Shaper: s.shaper, Palette: p, Text: tip, Hovered: s.sidebar.collapse.Hovered(), Focused: gtx.Focused(&s.sidebar.collapse), AlignRight: true,
 	}, func(gtx layout.Context) layout.Dimensions {
-		return s.control(gtx, p, button{
-			click:   &s.sidebar.collapse,
-			label:   sidebarCollapseLabel,
-			display: "«",
-			variant: quiet,
-		})
+		return s.control(gtx, p, s.hideButton())
 	})
+}
+
+func (s *Shell) hideButton() button {
+	return button{click: &s.sidebar.collapse, label: sidebarCollapseLabel, display: "«", variant: quiet}
 }
 
 func (s *Shell) sidebarToggleButton(gtx layout.Context, p theme.Palette) layout.Dimensions {
@@ -365,7 +287,7 @@ func (s *Shell) filterField(gtx layout.Context, p theme.Palette) layout.Dimensio
 	return layout.Dimensions{Size: size}
 }
 
-func (s *Shell) waitingPill(gtx layout.Context, p theme.Palette, count int) layout.Dimensions {
+func (s *Shell) waitingButton(count int) button {
 	display := waitingFilterLabel
 	if count > 0 {
 		display = messages.StatusWaitingCount(count)
@@ -374,13 +296,13 @@ func (s *Shell) waitingPill(gtx layout.Context, p theme.Palette, count int) layo
 	if s.sidebar.waitingOnly {
 		v = secondary
 	}
-	return s.control(gtx, p, button{
+	return button{
 		click:   &s.sidebar.waitingBtn,
 		label:   waitingFilterLabel,
 		display: display,
 		variant: v,
 		note:    messages.StatusWaitingFilter(s.sidebar.waitingOnly, count),
-	})
+	}
 }
 
 type waitingTarget struct {

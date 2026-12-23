@@ -496,6 +496,17 @@ func TestChangesInitialPreviewKeepsIdentity(t *testing.T) {
 	}
 }
 
+func TestChangesDefaultFileWaitsForLoadingContent(t *testing.T) {
+	first := fileDiffEntry{path: "layout.go", key: changeKey{path: "layout.go"}}
+	later := fileDiffEntry{path: "tokens.go", key: changeKey{path: "tokens.go"}}
+	var c changesPanel
+	c.resolveSelection([]fileDiffEntry{later}, true)
+	c.resolveSelection([]fileDiffEntry{first, later}, false)
+	if c.selected != 0 || c.chosen != first.key {
+		t.Fatalf("default file = %d %q, want the first listed file %q", c.selected, c.chosen.path, first.path)
+	}
+}
+
 func TestChangesRouteDetailWaitsForLateSource(t *testing.T) {
 	h := newHarness(t)
 	h.docked, h.size, h.thread = true, image.Pt(480, 820), threadA
