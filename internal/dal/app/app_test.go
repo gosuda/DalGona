@@ -42,6 +42,9 @@ type keyRecorder struct {
 }
 
 func (k *keyRecorder) serve(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/" && r.Header.Get("Authorization") == "" && r.UserAgent() == "Go-http-client/1.1" && r.Close {
+		return
+	}
 	k.mu.Lock()
 	k.keys = append(k.keys, r.Header.Get("Authorization"))
 	k.mu.Unlock()

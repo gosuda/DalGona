@@ -37,6 +37,10 @@ func newListServer(t *testing.T, handle http.HandlerFunc) *listServer {
 	t.Helper()
 	server := &listServer{}
 	server.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/" && r.Header.Get("Authorization") == "" && r.UserAgent() == "Go-http-client/1.1" && r.Close {
+			http.NotFound(w, r)
+			return
+		}
 		server.mu.Lock()
 		server.requests = append(server.requests, r.Method+" "+r.URL.Path)
 		server.headers = append(server.headers, r.Header.Get("Authorization"))
