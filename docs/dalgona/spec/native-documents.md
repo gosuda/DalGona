@@ -191,6 +191,16 @@ Its result MUST resolve to a source grapheme boundary with explicit affinity und
 It MUST handle ligatures, combining marks, Hangul, emoji sequences, bidirectional text, tabs, and proportional fonts.
 The renderer MUST NOT estimate hit positions from byte count or average glyph width.
 
+Clipped text in a table cell MUST NOT intercept hits on visible text in a neighboring cell.
+Each cell's caret positions and selection highlights MUST stay within its column.
+Clipped text MUST remain selectable.
+A table column MUST keep at least `tableMinColWidth`.
+A table too wide for its block at those minimum widths MUST keep its measured column widths and scroll sideways inside its block.
+Sideways scrolling MUST NOT move the transcript.
+The pointer and the caret MUST be able to bring every cell into view.
+Cells outside the visible strip MUST stay in the accessibility tree and in selection order.
+One frame MUST paint only the cells that intersect the visible strip.
+
 The copy command MUST produce the document's plain text projection.
 It MUST omit decorative bullets, line numbers, nontext interface controls, and diff gutters.
 Unicode formatting scalars inside selected source MUST remain intact under the shared input contract.
@@ -357,6 +367,7 @@ Scrolling past the widest measured code line MUST NOT shrink the block’s horiz
 Appending lines to an open fence MUST preserve the horizontal position when the widest line stays unchanged.
 Replacing other lines in the same code block MUST also preserve that position.
 The scrollbar MUST stay in place on an idle redraw and disappear when the replacement code fits.
+A table that cannot fit at its minimum column widths keeps its measured widths and scrolls horizontally, with its scrollbar under the last row.
 `internal/dalgona/gui/transcript` and `internal/dalgona/gui/panel` render one-line adaptive AST diff headers when `astSummary` arrives.
 Raw hunks collapse only when `CollapseBody` is set, changed lines exceed 24, and a structural symbol delta exists.
 Edits of 24 lines or fewer and zero-symbol-delta edits stay expanded verbatim.

@@ -237,7 +237,7 @@ func (r *accessibleRow) tableCell(b document.Block, id, parent platform.NodeID, 
 func tableColumns(b document.Block, row int) []document.Span {
 	span := b.Rows[row]
 	text := b.Projection.Text
-	if span.Len() > 0 && text[span.End-1] == '\n' {
+	if row+1 < len(b.Rows) && span.Len() > 0 && text[span.End-1] == '\n' {
 		span.End--
 	}
 	start := span.Start
@@ -357,11 +357,11 @@ func registerRowObject(gtx layout.Context, n platform.SemanticNode, object textO
 	bounds := image.Rectangle{Max: size}
 	switch {
 	case object.columnNumber > 0:
-		bounds = info.layout.TableCellBounds(object.columnNumber - 1)
+		bounds = info.visible(info.layout.TableCellBounds(object.columnNumber - 1))
 		if n.Role == platform.RoleLink {
-			bounds = bounds.Intersect(linkBounds(info.layout, object.span))
+			bounds = bounds.Intersect(info.visible(linkBounds(info.layout, object.span)))
 		} else {
-			n.Lines = clipSemanticLines(info.layout.SemanticLines(object.span), bounds.Min.X, bounds.Dx())
+			n.Lines = clipSemanticLines(info.layout.SemanticLines(object.span), bounds.Min.X+info.scrollX, bounds.Dx())
 		}
 	case n.Role == platform.RoleLink:
 		bounds = linkBounds(info.layout, object.span)
@@ -395,6 +395,13 @@ func (t *Transcript) bindRowAccess(p *pane, index int, row *accessibleRow, previ
 	for i := range row.parts {
 		object := &row.parts[i]
 		a := access.Actions{Scroll: scroll}
+		if object.columnNumber > 0 {
+			part := rowPart{row: index, span: object.span}
+			a.Scroll = func() {
+				scroll()
+				p.show = &part
+			}
+		}
 		switch {
 		case object.node.Role == platform.RoleLink:
 			t.bindLinkAccess(p, object, &a)

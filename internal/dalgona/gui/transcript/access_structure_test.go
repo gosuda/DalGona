@@ -103,6 +103,44 @@ func checkSemanticTable(t *testing.T, f *accesstest.Frame) {
 	}
 }
 
+func TestTableSelectionKeepsCellNewlines(t *testing.T) {
+	const source = "| First | Second |\n| --- | --- |\n| Fig | foo&#10; |\n| Pear | foo&#10; |"
+	withTranscript(t, assistantTurn(source), func(t *testing.T, h *harness) {
+		h.ax = accesstest.New()
+		h.settle()
+		s := h.ax.Tree.Snapshot()
+		rows := s.Children(h.ax.Find(t, "Table", platform.RoleTable).ID)
+		if len(rows) != 3 {
+			t.Fatalf("expected header and two body rows, got %v", rows)
+		}
+		const cellText = "foo\n"
+		checkSecondTableCell(t, s, rows[1], cellText)
+		last := checkSecondTableCell(t, s, rows[2], cellText)
+		first := h.ax.Find(t, "Fig", platform.RoleCell)
+		got, err := h.ax.Tree.QueryTextRange(s, nativeRange(first, 0, last, len(cellText)))
+		const want = "Fig\tfoo\n\nPear\tfoo\n"
+		if err != nil || got != want {
+			t.Fatalf("table selection = %q, %v; want %q", got, err, want)
+		}
+	})
+}
+
+func checkSecondTableCell(t *testing.T, s *platform.SemanticSnapshot, row platform.NodeID, cellText string) platform.SemanticNode {
+	t.Helper()
+	cells := s.Children(row)
+	if len(cells) != 2 {
+		t.Fatalf("expected two cells in row %q, got %v", row, cells)
+	}
+	cell, ok := s.Node(cells[1])
+	if !ok || cell.Role != platform.RoleCell || cell.Parent != row {
+		t.Fatalf("second cell %q not admitted under row %q", cells[1], row)
+	}
+	if cell.Value != cellText {
+		t.Errorf("second cell in row %q = %q, want %q", row, cell.Value, cellText)
+	}
+	return cell
+}
+
 func TestAccessibleTableClipsEachColumnWithoutLosingText(t *testing.T) {
 	left := strings.Repeat("W", 87)
 	right := strings.Repeat("e\u0301", 229)

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -115,6 +116,11 @@ func (t *Transcript) FocusTag() event.Tag {
 	return &t.focus
 }
 
+type rowPart struct {
+	row  int
+	span document.Span
+}
+
 type pane struct {
 	key              state.ThreadKey
 	scope            *document.Scope
@@ -145,6 +151,7 @@ type pane struct {
 	pxPerDp          float32
 	heightPx         int
 	scrolled         float64
+	show             *rowPart
 	pinTop           bool
 	scrollbar        chrome.Scrollbar
 	rail             turnRail
@@ -593,8 +600,9 @@ type placed struct {
 	text      image.Point
 	layout    *document.RowLayout
 	split     *splitLayout
-	code      *codeButtons
+	scroll    *hscroll
 	scrollX   int
+	clipLeft  int
 	clipWidth int
 	block     int
 	focusTags []event.Tag
@@ -624,16 +632,29 @@ func (pl placed) flow() *document.Flow {
 	return &pl.layout.Flow
 }
 
+func (pl placed) content(local f32.Point) f32.Point {
+	if pl.clipWidth > 0 {
+		local.X = min(max(local.X, float32(pl.clipLeft)), float32(pl.clipWidth)) + float32(pl.scrollX)
+	}
+	return local
+}
+
+func (pl placed) visible(r image.Rectangle) image.Rectangle {
+	if pl.clipWidth > 0 {
+		r = r.Sub(image.Pt(pl.scrollX, 0))
+		r.Min.X = min(max(r.Min.X, pl.clipLeft), pl.clipWidth)
+		r.Max.X = min(max(r.Max.X, pl.clipLeft), pl.clipWidth)
+	}
+	return r
+}
+
 func (pl placed) hit(local f32.Point) (document.Position, bool) {
 	var offset int
 	var affinity document.Affinity
 	if pl.split != nil {
 		offset, affinity = pl.split.hit(local)
 	} else {
-		if pl.clipWidth > 0 {
-			local.X = min(max(local.X, 0), float32(pl.clipWidth)) + float32(pl.scrollX)
-		}
-		offset, affinity = pl.layout.Hit(local)
+		offset, affinity = pl.layout.Hit(pl.content(local))
 	}
 	pos, err := pl.row.doc.At(pl.block, offset, affinity)
 	return pos, err == nil
@@ -667,6 +688,10 @@ func (t *Transcript) layoutRows(gtx layout.Context, env shell.Env, p *pane) {
 		return
 	}
 	done := t.measure(gtx, env, p, target)
+	if p.show != nil {
+		t.showPart(gtx, env, p, done, *p.show)
+		p.show = nil
+	}
 	t.paint(gtx, p, done)
 	t.selectDragEdge(gtx, p)
 	p.revealCaret = false
@@ -684,7 +709,9 @@ func (t *Transcript) measure(gtx layout.Context, env shell.Env, p *pane, target 
 			exact = true
 		}
 		if p.revealCaret {
-			t.scrollCaret(gtx, env, p, done)
+			if s := t.scrollCaret(gtx, env, p, done); s != nil && t.recordScrolled(gtx, env, p, done, s) {
+				remeasured = true
+			}
 		}
 		if !remeasured && top == p.vp.Offset() {
 			break
@@ -700,16 +727,49 @@ func (t *Transcript) measureWindow(gtx layout.Context, env shell.Env, p *pane, d
 		if _, ok := done[i]; ok {
 			continue
 		}
-		macro := op.Record(gtx.Ops)
-		info := t.layoutRow(gtx, env, p, i)
-		done[i] = laid{call: macro.Stop(), info: info}
-		height := float32(info.height) / p.pxPerDp
-		if height != p.vp.Height(i) {
-			p.vp.Measure(i, height)
+		if t.recordRow(gtx, env, p, done, i) {
 			remeasured = true
 		}
 	}
 	return remeasured
+}
+
+func (t *Transcript) recordRow(gtx layout.Context, env shell.Env, p *pane, done map[int]laid, i int) bool {
+	macro := op.Record(gtx.Ops)
+	info := t.layoutRow(gtx, env, p, i)
+	done[i] = laid{call: macro.Stop(), info: info}
+	height := float32(info.height) / p.pxPerDp
+	if height == p.vp.Height(i) {
+		return false
+	}
+	p.vp.Measure(i, height)
+	return true
+}
+
+func (t *Transcript) recordScrolled(gtx layout.Context, env shell.Env, p *pane, done map[int]laid, s *hscroll) bool {
+	remeasured := false
+	for _, i := range slices.Sorted(maps.Keys(done)) {
+		if done[i].info.scroll == s && t.recordRow(gtx, env, p, done, i) {
+			remeasured = true
+		}
+	}
+	return remeasured
+}
+
+func (t *Transcript) showPart(gtx layout.Context, env shell.Env, p *pane, done map[int]laid, part rowPart) {
+	l, ok := done[part.row]
+	if !ok || l.info.scroll == nil || l.info.flow() == nil {
+		return
+	}
+	flow, s := l.info.flow(), l.info.scroll
+	before := s.scrollX
+	end, _, _ := flow.Caret(part.span.End, document.Before)
+	p.revealX(part.row, end+flow.Inset, flow)
+	start, _, _ := flow.Caret(part.span.Start, document.After)
+	p.revealX(part.row, start+flow.Inset, flow)
+	if s.scrollX != before {
+		t.recordScrolled(gtx, env, p, done, s)
+	}
 }
 
 func (p *pane) restore(target int, tops func(int, document.Position) float32) {

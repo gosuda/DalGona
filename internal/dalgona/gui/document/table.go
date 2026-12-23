@@ -5,6 +5,7 @@ package document
 import (
 	"image"
 	"image/color"
+	"sort"
 
 	"gioui.org/layout"
 	"gioui.org/op/clip"
@@ -21,17 +22,6 @@ const (
 	tableMinColWidth   = unit.Dp(theme.TableMinColWidth)
 	tableBorderDefault = unit.Dp(theme.BorderWidth)
 )
-
-type tableRowLayout struct {
-	cols   []float32
-	border float32
-	header bool
-}
-
-type tableCellRun struct {
-	col      int
-	clusters []int
-}
 
 func (r *RowLayout) TableColumns() []float32 {
 	if r.table == nil {
@@ -53,7 +43,7 @@ func (r *RowLayout) shapeTableRow(gtx layout.Context, shaper *text.Shaper, t Typ
 	padX := float32(gtx.Dp(tableCellPadX))
 	padY := float32(gtx.Dp(tableCellPadY))
 	cols := t.TableColumns
-	if len(cols) < 2 {
+	if len(cols) <= max(1, len(r.block.Alignments)) {
 		cols = tableColumnEdges(gtx, shaper, r.block, t, avail)
 	}
 	rowTypo := tableTypography(t, r.row == 0)
@@ -69,8 +59,9 @@ func (r *RowLayout) shapeTableRow(gtx layout.Context, shaper *text.Shaper, t Typ
 		NoWrap:     true,
 	}
 	r.Flow = Arrange(r.block.Projection.Text, span, clusters, measure)
-	r.alignTableCells(cols, padX, padY)
-	r.table = &tableRowLayout{cols: cols, border: float32(max(gtx.Dp(tableBorderDefault), 1)), header: r.row == 0}
+	r.table = &tableRowLayout{cols: cols}
+	r.tableBorder = float32(max(gtx.Dp(tableBorderDefault), 1))
+	r.alignTableCells(padX, padY)
 	r.width = max(r.width, cols[len(cols)-1]+inset)
 	return r
 }
@@ -109,6 +100,22 @@ func tableColumnEdges(gtx layout.Context, shaper *text.Shaper, b Block, t Typogr
 	return edges
 }
 
+func (p Projection) tableSeparator(at int) bool {
+	kind := p.Runs[p.runAt(at)].Kind
+	return kind == Break || kind == Generated
+}
+
+func (r *RowLayout) inlineTableControl(span Span) bool {
+	if r.block.Kind != KindTable {
+		return false
+	}
+	p := r.block.Projection
+	if p.Text[span.Start] == '\t' {
+		return !p.tableSeparator(span.Start)
+	}
+	return span.End != r.block.Rows[r.row].End || r.row+1 == len(r.block.Rows)
+}
+
 func tableColumnCount(b Block) int {
 	ncols := max(len(b.Alignments), 1)
 	limit := min(len(b.Rows), tableMeasureRows)
@@ -116,7 +123,7 @@ func tableColumnCount(b Block) int {
 		span := b.Rows[row]
 		tabs := 0
 		for i := span.Start; i < span.End; i++ {
-			if b.Projection.Text[i] == '\t' {
+			if b.Projection.Text[i] == '\t' && b.Projection.tableSeparator(i) {
 				tabs++
 			}
 		}
@@ -130,11 +137,9 @@ func measureTableRowCells(gtx layout.Context, shaper *text.Shaper, b Block, row 
 	widths := make([]float32, 1, max(len(b.Alignments), 1))
 	col := 0
 	for _, s := range segments(b.Projection, b.Rows[row]) {
-		if control(b.Projection.Text, s.text) {
-			if b.Projection.Text[s.text.Start] == '\t' {
-				col++
-				widths = append(widths, 0)
-			}
+		if b.Projection.Text[s.text.Start] == '\t' && b.Projection.tableSeparator(s.text.Start) {
+			col++
+			widths = append(widths, 0)
 			continue
 		}
 		var clusters []Cluster
@@ -148,14 +153,7 @@ func measureTableRowCells(gtx layout.Context, shaper *text.Shaper, b Block, row 
 
 func fitTableColumns(widths []float32, avail, minCol float32) {
 	total := sumFloat32(widths)
-	if total <= avail || total <= 0 {
-		return
-	}
-	if float32(len(widths))*minCol >= avail {
-		each := avail / float32(len(widths))
-		for i := range widths {
-			widths[i] = each
-		}
+	if total <= avail || total <= 0 || float32(len(widths))*minCol >= avail {
 		return
 	}
 	scale := avail / total
@@ -191,7 +189,7 @@ func sumFloat32(values []float32) float32 {
 	return total
 }
 
-func (r *RowLayout) alignTableCells(cols []float32, padX, padY float32) {
+func (r *RowLayout) alignTableCells(padX, padY float32) {
 	if len(r.Lines) == 0 {
 		return
 	}
@@ -200,31 +198,53 @@ func (r *RowLayout) alignTableCells(cols []float32, padX, padY float32) {
 	line.Baseline += padY
 	line.Bottom += 2 * padY
 	r.Height = line.Bottom
-	ncols := len(cols) - 1
-	r.Width = cols[ncols]
-	line.Width = cols[ncols]
-	r.placeTableOrder(cols, padX, line.Clusters)
+	cols := r.table.cols
+	r.Width = cols[len(cols)-1]
+	line.Width = r.Width
+	r.table.cells = make([]flowCell, 0, len(cols)-1)
+	r.placeTableOrder(*line, padX)
+	r.table.view.End = len(r.table.cells)
 }
 
-func (r *RowLayout) placeTableOrder(cols []float32, padX float32, span Span) {
-	order := r.Order[span.Start:span.End]
+func (r *RowLayout) placeTableOrder(line Line, padX float32) {
+	cols := r.table.cols
+	order := r.Order[:line.Clusters.End]
 	col := 0
 	prevEnd := cols[0] + padX
-	for start := 0; start < len(order); {
-		if r.tab(order[start]) {
-			col, prevEnd = r.placeTableTab(order[start], cols, padX, col, prevEnd)
-			start++
-			continue
-		}
+	textStart := line.Text.Start
+	for start := line.Clusters.Start; ; {
 		end := r.tableCellEnd(order, start)
-		if end == start {
-			r.X[order[start]] = prevEnd
-			start++
-			continue
+		textEnd := line.Text.End
+		if end < len(order) {
+			textEnd = r.Clusters[order[end]].Text.Start
 		}
-		prevEnd = r.alignCellSlice(order[start:end], cols[col], cols[col+1], padX, r.cellAlignment(col))
-		r.syncPrevTabAdvance(order, start)
-		start = end
+		bounds := r.tableCellClip(col)
+		left, right := float32(bounds.Min.X), float32(bounds.Max.X)
+		if left == right {
+			left = (cols[col] + cols[col+1]) / 2
+			right = left
+		}
+		r.table.cells = append(r.table.cells, flowCell{
+			order: Span{Start: start, End: end},
+			text:  Span{Start: textStart, End: textEnd},
+			left:  left,
+			right: right,
+		})
+		if start < end {
+			prevEnd = r.alignCellSlice(order[start:end], cols[col], cols[col+1], padX, r.cellAlignment(col))
+			r.syncPrevTabAdvance(order, start)
+		}
+		if end == len(order) {
+			return
+		}
+		separator := order[end]
+		if r.newline(separator) {
+			r.X[separator] = prevEnd
+			return
+		}
+		col, prevEnd = r.placeTableTab(separator, cols, padX, col, prevEnd)
+		textStart = r.Clusters[separator].Text.End
+		start = end + 1
 	}
 }
 
@@ -289,15 +309,15 @@ func (r *RowLayout) paintTable(gtx layout.Context, shaper *text.Shaper, p Palett
 	for _, rect := range r.Highlight(selected) {
 		fill(gtx, p.Selection, rect)
 	}
-	for _, line := range r.Lines {
-		r.paintTableLine(gtx, shaper, p, line)
+	if len(r.Lines) > 0 {
+		r.paintTableLine(gtx, shaper, p, r.Lines[0])
 	}
-	r.paintTableBorders(gtx, p, w, h, t.border)
+	r.paintTableBorders(gtx, p, w, h, r.tableBorder)
 }
 
 func (r *RowLayout) paintTableSurface(gtx layout.Context, p Palette, w, h float32) {
 	bg := p.TableSurface
-	if r.table.header {
+	if r.row == 0 {
 		bg = tableHeaderColor(p)
 	}
 	if bg.A > 0 {
@@ -313,11 +333,12 @@ func tableHeaderColor(p Palette) color.NRGBA {
 }
 
 func (r *RowLayout) paintTableBorders(gtx layout.Context, p Palette, w, h, border float32) {
-	if r.table.header {
+	if r.row == 0 {
 		fill(gtx, p.Rule, Rect{X0: 0, Y0: 0, X1: w, Y1: border})
 	}
 	fill(gtx, p.Rule, Rect{X0: 0, Y0: max(h-border, 0), X1: w, Y1: h})
-	for i, x := range r.table.cols {
+	for i := r.table.view.Start; i <= min(r.table.view.End, len(r.table.cols)-1); i++ {
+		x := r.table.cols[i]
 		x0 := x
 		if i == len(r.table.cols)-1 {
 			x0 = max(x-border, 0)
@@ -333,46 +354,42 @@ func (r *RowLayout) TableCellBounds(column int) image.Rectangle {
 	return r.tableCellClip(column).Add(image.Pt(int(r.Inset), 0))
 }
 
+func (r *RowLayout) SetVisible(x float32, width int) {
+	if r.table == nil {
+		return
+	}
+	t := r.table
+	x -= r.Inset
+	end := x + float32(width)
+	t.view = Span{
+		Start: sort.Search(len(t.cells), func(i int) bool { return t.cells[i].right > x }),
+		End:   sort.Search(len(t.cells), func(i int) bool { return t.cells[i].left >= end }),
+	}
+}
+
+func (r *RowLayout) PaintedCells() int {
+	return r.painted
+}
+
 func (r *RowLayout) tableCellClip(col int) image.Rectangle {
 	t := r.table
-	left := int(t.cols[col] + t.border)
-	right := max(int(t.cols[col+1]-t.border), left)
+	left := int(t.cols[col] + r.tableBorder)
+	right := max(int(t.cols[col+1]-r.tableBorder), left)
 	return image.Rect(left, 0, right, int(r.Height+0.5))
 }
 
 func (r *RowLayout) paintTableLine(gtx layout.Context, shaper *text.Shaper, p Palette, line Line) {
-	for _, run := range r.tableCellRuns(line) {
-		area := clip.Rect(r.tableCellClip(run.col)).Push(gtx.Ops)
-		r.paintTableCellClusters(gtx, shaper, p, line, run.clusters)
-		area.Pop()
-	}
-}
-
-func (r *RowLayout) tableCellRuns(line Line) []tableCellRun {
-	order := r.Order[line.Clusters.Start:line.Clusters.End]
-	ncols := len(r.table.cols) - 1
-	var runs []tableCellRun
-	col := 0
-	for start := 0; start < len(order); {
-		if r.tab(order[start]) {
-			if col+1 < ncols {
-				col++
-			}
-			start++
+	r.painted = 0
+	for _, cell := range r.table.cells[r.table.view.Start:r.table.view.End] {
+		if cell.order.Len() == 0 || cell.left == cell.right {
 			continue
 		}
-		end := start
-		for end < len(order) && !r.tab(order[end]) && !r.newline(order[end]) {
-			end++
-		}
-		if end > start {
-			runs = append(runs, tableCellRun{col: col, clusters: order[start:end]})
-			start = end
-		} else {
-			start++
-		}
+		bounds := image.Rect(int(cell.left), 0, int(cell.right), int(r.Height+0.5))
+		area := clip.Rect(bounds).Push(gtx.Ops)
+		r.paintTableCellClusters(gtx, shaper, p, line, r.Order[cell.order.Start:cell.order.End])
+		area.Pop()
+		r.painted++
 	}
-	return runs
 }
 
 func (r *RowLayout) paintTableCellClusters(gtx layout.Context, shaper *text.Shaper, p Palette, line Line, clusters []int) {

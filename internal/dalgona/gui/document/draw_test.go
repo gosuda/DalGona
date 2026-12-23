@@ -280,6 +280,152 @@ func TestShapeRowTableAlignsColumnsAndMatchesBoundsAcrossRows(t *testing.T) {
 	assertAlignedTableRow(t, block, body1, cols)
 }
 
+func TestTableRejectsIncompleteMeasuredColumns(t *testing.T) {
+	gtx := testContext(480, system.LTR)
+	shaper := testShaper()
+	typo := testTypography()
+	narrow := markdown(t, "pair", "| Name | Qty |\n| --- | --- |\n| Raspberry | 2 |\n").Block(0)
+	wide := markdown(t, "triple", "| Name | Qty | Fruit |\n| --- | --- | --- |\n| Elm | 3 | Fig |\n").Block(0)
+	want := MeasureTableColumns(gtx, shaper, wide, typo)
+	typo.TableColumns = MeasureTableColumns(gtx, shaper, narrow, typo)
+	if len(typo.TableColumns) != 3 || len(want) != 4 {
+		t.Fatalf("expected two and three columns, got edges %v and %v", typo.TableColumns, want)
+	}
+
+	r := ShapeRow(gtx, shaper, wide, 1, typo)
+	bounds := r.TableCellBounds(2)
+	if got := r.TableColumns(); !slices.Equal(got, want) || bounds.Empty() {
+		t.Fatalf("last cell %v with edges %v, want visible cell with edges %v", bounds, got, want)
+	}
+	start := wide.Rows[1].Start + len("Elm\t3\t")
+	caret, _ := r.Caret(start, After)
+	if caret.X < float32(bounds.Min.X) || caret.X >= float32(bounds.Max.X) {
+		t.Fatalf("Fig caret %v outside last cell %v", caret, bounds)
+	}
+	if offset, affinity := r.Hit(f32.Pt(caret.X+2, r.Height/2)); offset != start || affinity != After {
+		t.Fatalf("hit on F returned (%d, %v), want (%d, After)", offset, affinity, start)
+	}
+}
+
+func TestTableOverflowKeepsHitsAndCaretsInTheirCells(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		first string
+	}{
+		{"fit", "Cafe\u0301"},
+		{"overflow", strings.Repeat("W", 80)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "| Name | Fruit |\n| :--- | ---: |\n| " + tc.first + " | Fig |\n"
+			b := markdown(t, "tbl", src).Block(0)
+			shaper := testShaper()
+			r := ShapeRow(testContext(320, system.LTR), shaper, b, 1, testTypography())
+			row := b.Rows[1]
+			body := strings.TrimSuffix(b.Projection.Text[row.Start:row.End], "\n")
+			first, fruit, ok := strings.Cut(body, "\t")
+			if !ok || fruit != "Fig" {
+				t.Fatalf("unexpected projected table row %q", body)
+			}
+			end := row.Start + len(first)
+			bounds := r.TableCellBounds(0)
+			start, _ := r.Caret(row.Start, After)
+			width := shapedWidth(shaper, first)
+			available := float32(bounds.Max.X) - start.X
+			if (width > available) != (tc.name == "overflow") {
+				t.Errorf("unexpected %s fixture: text width %v, available width %v", tc.name, width, available)
+			}
+			caret, _ := r.Caret(end, Before)
+			if caret.X < float32(bounds.Min.X) || caret.X >= float32(bounds.Max.X) {
+				t.Errorf("end caret at byte %d is at %v, outside first cell %v", end, caret, bounds)
+			}
+			assertTableGlyphHit(t, r, row.Start+len(body)-len(fruit))
+		})
+	}
+}
+
+func TestTableColumnsKeepTheirPositionsInNarrowBlocks(t *testing.T) {
+	b := markdown(t, "tbl", "| a | b | c | d |\n| --- | --- | --- | --- |\n| A | B | C | D |\n").Block(0)
+	row := b.Rows[1]
+	if got := strings.TrimSuffix(b.Projection.Text[row.Start:row.End], "\n"); got != "A\tB\tC\tD" {
+		t.Fatalf("unexpected table body %q", got)
+	}
+	shaper := testShaper()
+	wide := ShapeRow(testContext(320, system.LTR), shaper, b, 1, testTypography()).TableColumns()
+	for _, width := range []int{320, 1, 4, 8} {
+		t.Run(strconv.Itoa(width), func(t *testing.T) {
+			r := ShapeRow(testContext(width, system.LTR), shaper, b, 1, testTypography())
+			edges := r.TableColumns()
+			if len(edges) != 5 || !slices.Equal(edges, wide) {
+				t.Fatalf("columns moved in a %d px block: edges %v, want %v", width, edges, wide)
+			}
+			for col := range 4 {
+				if bounds := r.TableCellBounds(col); bounds.Empty() {
+					t.Fatalf("column %d clips to %v for edges %v", col, bounds, edges)
+				}
+				assertTableColumnPosition(t, r, row.Start+2*col, edges[col:col+2])
+			}
+		})
+	}
+}
+
+func assertTableColumnPosition(t *testing.T, r *RowLayout, start int, edges []float32) {
+	t.Helper()
+	left, right := r.Inset+edges[0], r.Inset+edges[1]
+	offset, _ := r.Hit(f32.Pt((left+right)/2, r.Height/2))
+	if offset != start && offset != start+1 {
+		t.Errorf("midpoint of %v hit byte %d, want %d or %d", edges, offset, start, start+1)
+	}
+	caret, _ := r.Caret(start, After)
+	if !(left <= caret.X && caret.X < right) {
+		t.Errorf("start caret x=%v outside [%v, %v)", caret.X, left, right)
+	}
+}
+
+func TestTableInlineControlsKeepTheNextColumn(t *testing.T) {
+	for _, tc := range []struct{ name, source, decoded string }{
+		{"tab", "a&#9;b", "a\tb"},
+		{"newline", "a&#10;b", "a\nb"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "| Name | Fruit |\n| --- | --- |\n| " + tc.source + " | Fig |\n| Elm | Pear |\n"
+			b := markdown(t, "tbl", src).Block(0)
+			if b.Kind != KindTable || len(b.Rows) != 3 {
+				t.Fatalf("want a three-row table, got kind %v with %d rows", b.Kind, len(b.Rows))
+			}
+			row := b.Rows[1]
+			if got, want := b.Projection.Text[row.Start:row.End], tc.decoded+"\tFig\n"; got != want {
+				t.Fatalf("projected row = %q, want %q", got, want)
+			}
+			r := ShapeRow(testContext(320, system.LTR), testShaper(), b, 1, testTypography())
+			if cols := r.TableColumns(); len(cols) != 3 || r.TableCellBounds(0).Empty() || r.TableCellBounds(1).Empty() {
+				t.Fatalf("want two visible columns, got edges %v", cols)
+			}
+			assertTableGlyphHit(t, r, row.Start+len(tc.decoded)+1)
+		})
+	}
+}
+
+func assertTableGlyphHit(t *testing.T, r *RowLayout, start int) {
+	t.Helper()
+	bounds := r.TableCellBounds(1)
+	for i, c := range r.Clusters {
+		if c.Text.Start != start || c.Glyphs.Len() == 0 {
+			continue
+		}
+		x := r.Inset + r.X[i] + c.Advance/4
+		if x < float32(bounds.Min.X) || x >= float32(bounds.Max.X) {
+			t.Errorf("leading quarter of F at x=%v outside second cell %v", x, bounds)
+			return
+		}
+		offset, affinity := r.Hit(f32.Pt(x, r.Height/2))
+		if offset != start || affinity != After {
+			t.Errorf("hit on F at x=%v returned (%d, %v), want (%d, After)", x, offset, affinity, start)
+		}
+		return
+	}
+	t.Errorf("no shaped F at byte %d", start)
+}
+
 func assertAlignedTableRow(t *testing.T, block Block, body1 *RowLayout, cols []float32) {
 	t.Helper()
 	row1 := block.Projection.Text[block.Rows[1].Start:block.Rows[1].End]

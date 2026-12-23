@@ -191,12 +191,13 @@ func caretPixels(flow *document.Flow, at int, affinity document.Affinity) (float
 	return x, int(math.Floor(float64(top))), int(math.Ceil(float64(bottom)))
 }
 
-func (t *Transcript) scrollCaret(gtx layout.Context, env shell.Env, p *pane, measured map[int]laid) {
+func (t *Transcript) scrollCaret(gtx layout.Context, env shell.Env, p *pane, measured map[int]laid) *hscroll {
 	focus := p.sel.Selection.Focus
 	i, ok := p.vp.Locate(p.scope, focus)
 	if !ok {
-		return
+		return nil
 	}
+	var moved *hscroll
 	y := p.vp.RowTop(i)
 	end := y + float64(p.vp.Height(i))
 	if flow, offset, ok := t.navigationLayout(gtx, env, p, i, measured); ok {
@@ -204,7 +205,7 @@ func (t *Transcript) scrollCaret(gtx layout.Context, env shell.Env, p *pane, mea
 			x, top, bottom := caretPixels(flow, s.text, focus.Affinity)
 			y += float64(offset+top) / float64(p.pxPerDp)
 			end = y + float64(bottom-top)/float64(p.pxPerDp)
-			p.revealCodeX(i, x)
+			moved = p.revealX(i, x+flow.Inset, flow)
 		}
 	}
 	top := p.vp.Offset()
@@ -217,6 +218,7 @@ func (t *Transcript) scrollCaret(gtx layout.Context, env shell.Env, p *pane, mea
 	}
 	p.pinTop = false
 	p.captureAnchor()
+	return moved
 }
 
 func (p *pane) moveCaret(forward, word bool) {
@@ -384,7 +386,7 @@ func (t *Transcript) scrollHorizontalTarget(p *pane, e pointer.Event) bool {
 		pl.row.diffActions.scroll(side, dx, float32(pl.split.cells[side].width))
 		return true
 	}
-	return pl.code != nil && pl.code.scrollHorizontal(dx)
+	return pl.scroll != nil && pl.scroll.scrollHorizontal(dx)
 }
 
 func (p *pane) clicks(now time.Time, at f32.Point) int {

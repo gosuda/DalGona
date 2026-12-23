@@ -40,7 +40,7 @@ func settleAtDoubleSize(h *harness) {
 func laidCodeRow(t *testing.T, h *harness, marker string) placed {
 	t.Helper()
 	pl := h.placedText(marker)
-	if pl.code == nil {
+	if pl.scroll == nil {
 		t.Fatalf("row containing %q is not a code row", marker)
 	}
 	return pl
@@ -178,14 +178,14 @@ func requireUnwrappedCode(t *testing.T, h *harness, pl placed) {
 	if pl.layout.Width <= 41*em || !sameWidth(h, pl.layout.Width, naturalWidth) {
 		t.Fatalf("code line extent is %.0fpx, want the unwrapped natural %.0fpx wider than the prose cap", pl.layout.Width, naturalWidth)
 	}
-	if pl.code.maxWidth <= float32(pl.code.viewWidth) {
-		t.Fatalf("code did not record horizontal overflow: max %.0fpx within view %dpx", pl.code.maxWidth, pl.code.viewWidth)
+	if pl.scroll.maxWidth <= float32(pl.scroll.viewWidth) {
+		t.Fatalf("code did not record horizontal overflow: max %.0fpx within view %dpx", pl.scroll.maxWidth, pl.scroll.viewWidth)
 	}
 	if float32(pl.clipWidth) <= 41*em || pl.clipWidth >= h.size.X {
 		t.Fatalf("code usable width is %dpx, want wider than the prose cap %.0fpx and narrower than the %dpx window", pl.clipWidth, 41*em, h.size.X)
 	}
-	if pl.clipWidth != pl.code.viewWidth {
-		t.Fatalf("code clip width is %dpx, want the measured usable view width %dpx", pl.clipWidth, pl.code.viewWidth)
+	if pl.clipWidth != pl.scroll.viewWidth {
+		t.Fatalf("code clip width is %dpx, want the measured usable view width %dpx", pl.clipWidth, pl.scroll.viewWidth)
 	}
 }
 

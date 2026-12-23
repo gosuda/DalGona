@@ -13,7 +13,6 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
-	"gioui.org/widget"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
@@ -33,21 +32,19 @@ const (
 type sourceActions struct {
 	rawCode form.Control
 	code    map[int]*codeButtons
+	tables  map[int]*hscroll
 }
 
 type codeButtons struct {
+	hscroll
 	copy, save  form.Control
 	copyTip     chrome.Tooltip
 	saveTip     chrome.Tooltip
 	copiedUntil time.Time
-	scrollX     float32
-	maxWidth    float32
 	widest      int
 	fingerprint uint64
 	metric      unit.Metric
 	hidden      int
-	viewWidth   int
-	hbar        widget.Scrollbar
 }
 
 type diffActions struct {

@@ -207,7 +207,7 @@ func (t *Transcript) text(f *frame, info *placed) {
 		info.split, info.text = t.paintSplit(f, b, diff)
 		return
 	}
-	info.layout, info.text = t.paintText(f, b, diff, line)
+	t.paintText(f, info, b, diff, line)
 }
 
 func blockSpacing(gtx layout.Context, b document.Block) int {
@@ -230,7 +230,7 @@ func (t *Transcript) textActions(f *frame, b document.Block, diff diffLine, line
 	}
 }
 
-func (t *Transcript) paintText(f *frame, b document.Block, diff diffLine, line int) (*document.RowLayout, image.Point) {
+func (t *Transcript) paintText(f *frame, info *placed, b document.Block, diff diffLine, line int) {
 	gtx, r, ref := f.gtx, f.row, f.ref
 	role := r.role(line)
 	at := image.Pt(0, f.y)
@@ -240,6 +240,8 @@ func (t *Transcript) paintText(f *frame, b document.Block, diff diffLine, line i
 	t.diffGutter(gtx, f.env, image.Pt(gutterCell(gtx), f.y), diff.new, 1)
 	cgtx := textContext(gtx, width)
 	rl := t.shape(cgtx, f, b, role)
+	inset := int(rl.Inset)
+	scroll := f.row.tableOverflow(f.ref.Block, b, rl.Size().X, width, inset)
 	stack := op.Offset(at).Push(gtx.Ops)
 	area := clip.Rect{Max: rl.Size()}.Push(gtx.Ops)
 	span := b.Rows[ref.Row]
@@ -248,14 +250,49 @@ func (t *Transcript) paintText(f *frame, b document.Block, diff diffLine, line i
 	area.Pop()
 	ink := roleColor(t.palette, role)
 	rl.SetTokens(t.codeTokens(f, b))
-	rl.Paint(cgtx, f.env.Shaper, documentPalette(t.palette, ink), f.pane.selectedSpan(r, ref.Block, b.Rows[ref.Row]))
-	t.paintFormulas(cgtx, b, rl, ink)
-	t.underline(gtx, r, b, ref.Row, rl)
+	if scroll == nil {
+		t.paintRow(cgtx, f, b, rl, ink)
+	} else {
+		x := scroll.clampScroll()
+		rl.SetVisible(float32(x+inset), max(width-inset, 0))
+		palette := documentPalette(t.palette, ink)
+		rl.PaintChrome(cgtx, f.env.Shaper, palette)
+		view := clip.Rect{Min: image.Pt(inset, 0), Max: image.Pt(width, rl.Size().Y)}.Push(gtx.Ops)
+		shift := op.Offset(image.Pt(-x, 0)).Push(gtx.Ops)
+		t.paintContent(cgtx, f, b, rl, ink, palette)
+		shift.Pop()
+		view.Pop()
+		info.scroll, info.scrollX, info.clipLeft, info.clipWidth = scroll, x, inset, width
+	}
 	stack.Pop()
 	t.extras(f, line, rl.Size().Y, width+at.X)
 	f.y += rl.Size().Y
+	if scroll != nil && (ref.Row == len(b.Rows)-1 || ref.Hidden > 0) {
+		t.layoutHScrollBar(f, scroll, inset, width-inset)
+	}
 	t.foldNote(f)
-	return rl, at
+	info.layout, info.text = rl, at
+}
+
+func (t *Transcript) paintRow(gtx layout.Context, f *frame, b document.Block, rl *document.RowLayout, ink color.NRGBA) {
+	palette := documentPalette(t.palette, ink)
+	rl.PaintChrome(gtx, f.env.Shaper, palette)
+	t.paintContent(gtx, f, b, rl, ink, palette)
+}
+
+func (t *Transcript) paintContent(gtx layout.Context, f *frame, b document.Block, rl *document.RowLayout, ink color.NRGBA, palette document.Palette) {
+	rl.PaintContent(gtx, f.env.Shaper, palette, f.pane.selectedSpan(f.row, f.ref.Block, b.Rows[f.ref.Row]))
+	t.paintFormulas(gtx, b, rl, ink)
+	t.underline(f.gtx, f.row, b, f.ref.Row, rl)
+}
+
+func (r *row) tableOverflow(block int, b document.Block, rowWidth, width, inset int) *hscroll {
+	if b.Kind != document.KindTable || rowWidth <= width {
+		return nil
+	}
+	s := r.tableScroll(block)
+	s.viewWidth, s.maxWidth = width-inset, float32(rowWidth-inset)
+	return s
 }
 
 func textContext(gtx layout.Context, width int) layout.Context {
@@ -269,7 +306,12 @@ const (
 )
 
 func (t *Transcript) textWidth(f *frame, d diffLine, line int) int {
-	return f.column - t.extrasWidth(f, line) - gutterWidth(f.gtx, d)
+	ref := f.ref
+	if b := f.row.doc.Block(ref.Block); b.Kind == document.KindTable {
+		ref.Row = 0
+		line = f.row.lineOf(b, 0)
+	}
+	return f.column - t.extrasWidth(f, ref, line) - gutterWidth(f.gtx, d)
 }
 
 func proseBlock(b document.Block) bool {
@@ -611,8 +653,8 @@ func (r *row) action(ref document.RowRef, line int, scope *document.Scope) (rowA
 	return r.foldAction(ref, scope)
 }
 
-func (t *Transcript) extrasWidth(f *frame, line int) int {
-	if _, ok := f.row.action(f.ref, line, f.pane.scope); ok {
+func (t *Transcript) extrasWidth(f *frame, ref document.RowRef, line int) int {
+	if _, ok := f.row.action(ref, line, f.pane.scope); ok {
 		return chrome.Dp(f.gtx, theme.QuestionActionWidth)
 	}
 	return 0

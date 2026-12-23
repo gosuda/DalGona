@@ -60,8 +60,8 @@ func TestWideCodeBlockScrollsHorizontallyWithoutWrappingAndHitsAccurately(t *tes
 		if len(pl.layout.Lines) != 1 {
 			t.Fatalf("wide code line wrapped into %d lines, want 1", len(pl.layout.Lines))
 		}
-		if pl.code == nil || pl.code.maxWidth <= float32(pl.code.viewWidth) {
-			t.Fatalf("wide code did not record horizontal overflow: %+v", pl.code)
+		if pl.scroll == nil || pl.scroll.maxWidth <= float32(pl.scroll.viewWidth) {
+			t.Fatalf("wide code did not record horizontal overflow: %+v", pl.scroll)
 		}
 		probe := f32.Pt(float32(pl.text.X+24), float32(pl.y+pl.text.Y)+pl.layout.Height/2)
 		before, ok := h.tr.panes[h.key].hit(probe)
@@ -70,8 +70,8 @@ func TestWideCodeBlockScrollsHorizontallyWithoutWrappingAndHitsAccurately(t *tes
 		}
 		h.router.Queue(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: probe, Scroll: f32.Pt(180, 0)})
 		h.frame()
-		if pl.code.scrollX <= 0 {
-			t.Fatalf("horizontal wheel did not scroll code block: scrollX=%v", pl.code.scrollX)
+		if pl.scroll.scrollX <= 0 {
+			t.Fatalf("horizontal wheel did not scroll code block: scrollX=%v", pl.scroll.scrollX)
 		}
 		after, ok := h.tr.panes[h.key].hit(probe)
 		if !ok || after.Offset <= before.Offset {
@@ -92,8 +92,8 @@ func TestMultiLineCodeBlockWithShortFirstLineRetainsHorizontalScroll(t *testing.
 		h.size = image.Pt(420, 420)
 		h.frame()
 		pl := h.placedText("wideValue")
-		if pl.code == nil || pl.code.maxWidth <= float32(pl.code.viewWidth) {
-			t.Fatalf("multi-line code block did not record horizontal overflow: %+v", pl.code)
+		if pl.scroll == nil || pl.scroll.maxWidth <= float32(pl.scroll.viewWidth) {
+			t.Fatalf("multi-line code block did not record horizontal overflow: %+v", pl.scroll)
 		}
 		probe := f32.Pt(float32(pl.text.X+24), float32(pl.y+pl.text.Y)+pl.layout.Height/2)
 		before, ok := h.tr.panes[h.key].hit(probe)
@@ -103,7 +103,7 @@ func TestMultiLineCodeBlockWithShortFirstLineRetainsHorizontalScroll(t *testing.
 		h.router.Queue(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: probe, Scroll: f32.Pt(160, 0)})
 		for i := range 3 {
 			h.frame()
-			if pl.code.scrollX <= 0 {
+			if pl.scroll.scrollX <= 0 {
 				t.Fatalf("frame %d reset multi-line horizontal scroll back to 0", i)
 			}
 		}

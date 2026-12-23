@@ -15,8 +15,10 @@ import (
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 
+	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
@@ -42,6 +44,32 @@ func TestTranscriptEnterActivatesOnlyTheAllowedCaretLink(t *testing.T) {
 		h.frame()
 		if !slices.Equal(opened, []string{target}) || !strings.Contains(h.tr.notice, "javascript:") {
 			t.Fatalf("Enter on unsafe link: opened %q, notice %q", opened, h.tr.notice)
+		}
+	})
+}
+
+func TestTranscriptTableOverflowOpensOnlyTheVisibleLink(t *testing.T) {
+	const target = "https://example.org/fig"
+	left := strings.Repeat("W", 80)
+	source := "| First | Second |\n| --- | --- |\n| [" + left + "](https://example.org/first) | [Fig](" + target + ") |"
+	var opened []string
+	deps := Deps{OpenLink: func(url string) error { opened = append(opened, url); return nil }}
+	withTranscriptDeps(t, "", deps, assistantTurn(source), func(t *testing.T, h *harness) {
+		h.size.X = 320
+		h.ax = accesstest.New()
+		h.settle()
+		checkClippedCell(t, h.ax.Find(t, left, platform.RoleCell), len(left))
+		cell := h.ax.Find(t, "Fig", platform.RoleCell).Bounds
+		link := h.ax.Find(t, "Fig", platform.RoleLink).Bounds
+		if link.Empty() || !link.In(cell) {
+			t.Fatalf("Fig link %v not visible inside second cell %v", link, cell)
+		}
+		center := link.Min.Add(link.Max).Div(2)
+		h.tap(f32.Pt(float32(center.X), float32(center.Y)))
+		h.frame()
+		h.wait()
+		if !slices.Equal(opened, []string{target}) {
+			t.Fatalf("click on Fig at %v opened %q, want exactly %q", center, opened, target)
 		}
 	})
 }
