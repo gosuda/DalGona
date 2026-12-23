@@ -27,7 +27,11 @@ func startDetached(ctx context.Context, self string, args []string, spec Process
 	return cmd, nil
 }
 
-const groupExitSettle = 2 * time.Second
+const (
+	groupExitSettle  = 2 * time.Second
+	groupMemberCheck = 32 * time.Millisecond
+	groupPollLimit   = 50 * time.Millisecond
+)
 
 func signalProcess(shimPID int, pgid int, signal Signal) error {
 	deadline := time.Now().Add(groupExitSettle)
@@ -151,28 +155,37 @@ func escalateRunKill(target runTarget) {
 }
 
 func killProcessGroupOnExit(pgid int) {
-	if pgid <= 0 || processGroupStopped(pgid) {
+	if pgid <= 0 || processGroupGone(pgid) {
 		return
 	}
 	_ = signalProcess(os.Getpid(), pgid, SignalTerm)
-	termDeadline := time.Now().Add(groupExitSettle)
-	for !processGroupStopped(pgid) {
-		if time.Now().After(termDeadline) {
-			break
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	if processGroupStopped(pgid) {
+	if awaitProcessGroup(pgid, groupExitSettle) {
 		return
 	}
 	_ = signalProcess(os.Getpid(), pgid, SignalKill)
-	killDeadline := time.Now().Add(time.Second)
-	for !processGroupStopped(pgid) {
-		if time.Now().After(killDeadline) {
-			return
+	awaitProcessGroup(pgid, time.Second)
+}
+
+func awaitProcessGroup(pgid int, limit time.Duration) bool {
+	start := time.Now()
+	deadline := start.Add(limit)
+	nextScan := start.Add(groupMemberCheck)
+	scanInterval := groupMemberCheck
+	for pause := time.Millisecond; !processGroupGone(pgid); pause = min(2*pause, groupPollLimit) {
+		now := time.Now()
+		if now.After(deadline) {
+			return processGroupDrained(pgid)
 		}
-		time.Sleep(50 * time.Millisecond)
+		if !now.Before(nextScan) {
+			if processGroupDrained(pgid) {
+				return true
+			}
+			scanInterval *= 2
+			nextScan = time.Now().Add(scanInterval)
+		}
+		time.Sleep(pause)
 	}
+	return true
 }
 
 func stopSpawnGroup(string, int) bool { return false }

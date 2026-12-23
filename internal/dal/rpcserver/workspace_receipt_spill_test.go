@@ -292,7 +292,6 @@ func TestNativeMCPStatusUsesExactStaleKind(t *testing.T) {
 }
 
 func TestLiveEventSpillRespectsDaemonCapacity(t *testing.T) {
-	t.Parallel()
 	native := &nativeSession{streamID: "stream", contents: newLiveContents()}
 	for _, thread := range []string{"held-a", "held-b", "held-c", "held-d"} {
 		if !agent.ReserveActiveSpill(thread, 256<<20) {

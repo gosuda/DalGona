@@ -19,8 +19,9 @@ import (
 	"time"
 )
 
-const loginShellEnvironment = `printf '%s\n' 'Last login: today' 'PATH=/bin' 'SAME=1' 'CHANGED=new' 'RC_VAR=loaded_from_rc' 'MY_API_KEY=supersecret' 'GITHUB_TOKEN=x'
+const loginShellRecords = `printf '%s\n' 'Last login: today' 'PATH=/bin' 'SAME=1' 'CHANGED=new' 'RC_VAR=loaded_from_rc' 'MY_API_KEY=supersecret' 'GITHUB_TOKEN=x'
 `
+const loginShellEnvironment = loginShellRecords + "echo " + shellEnvEnd + "\n"
 
 func fakeSecretName(name string) bool {
 	return strings.HasSuffix(name, "_API_KEY") || strings.HasSuffix(name, "_TOKEN")
@@ -29,7 +30,7 @@ func fakeSecretName(name string) bool {
 func writeLoginShell(t *testing.T, path, counter, body string) string {
 	t.Helper()
 	script := "#!/bin/sh\n" +
-		`[ "$#" = 2 ] && [ "$1" = -lic ] && [ "$2" = env ] || exit 3` + "\n" +
+		`[ "$#" = 2 ] && [ "$1" = -lic ] && [ "$2" = '` + shellEnvScript + `' ] || exit 3` + "\n" +
 		"echo x >> '" + counter + "'\n" + body
 	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
@@ -74,6 +75,14 @@ func TestShellEnvSnapshot(t *testing.T) {
 	t.Run("failure is cached until a startup file changes", testShellEnvFailureCached)
 	t.Run("timeout returns the daemon environment", testShellEnvTimeout)
 	t.Run("overflow and malformed output are refused", testShellEnvRejectsOutput)
+	t.Run("a background job that holds output keeps a complete capture", testShellEnvHeldOutput)
+	t.Run("a held output without the end marker warns once", testShellEnvIncomplete)
+	t.Run("a clean exit without the end marker is incomplete", testShellEnvMarkerlessCleanExit)
+	t.Run("bytes after the first end marker are not records", testShellEnvAfterFirstMarker)
+	t.Run("overflow after an early end marker is refused", testShellEnvEarlyMarkerOverflow)
+	t.Run("an end marker as the first line is recognised", testShellEnvMarkerAtStart)
+	t.Run("a marker substring in a value does not hide the marker line", testShellEnvMarkerInValue)
+	t.Run("a cancel after the shell exited keeps its capture", testShellEnvCancelAfterExit)
 	t.Run("caller cancellation kills the capture group and is not cached", testShellEnvCancel)
 	t.Run("concurrent callers capture once", testShellEnvConcurrent)
 	t.Run("a snapshot without a predicate captures nothing", testShellEnvNoPredicate)
@@ -159,7 +168,7 @@ func testShellEnvFingerprint(t *testing.T) {
 
 func testShellEnvFailureCached(t *testing.T) {
 	home, counter := t.TempDir(), filepath.Join(t.TempDir(), "runs")
-	shell := writeLoginShell(t, filepath.Join(t.TempDir(), "zsh"), counter, "printf '%s\\n' 'MY_API_KEY=supersecret'\nexit 1\n")
+	shell := writeLoginShell(t, filepath.Join(t.TempDir(), "zsh"), counter, "printf '%s\\n' 'MY_API_KEY=supersecret'\n"+"echo "+shellEnvEnd+"\nexit 1\n")
 	snapshot, logs := newTestSnapshot(t, shell)
 	daemon := []string{"PATH=/bin", "HOME=" + home}
 	for range 2 {
@@ -210,9 +219,9 @@ func testShellEnvRejectsOutput(t *testing.T) {
 		class string
 	}{
 		{"overflow", loginShellEnvironment, 16, "class=overflow"},
-		{"nul byte", "printf 'A=1\\0B=2\\n'\n", 0, "class=malformed"},
-		{"invalid name", "printf 'GOOD=1\\n9INVALID=secret\\n'\n", 0, "class=malformed"},
-		{"no record", "printf 'Last login: today\\nnot an environment line\\n'\n", 0, "class=malformed"},
+		{"nul byte", "printf 'A=1\\0B=2\\n'\n" + "echo " + shellEnvEnd + "\n", 0, "class=malformed"},
+		{"invalid name", "printf 'GOOD=1\\n9INVALID=secret\\n'\n" + "echo " + shellEnvEnd + "\n", 0, "class=malformed"},
+		{"no record", "printf 'Last login: today\\nnot an environment line\\n'\n" + "echo " + shellEnvEnd + "\n", 0, "class=malformed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			home, counter := t.TempDir(), filepath.Join(t.TempDir(), "runs")
@@ -229,6 +238,159 @@ func testShellEnvRejectsOutput(t *testing.T) {
 				t.Fatalf("warning = %q, want %s and no capture bytes", text, row.class)
 			}
 		})
+	}
+}
+
+func testShellEnvHeldOutput(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		body string
+	}{
+		{"silent job", loginShellEnvironment + "echo " + shellEnvEnd + "\nsleep 30 &\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			home, counter := t.TempDir(), filepath.Join(t.TempDir(), "runs")
+			shell := writeLoginShell(t, filepath.Join(t.TempDir(), "zsh"), counter, row.body)
+			snapshot, logs := newTestSnapshot(t, shell)
+			snapshot.timeout, snapshot.limit = time.Minute, 4096
+			var notices []string
+			snapshot.OnDiscarded(func(notice string) { notices = append(notices, notice) })
+			got := snapshot.Resolve(t.Context(), []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home})
+			if !slices.Contains(got, "RC_VAR=loaded_from_rc") || slices.Contains(got, "AFTER=1") {
+				t.Fatalf("resolved environment = %q, want the records before the marker only", got)
+			}
+			if logs.Len() != 0 || len(notices) != 0 {
+				t.Fatalf("a complete capture warned: %s %q", logs, notices)
+			}
+		})
+	}
+	t.Run("a real login shell", func(t *testing.T) {
+		home := t.TempDir()
+		profile := "export DALGONA_PROFILE_VALUE=from_profile\nsleep 30 &\n"
+		if err := os.WriteFile(filepath.Join(home, ".profile"), []byte(profile), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		snapshot, logs := newTestSnapshot(t, "/bin/sh")
+		snapshot.timeout = time.Minute
+		got := snapshot.Resolve(t.Context(), []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home})
+		if !slices.Contains(got, "DALGONA_PROFILE_VALUE=from_profile") {
+			t.Fatalf("the profile value is missing: %s", logs)
+		}
+	})
+}
+
+func testShellEnvIncomplete(t *testing.T) {
+	home, counter := t.TempDir(), filepath.Join(t.TempDir(), "runs")
+	shell := writeLoginShell(t, filepath.Join(t.TempDir(), "zsh"), counter, loginShellRecords+"sleep 30 &\n")
+	snapshot, logs := newTestSnapshot(t, shell)
+	snapshot.timeout = time.Minute
+	var notices []string
+	snapshot.OnDiscarded(func(notice string) { notices = append(notices, notice) })
+	daemon := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
+	for range 2 {
+		if got := snapshot.Resolve(t.Context(), daemon); !slices.Equal(got, daemon) {
+			t.Fatalf("incomplete capture returned %q, want the daemon environment %q", got, daemon)
+		}
+	}
+	requireLoginShellRuns(t, counter, 1, "cached incomplete capture")
+	if len(notices) != 1 || !strings.Contains(notices[0], "(incomplete)") {
+		t.Fatalf("notices = %q, want one for the incomplete capture", notices)
+	}
+	if text := logs.String(); strings.Count(text, "class=incomplete") != 1 || strings.Contains(text, "supersecret") {
+		t.Fatalf("warning = %q", text)
+	}
+}
+
+func testShellEnvMarkerlessCleanExit(t *testing.T) {
+	home, counter := t.TempDir(), filepath.Join(t.TempDir(), "runs")
+	shell := writeLoginShell(t, filepath.Join(t.TempDir(), "zsh"), counter, loginShellRecords)
+	snapshot, logs := newTestSnapshot(t, shell)
+	var notices []string
+	snapshot.OnDiscarded(func(notice string) { notices = append(notices, notice) })
+	daemon := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
+	for range 2 {
+		if got := snapshot.Resolve(t.Context(), daemon); !slices.Equal(got, daemon) {
+			t.Fatalf("markerless capture returned %q, want the daemon environment %q", got, daemon)
+		}
+	}
+	requireLoginShellRuns(t, counter, 1, "cached markerless capture")
+	if len(notices) != 1 || !strings.Contains(notices[0], "(incomplete)") {
+		t.Fatalf("notices = %q, want one for the incomplete capture", notices)
+	}
+	if text := logs.String(); strings.Count(text, "class=incomplete") != 1 {
+		t.Fatalf("warning = %q, want one incomplete warning", text)
+	}
+}
+
+func testShellEnvAfterFirstMarker(t *testing.T) {
+	home, counter := t.TempDir(), filepath.Join(t.TempDir(), "runs")
+	body := loginShellRecords + "echo " + shellEnvEnd + "\nprintf '%s\\n' 'INJECTED=1'\n" + "echo " + shellEnvEnd + "\n"
+	shell := writeLoginShell(t, filepath.Join(t.TempDir(), "zsh"), counter, body)
+	snapshot, logs := newTestSnapshot(t, shell)
+	got := snapshot.Resolve(t.Context(), []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home})
+	if slices.Contains(got, "INJECTED=1") || !slices.Contains(got, "RC_VAR=loaded_from_rc") {
+		t.Fatalf("resolved environment = %q, want records before the first marker only: %s", got, logs)
+	}
+}
+
+func testShellEnvEarlyMarkerOverflow(t *testing.T) {
+	home, counter := t.TempDir(), filepath.Join(t.TempDir(), "runs")
+	body := "printf '%s\\n' 'EARLY=1'\n" + "echo " + shellEnvEnd + "\n" + "printf '%08000d\\n' 0\n"
+	shell := writeLoginShell(t, filepath.Join(t.TempDir(), "zsh"), counter, body)
+	snapshot, logs := newTestSnapshot(t, shell)
+	snapshot.limit = 4096
+	daemon := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
+	if got := snapshot.Resolve(t.Context(), daemon); !slices.Equal(got, daemon) {
+		t.Fatalf("overflowed capture returned %q, want the daemon environment %q", got, daemon)
+	}
+	if text := logs.String(); strings.Count(text, "class=overflow") != 1 {
+		t.Fatalf("warning = %q, want one overflow warning", text)
+	}
+}
+
+func testShellEnvMarkerAtStart(t *testing.T) {
+	home, counter := t.TempDir(), filepath.Join(t.TempDir(), "runs")
+	body := "printf '%s\\n' '" + shellEnvEnd + "' 'RC_VAR=loaded_from_rc'\n"
+	shell := writeLoginShell(t, filepath.Join(t.TempDir(), "zsh"), counter, body)
+	snapshot, logs := newTestSnapshot(t, shell)
+	daemon := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}
+	if got := snapshot.Resolve(t.Context(), daemon); !slices.Equal(got, daemon) {
+		t.Fatalf("marker-first capture returned %q, want the daemon environment %q", got, daemon)
+	}
+	if text := logs.String(); strings.Count(text, "class=malformed") != 1 {
+		t.Fatalf("warning = %q, want one malformed warning for the empty capture", text)
+	}
+}
+
+func testShellEnvMarkerInValue(t *testing.T) {
+	home, counter := t.TempDir(), filepath.Join(t.TempDir(), "runs")
+	body := "printf '%s\\n' 'TOKEN=prefix" + shellEnvEnd + "' 'RC_VAR=loaded_from_rc'\n" + "echo " + shellEnvEnd + "\n"
+	shell := writeLoginShell(t, filepath.Join(t.TempDir(), "zsh"), counter, body)
+	snapshot, logs := newTestSnapshot(t, shell)
+	got := snapshot.Resolve(t.Context(), []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home})
+	if !slices.Contains(got, "RC_VAR=loaded_from_rc") || logs.Len() != 0 {
+		t.Fatalf("resolved environment = %q, want the capture after the value holding the marker text: %s", got, logs)
+	}
+}
+
+func testShellEnvCancelAfterExit(t *testing.T) {
+	home, dir := t.TempDir(), t.TempDir()
+	counter, pidFile := filepath.Join(dir, "runs"), filepath.Join(dir, "pid")
+	body := loginShellEnvironment + "echo " + shellEnvEnd + "\nsleep 30 &\necho $$ > '" + pidFile + "'\n"
+	shell := writeLoginShell(t, filepath.Join(dir, "zsh"), counter, body)
+	snapshot, _ := newTestSnapshot(t, shell)
+	snapshot.timeout = time.Minute
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan []string, 1)
+	go func() { result <- snapshot.Resolve(ctx, []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}) }()
+	pid := waitForShellPID(t, pidFile)
+	for !descendantStopped(pid) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	if got := <-result; !slices.Contains(got, "RC_VAR=loaded_from_rc") {
+		t.Fatalf("resolved environment = %q, want the capture of the exited shell", got)
 	}
 }
 

@@ -140,7 +140,9 @@ The runner MUST stamp each spawned run with a fresh `DALGONA_RUN_ID` in `runid` 
 Each host shares one login-shell snapshot across session runners and host commands.
 `NewLocal` inherits the daemon environment without capture.
 `NewLocalWithShellEnv` uses the shared snapshot only when capture is enabled. Local process starts, terminal launches, and host commands MUST read the current `shell_env` mode before resolving the environment. In `inherit` mode they MUST bypass both capture and the cached delta.
-The snapshot runs `$SHELL -lic env` with a five-second timeout and a 1 MiB output limit.
+The snapshot runs `$SHELL -lic 'env && echo __DALGONA_ENV_END__'` with a five-second timeout and a 1 MiB output limit.
+The marker line proves that `env` wrote the complete environment. The runner MUST NOT read the marker line or later bytes as environment records.
+A process that the shell started can still hold standard output after the shell exits with status 0. The runner MUST wait one second for that output. It MUST then use the environment when the output holds the marker line. The output limit applies to every byte. Overflow discards the capture even when the marker line is present. Without the marker line the capture is incomplete.
 An empty shell uses `/bin/sh` on Unix.
 Windows without a configured POSIX shell inherits the daemon environment.
 The cache holds only changed variables, excluding secret names and shell bookkeeping variables.
@@ -155,10 +157,12 @@ Bash checks `.bash_profile`, `.bash_login`, `.profile`, and `.bashrc`.
 Other shells check `.profile`.
 Refreshes run serially.
 Capture failures remain cached until the fingerprint changes.
-Failure, malformed records, overflow, or timeout discards the captured delta.
+Failure, an incomplete capture, malformed records, overflow, or timeout discards the captured delta.
 The runner then returns a daemon-environment copy.
 Timeout cleanup sends TERM and allows two seconds before KILL.
+A process group that holds only zombies counts as stopped. The runner MUST NOT wait out these limits for it.
 Warnings contain only a sanitized error class and optional exit status.
+Each discarded capture MUST write one log warning and send one `warning` notification to each loaded thread. A thread started after a discarded capture MUST receive the latest notice when it first subscribes. A caller-cancelled capture MUST NOT warn or cache its result. The next resolution retries it. A cached failure MUST NOT warn again.
 `EnvResolved` prevents a second snapshot overlay after host overrides.
 Remote starts MUST reject this marker when true.
 Remote hosts capture their own environment.

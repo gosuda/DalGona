@@ -64,6 +64,7 @@ func threadStep(t *testing.T, s *ptySession, input, want string) {
 	s.waitUntil(t, want, ptyWaitTimeout, func(history, screen, _ string) bool {
 		return strings.Count(history+screen, want) > count
 	})
+	s.waitUntil(t, "turn settled", ptyWaitTimeout, func(_, screen, _ string) bool { return !strings.Contains(screen, "Working") })
 	s.waitSettled(t, ptySettleQuiet)
 }
 

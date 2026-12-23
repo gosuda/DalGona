@@ -52,9 +52,12 @@ type Host struct {
 	refreshes     refreshLedger
 	memoryTimeout time.Duration
 
-	slots    childSlots
-	failures *failureLog
-	spend    *SpendCache
+	slots          childSlots
+	failures       *failureLog
+	spend          *SpendCache
+	shellNoticeMu  sync.Mutex
+	shellNotice    string
+	shellNoticeGen uint64
 }
 
 func (h *Host) SandboxCapabilities() runner.Capabilities {
@@ -89,6 +92,9 @@ func NewHost(cfg HostConfig) (*Host, error) {
 		h.clock = time.Now
 	}
 	h.failures = newFailureLog(cfg, h.log)
+	if cfg.ShellEnv != nil {
+		cfg.ShellEnv.OnDiscarded(h.warnThreads)
+	}
 	table, err := customKeywords(cfg.Config)
 	if err != nil {
 		return nil, err
@@ -521,6 +527,23 @@ func (h *Host) snapshotThreads() []*Thread {
 	h.hostStateMu.Unlock()
 	slices.SortFunc(threads, func(a, b *Thread) int { return cmp.Compare(a.id, b.id) })
 	return threads
+}
+
+func (h *Host) warnThreads(notice string) {
+	h.shellNoticeMu.Lock()
+	h.shellNoticeGen++
+	generation := h.shellNoticeGen
+	h.shellNotice = notice
+	h.shellNoticeMu.Unlock()
+	for _, thread := range h.snapshotThreads() {
+		thread.offerShellNotice(generation, notice)
+	}
+}
+
+func (h *Host) retainedShellNotice() (uint64, string) {
+	h.shellNoticeMu.Lock()
+	defer h.shellNoticeMu.Unlock()
+	return h.shellNoticeGen, h.shellNotice
 }
 
 func (h *Host) Close() error {

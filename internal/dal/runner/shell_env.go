@@ -20,6 +20,8 @@ import (
 const (
 	shellEnvTimeout = 5 * time.Second
 	shellEnvLimit   = 1 << 20
+	shellEnvEnd     = "__DALGONA_ENV_END__"
+	shellEnvScript  = "env && echo " + shellEnvEnd
 )
 
 var shellEnvVolatile = [...]string{"_", "SHLVL", "PWD", "OLDPWD"}
@@ -35,6 +37,7 @@ type ShellEnvSnapshot struct {
 	timeout     time.Duration
 	limit       int
 	log         *slog.Logger
+	reports     []func(string)
 }
 
 type shellEnvError struct {
@@ -72,6 +75,12 @@ func NewLiveShellEnvSnapshot(shell string, isSecret func(string) bool, enabled f
 	return snapshot
 }
 
+func (s *ShellEnvSnapshot) OnDiscarded(notify func(notice string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reports = append(s.reports, notify)
+}
+
 func (s *ShellEnvSnapshot) snapshotEnabled() bool {
 	return s != nil && (s.enabled == nil || s.enabled())
 }
@@ -87,17 +96,27 @@ func (s *ShellEnvSnapshot) resolve(ctx context.Context, daemonEnv []string) []st
 	if s.isSecret == nil {
 		return slices.Clone(daemonEnv)
 	}
+	env, reports, notice := s.resolveLocked(ctx, daemonEnv)
+	if notice != "" {
+		for _, report := range reports {
+			report(notice)
+		}
+	}
+	return env
+}
+
+func (s *ShellEnvSnapshot) resolveLocked(ctx context.Context, daemonEnv []string) (env []string, reports []func(string), notice string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	shell := s.shellPath()
 	if shell == "" {
-		return slices.Clone(daemonEnv)
+		return slices.Clone(daemonEnv), nil, ""
 	}
 	fingerprint := shellEnvFingerprint(shell, daemonEnv)
 	if !s.resolved || s.fingerprint != fingerprint {
-		s.refresh(ctx, shell, fingerprint, daemonEnv)
+		notice = s.refresh(ctx, shell, fingerprint, daemonEnv)
 	}
-	return overlayEnvironment(daemonEnv, s.env)
+	return overlayEnvironment(daemonEnv, s.env), slices.Clone(s.reports), notice
 }
 
 func (s *ShellEnvSnapshot) shellPath() string {
@@ -110,15 +129,16 @@ func (s *ShellEnvSnapshot) shellPath() string {
 	return "/bin/sh"
 }
 
-func (s *ShellEnvSnapshot) refresh(ctx context.Context, shell, fingerprint string, daemonEnv []string) {
+func (s *ShellEnvSnapshot) refresh(ctx context.Context, shell, fingerprint string, daemonEnv []string) string {
 	delta, err := s.captureDelta(ctx, shell, daemonEnv)
 	if err != nil && ctx.Err() != nil {
-		return
+		return ""
 	}
 	s.env, s.fingerprint, s.resolved = delta, fingerprint, true
 	if err != nil {
-		s.warn(err)
+		return s.warn(err)
 	}
+	return ""
 }
 
 func (s *ShellEnvSnapshot) captureDelta(ctx context.Context, shell string, daemonEnv []string) ([]string, error) {
@@ -154,13 +174,16 @@ func (s *ShellEnvSnapshot) changed(records, daemonEnv []string) []string {
 	return envList(delta)
 }
 
-func (s *ShellEnvSnapshot) warn(err error) {
+func (s *ShellEnvSnapshot) warn(err error) string {
 	failure, _ := errors.AsType[shellEnvError](err)
 	attrs := []any{"class", failure.class}
+	cause := failure.class
 	if failure.class == "exit" {
 		attrs = append(attrs, "status", failure.status)
+		cause += " status " + strconv.Itoa(failure.status)
 	}
 	cmp.Or(s.log, slog.Default()).Warn("runner: login shell environment unavailable, using the daemon environment", attrs...)
+	return "The login shell environment is unavailable (" + cause + "). Commands use the daemon environment until a shell startup file changes."
 }
 
 func runShellEnv(ctx context.Context, shell string, env []string, timeout time.Duration, limit int) ([]byte, error) {
@@ -168,7 +191,7 @@ func runShellEnv(ctx context.Context, shell string, env []string, timeout time.D
 	defer cancel()
 	out := &cappedBuffer{limit: limit}
 	defer func() { clear(out.buf.Bytes()) }()
-	cmd := exec.Command(shell, "-lic", "env")
+	cmd := exec.Command(shell, "-lic", shellEnvScript)
 	cmd.Env = slices.Clone(env)
 	cmd.Stdout = out
 	cmd.WaitDelay = outputDrainDelay
@@ -184,26 +207,53 @@ func runShellEnv(ctx context.Context, shell string, env []string, timeout time.D
 	}()
 	select {
 	case <-done:
-		return finishShellEnv(cmd, out, waitErr)
+		stopShellEnv(cmd)
 	case <-ctx.Done():
 		stopShellEnv(cmd)
 		<-done
-		return nil, shellEnvError{class: contextClass(ctx)}
+		if cmd.ProcessState == nil || !cmd.ProcessState.Success() {
+			return nil, shellEnvError{class: contextClass(ctx)}
+		}
 	}
+	return finishShellEnv(out, waitErr)
 }
 
-func finishShellEnv(cmd *exec.Cmd, out *cappedBuffer, waitErr error) ([]byte, error) {
-	stopShellEnv(cmd)
+func shellEnvEndOffset(raw []byte) int {
+	end := -1
+	for offset := 0; offset < len(raw); {
+		at := bytes.Index(raw[offset:], []byte(shellEnvEnd+"\n"))
+		if at < 0 {
+			break
+		}
+		at += offset
+		if at == 0 || raw[at-1] == '\n' {
+			end = at
+			break
+		}
+		offset = at + 1
+	}
+	return end
+}
+
+func finishShellEnv(out *cappedBuffer, waitErr error) ([]byte, error) {
 	if out.over {
 		return nil, shellEnvError{class: "overflow"}
 	}
-	if exitErr, ok := errors.AsType[*exec.ExitError](waitErr); ok {
-		return nil, shellEnvError{class: "exit", status: exitErr.ExitCode()}
+	raw := out.buf.Bytes()
+	end := shellEnvEndOffset(raw)
+	if end < 0 {
+		return nil, shellEnvError{class: "incomplete"}
+	}
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		return bytes.Clone(raw[:end]), nil
 	}
 	if waitErr != nil {
+		if exitErr, ok := errors.AsType[*exec.ExitError](waitErr); ok {
+			return nil, shellEnvError{class: "exit", status: exitErr.ExitCode()}
+		}
 		return nil, shellEnvError{class: "wait"}
 	}
-	return bytes.Clone(out.buf.Bytes()), nil
+	return bytes.Clone(raw[:end]), nil
 }
 
 func stopShellEnv(cmd *exec.Cmd) {
