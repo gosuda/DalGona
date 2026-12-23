@@ -17,9 +17,17 @@ type negotiationCase struct {
 	retryOK      bool
 }
 
+func isLoopbackProbe(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == "/" && r.Header.Get("Authorization") == "" && r.UserAgent() == "Go-http-client/1.1" && r.Close
+}
+
 func (tc negotiationCase) server(t *testing.T, calls *atomic.Int32) *httptest.Server {
 	var first atomic.Value
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isLoopbackProbe(r) {
+			http.NotFound(w, r)
+			return
+		}
 		if r.Header.Get("Accept-Language") == "" || !strings.Contains(r.Header.Get("Accept"), "text/markdown") {
 			t.Error("missing negotiation")
 		}
@@ -71,6 +79,10 @@ type charsetCase struct {
 func (tc charsetCase) check(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isLoopbackProbe(r) {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path == "/start" {
 			http.Redirect(w, r, "/final", http.StatusFound)
 			return
