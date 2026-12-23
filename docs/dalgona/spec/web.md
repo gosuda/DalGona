@@ -948,7 +948,19 @@ After a successful refresh, focus on Refresh preview MUST move to Close and MUST
 The `/bug` panel MUST build a Tier 1 local redacted preview with `dalgona/bug/bundle` and require explicit consent before Tier 2 submission.
 Submission MUST send the reviewed `bundlePath` and `digest` without rebuilding the bundle.
 Changing the note or thread, rebuilding the preview, or attempting submission MUST clear the previous preview and consent. Rebuild preview and Submit report MUST stay mounted and report `aria-disabled` while their requests run.
-The `/handoff` panel MUST call `dalgona/thread/handoff` and open the returned thread.
+The `/handoff` panel MUST call `dalgona/thread/handoff`.
+Fork and handoff MUST open the new thread only when the user has made no newer selection.
+Rewind, leaf switch, and file undo MUST refresh their thread only when the user has made no newer selection.
+A selection that is still loading and a connection change MUST each count as a newer selection.
+A reply that arrives after a newer selection MUST leave the open thread, its draft, and its queued follow-ups unchanged.
+When an older selection is still loading, the result MUST wait and MUST apply only if that selection fails.
+The thread list MUST show the new thread after a successful fork or handoff, even when that thread does not open.
+A failed list refresh after a handoff MUST show a notice with Try again unless the new thread opens.
+Opening another thread MUST NOT remove that notice.
+Unless dismissed, that notice MUST stay until every new thread is listed or the connection drops.
+One Try again MUST load the list once for all unlisted new threads.
+The list refresh after a handoff MUST keep the server order when the page contains the open thread.
+When the page omits the open thread, that thread MUST come first.
 The `/copy` panel MUST copy the latest assistant reply or export Markdown and JSON via `dalgona/thread/export`.
 Copy and side question panels MUST report success only after the clipboard accepts the text. A failed clipboard write MUST offer manual copy.
 The copy panel MUST offer the full reply or export in a selectable field after a failed write.

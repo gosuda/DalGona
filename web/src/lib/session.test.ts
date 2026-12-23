@@ -5150,3 +5150,613 @@ describe("auto effort display", () => {
 		session.stop();
 	});
 });
+
+interface LateAction {
+	readonly name: string;
+	readonly method: string;
+	readonly run: (session: Session) => Promise<void>;
+	readonly opens: string;
+	readonly shows: string;
+}
+
+const lateActions: readonly LateAction[] = [
+	{
+		name: "rewind",
+		method: "thread/revert",
+		run: (session) => session.rewindTo("turn-1"),
+		opens: "t1",
+		shows: "changed prompt",
+	},
+	{
+		name: "leaf switch",
+		method: "dalgona/thread/leaf/set",
+		run: (session) => session.setLeaf("turn-1"),
+		opens: "t1",
+		shows: "changed prompt",
+	},
+	{
+		name: "file undo",
+		method: "dalgona/thread/undoFiles",
+		run: async (session) => {
+			await session.restoreUndoFiles("turn-1");
+		},
+		opens: "t1",
+		shows: "changed prompt",
+	},
+	{
+		name: "fork",
+		method: "thread/fork",
+		run: (session) => session.forkThread("turn-1"),
+		opens: "t3",
+		shows: "new thread prompt",
+	},
+	{
+		name: "handoff",
+		method: "dalgona/thread/handoff",
+		run: async (session) => {
+			await session.handoffThread("finish");
+		},
+		opens: "t3",
+		shows: "new thread prompt",
+	},
+];
+
+function promptTurn(text: string): JsonValue {
+	return {
+		id: "turn-1",
+		status: "completed",
+		error: null,
+		items: [
+			{ type: "userMessage", id: "u-1", content: [{ type: "text", text }] },
+		],
+	};
+}
+
+async function openForAction(
+	mode: (index: number) => OpenMode = () => "open",
+): Promise<{
+	session: Session;
+	ports: FakePort[];
+	resumed: string[];
+	failLists: (fail: boolean) => void;
+	failOpens: (id: string, error?: Error) => void;
+	serveList: (ids: readonly string[]) => void;
+}> {
+	const resumed: string[] = [];
+	let firstPrompt = "original prompt";
+	let created = false;
+	let listsFail = false;
+	let failedOpen = "";
+	let openError = new Error("open failed");
+	let served: readonly string[] | null = null;
+	const change = (): void => {
+		firstPrompt = "changed prompt";
+	};
+	const turnsOf = (id: string): JsonValue => {
+		if (id === "t2") {
+			return [{ id: "turn-2", status: "inProgress", items: [] }];
+		}
+		return [promptTurn(id === "t1" ? firstPrompt : "new thread prompt")];
+	};
+	const resume = (params: JsonValue): JsonValue => ({
+		...resumeAnswer("none")(params),
+		thread: thread(threadIdOf(params), turnsOf(threadIdOf(params))),
+	});
+	const { dial, ports } = fakeDial(
+		"none",
+		{
+			"thread/list": () => {
+				if (listsFail) throw new Error("list failed");
+				if (served !== null) {
+					return {
+						data: served.map((id) => ({ ...thread(id, []), updatedAt: 2 })),
+						nextCursor: null,
+					};
+				}
+				const ids = created ? ["t3", "t4", "t1", "t2"] : ["t4", "t1", "t2"];
+				return { data: ids.map((id) => thread(id, [])), nextCursor: null };
+			},
+			"thread/resume": (params) => {
+				resumed.push(threadIdOf(params));
+				if (threadIdOf(params) === failedOpen) throw openError;
+				return resume(params);
+			},
+			"thread/revert": () => {
+				change();
+				return {};
+			},
+			"dalgona/thread/leaf/set": () => {
+				change();
+				return {};
+			},
+			"dalgona/thread/undoFiles": () => {
+				change();
+				return {
+					turnId: "turn-1",
+					files: [{ path: "a.go", restoredSha: "abc123" }],
+				};
+			},
+			"thread/fork": () => {
+				created = true;
+				return resume({ threadId: "t3" });
+			},
+			"dalgona/thread/handoff": () => {
+				const newThreadId = created ? "t5" : "t3";
+				created = true;
+				return { newThreadId, brief: "Continue" };
+			},
+		},
+		mode,
+	);
+	const session = new Session(dial);
+	await startConnected(session);
+	await session.selectThread("t1");
+	expect(session.history).toEqual(["original prompt"]);
+	return {
+		session,
+		ports,
+		resumed,
+		failLists: (fail) => {
+			listsFail = fail;
+		},
+		failOpens: (id, error = openError) => {
+			failedOpen = id;
+			openError = error;
+		},
+		serveList: (ids) => {
+			served = ids;
+		},
+	};
+}
+
+function threadIds(session: Session): string[] {
+	return session.threads.map((entry) => entry.id);
+}
+
+function expectNothingSent(ports: readonly FakePort[]): void {
+	expect(ports.flatMap((port) => port.calls)).not.toContain("turn/start");
+}
+
+describe("late thread action replies", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.stubGlobal("history", { replaceState: vi.fn() });
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	describe.each(lateActions)("$name", ({ method, run, opens, shows }) => {
+		test("leaves a newer thread and its queue alone", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const reply = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), method, reply.promise);
+			const acting = run(session);
+			await session.selectThread("t2");
+			session.queueFollowup("mine");
+
+			reply.resolve();
+			await acting;
+			await settle();
+			expect(session.activeThreadId).toBe("t2");
+			expect(session.queuedFollowups).toEqual(["mine"]);
+			expect(resumed).toEqual(["t1", "t2"]);
+			expect(threadIds(session)).toContain(opens);
+			expectNothingSent(ports);
+			session.stop();
+		});
+
+		test("shows its result when nothing newer was selected", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const reply = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), method, reply.promise);
+			const acting = run(session);
+			await settle();
+			expect(session.history).toEqual(["original prompt"]);
+
+			reply.resolve();
+			await acting;
+			expect(session.activeThreadId).toBe(opens);
+			expect(session.history).toEqual([shows]);
+			expect(session.loadingTranscript).toBe(false);
+			expect(resumed).toEqual(["t1", opens]);
+			expect(threadIds(session)).toContain(opens);
+			session.stop();
+		});
+
+		test("leaves the first thread alone after a switch away and back", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const reply = Promise.withResolvers<void>();
+			const port = portAt(ports, 0);
+			holdMethod(port, method, reply.promise);
+			const acting = run(session);
+			await session.selectThread("t2");
+			await session.selectThread("t1");
+			port.deliver(turnStarted("t1", "turn-9"));
+			session.queueFollowup("mine");
+
+			reply.resolve();
+			await acting;
+			await settle();
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.running).toBe(true);
+			expect(session.queuedFollowups).toEqual(["mine"]);
+			expect(resumed).toEqual(["t1", "t2", "t1"]);
+			expect(threadIds(session)).toContain(opens);
+			expectNothingSent(ports);
+			session.stop();
+		});
+
+		test("does not replace a newer selection that is still loading", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const port = portAt(ports, 0);
+			const reply = Promise.withResolvers<void>();
+			const opening = Promise.withResolvers<void>();
+			holdMethod(port, method, reply.promise);
+			holdMethod(port, "thread/resume", opening.promise);
+			const acting = run(session);
+			const selecting = session.selectThread("t2");
+
+			reply.resolve();
+			await settle();
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.loadingTranscript).toBe(true);
+			opening.resolve();
+			await Promise.all([acting, selecting]);
+			expect(session.activeThreadId).toBe("t2");
+			expect(resumed).toEqual(["t1", "t2"]);
+			expect(threadIds(session)).toContain(opens);
+			session.stop();
+		});
+
+		test("leaves a thread alone that was already loading when it started", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const port = portAt(ports, 0);
+			const reply = Promise.withResolvers<void>();
+			const opening = Promise.withResolvers<void>();
+			holdMethod(port, method, reply.promise);
+			holdMethod(port, "thread/resume", opening.promise);
+			const selecting = session.selectThread("t2");
+			const acting = run(session);
+			opening.resolve();
+			await selecting;
+			session.queueFollowup("mine");
+
+			reply.resolve();
+			await acting;
+			await settle();
+			expect(session.activeThreadId).toBe("t2");
+			expect(session.queuedFollowups).toEqual(["mine"]);
+			expect(resumed).toEqual(["t1", "t2"]);
+			expect(threadIds(session)).toContain(opens);
+			session.stop();
+		});
+
+		test("shows its result when the older loading selection fails", async () => {
+			const { session, ports, resumed, failOpens } = await openForAction();
+			const opening = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "thread/resume", opening.promise);
+			failOpens("t2");
+			const selecting = session.selectThread("t2");
+			await run(session);
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.history).toEqual(["original prompt"]);
+
+			opening.resolve();
+			await selecting;
+			expect(session.activeThreadId).toBe(opens);
+			expect(session.history).toEqual([shows]);
+			expect(session.loadingTranscript).toBe(false);
+			expect(resumed).toEqual(["t1", "t2", opens]);
+			expect(noticeTexts(session)).toEqual([
+				"Unable to open thread: open failed.",
+			]);
+			session.stop();
+		});
+
+		test("shows its result when the older thread start fails", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const starting = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "thread/start", starting.promise);
+			const creating = session.createThread();
+			await run(session);
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.startingThread).toBe(true);
+			expect(resumed).toEqual(["t1"]);
+
+			starting.resolve();
+			await creating;
+			expect(session.activeThreadId).toBe(opens);
+			expect(session.history).toEqual([shows]);
+			expect(session.startingThread).toBe(false);
+			expect(resumed).toEqual(["t1", opens]);
+			expect(noticeTexts(session)).toEqual([
+				expect.stringContaining("Unable to start thread"),
+			]);
+			session.stop();
+		});
+
+		test("opens only a new thread when the older selection leaves none open", async () => {
+			const { session, ports, resumed, failOpens } = await openForAction();
+			const opening = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "thread/resume", opening.promise);
+			failOpens("t2", new RpcError(-32602, "unknown thread t2"));
+			const selecting = session.selectThread("t2");
+			await run(session);
+
+			opening.resolve();
+			await selecting;
+			const created = opens === "t3";
+			expect(session.activeThreadId).toBe(created ? "t3" : null);
+			expect(session.history).toEqual(created ? [shows] : []);
+			expect(resumed).toEqual(created ? ["t1", "t2", "t3"] : ["t1", "t2"]);
+			expect(noticeTexts(session)).toEqual([
+				expect.stringContaining("Unable to open thread"),
+			]);
+			session.stop();
+		});
+
+		test("does not replace the view after a connection change", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const reply = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), method, reply.promise);
+			const acting = run(session);
+			portAt(ports, 0).drop();
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(session.connection).toBe("connected");
+			expect(resumed).toEqual(["t1", "t1"]);
+			portAt(ports, 1).deliver(turnStarted("t1", "turn-9"));
+			session.queueFollowup("mine");
+
+			reply.resolve();
+			await acting;
+			await settle();
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.running).toBe(true);
+			expect(session.queuedFollowups).toEqual(["mine"]);
+			expect(resumed).toEqual(["t1", "t1"]);
+			expect(threadIds(session)).toContain(opens);
+			expectNothingSent(ports);
+			session.stop();
+		});
+
+		test("shows its result after an automatic resume of its own thread", async () => {
+			const opening = Promise.withResolvers<void>();
+			const { session, ports, resumed } = await openForAction((index) =>
+				index === 1 ? opening.promise : "open",
+			);
+			portAt(ports, 0).drop();
+			await vi.advanceTimersByTimeAsync(1000);
+			const port = portAt(ports, 1);
+			const listing = Promise.withResolvers<void>();
+			const reply = Promise.withResolvers<void>();
+			holdMethod(port, "thread/list", listing.promise);
+			holdMethod(port, method, reply.promise);
+			opening.resolve();
+			await settle();
+			expect(session.connection).toBe("connected");
+			const acting = run(session);
+			listing.resolve();
+			await settle();
+			expect(resumed).toEqual(["t1", "t1"]);
+
+			reply.resolve();
+			await acting;
+			expect(session.activeThreadId).toBe(opens);
+			expect(session.history).toEqual([shows]);
+			expect(resumed).toEqual(["t1", "t1", opens]);
+			session.stop();
+		});
+	});
+
+	test("a switch during the handoff list refresh keeps the newer thread", async () => {
+		const { session, ports, resumed } = await openForAction();
+		const port = portAt(ports, 0);
+		const listing = Promise.withResolvers<void>();
+		holdMethod(port, "thread/list", listing.promise);
+		const acting = session.handoffThread("finish");
+		await settle();
+		expect(port.calls).toContain("dalgona/thread/handoff");
+		expect(session.loadingThreads).toBe(true);
+		await session.selectThread("t2");
+		session.queueFollowup("mine");
+
+		listing.resolve();
+		await acting;
+		await settle();
+		expect(session.activeThreadId).toBe("t2");
+		expect(session.queuedFollowups).toEqual(["mine"]);
+		expect(resumed).toEqual(["t1", "t2"]);
+		expect(threadIds(session)).toContain("t3");
+		expectNothingSent(ports);
+		session.stop();
+	});
+
+	test.each([
+		{ newer: null, active: "t3", resumes: ["t1", "t3"] },
+		{ newer: "t2", active: "t2", resumes: ["t1", "t2"] },
+	])(
+		"a handoff keeps the server order with newer selection $newer",
+		async ({ newer, active, resumes }) => {
+			const { session, ports, resumed, serveList } = await openForAction();
+			expect(threadIds(session)).toEqual(["t4", "t1", "t2"]);
+			const reply = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "dalgona/thread/handoff", reply.promise);
+			const acting = session.handoffThread("finish");
+			if (newer !== null) await session.selectThread(newer);
+			serveList(["t3", "t2", "t4", "t1"]);
+
+			reply.resolve();
+			await acting;
+			expect(threadIds(session)).toEqual(["t3", "t2", "t4", "t1"]);
+			expect(
+				session.threads
+					.filter((entry) => entry.id !== "t3")
+					.map((entry) => entry.updatedAt),
+			).toEqual([2, 2, 2]);
+			expect(session.activeThreadId).toBe(active);
+			expect(resumed).toEqual(resumes);
+			session.stop();
+		},
+	);
+
+	test.each([{ switches: ["t2"] }, { switches: ["t2", "t1"] }])(
+		"a switch to $switches during the handoff list refresh keeps the server order",
+		async ({ switches }) => {
+			const { session, ports, resumed, serveList } = await openForAction();
+			const listing = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "thread/list", listing.promise);
+			serveList(["t3", "t2", "t4", "t1"]);
+			const acting = session.handoffThread("finish");
+			await settle();
+			expect(session.loadingThreads).toBe(true);
+			for (const id of switches) await session.selectThread(id);
+
+			listing.resolve();
+			await acting;
+			expect(threadIds(session)).toEqual(["t3", "t2", "t4", "t1"]);
+			expect(session.activeThreadId).toBe(switches.at(-1));
+			expect(resumed).toEqual(["t1", ...switches]);
+			session.stop();
+		},
+	);
+
+	test.each([
+		{ newer: null, order: ["t1", "t3", "t4", "t5"] },
+		{ newer: "t2", order: ["t2", "t3", "t4", "t5"] },
+	])(
+		"a handoff keeps an open thread the server page omits with newer selection $newer",
+		async ({ newer, order }) => {
+			const { session, ports, serveList } = await openForAction();
+			const reply = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "dalgona/thread/handoff", reply.promise);
+			const acting = session.handoffThread("finish");
+			if (newer !== null) await session.selectThread(newer);
+			serveList(["t3", "t4", "t5"]);
+
+			reply.resolve();
+			await acting;
+			expect(threadIds(session)).toEqual(order);
+			session.stop();
+		},
+	);
+
+	test("a failed handoff list refresh offers a retry that lists the new thread", async () => {
+		const { session, ports, resumed, failLists } = await openForAction();
+		const reply = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 0), "dalgona/thread/handoff", reply.promise);
+		const acting = session.handoffThread("finish");
+		await session.selectThread("t2");
+		failLists(true);
+		reply.resolve();
+		await acting;
+		expect(threadIds(session)).not.toContain("t3");
+
+		failLists(false);
+		retryAction(session, "Try again", "Unable to refresh threads")();
+		await settle();
+		expect(threadIds(session)).toContain("t3");
+		expect(session.activeThreadId).toBe("t2");
+		expect(resumed).toEqual(["t1", "t2"]);
+		session.stop();
+	});
+
+	test("a failed handoff list refresh stays visible when a loading selection opens", async () => {
+		const { session, ports, failLists } = await openForAction();
+		const opening = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 0), "thread/resume", opening.promise);
+		const acting = session.handoffThread("finish");
+		const selecting = session.selectThread("t2");
+		failLists(true);
+		await acting;
+		expect(session.loadingTranscript).toBe(true);
+		const listFailure = "Unable to refresh threads: list failed";
+		session.reportFailure("Other failure", new Error("gone"), () => {});
+		expect(noticeTexts(session)).toEqual([
+			expect.stringContaining(listFailure),
+			expect.stringContaining("Other failure"),
+		]);
+
+		opening.resolve();
+		await selecting;
+		expect(session.activeThreadId).toBe("t2");
+		expect(noticeTexts(session)).toEqual([
+			expect.stringContaining(listFailure),
+		]);
+
+		failLists(false);
+		retryAction(session, "Try again", "Unable to refresh threads")();
+		await settle();
+		expect(threadIds(session)).toContain("t3");
+		expect(noticeTexts(session)).toEqual([]);
+		session.stop();
+	});
+
+	test("failed list refreshes keep every unlisted handoff until a list contains it", async () => {
+		const { session, ports, failLists, serveList } = await openForAction();
+		const listFailure = "Unable to refresh threads: list failed.";
+		const retry = () =>
+			retryAction(session, "Try again", "Unable to refresh threads")();
+		const listCalls = () =>
+			portAt(ports, 0).calls.filter((name) => name === "thread/list").length;
+		failLists(true);
+		const first = session.handoffThread("one");
+		await session.selectThread("t2");
+		await first;
+		await session.handoffThread("two");
+		expect(session.activeThreadId).toBe("t5");
+		expect(threadIds(session)).not.toContain("t3");
+		expect(noticeTexts(session)).toEqual([listFailure]);
+
+		retry();
+		await settle();
+		expect(noticeTexts(session)).toEqual([listFailure]);
+
+		failLists(false);
+		serveList(["t5", "t4", "t1", "t2"]);
+		retry();
+		await settle();
+		expect(noticeTexts(session)).toEqual([listFailure]);
+
+		serveList(["t5", "t3", "t4", "t1", "t2"]);
+		const before = listCalls();
+		retry();
+		retry();
+		await settle();
+		expect(listCalls()).toBe(before + 1);
+		expect(threadIds(session)).toEqual(["t5", "t3", "t4", "t1", "t2"]);
+		expect(noticeTexts(session)).toEqual([]);
+		session.stop();
+	});
+
+	test("opening the new thread clears a failed handoff list refresh", async () => {
+		const { session, failLists } = await openForAction();
+		failLists(true);
+		await session.handoffThread("finish");
+		expect(session.activeThreadId).toBe("t3");
+		expect(threadIds(session)).toContain("t3");
+		expect(noticeTexts(session)).toEqual([]);
+		session.stop();
+	});
+
+	test("two late actions on one thread each refresh it", async () => {
+		const { session, ports, resumed } = await openForAction();
+		const port = portAt(ports, 0);
+		const rewound = Promise.withResolvers<void>();
+		const restored = Promise.withResolvers<void>();
+		holdMethod(port, "thread/revert", rewound.promise);
+		holdMethod(port, "dalgona/thread/undoFiles", restored.promise);
+		const rewinding = session.rewindTo("turn-1");
+		const restoring = session.restoreUndoFiles("turn-1");
+		rewound.resolve();
+		await rewinding;
+		expect(resumed).toEqual(["t1", "t1"]);
+		restored.resolve();
+		await restoring;
+		expect(resumed).toEqual(["t1", "t1", "t1"]);
+		expect(session.history).toEqual(["changed prompt"]);
+		session.stop();
+	});
+});

@@ -216,6 +216,13 @@ function roleEdits(model: string, effort: string): Record<string, JsonValue> {
 	};
 }
 
+type SelectionSource = "user" | "refresh" | "deferred" | "reconnect";
+
+interface ThreadAction {
+	readonly threadId: string;
+	readonly selection: number;
+}
+
 const noQuestions: ReadonlyMap<string, QuestionFact> = new Map();
 
 export interface CapturedOffer {
@@ -231,6 +238,13 @@ export class Session {
 	private shellCount = 0;
 	private threadPageNoticeId = 0;
 	private selectionGeneration = 0;
+	private chosenSelection = 0;
+	private deferredResult: {
+		readonly threadId: string;
+		readonly target: string;
+	} | null = null;
+	private unlistedHandoffs: readonly string[] = [];
+	private unlistedNoticeId = 0;
 	private settingsReadSeq = 0;
 	private submittedTurnSeq = 0;
 	private acceptedTurnSeq = 0;
@@ -510,6 +524,7 @@ export class Session {
 			bumpSelection: () => {
 				this.beginSelection("idle");
 				this.pendingResume = null;
+				this.unlistedHandoffs = [];
 				this.loadingThreads = false;
 				this.retryWaits = {};
 				this.seenTurns = {};
@@ -837,7 +852,9 @@ export class Session {
 			this.threadPageNoticeId = 0;
 		}
 		try {
-			await this.loadThreads(generation, cursor);
+			await this.trackThreadLoading(generation, () =>
+				this.showOlderThreads(generation, cursor),
+			);
 		} catch (error) {
 			if (generation === this.conn.generation) {
 				this.threadPageNoticeId = this.reportFailure(
@@ -904,28 +921,40 @@ export class Session {
 	}
 
 	async forkThread(lastTurnId: string): Promise<void> {
-		const threadId = this.requireThread();
+		const action = this.beginThreadAction();
 		const result = await this.conn
 			.requireClient()
-			.call("thread/fork", { threadId, lastTurnId }, parseThreadStartResponse);
+			.call(
+				"thread/fork",
+				{ threadId: action.threadId, lastTurnId },
+				parseThreadStartResponse,
+			);
 		this.upsertThread(result.thread);
-		await this.selectThread(result.thread.summary.id);
+		await this.finishThreadAction(action, result.thread.summary.id);
 	}
 
 	async setLeaf(turnId: string): Promise<void> {
-		const threadId = this.requireThread();
+		const action = this.beginThreadAction();
 		await this.conn
 			.requireClient()
-			.call("dalgona/thread/leaf/set", { threadId, turnId }, parseVoidResponse);
-		await this.selectThread(threadId);
+			.call(
+				"dalgona/thread/leaf/set",
+				{ threadId: action.threadId, turnId },
+				parseVoidResponse,
+			);
+		await this.finishThreadAction(action);
 	}
 
 	async rewindTo(beforeTurnId: string): Promise<void> {
-		const threadId = this.requireThread();
+		const action = this.beginThreadAction();
 		await this.conn
 			.requireClient()
-			.call("thread/revert", { threadId, beforeTurnId }, parseVoidResponse);
-		await this.selectThread(threadId);
+			.call(
+				"thread/revert",
+				{ threadId: action.threadId, beforeTurnId },
+				parseVoidResponse,
+			);
+		await this.finishThreadAction(action);
 	}
 
 	async refreshAdvisor(): Promise<void> {
@@ -1156,27 +1185,28 @@ export class Session {
 	}
 
 	async restoreUndoFiles(turnId: string): Promise<UndoFilesResult> {
-		const threadId = this.requireThread();
-		const params: JsonValue = { threadId, turnId };
+		const action = this.beginThreadAction();
+		const params: JsonValue = { threadId: action.threadId, turnId };
 		const result = await this.conn
 			.requireClient()
 			.call("dalgona/thread/undoFiles", params, parseUndoFilesResponse);
-		await this.selectThread(threadId);
+		await this.finishThreadAction(action);
 		return result;
 	}
 
 	async handoffThread(goal: string = ""): Promise<HandoffResult> {
-		const threadId = this.requireThread();
+		const action = this.beginThreadAction();
 		const trimmed = goal.trim();
 		const params: JsonValue = {
-			threadId,
+			threadId: action.threadId,
 			...(trimmed !== "" ? { goal: trimmed } : {}),
 		};
 		const result = await this.conn
 			.requireClient()
 			.call("dalgona/thread/handoff", params, parseHandoffResponse);
-		await this.loadThreads(this.conn.generation).catch(() => undefined);
-		await this.selectThread(result.newThreadId);
+		this.unlistedHandoffs = [...this.unlistedHandoffs, result.newThreadId];
+		await this.refreshThreadList();
+		await this.finishThreadAction(action, result.newThreadId);
 		return result;
 	}
 
@@ -1378,11 +1408,71 @@ export class Session {
 		await this.saveSettings([{ keyPath: "approval", value: nextApproval }]);
 	}
 
-	private beginSelection(kind: "idle" | "resume" | "start"): number {
+	private beginSelection(
+		kind: "idle" | "resume" | "start",
+		source: SelectionSource = "user",
+	): number {
 		this.resuming = null;
 		this.loadingTranscript = kind === "resume";
 		this.startingThread = kind === "start";
-		return ++this.selectionGeneration;
+		const selection = ++this.selectionGeneration;
+		if (source === "user") {
+			this.chosenSelection = selection;
+			this.deferredResult = null;
+		}
+		return selection;
+	}
+
+	private beginThreadAction(): ThreadAction {
+		return {
+			threadId: this.requireThread(),
+			selection: this.chosenSelection,
+		};
+	}
+
+	private async finishThreadAction(
+		action: ThreadAction,
+		target: string = action.threadId,
+	): Promise<void> {
+		if (action.selection !== this.chosenSelection) return;
+		if (this.openingOtherThan(action.threadId)) {
+			this.deferResult(action.threadId, target);
+			return;
+		}
+		if (!this.canShowResult(action.threadId, target)) return;
+		await this.selectThread(
+			target,
+			target === action.threadId ? "refresh" : "user",
+		);
+	}
+
+	private openingOtherThan(threadId: string): boolean {
+		return (
+			this.startingThread ||
+			(this.resuming !== null && this.resuming.threadId !== threadId)
+		);
+	}
+
+	private canShowResult(threadId: string, target: string): boolean {
+		return (
+			this.activeThreadId === threadId ||
+			(this.activeThreadId === null && target !== threadId)
+		);
+	}
+
+	private deferResult(threadId: string, target: string): void {
+		const deferred = this.deferredResult;
+		if (deferred !== null && deferred.target !== deferred.threadId) return;
+		this.deferredResult = { threadId, target };
+	}
+
+	private async applyDeferredResult(): Promise<void> {
+		const deferred = this.deferredResult;
+		if (deferred === null || this.startingThread || this.loadingTranscript)
+			return;
+		this.deferredResult = null;
+		if (this.canShowResult(deferred.threadId, deferred.target))
+			await this.selectThread(deferred.target, "deferred");
 	}
 
 	private async resumePendingThread(): Promise<void> {
@@ -1396,9 +1486,9 @@ export class Session {
 
 	async selectThread(
 		threadId: string,
-		source: "user" | "reconnect" = "user",
+		source: SelectionSource = "user",
 	): Promise<void> {
-		const selection = this.beginSelection("resume");
+		const selection = this.beginSelection("resume", source);
 		const seenTurn = this.seenTurns[threadId];
 		const resume = { threadId, picks: noEffortPicks };
 		this.resuming = resume;
@@ -1430,7 +1520,7 @@ export class Session {
 			);
 			this.syncShownRequest();
 			this.advisor = { kind: "unknown" };
-			if (source === "user") this.clearErrors();
+			if (source === "user" || source === "refresh") this.clearErrorsOnOpen();
 			this.threadStatus = result.status;
 			if (result.usage !== null) {
 				this.usage = { ...this.usage, [threadId]: result.usage };
@@ -1462,6 +1552,7 @@ export class Session {
 				this.resuming = null;
 				this.loadingTranscript = false;
 				await this.resumePendingThread();
+				await this.applyDeferredResult();
 			}
 		}
 	}
@@ -1500,7 +1591,7 @@ export class Session {
 			}
 			this.selectedModel = result.status.model || this.selectedModel;
 			this.queuedFollowups = [];
-			this.clearErrors();
+			this.clearErrorsOnOpen();
 			void this.loadAdvisor(result.thread.summary.id);
 		} catch (error) {
 			if (selection === this.selectionGeneration) {
@@ -1518,6 +1609,7 @@ export class Session {
 			if (selection === this.selectionGeneration) {
 				this.startingThread = false;
 				await this.resumePendingThread();
+				await this.applyDeferredResult();
 			}
 		}
 	}
@@ -2360,6 +2452,22 @@ export class Session {
 		this.notices = this.notices.filter((notice) => notice.tone !== "error");
 	}
 
+	private clearErrorsOnOpen(): void {
+		this.notices = this.notices.filter(
+			(notice) =>
+				notice.tone !== "error" || notice.id === this.unlistedNoticeId,
+		);
+	}
+
+	private settleUnlistedHandoffs(): void {
+		if (this.unlistedHandoffs.length === 0) return;
+		const listed = new Set(this.threads.map((thread) => thread.id));
+		this.unlistedHandoffs = this.unlistedHandoffs.filter(
+			(id) => !listed.has(id),
+		);
+		if (this.unlistedHandoffs.length === 0) this.dismiss(this.unlistedNoticeId);
+	}
+
 	reportFailure(action: string, error: unknown, retry: () => void): number {
 		const recovery: NoticeAction =
 			this.connection === "connected"
@@ -2420,35 +2528,87 @@ export class Session {
 		}
 	}
 
-	private async loadThreads(
-		generation: number,
-		cursor: string | null = null,
-	): Promise<void> {
+	private async loadThreads(generation: number): Promise<void> {
 		const openThread = this.activeThreadId;
-		if (cursor === null) this.pendingResume = openThread;
+		this.pendingResume = openThread;
+		await this.trackThreadLoading(generation, async () => {
+			await this.showLatestThreads(generation, (page) =>
+				openThread === this.activeThreadId && this.pendingResume !== null
+					? page
+					: this.withOpenThreadFirst(page),
+			);
+			if (generation === this.conn.generation) await this.resumePendingThread();
+		});
+	}
+
+	private async trackThreadLoading(
+		generation: number,
+		load: () => Promise<void>,
+	): Promise<void> {
 		this.loadingThreads = true;
 		try {
-			const result =
-				cursor === null
-					? await this.listThreads()
-					: await this.listOlderThreads(cursor, this.threads);
-			if (generation !== this.conn.generation) return;
-			this.nextThreadCursor = result.nextCursor;
-			if (cursor !== null) {
-				this.threads = appendThreadPage(this.threads, result.threads);
-				return;
-			}
-			const active =
-				openThread === this.activeThreadId && this.pendingResume !== null
-					? undefined
-					: this.threads.find((thread) => thread.id === this.activeThreadId);
-			this.threads =
-				active === undefined
-					? result.threads
-					: appendThreadPage([active], result.threads);
-			await this.resumePendingThread();
+			await load();
 		} finally {
 			if (generation === this.conn.generation) this.loadingThreads = false;
+		}
+	}
+
+	private async showLatestThreads(
+		generation: number,
+		arrange: (page: readonly ThreadSummary[]) => readonly ThreadSummary[],
+	): Promise<void> {
+		const result = await this.listThreads();
+		if (generation !== this.conn.generation) return;
+		this.nextThreadCursor = result.nextCursor;
+		this.threads = arrange(result.threads);
+		this.settleUnlistedHandoffs();
+	}
+
+	private withOpenThreadFirst(
+		page: readonly ThreadSummary[],
+	): readonly ThreadSummary[] {
+		const open = this.threads.find(
+			(thread) => thread.id === this.activeThreadId,
+		);
+		return open === undefined ? page : appendThreadPage([open], page);
+	}
+
+	private async showOlderThreads(
+		generation: number,
+		cursor: string,
+	): Promise<void> {
+		const result = await this.listOlderThreads(cursor, this.threads);
+		if (generation !== this.conn.generation) return;
+		this.nextThreadCursor = result.nextCursor;
+		this.threads = appendThreadPage(this.threads, result.threads);
+		this.settleUnlistedHandoffs();
+	}
+
+	private async refreshThreadList(): Promise<void> {
+		const generation = this.conn.generation;
+		try {
+			await this.trackThreadLoading(generation, () =>
+				this.showLatestThreads(generation, (page) =>
+					page.some((thread) => thread.id === this.activeThreadId)
+						? page
+						: this.withOpenThreadFirst(page),
+				),
+			);
+		} catch (error) {
+			if (
+				generation !== this.conn.generation ||
+				this.connection !== "connected" ||
+				this.unlistedHandoffs.length === 0
+			)
+				return;
+			this.dismiss(this.unlistedNoticeId);
+			this.unlistedNoticeId = this.reportFailure(
+				"Unable to refresh threads",
+				error,
+				() => {
+					if (!this.loadingThreads) void this.refreshThreadList();
+				},
+			);
 		}
 	}
 
@@ -2603,6 +2763,7 @@ export class Session {
 		);
 		this.threadTurnOutcomes = updated.threadTurnOutcomes;
 		this.threads = updated.threads;
+		this.settleUnlistedHandoffs();
 	}
 
 	private requireThread(): string {
