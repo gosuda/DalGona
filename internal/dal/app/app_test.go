@@ -877,6 +877,30 @@ func copyWindowsModelSwitchWorker(t *testing.T, exe, path string) {
 	}
 }
 
+func acceptModelSwitchWorker(t *testing.T, listener *net.TCPListener) net.Conn {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if err := listener.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		conn, err := listener.Accept()
+		if err != nil {
+			t.Fatalf("waiting for model A worker: %v", err)
+		}
+		if err := conn.SetReadDeadline(deadline); err != nil {
+			_ = conn.Close()
+			t.Fatal(err)
+		}
+		buf := make([]byte, len("ready"))
+		if _, err := io.ReadFull(conn, buf); err != nil || string(buf) != "ready" {
+			_ = conn.Close()
+			continue
+		}
+		return conn
+	}
+}
+
 func startModelSwitchJob(t *testing.T) (func(string) event.ToolCompleted, net.Conn) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -893,18 +917,11 @@ func startModelSwitchJob(t *testing.T) (func(string) event.ToolCompleted, net.Co
 	if start := run("start"); !start.OK || !strings.Contains(start.Output, "job_id=job-switch") {
 		t.Fatalf("start on model A = %+v, want job-switch", start)
 	}
-	if deadlineErr := listener.SetDeadline(time.Now().Add(5 * time.Second)); deadlineErr != nil {
-		t.Fatal(deadlineErr)
-	}
-	worker, err := listener.Accept()
-	if err != nil {
-		t.Fatalf("waiting for model A worker: %v", err)
-	}
+	worker := acceptModelSwitchWorker(t, listener)
 	t.Cleanup(func() { _ = worker.Close() })
 	if err := worker.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	expectWorkerSignal(t, worker, "ready")
 	return run, worker
 }
 
