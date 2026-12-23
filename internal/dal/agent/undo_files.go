@@ -21,6 +21,8 @@ var (
 	ErrUndoFileDrift       = errors.New("undo-files: refused because file drifted externally")
 	ErrUndoMissingPreImage = errors.New("undo-files: refused because pre-image blob is missing or masked")
 	ErrUndoUnsafePath      = errors.New("undo-files: refused unsafe target path")
+	ErrUndoStalePreview    = errors.New("undo-files: refused because the previewed turn is no longer the latest completed turn")
+	ErrUndoTurnRequired    = errors.New("undo-files: turnId is required")
 )
 
 type UndoFileEntry struct {
@@ -53,28 +55,34 @@ type undoPlan struct {
 }
 
 type undoStart struct {
-	view view
-	err  error
+	view   view
+	turn   string
+	events []event.Event
+	err    error
 }
 
 func (t *Thread) idleView(ctx context.Context) (view, error) {
-	return t.beginUndo(ctx, false)
-}
-
-func (t *Thread) beginUndo(ctx context.Context, reserve bool) (view, error) {
-	reply := make(chan undoStart)
-	res, err := exchange(ctx, t, reply, func(a *actor) {
-		start := a.beginUndo(reserve)
-		select {
-		case reply <- start:
-		case <-ctx.Done():
-			a.undoing = a.undoing && (start.err != nil || !reserve)
-		}
-	})
+	res, err := ask(ctx, t, func(a *actor) undoStart { return a.idleView() })
 	if err != nil {
 		return view{}, err
 	}
 	return res.view, res.err
+}
+
+func (t *Thread) startUndo(ctx context.Context, turnID string) (undoStart, error) {
+	reply := make(chan undoStart)
+	res, err := exchange(ctx, t, reply, func(a *actor) {
+		start := a.startUndo(turnID)
+		select {
+		case reply <- start:
+		case <-ctx.Done():
+			a.undoing = a.undoing && start.err != nil
+		}
+	})
+	if err != nil {
+		return undoStart{}, err
+	}
+	return res, res.err
 }
 
 func (a *actor) requireIdle() error {
@@ -90,14 +98,24 @@ func (a *actor) requireIdle() error {
 	return nil
 }
 
-func (a *actor) beginUndo(reserve bool) undoStart {
+func (a *actor) idleView() undoStart {
 	if err := a.requireIdle(); err != nil {
 		return undoStart{err: err}
 	}
-	if reserve {
-		a.undoing = true
-	}
 	return undoStart{view: a.view()}
+}
+
+func (a *actor) startUndo(turnID string) undoStart {
+	if err := a.requireIdle(); err != nil {
+		return undoStart{err: err}
+	}
+	v := a.view()
+	latest, turnEvents, ok := lastCompletedTurnEvents(event.ActivePath(v.records))
+	if !ok || turnID != latest {
+		return undoStart{err: ErrUndoStalePreview}
+	}
+	a.undoing = true
+	return undoStart{view: v, turn: latest, events: turnEvents}
 }
 
 func (t *Thread) endUndo() {
@@ -106,33 +124,47 @@ func (t *Thread) endUndo() {
 	}
 }
 
-func (t *Thread) UndoFiles(ctx context.Context, dryRun bool) (UndoFilesResult, error) {
-	v, err := t.beginUndo(ctx, !dryRun)
+func (t *Thread) UndoFiles(ctx context.Context, turnID string) (UndoFilesResult, error) {
+	if turnID == "" {
+		return UndoFilesResult{}, ErrUndoTurnRequired
+	}
+	start, err := t.startUndo(ctx, turnID)
 	if err != nil {
 		return UndoFilesResult{}, err
 	}
-	if !dryRun {
-		defer t.endUndo()
-	}
-	turnID, turnEvents, ok := lastCompletedTurnEvents(event.ActivePath(v.records))
-	if !ok {
-		return UndoFilesResult{}, ErrUndoNothing
-	}
-	targets, err := collectUndoTargets(turnEvents)
+	defer t.endUndo()
+	plans, entries, err := t.planUndo(ctx, start.view, start.events)
 	if err != nil {
 		return UndoFilesResult{}, err
-	}
-	plans, entries, err := t.verifyUndoTargets(ctx, v, targets)
-	if err != nil {
-		return UndoFilesResult{}, err
-	}
-	if dryRun {
-		return UndoFilesResult{TurnID: turnID, Files: entries}, nil
 	}
 	if err := t.applyUndoPlans(ctx, plans); err != nil {
 		return UndoFilesResult{}, err
 	}
-	return UndoFilesResult{TurnID: turnID, Files: entries}, nil
+	return UndoFilesResult{TurnID: start.turn, Files: entries}, nil
+}
+
+func (t *Thread) PreviewUndoFiles(ctx context.Context) (UndoFilesResult, error) {
+	v, err := t.idleView(ctx)
+	if err != nil {
+		return UndoFilesResult{}, err
+	}
+	latest, turnEvents, ok := lastCompletedTurnEvents(event.ActivePath(v.records))
+	if !ok {
+		return UndoFilesResult{}, ErrUndoNothing
+	}
+	_, entries, err := t.planUndo(ctx, v, turnEvents)
+	if err != nil {
+		return UndoFilesResult{}, err
+	}
+	return UndoFilesResult{TurnID: latest, Files: entries}, nil
+}
+
+func (t *Thread) planUndo(ctx context.Context, v view, turnEvents []event.Event) ([]undoPlan, []UndoFileEntry, error) {
+	targets, err := collectUndoTargets(turnEvents)
+	if err != nil {
+		return nil, nil, err
+	}
+	return t.verifyUndoTargets(ctx, v, targets)
 }
 
 func lastCompletedTurnEvents(path []event.Seqd) (string, []event.Event, bool) {

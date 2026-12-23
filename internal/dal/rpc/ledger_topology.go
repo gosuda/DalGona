@@ -33,6 +33,7 @@ type (
 	UndoFilesParams struct {
 		ThreadID string `json:"threadId"`
 		DryRun   bool   `json:"dryRun,omitzero"`
+		TurnID   string `json:"turnId,omitzero"`
 	}
 	UndoFileEntry struct {
 		Path        string `json:"path"`
@@ -163,6 +164,7 @@ func (p UndoFilesParams) Encode(o *Writer) {
 	o.Open()
 	o.Str("threadId", p.ThreadID)
 	encodeOptBool(o, "dryRun", p.DryRun)
+	o.OptStr("turnId", p.TurnID)
 	o.Close()
 }
 

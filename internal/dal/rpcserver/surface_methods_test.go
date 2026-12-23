@@ -175,12 +175,18 @@ func TestBtwAskIsZeroJournalAndHandoffCreatesChild(t *testing.T) {
 	}
 }
 
-func TestUndoFilesRestoresLastTurnEdits(t *testing.T) {
+func undoFilesRig(t *testing.T) *rig {
+	t.Helper()
 	r := newRig(t, config.ApprovalYolo)
 	r.cfg.Tools = func(context.Context, string, string) ([]tool.Tool, error) {
 		return []tool.Tool{patch.New("replace")}, nil
 	}
 	reopen(t, r)
+	return r
+}
+
+func TestUndoFilesRestoresLastTurnEdits(t *testing.T) {
+	r := undoFilesRig(t)
 	target := writeTestFile(t, r.cwd, "note.txt", "before line\n")
 	args := `{"changes":[{"path":"note.txt","old":"before line","new":"after line"}]}`
 	r.llm.push(llmReply{body: sseCall("call-edit-1", "patch", args)}, llmReply{body: sseText("edited")})
@@ -203,13 +209,168 @@ func TestUndoFilesRestoresLastTurnEdits(t *testing.T) {
 	}
 
 	var applied rpc.UndoFilesResult
-	c.ok(rpc.MethodUndoFiles, map[string]any{"threadId": threadID, "dryRun": false}, &applied)
+	c.ok(rpc.MethodUndoFiles, map[string]any{"threadId": threadID, "dryRun": false, "turnId": dry.TurnID}, &applied)
 	if len(applied.Files) != 1 || applied.Files[0].RestoredSHA == "" {
 		t.Fatalf("undoFiles = %+v", applied)
 	}
 	if got := readFileText(t, target); got != "before line\n" {
 		t.Fatalf("restored content = %q, want before line", got)
 	}
+}
+
+type undoWindows struct {
+	r        *rig
+	first    *wireClient
+	second   *wireClient
+	threadID string
+	note     string
+	other    string
+	created  string
+	preview  rpc.UndoFilesResult
+}
+
+func openUndoWindows(t *testing.T) *undoWindows {
+	t.Helper()
+	r := undoFilesRig(t)
+	w := &undoWindows{
+		r:       r,
+		note:    writeTestFile(t, r.cwd, "note.txt", "before line\n"),
+		other:   writeTestFile(t, r.cwd, "other.txt", "other before\n"),
+		created: filepath.Join(r.cwd, "created.txt"),
+	}
+	w.first = r.connect()
+	w.second = r.connect()
+	w.threadID = startThread(t, r, w.first, nil)
+	var resumed rpc.ThreadResumeResponse
+	w.second.ok("thread/resume", map[string]any{"threadId": w.threadID}, &resumed)
+	w.completeTurn(t, w.first, "edit note.txt",
+		llmReply{body: sseCall("edit-note", "patch", `{"changes":[{"path":"note.txt","old":"before line","new":"after line"}]}`)},
+		llmReply{body: sseCall("create-file", "patch", `{"changes":[{"path":"created.txt","create":"created\n"}]}`)},
+		llmReply{body: sseText("edited")})
+	w.preview = w.readPreview(t, w.first)
+	peer := w.readPreview(t, w.second)
+	if peer.TurnID != w.preview.TurnID || len(w.preview.Files) != 2 {
+		t.Fatalf("previews = %+v and %+v, want one turn with note.txt and created.txt", w.preview, peer)
+	}
+	return w
+}
+
+func (w *undoWindows) readPreview(t *testing.T, c *wireClient) rpc.UndoFilesResult {
+	t.Helper()
+	var preview rpc.UndoFilesResult
+	c.ok(rpc.MethodUndoFiles, map[string]any{"threadId": w.threadID, "dryRun": true}, &preview)
+	return preview
+}
+
+func (w *undoWindows) completeTurn(t *testing.T, c *wireClient, prompt string, replies ...llmReply) {
+	t.Helper()
+	w.r.llm.push(replies...)
+	turnID := startTurn(t, c, w.threadID, prompt)
+	c.await("turn/completed", func(m message) bool { return fieldOf(t, m.Params, "turn", "id") == turnID })
+}
+
+func (w *undoWindows) editOther(t *testing.T) rpc.UndoFilesResult {
+	t.Helper()
+	w.completeTurn(t, w.second, "edit other.txt",
+		llmReply{body: sseCall("edit-other", "patch", `{"changes":[{"path":"other.txt","old":"other before","new":"other after"}]}`)},
+		llmReply{body: sseText("edited other")})
+	return w.readPreview(t, w.first)
+}
+
+func (w *undoWindows) confirm(c *wireClient, turnID string) message {
+	return c.call(rpc.MethodUndoFiles, map[string]any{"threadId": w.threadID, "dryRun": false, "turnId": turnID})
+}
+
+func (w *undoWindows) requireFiles(t *testing.T, step, wantNote, wantOther string) {
+	t.Helper()
+	if got := readFileText(t, w.note); got != wantNote {
+		t.Fatalf("%s: note.txt = %q, want %q", step, got, wantNote)
+	}
+	if got := readFileText(t, w.other); got != wantOther {
+		t.Fatalf("%s: other.txt = %q, want %q", step, got, wantOther)
+	}
+	if got := readFileText(t, w.created); got != "created\n" {
+		t.Fatalf("%s: created.txt = %q, want it kept", step, got)
+	}
+}
+
+func TestUndoFilesStalePreviewRefusesFromEveryWindow(t *testing.T) {
+	w := openUndoWindows(t)
+	w.editOther(t)
+	w.requireFiles(t, "second turn", "after line\n", "other after\n")
+	for _, c := range []*wireClient{w.first, w.second} {
+		requireStaleUndo(t, w.confirm(c, w.preview.TurnID))
+	}
+	w.requireFiles(t, "stale confirm", "after line\n", "other after\n")
+}
+
+func TestUndoFilesApplyWithoutIdentitySelectsNoTurn(t *testing.T) {
+	w := openUndoWindows(t)
+	w.editOther(t)
+	for _, c := range []*wireClient{w.first, w.second} {
+		for _, params := range []map[string]any{
+			{"threadId": w.threadID},
+			{"threadId": w.threadID, "dryRun": false},
+			{"threadId": w.threadID, "dryRun": false, "turnId": ""},
+		} {
+			c.fails(rpc.MethodUndoFiles, params, rpc.CodeInvalidParams, "turnId is required")
+		}
+	}
+	w.requireFiles(t, "missing identity", "after line\n", "other after\n")
+}
+
+func TestUndoFilesRefreshedPreviewBindsTheLatestTurn(t *testing.T) {
+	w := openUndoWindows(t)
+	fresh := w.editOther(t)
+	requireLaterUndoPreview(t, fresh, w.preview.TurnID, "other.txt")
+	w.requireFiles(t, "second turn", "after line\n", "other after\n")
+	requireUndoResult(t, w.confirm(w.first, fresh.TurnID), fresh.TurnID)
+	w.requireFiles(t, "fresh confirm", "after line\n", "other before\n")
+}
+
+func TestUndoFilesFreshPreviewStillRefusesExternalEdits(t *testing.T) {
+	w := openUndoWindows(t)
+	w.completeTurn(t, w.second, "edit note.txt again",
+		llmReply{body: sseCall("edit-note-again", "patch", `{"changes":[{"path":"note.txt","old":"after line","new":"third line"}]}`)},
+		llmReply{body: sseText("edited again")})
+	fresh := w.readPreview(t, w.first)
+	requireLaterUndoPreview(t, fresh, w.preview.TurnID, "note.txt")
+	writeTestFile(t, w.r.cwd, "note.txt", "external edit\n")
+	requireUndoDriftRefusal(t, w.confirm(w.first, fresh.TurnID))
+	w.requireFiles(t, "drift refusal", "external edit\n", "other before\n")
+}
+
+func requireLaterUndoPreview(t *testing.T, got rpc.UndoFilesResult, staleTurn, path string) {
+	t.Helper()
+	if got.TurnID == "" || got.TurnID == staleTurn || len(got.Files) != 1 || got.Files[0].Path != path {
+		t.Fatalf("preview = %+v, want only %s from a turn later than %s", got, path, staleTurn)
+	}
+}
+
+func requireUndoResult(t *testing.T, m message, turnID string) {
+	t.Helper()
+	if m.Error != nil {
+		t.Fatalf("undoFiles failed: %+v", m.Error)
+	}
+	var restored rpc.UndoFilesResult
+	if err := json.Unmarshal(m.Result, &restored); err != nil || restored.TurnID != turnID || len(restored.Files) != 1 {
+		t.Fatalf("undoFiles = %s, err = %v, want one file from turn %s", m.Result, err, turnID)
+	}
+}
+
+func requireUndoDriftRefusal(t *testing.T, m message) {
+	t.Helper()
+	if m.Error == nil || m.Error.Code != rpc.CodeInvalidRequest || !strings.Contains(m.Error.Message, "drifted") {
+		t.Fatalf("external edit after a fresh preview: %+v, want a drift refusal", m.Error)
+	}
+}
+
+func requireStaleUndo(t *testing.T, m message) {
+	t.Helper()
+	if m.Error == nil {
+		t.Fatalf("undoFiles succeeded with %s, want stale_revision", m.Result)
+	}
+	refusedWith(t, m.Error, rpc.ErrorStaleRevision)
 }
 
 func TestTopologyReadMergesDaemonOrchestration(t *testing.T) {

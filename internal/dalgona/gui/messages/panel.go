@@ -10,6 +10,8 @@ const (
 	SettingsSaved           = "Settings saved"
 	SettingsSaveUnconfirmed = "Settings save not confirmed. Open Settings to check the saved values."
 	ModelSaveUnconfirmed    = "Model change not confirmed. Check the selected model before saving again."
+	PanelUndoPreviewStale   = "This preview is out of date."
+	PanelRefreshPreview     = "Refresh preview"
 )
 
 func SettingsSaveFailed(cause string) string {

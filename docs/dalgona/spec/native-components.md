@@ -1060,6 +1060,13 @@ The refusal MUST explain the running turn and offer Interrupt and Close.
 Interrupt MUST target that exact turn.
 The requested action MUST require a new explicit invocation after interruption completes.
 
+The undo-files panel MUST send the previewed `turnId` when the user restores files.
+On a stale refusal, the panel MUST state that the preview is out of date and MUST disable Restore files.
+The panel MUST then offer a Refresh preview control that the keyboard can reach.
+Refresh preview MUST load a new dry-run preview in the same panel.
+A failed refresh MUST keep Restore files disabled and MUST keep Refresh preview available.
+After a successful refresh, focus on Refresh preview MUST move to Close and MUST NOT move to Restore files.
+
 Clear, compact, fork, tree, rewind, advisor, mail, review, and resume errors MUST appear inside their panels.
 They MUST NOT duplicate the error in the global notice stack.
 The application menu and slash commands MUST share these guards.

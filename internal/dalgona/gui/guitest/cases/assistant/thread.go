@@ -54,7 +54,7 @@ func undoCases() []cases.Case {
 		{"failed", "Could not restore files: Workspace changed", &rpc.RPCError{Code: rpc.CodeInternal, Message: "Workspace changed"}},
 		{"restored", "Turn turn-1 · Restored 2 files", files},
 	} {
-		apply := call(rpc.MethodUndoFiles, rpc.UndoFilesParams{ThreadID: guitest.ThreadID}, tc.result)
+		apply := call(rpc.MethodUndoFiles, rpc.UndoFilesParams{ThreadID: guitest.ThreadID, TurnID: "turn-1"}, tc.result)
 		out = append(out, undo.screen(tc.state, "confirm", tc.detail, script(preview(files), apply), func(t *testing.T, r *guitest.Rig) {
 			thread := r.Shell.Open()
 			must(t, r.Wait(ready))

@@ -1137,18 +1137,23 @@ export class Session {
 			.call("dalgona/btw/ask", { threadId, question }, parseBtwAskResponse);
 	}
 
-	async undoFiles(dryRun: boolean): Promise<UndoFilesResult> {
-		const threadId = this.requireThread();
+	async previewUndoFiles(): Promise<UndoFilesResult> {
 		const params: JsonValue = {
-			threadId,
-			...(dryRun ? { dryRun: true } : {}),
+			threadId: this.requireThread(),
+			dryRun: true,
 		};
+		return this.conn
+			.requireClient()
+			.call("dalgona/thread/undoFiles", params, parseUndoFilesResponse);
+	}
+
+	async restoreUndoFiles(turnId: string): Promise<UndoFilesResult> {
+		const threadId = this.requireThread();
+		const params: JsonValue = { threadId, turnId };
 		const result = await this.conn
 			.requireClient()
 			.call("dalgona/thread/undoFiles", params, parseUndoFilesResponse);
-		if (!dryRun) {
-			await this.selectThread(threadId);
-		}
+		await this.selectThread(threadId);
 		return result;
 	}
 

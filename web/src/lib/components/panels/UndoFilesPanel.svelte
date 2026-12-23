@@ -1,6 +1,8 @@
 <script lang="ts">
+import { tick } from "svelte";
 import Panel from "#lib/components/panels/Panel.svelte";
 import { countLabel } from "#lib/labels.ts";
+import { RpcError } from "#lib/protocol.ts";
 import { errorMessage } from "#lib/session/connection.svelte.ts";
 import type { Session } from "#lib/session.svelte.ts";
 import type { UndoFilesResult } from "#lib/types.ts";
@@ -15,17 +17,36 @@ let preview = $state<UndoFilesResult | null>(null);
 let loading = $state(false);
 let applying = $state(false);
 let error = $state("");
+let stale = $state(false);
+let previewRevision = $state(0);
+let refreshButton = $state<HTMLButtonElement | undefined>(undefined);
+let closeButton = $state<HTMLButtonElement | undefined>(undefined);
+
+let canRestore = $derived(
+	!applying &&
+		!loading &&
+		!stale &&
+		preview !== null &&
+		preview.files.length > 0,
+);
 
 $effect(() => {
-	if (!open) return;
+	void previewRevision;
+	if (!open) {
+		stale = false;
+		return;
+	}
 	let cancelled = false;
 	loading = true;
 	error = "";
 	preview = null;
 	session
-		.undoFiles(true)
+		.previewUndoFiles()
 		.then((result) => {
-			if (!cancelled) preview = result;
+			if (cancelled) return;
+			if (document.activeElement === refreshButton) closeButton?.focus();
+			preview = result;
+			stale = false;
 		})
 		.catch((failure: unknown) => {
 			if (!cancelled) error = errorMessage(failure);
@@ -38,19 +59,31 @@ $effect(() => {
 	};
 });
 
+function refreshPreview(): void {
+	if (loading) return;
+	previewRevision += 1;
+}
+
 async function confirmRestore(): Promise<void> {
-	if (applying || preview === null || preview.files.length === 0) return;
+	if (!canRestore || preview === null) return;
 	applying = true;
 	error = "";
 	try {
-		const restored = await session.undoFiles(false);
+		const restored = await session.restoreUndoFiles(preview.turnId);
 		session.notify(
 			"info",
 			`Restored ${countLabel(restored.files.length, "file", "files")}`,
 		);
 		session.closePanel();
 	} catch (failure) {
-		error = errorMessage(failure);
+		if (failure instanceof RpcError && failure.code === -32012) {
+			stale = true;
+			error = "This preview is out of date.";
+			await tick();
+			refreshButton?.focus();
+		} else {
+			error = errorMessage(failure);
+		}
 	} finally {
 		applying = false;
 	}
@@ -67,7 +100,7 @@ async function confirmRestore(): Promise<void> {
 					<p class="dim">No files to restore. The last turn must include file edits.</p>
 				{:else}
 					<p>
-						Preview for turn <code>{preview.turnId || "latest"}</code>.
+						Preview for turn <code>{preview.turnId}</code>.
 						Restoring these files overwrites their current contents on disk:
 					</p>
 					<ul class="undo-list">
@@ -85,13 +118,29 @@ async function confirmRestore(): Promise<void> {
 	{/snippet}
 	{#snippet footer()}
 		{#if open}
-			<button type="button" class="quiet" onclick={() => session.closePanel()}>
+			<button
+				type="button"
+				class="quiet"
+				bind:this={closeButton}
+				onclick={() => session.closePanel()}
+			>
 				Close
 			</button>
+			{#if stale}
+				<button
+					type="button"
+					class="quiet"
+					bind:this={refreshButton}
+					aria-disabled={loading ? "true" : undefined}
+					onclick={refreshPreview}
+				>
+					{loading ? "Refreshing…" : "Refresh preview"}
+				</button>
+			{/if}
 			<button
 				type="button"
 				class="point"
-				aria-disabled={applying || loading || preview === null || preview.files.length === 0 ? "true" : undefined}
+				aria-disabled={canRestore ? undefined : "true"}
 				onclick={() => void confirmRestore()}
 			>
 				{applying ? "Restoring…" : "Restore files"}

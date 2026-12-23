@@ -24,6 +24,8 @@ type humaneCaller struct {
 	btw       rpc.BtwAskResult
 	undoDry   rpc.UndoFilesResult
 	undoRun   rpc.UndoFilesResult
+	undoApply rpc.UndoFilesParams
+	undoErr   error
 	bugPre    rpc.BugBundleResult
 	bugSub    rpc.BugBundleResult
 	handoff   rpc.HandoffResult
@@ -38,6 +40,10 @@ type humaneCaller struct {
 
 func (c *humaneCaller) Call(ctx context.Context, method string, params, result any) error {
 	c.calls = append(c.calls, callRecord{method: method, params: params})
+	if undo, ok := params.(rpc.UndoFilesParams); ok && !undo.DryRun && c.undoErr != nil {
+		c.undoApply = undo
+		return c.undoErr
+	}
 	if c.callReadMethod(method, result) || c.callActionMethod(method, params, result) {
 		return nil
 	}
@@ -100,6 +106,7 @@ func (c *humaneCaller) callActionMethod(method string, params, result any) bool 
 		if params.(rpc.UndoFilesParams).DryRun {
 			*result.(*rpc.UndoFilesResult) = c.undoDry
 		} else {
+			c.undoApply = params.(rpc.UndoFilesParams)
 			*result.(*rpc.UndoFilesResult) = c.undoRun
 		}
 		return true
@@ -511,6 +518,44 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	}
 	if !strings.Contains(m.notice, "Restored 1 file from turn turn-7") {
 		t.Fatalf("notice = %q, want Restored 1 file from turn turn-7", m.notice)
+	}
+	if caller.undoApply.TurnID != "turn-7" {
+		t.Fatalf("restore params = %+v, want the previewed turn id", caller.undoApply)
+	}
+}
+
+func TestUndoFilesStaleRefusalPointsToANewPreview(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	caller := &humaneCaller{
+		undoDry: rpc.UndoFilesResult{
+			TurnID: "turn-7",
+			Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456"}},
+		},
+		undoErr: rpc.NativeKind(rpc.ErrorStaleRevision),
+	}
+	m := humaneModel(t, caller, "")
+	m.conn.clock = func() time.Time { return now }
+	m, cmd := submitSlash(t, m, "/undo-files")
+	m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
+	now = now.Add(decisionArmWindow)
+	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
+	m = runCommand(t, m, cmd, "armed Enter on /undo-files produced no command")
+	if caller.undoApply.TurnID != "turn-7" {
+		t.Fatalf("restore params = %+v, want the previewed turn id", caller.undoApply)
+	}
+	if want := "The undo preview is out of date. Run /undo-files to show a new one."; m.notice != want || !m.noticeError {
+		t.Fatalf("notice = %q (error=%v), want error %q", m.notice, m.noticeError, want)
+	}
+
+	caller.undoDry = rpc.UndoFilesResult{
+		TurnID: "turn-8",
+		Files:  []rpc.UndoFileEntry{{Path: "other.go", RestoredSHA: "cafebabe123456"}},
+	}
+	m, cmd = submitSlash(t, m, "/undo-files")
+	m = runCommand(t, m, cmd, "second /undo-files produced no command")
+	if m.confirm == nil || m.confirm.id != "turn-8" {
+		t.Fatalf("confirm = %#v, want a new preview of turn-8", m.confirm)
 	}
 }
 

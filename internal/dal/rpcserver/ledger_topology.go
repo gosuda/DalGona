@@ -70,7 +70,7 @@ func (s *server) undoFiles(ctx context.Context, params jsontext.Value) (jsontext
 	if err != nil {
 		return nil, err
 	}
-	res, err := thread.UndoFiles(ctx, p.DryRun)
+	res, err := runUndoFiles(ctx, thread, p)
 	if err != nil {
 		coded, ok := errors.AsType[*rpc.RPCError](undoFilesError(err, p.ThreadID))
 		if !ok {
@@ -80,7 +80,7 @@ func (s *server) undoFiles(ctx context.Context, params jsontext.Value) (jsontext
 		if maskErr != nil {
 			message = "undo-files: error details withheld"
 		}
-		return nil, &rpc.RPCError{Code: coded.Code, Message: message}
+		return nil, &rpc.RPCError{Code: coded.Code, Message: message, Data: coded.Data}
 	}
 	entries := make([]rpc.UndoFileEntry, 0, len(res.Files))
 	for _, entry := range res.Files {
@@ -93,6 +93,13 @@ func (s *server) undoFiles(ctx context.Context, params jsontext.Value) (jsontext
 	return rpc.Marshal(rpc.UndoFilesResult{TurnID: res.TurnID, Files: entries})
 }
 
+func runUndoFiles(ctx context.Context, thread *agent.Thread, p rpc.UndoFilesParams) (agent.UndoFilesResult, error) {
+	if p.DryRun {
+		return thread.PreviewUndoFiles(ctx)
+	}
+	return thread.UndoFiles(ctx, p.TurnID)
+}
+
 func decodeUndoFilesParams(params jsontext.Value) (rpc.UndoFilesParams, error) {
 	var p rpc.UndoFilesParams
 	err := decodeParams(params, func(name string, d *jsontext.Decoder) error {
@@ -100,6 +107,8 @@ func decodeUndoFilesParams(params jsontext.Value) (rpc.UndoFilesParams, error) {
 		switch name {
 		case "threadId":
 			p.ThreadID, readErr = rpc.ReadString(d)
+		case "turnId":
+			p.TurnID, readErr = rpc.ReadString(d)
 		case "dryRun":
 			p.DryRun, readErr = rpc.ReadBool(d)
 		default:
@@ -112,6 +121,10 @@ func decodeUndoFilesParams(params jsontext.Value) (rpc.UndoFilesParams, error) {
 
 func undoFilesError(err error, threadID string) error {
 	switch {
+	case errors.Is(err, agent.ErrUndoTurnRequired):
+		return invalidParams("turnId is required")
+	case errors.Is(err, agent.ErrUndoStalePreview):
+		return rpc.NativeKind(rpc.ErrorStaleRevision)
 	case errors.Is(err, agent.ErrUndoNothing),
 		errors.Is(err, agent.ErrUndoExecRan),
 		errors.Is(err, agent.ErrUndoFileDrift),

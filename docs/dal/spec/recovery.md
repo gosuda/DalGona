@@ -112,6 +112,10 @@ Recovery MUST start at most one worker per thread. A second resume of a thread t
 ## Undo files
 
 - `Thread.UndoFiles` MUST inspect only the last completed turn on the active path.
+- An apply MUST require `turnId`. A missing `turnId` MUST give `-32602` and MUST NOT select a turn.
+- An apply whose `turnId` is not the latest completed turn MUST refuse with `stale_revision` and leave every file untouched.
+- An apply with a `turnId` MUST also refuse with `stale_revision` when no completed turn remains on the active path.
+- A dry run MUST NOT require `turnId` and MUST preview the latest completed turn.
 - `Thread.UndoFiles` MUST refuse when any `exec` class tool started in that turn.
 - Before writing any file, `Thread.UndoFiles` MUST verify every target file's live on-disk SHA-256 equals `post_sha` and every `pre_blob` matches `pre_sha`.
 - On any drift, missing pre-image, or masked pre-image, `Thread.UndoFiles` MUST refuse atomically with zero partial writes.

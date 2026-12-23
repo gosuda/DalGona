@@ -6,12 +6,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/journal"
@@ -35,7 +36,7 @@ func TestUndoFilesRestoresPurePatchTurnAndSupportsDryRun(t *testing.T) {
 	h.submit(thread, "update a and b")
 	h.waitIdle(thread)
 
-	dry, err := thread.UndoFiles(t.Context(), true)
+	dry, err := thread.PreviewUndoFiles(t.Context())
 	if err != nil {
 		t.Fatalf("dry-run UndoFiles: %v", err)
 	}
@@ -44,7 +45,7 @@ func TestUndoFilesRestoresPurePatchTurnAndSupportsDryRun(t *testing.T) {
 	}
 	assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "alpha two\n")
 
-	res, err := thread.UndoFiles(t.Context(), false)
+	res, err := thread.UndoFiles(t.Context(), dry.TurnID)
 	if err != nil {
 		t.Fatalf("UndoFiles: %v", err)
 	}
@@ -78,7 +79,7 @@ func TestUndoFilesNegativeControl4RefusesDriftedFileAtomically(t *testing.T) {
 
 	h.write("b.txt", "externally drifted\n")
 
-	_, err := thread.UndoFiles(t.Context(), false)
+	_, err := thread.UndoFiles(t.Context(), latestUndoTurn(t, thread))
 	if !errors.Is(err, ErrUndoFileDrift) {
 		t.Fatalf("UndoFiles err = %v, want ErrUndoFileDrift", err)
 	}
@@ -103,7 +104,7 @@ func TestUndoFilesNegativeControl4RefusesWhenExecRan(t *testing.T) {
 	h.submit(thread, "patch and run exec")
 	h.waitIdle(thread)
 
-	_, err := thread.UndoFiles(t.Context(), false)
+	_, err := thread.UndoFiles(t.Context(), latestUndoTurn(t, thread))
 	if !errors.Is(err, ErrUndoExecRan) {
 		t.Fatalf("UndoFiles err = %v, want ErrUndoExecRan", err)
 	}
@@ -128,7 +129,7 @@ func TestUndoFilesFailsClosedWhenPreBlobWasSecretMasked(t *testing.T) {
 	h.submit(thread, "edit secret file")
 	h.waitIdle(thread)
 
-	_, err = thread.UndoFiles(t.Context(), false)
+	_, err = thread.UndoFiles(t.Context(), latestUndoTurn(t, thread))
 	if !errors.Is(err, ErrUndoMissingPreImage) {
 		t.Fatalf("UndoFiles err = %v, want ErrUndoMissingPreImage", err)
 	}
@@ -152,7 +153,7 @@ func TestUndoFilesSkipsCreateThenDeleteNoopInSameTurn(t *testing.T) {
 	h.submit(thread, "edit a and create then delete scratch")
 	h.waitIdle(thread)
 
-	res, err := thread.UndoFiles(t.Context(), false)
+	res, err := thread.UndoFiles(t.Context(), latestUndoTurn(t, thread))
 	if err != nil {
 		t.Fatalf("UndoFiles: %v", err)
 	}
@@ -177,7 +178,7 @@ func TestUndoFilesReturnsNothingWhenOnlyCreateThenDelete(t *testing.T) {
 	h.submit(thread, "create then delete scratch")
 	h.waitIdle(thread)
 
-	if _, err := thread.UndoFiles(t.Context(), false); !errors.Is(err, ErrUndoNothing) {
+	if _, err := thread.UndoFiles(t.Context(), latestUndoTurn(t, thread)); !errors.Is(err, ErrUndoNothing) {
 		t.Fatalf("UndoFiles err = %v, want ErrUndoNothing", err)
 	}
 }
@@ -189,6 +190,21 @@ func mustReadDisk(t *testing.T, path string) string {
 		t.Fatalf("read %s: %v", path, err)
 	}
 	return string(data)
+}
+
+func latestUndoTurn(t *testing.T, thread *Thread) string {
+	t.Helper()
+	records, _, err := thread.Records()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range slices.Backward(event.ActivePath(records)) {
+		if done, ok := item.Event.(event.TurnCompleted); ok {
+			return done.TurnID
+		}
+	}
+	t.Fatal("no completed turn on the active path")
+	return ""
 }
 
 type interceptUndoRunner struct {
@@ -267,9 +283,10 @@ func TestUndoFilesBlocksConcurrentSubmitDuringApply(t *testing.T) {
 	h.waitIdle(thread)
 
 	hookActive = true
+	turnID := latestUndoTurn(t, thread)
 	undoErr := make(chan error, 1)
 	go func() {
-		_, err := thread.UndoFiles(t.Context(), false)
+		_, err := thread.UndoFiles(t.Context(), turnID)
 		undoErr <- err
 	}()
 	select {
@@ -324,7 +341,7 @@ func TestUndoFilesPartialFailureRollsBackModifiedAndRemovedFiles(t *testing.T) {
 	h.waitIdle(thread)
 
 	failWrite = true
-	_, err := thread.UndoFiles(t.Context(), false)
+	_, err := thread.UndoFiles(t.Context(), latestUndoTurn(t, thread))
 	if err == nil {
 		t.Fatal("UndoFiles succeeded despite injected write failure")
 	}
@@ -353,19 +370,51 @@ func TestUndoFilesRefusesDamagedThreadWithValidEditPrefix(t *testing.T) {
 	resumed := resumeOrFail(t, h.host, id)
 	defer closeThread(t, resumed)
 
-	for _, dryRun := range []bool{true, false} {
-		_, err := resumed.UndoFiles(t.Context(), dryRun)
+	requireDamaged := func(step string, err error) {
+		t.Helper()
 		if !errors.Is(err, ErrDamaged) {
-			t.Fatalf("UndoFiles(dryRun=%v) err = %v, want ErrDamaged", dryRun, err)
+			t.Fatalf("%s UndoFiles err = %v, want ErrDamaged", step, err)
 		}
 		if _, damaged := errors.AsType[*journal.DamageError](err); !damaged {
-			t.Fatalf("UndoFiles(dryRun=%v) err = %v, want wrapped *journal.DamageError", dryRun, err)
+			t.Fatalf("%s UndoFiles err = %v, want wrapped *journal.DamageError", step, err)
 		}
 	}
+	_, err := resumed.PreviewUndoFiles(t.Context())
+	requireDamaged("preview", err)
+	_, err = resumed.UndoFiles(t.Context(), "turn")
+	requireDamaged("apply", err)
 	assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "after-a\n")
 }
 
-func newCountingUndoHarness(t *testing.T, writes *atomic.Int64) *harness {
+type undoDisk struct {
+	a       string
+	b       string
+	c       string
+	created string
+}
+
+type undoCounter struct {
+	active    bool
+	mutations []string
+}
+
+type stagedUndo struct {
+	h       *harness
+	thread  *Thread
+	counter undoCounter
+	first   string
+	second  string
+	files   undoDisk
+}
+
+func (u *undoCounter) note(path string) error {
+	if u.active {
+		u.mutations = append(u.mutations, path)
+	}
+	return nil
+}
+
+func newCountingUndoHarness(t *testing.T, counter *undoCounter) *harness {
 	t.Helper()
 	return newHarness(t, withApproval(config.ApprovalYolo), func(h *harness) {
 		h.cfg.Runner = func(ctx context.Context, id, name string) (runner.Runner, error) {
@@ -374,18 +423,28 @@ func newCountingUndoHarness(t *testing.T, writes *atomic.Int64) *harness {
 				return nil, err
 			}
 			return interceptUndoRunner{
-				Runner:   base,
-				onWrite:  func(string, []byte, fs.FileMode) error { writes.Add(1); return nil },
-				onRemove: func(string) error { writes.Add(1); return nil },
+				Runner: base,
+				onWrite: func(path string, _ []byte, _ fs.FileMode) error {
+					return counter.note(path)
+				},
+				onRemove: counter.note,
 			}, nil
 		}
 	})
 }
 
-func undoInBackground(ctx context.Context, thread *Thread) <-chan error {
+func completeUndoTurn(t *testing.T, h *harness, thread *Thread, prompt string, replies ...response) string {
+	t.Helper()
+	h.model.push(replies...)
+	h.submit(thread, prompt)
+	h.waitIdle(thread)
+	return latestUndoTurn(t, thread)
+}
+
+func undoInBackground(ctx context.Context, thread *Thread, turnID string) <-chan error {
 	result := make(chan error, 1)
 	go func() {
-		_, err := thread.UndoFiles(ctx, false)
+		_, err := thread.UndoFiles(ctx, turnID)
 		result <- err
 	}()
 	return result
@@ -394,6 +453,7 @@ func undoInBackground(ctx context.Context, thread *Thread) <-chan error {
 func abandonHeldUndo(t *testing.T, thread *Thread) {
 	t.Helper()
 	thread.workers.Wait()
+	turnID := latestUndoTurn(t, thread)
 	admitted := make(chan struct{})
 	resume := make(chan struct{})
 	if err := thread.do(func(a *actor) {
@@ -409,7 +469,7 @@ func abandonHeldUndo(t *testing.T, thread *Thread) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	result := undoInBackground(ctx, thread)
+	result := undoInBackground(ctx, thread, turnID)
 	<-admitted
 	cancel()
 	if err := <-result; !errors.Is(err, context.Canceled) {
@@ -423,8 +483,8 @@ func abandonHeldUndo(t *testing.T, thread *Thread) {
 func TestUndoFilesReleasesReservationWhenCallerLeavesBeforeReply(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		var writes atomic.Int64
-		h := newCountingUndoHarness(t, &writes)
+		var counter undoCounter
+		h := newCountingUndoHarness(t, &counter)
 		h.write("a.txt", "before-a\n")
 		h.write("b.txt", "before-b\n")
 		h.model.push(
@@ -437,17 +497,18 @@ func TestUndoFilesReleasesReservationWhenCallerLeavesBeforeReply(t *testing.T) {
 		h.submit(thread, "edit a")
 		h.waitIdle(thread)
 
-		before := writes.Load()
+		counter.active = true
 		abandonHeldUndo(t, thread)
-		if got := writes.Load() - before; got != 0 {
-			t.Fatalf("abandoned UndoFiles made %d writes, want 0", got)
+		counter.active = false
+		if len(counter.mutations) != 0 {
+			t.Fatalf("abandoned UndoFiles mutated %v", counter.mutations)
 		}
 		assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "after-a\n")
 
 		h.submit(thread, "edit b")
 		h.waitIdle(thread)
 		assertDiskContent(t, filepath.Join(h.cwd, "b.txt"), "after-b\n")
-		if _, err := thread.UndoFiles(t.Context(), false); err != nil {
+		if _, err := thread.UndoFiles(t.Context(), latestUndoTurn(t, thread)); err != nil {
 			t.Fatalf("UndoFiles after an abandoned admission: %v", err)
 		}
 		assertDiskContent(t, filepath.Join(h.cwd, "b.txt"), "before-b\n")
@@ -479,7 +540,8 @@ func TestUndoFilesSecondCallerNeverReleasesFirstReservation(t *testing.T) {
 		h.waitIdle(thread)
 
 		hookActive = true
-		first := undoInBackground(t.Context(), thread)
+		turnID := latestUndoTurn(t, thread)
+		first := undoInBackground(t.Context(), thread, turnID)
 		select {
 		case <-applying:
 		case err := <-first:
@@ -487,7 +549,7 @@ func TestUndoFilesSecondCallerNeverReleasesFirstReservation(t *testing.T) {
 		}
 		abandonHeldUndo(t, thread)
 		assertUndoStillOwnsThread(t, thread)
-		if _, err := thread.UndoFiles(t.Context(), false); !errors.Is(err, ErrThreadRunning) {
+		if _, err := thread.UndoFiles(t.Context(), turnID); !errors.Is(err, ErrThreadRunning) {
 			t.Fatalf("second UndoFiles = %v, want ErrThreadRunning", err)
 		}
 		assertUndoStillOwnsThread(t, thread)
@@ -511,7 +573,10 @@ type closeDuringAdmission struct {
 }
 
 func (c closeDuringAdmission) run(t *testing.T) {
-	thread := newHarness(t).start()
+	h := newHarness(t)
+	thread := h.start()
+	turnID := completeUndoTurn(t, h, thread, "say hello", text("hello"))
+	thread.workers.Wait()
 	admitted := make(chan struct{})
 	if err := thread.do(func(a *actor) {
 		first := <-thread.inbox
@@ -527,7 +592,7 @@ func (c closeDuringAdmission) run(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	result := undoInBackground(ctx, thread)
+	result := undoInBackground(ctx, thread, turnID)
 	<-admitted
 	if c.callerLeaves {
 		cancel()
@@ -554,4 +619,109 @@ func TestUndoFilesCloseDuringAdmissionLeavesNoWaiter(t *testing.T) {
 			synctest.Test(t, test.run)
 		})
 	}
+}
+
+func writeUndoDisk(h *harness) undoDisk {
+	h.write("a.txt", "a-before\n")
+	h.write("b.txt", "b-before\n")
+	h.write("c.txt", "c-before\n")
+	return undoDisk{
+		a:       filepath.Join(h.cwd, "a.txt"),
+		b:       filepath.Join(h.cwd, "b.txt"),
+		c:       filepath.Join(h.cwd, "c.txt"),
+		created: filepath.Join(h.cwd, "created.txt"),
+	}
+}
+
+func newStagedUndo(t *testing.T) *stagedUndo {
+	t.Helper()
+	b := &stagedUndo{}
+	b.h = newCountingUndoHarness(t, &b.counter)
+	b.files = writeUndoDisk(b.h)
+	b.thread = b.h.start()
+	b.first = completeUndoTurn(t, b.h, b.thread, "edit a",
+		calls(call{id: "p1", name: "patch", args: patchArgs("a.txt", [2]string{"a-before", "a-after"})}),
+		calls(call{id: "p2", name: "patch", args: `{"changes":[{"path":"created.txt","create":"created\n"}]}`}),
+		text("edited a"))
+	b.second = completeUndoTurn(t, b.h, b.thread, "edit b",
+		calls(call{id: "p3", name: "patch", args: patchArgs("b.txt", [2]string{"b-before", "b-after"})}),
+		text("edited b"))
+	return b
+}
+
+func (b *stagedUndo) requireRefusal(t *testing.T, step, turnID string, want error) {
+	t.Helper()
+	b.counter.active = true
+	_, err := b.thread.UndoFiles(t.Context(), turnID)
+	changes := len(b.counter.mutations)
+	b.counter.active = false
+	if !errors.Is(err, want) {
+		t.Fatalf("%s: UndoFiles err = %v, want %v", step, err, want)
+	}
+	if changes != 0 {
+		t.Fatalf("%s: refused undo mutated %v", step, b.counter.mutations)
+	}
+	assertDiskContent(t, b.files.a, "a-after\n")
+	assertDiskContent(t, b.files.created, "created\n")
+	assertDiskContent(t, b.files.b, "b-after\n")
+}
+
+func (b *stagedUndo) requirePreview(t *testing.T, turnID, path string) {
+	t.Helper()
+	preview, err := b.thread.PreviewUndoFiles(t.Context())
+	if err != nil || preview.TurnID != turnID || len(preview.Files) != 1 || preview.Files[0].Path != path {
+		t.Fatalf("preview = %+v, err = %v, want %s from turn %s", preview, err, path, turnID)
+	}
+}
+
+func TestUndoFilesApplyRefusesMissingOrStaleTurn(t *testing.T) {
+	t.Parallel()
+	b := newStagedUndo(t)
+	if b.first == b.second {
+		t.Fatal("second turn reused the previewed turn id")
+	}
+	b.requireRefusal(t, "missing identity", "", ErrUndoTurnRequired)
+	b.requireRefusal(t, "stale preview", b.first, ErrUndoStalePreview)
+}
+
+func TestUndoFilesApplyIsStaleWhenNoCompletedTurnRemains(t *testing.T) {
+	t.Parallel()
+	b := newStagedUndo(t)
+	b.requirePreview(t, b.second, "b.txt")
+	if err := b.thread.Revert(t.Context(), b.first); err != nil {
+		t.Fatalf("revert every turn: %v", err)
+	}
+	b.requireRefusal(t, "previewed turn reverted away", b.second, ErrUndoStalePreview)
+	b.requireRefusal(t, "missing identity after revert", "", ErrUndoTurnRequired)
+	if _, err := b.thread.PreviewUndoFiles(t.Context()); !errors.Is(err, ErrUndoNothing) {
+		t.Fatalf("preview after the stale refusal err = %v, want ErrUndoNothing from an unreserved thread", err)
+	}
+}
+
+func TestUndoFilesApplyRestoresOnlyThePreviewedLatestTurn(t *testing.T) {
+	t.Parallel()
+	b := newStagedUndo(t)
+	b.requirePreview(t, b.second, "b.txt")
+	b.counter.active = true
+	_, err := b.thread.UndoFiles(t.Context(), b.second)
+	changes := len(b.counter.mutations)
+	b.counter.active = false
+	if err != nil || changes != 1 {
+		t.Fatalf("fresh confirm err = %v, changes = %d", err, changes)
+	}
+	assertDiskContent(t, b.files.a, "a-after\n")
+	assertDiskContent(t, b.files.created, "created\n")
+	assertDiskContent(t, b.files.b, "b-before\n")
+}
+
+func TestUndoFilesApplyStillRefusesExternalDrift(t *testing.T) {
+	t.Parallel()
+	b := newStagedUndo(t)
+	third := completeUndoTurn(t, b.h, b.thread, "edit c",
+		calls(call{id: "p4", name: "patch", args: patchArgs("c.txt", [2]string{"c-before", "c-after"})}),
+		text("edited c"))
+	b.requirePreview(t, third, "c.txt")
+	b.h.write("c.txt", "external edit\n")
+	b.requireRefusal(t, "external edit after a fresh preview", third, ErrUndoFileDrift)
+	assertDiskContent(t, b.files.c, "external edit\n")
 }

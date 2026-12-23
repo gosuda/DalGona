@@ -24,11 +24,13 @@ type undoFilesPanel struct {
 	apply      pending
 	loaded     bool
 	restored   bool
+	stale      bool
 	data       rpc.UndoFilesResult
 	readErr    string
 	applyErr   string
 	restoreBtn form.Control
 	retryBtn   form.Control
+	refreshBtn form.Control
 }
 
 func (u *undoFilesPanel) open(r shell.Route) {
@@ -41,42 +43,72 @@ func (u *undoFilesPanel) release(out *[]state.Intent) {
 }
 
 func (u *undoFilesPanel) loadPreview(s *scene) {
-	u.readErr = ""
+	u.loaded, u.data = false, rpc.UndoFilesResult{}
+	u.readErr, u.applyErr = "", ""
 	u.preview.startCall(s, func(id state.CallID) state.Call {
 		return state.UndoFilesCall(id, u.thread.Endpoint, rpc.UndoFilesParams{ThreadID: u.thread.Thread, DryRun: true})
 	})
 }
 
-func (u *undoFilesPanel) settle(s *scene) {
-	if v, done := u.preview.settle(s); done {
-		res, err := decodeCall[rpc.UndoFilesResult](v)
-		if err != nil {
-			u.readErr = err.Error()
-		} else {
-			u.loaded, u.data = true, res
-		}
+func (u *undoFilesPanel) settlePreview(gtx layout.Context, s *scene) {
+	v, done := u.preview.settle(s)
+	if !done {
+		return
 	}
-	if v, done := u.apply.settle(s); done {
-		res, err := decodeCall[rpc.UndoFilesResult](v)
-		if err != nil {
-			u.applyErr = err.Error()
-			s.announce(platform.AnnounceFailure, u.applyErr)
-			return
-		}
-		u.data, u.restored, u.applyErr = res, true, ""
-		s.env.Submit(state.Refresh{Thread: u.thread})
-		s.announce(platform.AnnounceCompletion, messages.PanelFilesRestored(len(res.Files)))
+	res, err := decodeCall[rpc.UndoFilesResult](v)
+	if err != nil {
+		u.readErr = err.Error()
+		return
 	}
+	u.loaded, u.stale, u.data = true, false, res
+	if gtx.Focused(u.refreshBtn.Tag()) {
+		s.frame.Focus(gtx, s.frame.dismiss.Tag())
+	}
+}
+
+func (u *undoFilesPanel) settleApply(gtx layout.Context, s *scene) {
+	v, done := u.apply.settle(s)
+	if !done {
+		return
+	}
+	res, err := decodeCall[rpc.UndoFilesResult](v)
+	if data, coded := rpc.ErrorDataOf(err); coded && data.Kind == rpc.ErrorStaleRevision {
+		u.expirePreview(gtx, s)
+		return
+	}
+	if err != nil {
+		u.applyErr = err.Error()
+		s.announce(platform.AnnounceFailure, u.applyErr)
+		return
+	}
+	u.data, u.restored, u.applyErr = res, true, ""
+	s.env.Submit(state.Refresh{Thread: u.thread})
+	s.announce(platform.AnnounceCompletion, messages.PanelFilesRestored(len(res.Files)))
+}
+
+func (u *undoFilesPanel) expirePreview(gtx layout.Context, s *scene) {
+	u.stale = true
+	s.announce(platform.AnnounceFailure, messages.PanelUndoPreviewStale)
+	if gtx.Focused(u.restoreBtn.Tag()) {
+		s.frame.Focus(gtx, u.refreshBtn.Tag())
+	}
+}
+
+func (u *undoFilesPanel) restorable() bool {
+	return u.loaded && len(u.data.Files) > 0 && !u.restored && !u.stale
 }
 
 func (u *undoFilesPanel) handleClicks(gtx layout.Context, s *scene) {
 	if u.retryBtn.Clicked(gtx) {
 		u.loadPreview(s)
 	}
-	if u.restoreBtn.Clicked(gtx) && u.loaded && len(u.data.Files) > 0 && !u.apply.running() && !u.restored {
+	if u.refreshBtn.Clicked(gtx) && u.stale {
+		u.loadPreview(s)
+	}
+	if u.restoreBtn.Clicked(gtx) && u.restorable() && !u.apply.running() {
 		u.applyErr = ""
 		u.apply.startCall(s, func(id state.CallID) state.Call {
-			return state.UndoFilesCall(id, u.thread.Endpoint, rpc.UndoFilesParams{ThreadID: u.thread.Thread, DryRun: false})
+			return state.UndoFilesCall(id, u.thread.Endpoint, rpc.UndoFilesParams{ThreadID: u.thread.Thread, TurnID: u.data.TurnID, DryRun: false})
 		})
 	}
 }
@@ -88,28 +120,53 @@ func (u *undoFilesPanel) layout(gtx layout.Context, s *scene) layout.Dimensions 
 	if !u.loaded && u.readErr == "" && !u.preview.running() {
 		u.loadPreview(s)
 	}
-	u.settle(s)
+	u.settlePreview(gtx, s)
+	u.settleApply(gtx, s)
 	u.handleClicks(gtx, s)
 	content := u.body(s)
-	if u.applyErr != "" {
-		content = append(content, s.alert(messages.PanelRestoreFailed(u.applyErr)))
+	if fault := u.restoreFault(); fault != "" {
+		content = append(content, s.alert(fault))
 	}
-	u.restoreBtn.Disabled = !u.loaded || len(u.data.Files) == 0 || u.restored
-	u.restoreBtn.Busy = ""
-	if u.apply.running() {
-		u.restoreBtn.Busy = "Restoring"
-	}
-	actions := []layout.Widget{func(gtx layout.Context) layout.Dimensions {
-		return u.restoreBtn.Button(gtx, s.frame.Focusable, s.env, "Restore files", chrome.ButtonDestructive)
-	}}
 	n, row := rows(content)
 	return s.show(gtx, Content{
 		Title:   titles["undo-files"],
 		Context: ThreadContext(s.env.View, u.thread),
 		Rows:    n,
 		Row:     row,
-		Actions: actions,
+		Actions: u.actions(s),
 	})
+}
+
+func (u *undoFilesPanel) restoreFault() string {
+	if u.stale && u.loaded {
+		return messages.PanelUndoPreviewStale
+	}
+	if u.applyErr != "" {
+		return messages.PanelRestoreFailed(u.applyErr)
+	}
+	return ""
+}
+
+func (u *undoFilesPanel) actions(s *scene) []layout.Widget {
+	u.restoreBtn.Disabled = !u.restorable()
+	u.restoreBtn.Busy = ""
+	if u.apply.running() {
+		u.restoreBtn.Busy = "Restoring"
+	}
+	restore := func(gtx layout.Context) layout.Dimensions {
+		return u.restoreBtn.Button(gtx, s.frame.Focusable, s.env, "Restore files", chrome.ButtonDestructive)
+	}
+	if !u.stale {
+		return []layout.Widget{restore}
+	}
+	u.refreshBtn.Busy = ""
+	if u.preview.running() {
+		u.refreshBtn.Busy = "Refreshing"
+	}
+	refresh := func(gtx layout.Context) layout.Dimensions {
+		return u.refreshBtn.Button(gtx, s.frame.Focusable, s.env, messages.PanelRefreshPreview, chrome.ButtonSecondary)
+	}
+	return []layout.Widget{refresh, restore}
 }
 
 func (u *undoFilesPanel) body(s *scene) []layout.Widget {
@@ -117,12 +174,13 @@ func (u *undoFilesPanel) body(s *scene) []layout.Widget {
 		s.note("Restores workspace files from pre-turn snapshots. Thread history stays intact; use /revert to rewind turns."),
 	}
 	if u.readErr != "" {
-		return append(out,
-			s.alert(messages.PanelUndoPreviewFailed(u.readErr)),
-			func(gtx layout.Context) layout.Dimensions {
-				return u.retryBtn.Button(gtx, s.frame.Focusable, s.env, "Try again", chrome.ButtonSecondary)
-			},
-		)
+		out = append(out, s.alert(messages.PanelUndoPreviewFailed(u.readErr)))
+		if u.stale {
+			return out
+		}
+		return append(out, func(gtx layout.Context) layout.Dimensions {
+			return u.retryBtn.Button(gtx, s.frame.Focusable, s.env, "Try again", chrome.ButtonSecondary)
+		})
 	}
 	if !u.loaded {
 		return append(out, s.note("Checking restorable files…"))

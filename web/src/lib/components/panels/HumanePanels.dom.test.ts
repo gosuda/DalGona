@@ -5,6 +5,7 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/svelte";
+import userEvent from "@testing-library/user-event";
 import { tick } from "svelte";
 import { afterEach, assert, describe, expect, test, vi } from "vitest";
 import DiffCard from "#lib/components/DiffCard.svelte";
@@ -20,11 +21,13 @@ import TopologyViewer from "#lib/components/panels/TopologyViewer.svelte";
 import UndoFilesPanel from "#lib/components/panels/UndoFilesPanel.svelte";
 import UsagePanel from "#lib/components/panels/UsagePanel.svelte";
 import SubagentDock from "#lib/components/SubagentDock.svelte";
+import { RpcError } from "#lib/protocol.ts";
 import { Session } from "#lib/session.svelte.ts";
 import type {
 	FileChange,
 	ProviderQuotaSnapshot,
 	ThreadSummary,
+	UndoFilesResult,
 } from "#lib/types.ts";
 
 function fakeSession(): Session {
@@ -54,6 +57,10 @@ function fakeSession(): Session {
 	};
 	session.keywords = [{ word: "ultrathink" }];
 	return session;
+}
+
+function undoPreview(turnId: string, path: string): UndoFilesResult {
+	return { turnId, files: [{ path, restoredSha: "1234567890abcdef" }] };
 }
 
 describe("Humane Harness Svelte 5 panels and views", () => {
@@ -388,20 +395,21 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 
 	test("UndoFilesPanel previews dry-run first and restores only on confirm", async () => {
 		const session = fakeSession();
-		const undoSpy = vi.spyOn(session, "undoFiles").mockResolvedValue({
-			turnId: "turn-7",
-			files: [{ path: "src/main.go", restoredSha: "1234567890abcdef" }],
-		});
+		const previewSpy = vi.spyOn(session, "previewUndoFiles");
+		previewSpy.mockResolvedValue(undoPreview("turn-7", "src/main.go"));
+		const restoreSpy = vi.spyOn(session, "restoreUndoFiles");
+		restoreSpy.mockResolvedValue(undoPreview("turn-7", "src/main.go"));
 
 		render(UndoFilesPanel, { props: { session, open: true } });
 		expect(await screen.findByText("src/main.go")).toBeTruthy();
-		expect(undoSpy).toHaveBeenCalledExactlyOnceWith(true);
+		expect(previewSpy).toHaveBeenCalledTimes(1);
+		expect(restoreSpy).not.toHaveBeenCalled();
 
 		await fireEvent.click(
 			screen.getByRole("button", { name: "Restore files" }),
 		);
 		await waitFor(() => {
-			expect(undoSpy).toHaveBeenCalledWith(false);
+			expect(restoreSpy).toHaveBeenCalledExactlyOnceWith("turn-7");
 		});
 	});
 
@@ -466,6 +474,173 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 		expect(
 			screen.getByRole("button", submit).getAttribute("aria-disabled"),
 		).toBe("true");
+	});
+
+	test("UndoFilesPanel refuses a stale preview until refresh, then confirms the fresh turn", async () => {
+		const session = fakeSession();
+		const previewSpy = vi
+			.spyOn(session, "previewUndoFiles")
+			.mockResolvedValueOnce(undoPreview("t1", "a.txt"))
+			.mockResolvedValueOnce(undoPreview("t2", "b.txt"));
+		const restoreSpy = vi
+			.spyOn(session, "restoreUndoFiles")
+			.mockRejectedValueOnce(new RpcError(-32012, "stale_revision"))
+			.mockResolvedValueOnce(undoPreview("t2", "b.txt"));
+
+		render(UndoFilesPanel, { props: { session, open: true } });
+		expect(await screen.findByText("a.txt")).toBeTruthy();
+
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Restore files" }),
+		);
+		expect(
+			await screen.findByText("This preview is out of date."),
+		).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: "Refresh preview" }),
+		).toBeTruthy();
+
+		const restore = screen.getByRole("button", { name: "Restore files" });
+		expect(restore.getAttribute("aria-disabled")).toBe("true");
+		await fireEvent.click(restore);
+		expect(restoreSpy).toHaveBeenCalledExactlyOnceWith("t1");
+		expect(session.notices).toHaveLength(0);
+
+		const refresh = screen.getByRole("button", { name: "Refresh preview" });
+		refresh.focus();
+		await fireEvent.click(refresh);
+		expect(await screen.findByText("b.txt")).toBeTruthy();
+		expect(screen.queryByText("a.txt")).toBeNull();
+		expect(screen.queryByText("This preview is out of date.")).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: "Refresh preview" }),
+		).toBeNull();
+		expect(document.activeElement).toBe(
+			screen.getByRole("button", { name: "Close" }),
+		);
+		await waitFor(() => {
+			expect(restore.getAttribute("aria-disabled")).toBeNull();
+		});
+		await userEvent.setup().keyboard("{Enter>3/}");
+		expect(restoreSpy).toHaveBeenCalledExactlyOnceWith("t1");
+
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Restore files" }),
+		);
+		await waitFor(() => {
+			expect(restoreSpy).toHaveBeenNthCalledWith(2, "t2");
+		});
+		expect(restoreSpy).toHaveBeenCalledTimes(2);
+		expect(previewSpy).toHaveBeenCalledTimes(2);
+		await waitFor(() => {
+			expect(session.notices).toHaveLength(1);
+		});
+	});
+
+	test("UndoFilesPanel moves focus to Close when a refresh finds no files", async () => {
+		const session = fakeSession();
+		vi.spyOn(session, "previewUndoFiles")
+			.mockResolvedValueOnce(undoPreview("t1", "a.txt"))
+			.mockResolvedValueOnce({ turnId: "t2", files: [] });
+		vi.spyOn(session, "restoreUndoFiles").mockRejectedValueOnce(
+			new RpcError(-32012, "stale_revision"),
+		);
+
+		render(UndoFilesPanel, { props: { session, open: true } });
+		expect(await screen.findByText("a.txt")).toBeTruthy();
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Restore files" }),
+		);
+		const refresh = await screen.findByRole("button", {
+			name: "Refresh preview",
+		});
+		refresh.focus();
+		await fireEvent.click(refresh);
+		expect(await screen.findByText(/^No files to restore\./)).toBeTruthy();
+		expect(document.activeElement).toBe(
+			screen.getByRole("button", { name: "Close" }),
+		);
+	});
+
+	test("UndoFilesPanel offers Refresh preview again after a failed refresh", async () => {
+		const session = fakeSession();
+		const previewSpy = vi
+			.spyOn(session, "previewUndoFiles")
+			.mockResolvedValueOnce(undoPreview("t1", "a.txt"))
+			.mockRejectedValueOnce(new Error("connection lost"))
+			.mockResolvedValueOnce(undoPreview("t2", "b.txt"));
+		const restoreSpy = vi
+			.spyOn(session, "restoreUndoFiles")
+			.mockRejectedValueOnce(new RpcError(-32012, "stale_revision"));
+
+		render(UndoFilesPanel, { props: { session, open: true } });
+		expect(await screen.findByText("a.txt")).toBeTruthy();
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Restore files" }),
+		);
+		const refresh = await screen.findByRole("button", {
+			name: "Refresh preview",
+		});
+		await waitFor(() => {
+			expect(document.activeElement).toBe(refresh);
+		});
+
+		await fireEvent.click(refresh);
+		expect(await screen.findByText("connection lost")).toBeTruthy();
+		expect(screen.queryByText("a.txt")).toBeNull();
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Refresh preview" })).toBe(
+				refresh,
+			);
+		});
+		expect(refresh.getAttribute("aria-disabled")).toBeNull();
+		expect(document.activeElement).toBe(refresh);
+		const restore = screen.getByRole("button", { name: "Restore files" });
+		expect(restore.getAttribute("aria-disabled")).toBe("true");
+		await fireEvent.click(restore);
+		expect(restoreSpy).toHaveBeenCalledExactlyOnceWith("t1");
+
+		await fireEvent.click(refresh);
+		expect(await screen.findByText("b.txt")).toBeTruthy();
+		expect(screen.queryByText("connection lost")).toBeNull();
+		await waitFor(() => {
+			expect(restore.getAttribute("aria-disabled")).toBeNull();
+		});
+		expect(
+			screen.queryByRole("button", { name: "Refresh preview" }),
+		).toBeNull();
+		expect(previewSpy).toHaveBeenCalledTimes(3);
+	});
+
+	test("UndoFilesPanel keeps an external edit refusal apart from a stale preview", async () => {
+		const session = fakeSession();
+		const previewSpy = vi.spyOn(session, "previewUndoFiles");
+		previewSpy.mockResolvedValue(undoPreview("t2", "b.txt"));
+		const restoreSpy = vi.spyOn(session, "restoreUndoFiles");
+		restoreSpy.mockRejectedValueOnce(
+			new RpcError(
+				-32600,
+				"undo-files: refused because file drifted externally: b.txt",
+			),
+		);
+
+		render(UndoFilesPanel, { props: { session, open: true } });
+		expect(await screen.findByText("b.txt")).toBeTruthy();
+
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Restore files" }),
+		);
+		const refusal =
+			"rpc error -32600: undo-files: refused because file drifted externally: b.txt";
+		expect(await screen.findByText(refusal)).toBeTruthy();
+		expect(screen.queryByText("This preview is out of date.")).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: "Refresh preview" }),
+		).toBeNull();
+		const restore = screen.getByRole("button", { name: "Restore files" });
+		expect(restore.getAttribute("aria-disabled")).toBeNull();
+		expect(restoreSpy).toHaveBeenCalledExactlyOnceWith("t2");
+		expect(session.notices).toHaveLength(0);
 	});
 
 	test("BugPanel enforces 2-tier redacted preview before opt-in submit", async () => {

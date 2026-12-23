@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/io/key"
 	"gioui.org/io/semantic"
 	"gioui.org/op"
 	"gioui.org/unit"
@@ -16,6 +17,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access/accesstest"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -244,7 +246,7 @@ func TestUndoFilesPanelPreviewsDryRunThenRestoresExplicitly(t *testing.T) {
 	h.take()
 	h.click("Restore files")
 	applyCall := h.call(rpc.MethodUndoFiles)
-	if got := params[rpc.UndoFilesParams](t, applyCall); got.DryRun {
+	if got := params[rpc.UndoFilesParams](t, applyCall); got.DryRun || got.TurnID != "turn-9" {
 		t.Fatalf("explicit restore must pass dryRun=false: %+v", got)
 	}
 	h.answer(applyCall, rpc.UndoFilesResult{
@@ -252,6 +254,120 @@ func TestUndoFilesPanelPreviewsDryRunThenRestoresExplicitly(t *testing.T) {
 		Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "abcdef1234567890"}},
 	})
 	h.want("Turn turn-9 · Restored 1 file")
+}
+
+func wantRestoreDisabled(t *testing.T, h *harness, disabled bool) {
+	t.Helper()
+	n, ok := h.button("Restore files")
+	if !ok || n.Desc.Disabled != disabled {
+		t.Fatalf("Restore files present=%v disabled=%v, want disabled=%v", ok, n.Desc.Disabled, disabled)
+	}
+}
+
+func staleUndoPanel(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
+	h.snap.Threads = []*state.ThreadView{idleThread(threadA, "Main")}
+	h.thread = threadA
+	h.open(shell.Route{Panel: "undo-files", Thread: threadA})
+	h.answer(h.call(rpc.MethodUndoFiles), rpc.UndoFilesResult{
+		TurnID: "turn-9",
+		Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "abcdef1234567890"}},
+	})
+	h.take()
+	h.focus(h.panels.undoFiles.restoreBtn.Tag())
+	h.press(key.NameReturn, 0)
+	apply := h.call(rpc.MethodUndoFiles)
+	h.calls[apply.ID] = state.CallView{ID: apply.ID, Endpoint: apply.Endpoint, Generation: 1, State: state.CallFailed, Err: rpc.NativeKind(rpc.ErrorStaleRevision)}
+	h.settle()
+	h.want(messages.PanelUndoPreviewStale, messages.PanelRefreshPreview)
+	h.reject("stale_revision")
+	wantRestoreDisabled(t, h, true)
+	if !h.focused(h.panels.undoFiles.refreshBtn.Tag()) {
+		t.Fatal("keyboard focus did not move to Refresh preview")
+	}
+	h.take()
+	return h
+}
+
+func TestUndoFilesPanelStalePreviewRefreshesFromTheKeyboard(t *testing.T) {
+	h := staleUndoPanel(t)
+	h.press(key.NameReturn, 0)
+	refresh := h.call(rpc.MethodUndoFiles)
+	if got := params[rpc.UndoFilesParams](t, refresh); !got.DryRun || got.TurnID != "" || h.closed != 0 {
+		t.Fatalf("refresh sent %+v and closed the panel %d times, want one dry run in place", got, h.closed)
+	}
+	wantRestoreDisabled(t, h, true)
+	h.answer(refresh, rpc.UndoFilesResult{
+		TurnID: "turn-10",
+		Files:  []rpc.UndoFileEntry{{Path: "other.go", RestoredSHA: "1234567890abcdef"}},
+	})
+	h.want("Turn turn-10 · 1 file ready to restore", "other.go · 1234567890ab")
+	h.reject(messages.PanelUndoPreviewStale, messages.PanelRefreshPreview, "main.go")
+	wantRestoreDisabled(t, h, false)
+	if !h.focused(h.panels.frame.dismiss.Tag()) {
+		t.Fatal("keyboard focus did not move to Close after the refresh")
+	}
+
+	h.take()
+	h.click("Restore files")
+	if got := params[rpc.UndoFilesParams](t, h.call(rpc.MethodUndoFiles)); got.DryRun || got.TurnID != "turn-10" {
+		t.Fatalf("restore after refresh sent %+v, want turn-10", got)
+	}
+}
+
+func TestUndoFilesPanelRepeatedEnterAfterRefreshSendsNoRestore(t *testing.T) {
+	h := staleUndoPanel(t)
+	h.press(key.NameReturn, 0)
+	h.answer(h.call(rpc.MethodUndoFiles), rpc.UndoFilesResult{
+		TurnID: "turn-10",
+		Files:  []rpc.UndoFileEntry{{Path: "other.go", RestoredSHA: "1234567890abcdef"}},
+	})
+	wantRestoreDisabled(t, h, false)
+	h.take()
+	h.press(key.NameReturn, 0)
+	if got := h.methods(); len(got) != 0 || h.closed != 1 {
+		t.Fatalf("repeated Enter sent %q and closed the panel %d times, want no request and one close", got, h.closed)
+	}
+}
+
+func TestUndoFilesPanelEmptyRefreshFocusesClose(t *testing.T) {
+	h := staleUndoPanel(t)
+	h.press(key.NameReturn, 0)
+	h.answer(h.call(rpc.MethodUndoFiles), rpc.UndoFilesResult{TurnID: "turn-10"})
+	h.want("No restorable file snapshots are available for the latest turn.")
+	wantRestoreDisabled(t, h, true)
+	if !h.focused(h.panels.frame.dismiss.Tag()) {
+		t.Fatal("keyboard focus did not move to Close after an empty refresh")
+	}
+}
+
+func TestUndoFilesPanelFailedRefreshOffersRefreshAgain(t *testing.T) {
+	h := staleUndoPanel(t)
+	h.press(key.NameReturn, 0)
+	failed := h.call(rpc.MethodUndoFiles)
+	h.take()
+	h.fail(failed, "connection lost")
+	h.want("Undo preview failed: connection lost")
+	h.reject("Turn turn-9", "main.go", "Try again")
+	wantRestoreDisabled(t, h, true)
+	n, ok := h.button(messages.PanelRefreshPreview)
+	if !ok || n.Desc.Disabled || !h.focused(h.panels.undoFiles.refreshBtn.Tag()) {
+		t.Fatalf("Refresh preview present=%v disabled=%v after a failed refresh, want it enabled and focused", ok, n.Desc.Disabled)
+	}
+
+	h.press(key.NameReturn, 0)
+	again := h.call(rpc.MethodUndoFiles)
+	if got := params[rpc.UndoFilesParams](t, again); !got.DryRun || got.TurnID != "" {
+		t.Fatalf("second refresh sent %+v, want a dry run", got)
+	}
+	h.answer(again, rpc.UndoFilesResult{
+		TurnID: "turn-10",
+		Files:  []rpc.UndoFileEntry{{Path: "other.go", RestoredSHA: "1234567890abcdef"}},
+	})
+	h.want("Turn turn-10 · 1 file ready to restore")
+	h.reject("connection lost", messages.PanelRefreshPreview)
+	wantRestoreDisabled(t, h, false)
 }
 
 func TestBugPanelTwoTierLocalBundleAndConsentedSubmit(t *testing.T) {

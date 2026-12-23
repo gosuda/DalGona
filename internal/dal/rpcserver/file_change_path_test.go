@@ -114,8 +114,10 @@ func requireMaskedUndo(t *testing.T, r *rig, c *wireClient, id string, item rpc.
 	if item.Status != "completed" || len(item.Changes) != 1 || readWorkspace(t, r, path) != "uno\n" {
 		t.Fatalf("edit did not apply: %+v", item)
 	}
+	var preview rpc.UndoFilesResult
+	c.ok("dalgona/thread/undoFiles", map[string]any{"threadId": id, "dryRun": true}, &preview)
 	var restored rpc.UndoFilesResult
-	c.ok("dalgona/thread/undoFiles", map[string]any{"threadId": id}, &restored)
+	c.ok("dalgona/thread/undoFiles", map[string]any{"threadId": id, "turnId": preview.TurnID, "dryRun": false}, &restored)
 	if len(restored.Files) != 1 || restored.Files[0].Path != shownEditPath {
 		t.Errorf("unsafe undo reply: %+v", restored)
 	}

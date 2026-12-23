@@ -932,6 +932,12 @@ The topology viewer (`/agents`) MUST read `dalgona/topology/read` and render a 2
 Below 640 px or when D2 rendering fails, the topology viewer MUST fall back to a vertical lane tree.
 The `/btw` drawer MUST open as a scrim-free frosted non-modal dialog and call `dalgona/btw/ask` without mutating thread transcript or prompt history.
 The `/undo-files` panel MUST run a dry-run preview with `dalgona/thread/undoFiles` before restoring files on confirmation.
+The preview request MUST send `dryRun: true`.
+Confirmation MUST send the previewed `turnId` from that preview.
+On a stale refusal the panel MUST state that the preview is out of date.
+It MUST offer a refresh that loads a new dry-run preview.
+A failed refresh MUST show the error, keep Restore files disabled, and keep Refresh preview available.
+After a successful refresh, focus on Refresh preview MUST move to Close and MUST NOT move to Restore files.
 The `/bug` panel MUST build a Tier 1 local redacted preview with `dalgona/bug/bundle` and require explicit consent before Tier 2 submission.
 Submission MUST send the reviewed `bundlePath` and `digest` without rebuilding the bundle.
 Changing the note or thread, rebuilding the preview, or attempting submission MUST clear the previous preview and consent. Rebuild preview and Submit report MUST stay mounted and report `aria-disabled` while their requests run.

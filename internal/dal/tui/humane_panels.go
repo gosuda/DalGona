@@ -221,8 +221,8 @@ func (m *model) applyUndoFilesDryRun(msg resultMsg) {
 	})
 }
 
-func (m *model) executeUndoFiles() tea.Cmd {
-	params := rpc.UndoFilesParams{ThreadID: m.thread.id, DryRun: false}
+func (m *model) executeUndoFiles(turnID string) tea.Cmd {
+	params := rpc.UndoFilesParams{ThreadID: m.thread.id, DryRun: false, TurnID: turnID}
 	return m.call("undoFilesApply", rpc.MethodUndoFiles, params, new(rpc.UndoFilesResult), "")
 }
 
@@ -233,6 +233,14 @@ func (m *model) applyUndoFilesDone(msg resultMsg) {
 		return
 	}
 	m.noticef("Restored %s from turn %s", pluralText(len(result.Files), "file"), cmp.Or(sanitizeText(result.TurnID), "last"))
+}
+
+func (m *model) undoFilesFailed(err error) {
+	if data, ok := rpc.ErrorDataOf(err); ok && data.Kind == rpc.ErrorStaleRevision {
+		m.errorf("The undo preview is out of date. Run /undo-files to show a new one.")
+		return
+	}
+	m.errorf("File restore failed: %s. Check your files before retrying /undo-files.", failureCause(err))
 }
 
 func (m *model) bugCommand(argument string) tea.Cmd {
@@ -685,7 +693,7 @@ func (m *model) applyHumaneThreadResult(msg resultMsg) (tea.Cmd, bool) {
 		return nil, true
 	case "undoFilesApply":
 		if msg.err != nil {
-			m.errorf("File restore failed: %s. Check your files before retrying /undo-files.", failureCause(msg.err))
+			m.undoFilesFailed(msg.err)
 			return nil, true
 		}
 		m.applyUndoFilesDone(msg)
