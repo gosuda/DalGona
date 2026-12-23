@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { Lexer } from "marked";
 import { describe, expect, test, vi } from "vitest";
 import { createStreamingMarkdown, renderMarkdown } from "#lib/markdown.ts";
@@ -253,14 +254,172 @@ describe("generated soup", () => {
 	}
 });
 
-describe("bounded rendering time", () => {
-	const budgetMs = 3000;
-	function timed(source: string): void {
-		const start = performance.now();
-		const html = renderMarkdown(source);
-		const elapsed = performance.now() - start;
-		assertInert(dom(html));
-		expect(elapsed).toBeLessThan(budgetMs);
+const hangGuardMs = 60_000;
+
+describe("bounded rendering time", { timeout: 3 * hangGuardMs }, () => {
+	function chars(calls: readonly (readonly unknown[])[]): number {
+		return calls.reduce((total, [input]) => total + String(input).length, 0);
+	}
+	function guarded(name: string, run: () => void): void {
+		try {
+			runInNewContext("run()", { run }, { timeout: hangGuardMs });
+		} catch (error) {
+			const { code } = error as NodeJS.ErrnoException;
+			if (code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw error;
+			throw new Error(`${name}: passed the ${hangGuardMs} ms hang guard`, {
+				cause: error,
+			});
+		}
+	}
+	function work(name: string, render: () => void) {
+		renderMarkdown("warm");
+		const original = RegExp.prototype.exec;
+		let execs = 0;
+		let scanned = 0;
+		RegExp.prototype.exec = function (this: RegExp, input: string) {
+			execs += 1;
+			scanned += input.length;
+			return original.call(this, input);
+		};
+		const lex = vi.spyOn(Lexer.prototype, "lex");
+		const parse = vi.spyOn(DOMParser.prototype, "parseFromString");
+		try {
+			guarded(name, render);
+			return {
+				execs,
+				scanned,
+				lexed: chars(lex.mock.calls),
+				parsed: chars(parse.mock.calls),
+			};
+		} finally {
+			RegExp.prototype.exec = original;
+			lex.mockRestore();
+			parse.mockRestore();
+		}
+	}
+	function cpuTime(name: string, run: () => void, samples: number): number[] {
+		const times: number[] = [];
+		for (let i = 0; i < samples; i += 1) {
+			const start = process.threadCpuUsage();
+			guarded(name, run);
+			const used = process.threadCpuUsage(start);
+			times.push(used.user + used.system);
+		}
+		return times.sort((a, b) => a - b);
+	}
+	function median(times: readonly number[]): number {
+		const sorted = times.toSorted((a, b) => a - b);
+		const middle = Math.floor(sorted.length / 2);
+		return sorted.length % 2 === 1
+			? (sorted[middle] ?? 0)
+			: ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2;
+	}
+	function fullInputMs(
+		name: string,
+		run: () => void,
+		budgetMs: number,
+	): number {
+		const [once = 0] = cpuTime(name, run, 1);
+		if (once <= budgetMs * 500) return once / 1000;
+		return median(cpuTime(name, run, 3)) / 1000;
+	}
+	function growsLikeInput(
+		name: string,
+		small: () => void,
+		large: () => void,
+		limit: number,
+	): number {
+		small();
+		large();
+		const repeat = (fn: () => void, count: number) => () => {
+			for (let i = 0; i < count; i += 1) fn();
+		};
+		const probe = Math.max(median(cpuTime(name, repeat(small, 8), 3)), 1_000);
+		const target = 30_000;
+		const scale = Math.round(Math.log2((target * 8) / probe));
+		const batch = 2 ** Math.min(20, Math.max(0, scale));
+		const round = () =>
+			[
+				cpuTime(name, repeat(small, batch), 3),
+				cpuTime(name, repeat(large, batch), 3),
+			] as const;
+		const first = round();
+		const firstShort = median(first[0]);
+		expect(firstShort, `${name}: quarter-input CPU time in us`).toBeGreaterThan(
+			0,
+		);
+		const firstLong = median(first[1]);
+		if (firstLong / firstShort <= limit * 0.75) return firstLong / batch / 1000;
+		const second = round();
+		const short = median([...first[0], ...second[0]]);
+		const long = median([...first[1], ...second[1]]);
+		expect(
+			long / short,
+			`${name}: CPU ratio for 4 times the input`,
+		).toBeLessThanOrEqual(limit);
+		return long / batch / 1000;
+	}
+	const tokenWork = ["execs", "lexed", "parsed"] as const;
+	const scanWork = [...tokenWork, "scanned"] as const;
+	function growth(stretch: number): number {
+		return 2 * Math.max(4, Math.ceil(stretch));
+	}
+	interface LinearCase {
+		readonly name: string;
+		readonly build: (size: number) => string;
+		readonly size: number;
+		readonly counters: readonly (typeof scanWork)[number][];
+		readonly render?: (source: string) => string[];
+		readonly timing?: number;
+		readonly budgetMs?: number;
+	}
+	function linear({
+		name,
+		build,
+		size,
+		counters,
+		render = (source: string) => [renderMarkdown(source)],
+		timing = size,
+		budgetMs = 3000,
+	}: LinearCase): void {
+		const [small, large] = [size / 4, size].map((length) => {
+			const source = build(length);
+			let html: string[] = [];
+			const counts = work(name, () => {
+				html = render(source);
+			});
+			for (const fragment of html) assertInert(dom(fragment));
+			return counts;
+		});
+		expect(
+			small?.execs,
+			`${name}: parser calls at quarter input`,
+		).toBeGreaterThan(0);
+		for (const counter of counters) {
+			expect(
+				large?.[counter],
+				`${name}: ${counter} at full input`,
+			).toBeLessThanOrEqual(5 * (small?.[counter] ?? 0));
+		}
+		const fullSource = build(size);
+		const budget = `${name}: full-input CPU ms`;
+		if (timing !== size) {
+			const fullMs = fullInputMs(name, () => render(fullSource), budgetMs);
+			expect(fullMs, budget).toBeLessThanOrEqual(budgetMs);
+		}
+		const smallSource = build(timing / 4);
+		const largeSource = build(timing);
+		const largeMs = growsLikeInput(
+			name,
+			() => {
+				render(smallSource);
+			},
+			() => {
+				render(largeSource);
+			},
+			growth(largeSource.length / smallSource.length),
+		);
+		if (timing === size) expect(largeMs, budget).toBeLessThanOrEqual(budgetMs);
 	}
 	test("parser failures show literal text and do not poison the stream", () => {
 		const stream = createStreamingMarkdown();
@@ -282,9 +441,23 @@ describe("bounded rendering time", () => {
 		}
 		expect(stream.render("**next**", false)).toContain("<strong>next</strong>");
 	});
-	test("moderate blockquote nesting", () => timed(`${"> ".repeat(200)}x`));
+	const blockquote = (depth: number) => `${"> ".repeat(depth)}x`;
+	test("moderate blockquote nesting", () =>
+		linear({
+			name: "moderate blockquote nesting",
+			build: blockquote,
+			size: 200,
+			counters: scanWork,
+			timing: 20_000,
+		}));
 	test("deep blockquote nesting must not throw RangeError", () =>
-		timed(`${"> ".repeat(5000)}x`));
+		linear({
+			name: "deep blockquote nesting",
+			build: blockquote,
+			size: 5000,
+			counters: scanWork,
+			timing: 20_000,
+		}));
 	test("unclosed raw block leaves no foreign element after sanitising", () => {
 		const html = renderMarkdown(
 			"[|**<svg><<script>#<`></script>&#60;---</script>\n`<img src=x onerror=a()>)''|<svg><sv",
@@ -370,69 +543,187 @@ describe("bounded rendering time", () => {
 		}
 	});
 	test("deep list nesting", () => {
-		let s = "";
-		for (let i = 0; i < 300; i += 1) s += `${"  ".repeat(i)}- x\n`;
-		timed(s);
+		const list = (depth: number) => {
+			let s = "";
+			for (let i = 0; i < depth; i += 1) s += `${"  ".repeat(i)}- x\n`;
+			return s;
+		};
+		linear({
+			name: "deep list nesting",
+			build: list,
+			size: 300,
+			counters: tokenWork,
+		});
+		const s = list(300);
 		expect(dom(renderMarkdown(s)).textContent === s).toBe(true);
 	});
 	test.each([">", "- ", "1. ", "> - "])(
 		"preserves excessive %s nesting in linear time",
 		(marker) => {
 			const stream = createStreamingMarkdown();
+			const nested = (depth: number) => `${marker.repeat(depth)}<b>&tail`;
+			const renderAll = (source: string) => [
+				renderMarkdown(source),
+				stream.render(source, true),
+				stream.render(source, false),
+			];
 			for (const depth of [33, 100, 500, 2000, 5000, 20000]) {
-				const source = `${marker.repeat(depth)}<b>&tail`;
-				const start = performance.now();
-				const html = [
-					renderMarkdown(source),
-					stream.render(source, true),
-					stream.render(source, false),
-				];
-				expect(performance.now() - start).toBeLessThan(
-					250 + source.length / 100,
-				);
-				for (const fragment of html) {
+				const source = nested(depth);
+				for (const fragment of renderAll(source)) {
 					const root = dom(fragment);
 					assertInert(root);
 					expect(root.textContent === source).toBe(true);
 				}
 			}
+			linear({
+				name: `excessive ${marker} nesting`,
+				build: nested,
+				size: 20000,
+				counters: scanWork,
+				render: renderAll,
+				timing: 80_000,
+				budgetMs: 250 + nested(20000).length / 100,
+			});
 		},
 	);
 	test("deep emphasis and bracket nesting", () => {
-		timed(`${"*a ".repeat(20000)}`);
-		timed(`${"[".repeat(20000)}x${"]".repeat(20000)}`);
-		timed(`${"[a](".repeat(5000)}`);
-		timed(`${"_a ".repeat(20000)}`);
+		linear({
+			name: "deep *a emphasis",
+			build: (n) => "*a ".repeat(n),
+			size: 20000,
+			counters: tokenWork,
+			timing: 5000,
+		});
+		linear({
+			name: "deep bracket nesting",
+			build: (n) => `${"[".repeat(n)}x${"]".repeat(n)}`,
+			size: 20000,
+			counters: tokenWork,
+			timing: 5000,
+		});
+		linear({
+			name: "unclosed [a]( links",
+			build: (n) => "[a](".repeat(n),
+			size: 5000,
+			counters: tokenWork,
+		});
+		linear({
+			name: "deep _a emphasis",
+			build: (n) => "_a ".repeat(n),
+			size: 20000,
+			counters: tokenWork,
+			timing: 5000,
+		});
 	});
-	test("very long single line", () => timed("a".repeat(2_000_000)));
+	test("very long single line", () =>
+		linear({
+			name: "very long single line",
+			build: (n) => "a".repeat(n),
+			size: 2_000_000,
+			counters: scanWork,
+			timing: 400_000,
+		}));
 	test("long unterminated constructs", () => {
-		timed(`\`${"a".repeat(500000)}`);
-		timed(`<${"a".repeat(500000)}`);
-		timed(`[${"a".repeat(500000)}`);
-		timed(`${"<!--".repeat(50000)}`);
+		const size = 500_000;
+		const timing = 150_000;
+		linear({
+			name: "unterminated backtick",
+			build: (n) => `\`${"a".repeat(n)}`,
+			size,
+			counters: scanWork,
+			timing,
+		});
+		linear({
+			name: "unterminated angle bracket",
+			build: (n) => `<${"a".repeat(n)}`,
+			size,
+			counters: scanWork,
+			timing,
+		});
+		linear({
+			name: "unterminated bracket",
+			build: (n) => `[${"a".repeat(n)}`,
+			size,
+			counters: scanWork,
+			timing,
+		});
+		linear({
+			name: "repeated HTML comment open",
+			build: (n) => "<!--".repeat(n),
+			size: 50000,
+			counters: scanWork,
+		});
 	});
 	test("wide table", () => {
-		const cols = 2000;
-		timed(
-			`${"|a".repeat(cols)}|\n${"|-".repeat(cols)}|\n${"|b".repeat(cols)}|`,
-		);
+		const table = (cols: number) =>
+			`${"|a".repeat(cols)}|\n${"|-".repeat(cols)}|\n${"|b".repeat(cols)}|`;
+		linear({
+			name: "wide table",
+			build: table,
+			size: 2000,
+			counters: tokenWork,
+			timing: 250,
+		});
 	});
 	test("many reference definitions", () => {
-		let s = "";
-		for (let i = 0; i < 20000; i += 1) s += `[r${i}]: https://e.example/${i}\n`;
-		timed(`${s}[r5]`);
+		const references = (count: number) => {
+			let s = "";
+			for (let i = 0; i < count; i += 1)
+				s += `[r${i}]: https://e.example/${i}\n`;
+			return `${s}[r5]`;
+		};
+		linear({
+			name: "many reference definitions",
+			build: references,
+			size: 20000,
+			counters: tokenWork,
+			timing: 5000,
+		});
 	});
 	test("streaming repeated growth stays bounded", () => {
-		const streaming = createStreamingMarkdown();
-		let text = "";
-		let elapsed = 0;
-		for (let i = 0; i < 400; i += 1) {
-			text += `line ${i} with **bold** and [l](https://e.example)\n\n`;
-			const start = performance.now();
-			const html = streaming.render(text, true);
-			elapsed += performance.now() - start;
-			if (i % 50 === 0) assertInert(dom(html));
+		const streamBlocks = (
+			blocks: number,
+			inspect: (html: string, index: number) => void,
+		) => {
+			const streaming = createStreamingMarkdown();
+			let text = "";
+			for (let i = 0; i < blocks; i += 1) {
+				text += `line ${i} with **bold** and [l](https://e.example)\n\n`;
+				inspect(streaming.render(text, true), i);
+			}
+			return text.length;
+		};
+		for (const blocks of [100, 400]) {
+			let length = 0;
+			const { lexed, parsed } = work(`streaming ${blocks} blocks`, () => {
+				length = streamBlocks(blocks, (html, index) => {
+					if (index % 50 === 0) assertInert(dom(html));
+				});
+			});
+			for (const [counter, count] of [
+				["lexed", lexed],
+				["sanitized", parsed],
+			] as const) {
+				expect(
+					count,
+					`streaming ${blocks} blocks: ${counter} bytes`,
+				).toBeGreaterThan(length);
+				expect(
+					count,
+					`streaming ${blocks} blocks: ${counter} bytes`,
+				).toBeLessThan(length * 5);
+			}
 		}
-		expect(elapsed).toBeLessThan(budgetMs);
+		const fullMs = fullInputMs(
+			"streaming repeated growth",
+			() => {
+				streamBlocks(400, () => {});
+			},
+			3000,
+		);
+		expect(
+			fullMs,
+			"streaming repeated growth: 400-block CPU ms",
+		).toBeLessThanOrEqual(3000);
 	});
 });

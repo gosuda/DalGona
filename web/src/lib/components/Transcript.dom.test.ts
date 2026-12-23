@@ -5,6 +5,7 @@ import {
 	screen,
 	within,
 } from "@testing-library/svelte";
+import { Lexer } from "marked";
 import { tick } from "svelte";
 import { afterEach, describe, expect, type Mock, test, vi } from "vitest";
 import Transcript from "#lib/components/Transcript.svelte";
@@ -102,7 +103,7 @@ test("connected empty workspace explains where earlier threads appear", () => {
 	expect(screen.getByText("Earlier threads appear in the list.")).toBeDefined();
 });
 
-async function paintedDeltaReads(length: number): Promise<number> {
+async function paintedDeltaWork(length: number, paragraphs: number) {
 	const history = Array.from(
 		{ length },
 		(_, i): TranscriptItem => ({
@@ -110,7 +111,8 @@ async function paintedDeltaReads(length: number): Promise<number> {
 			kind: "contextCompaction",
 		}),
 	);
-	history.push({ ...reply("live", "start", false), turnId: "turn" });
+	const text = `${"Earlier **prose**.\n\n".repeat(paragraphs)}start`;
+	history.push({ ...reply("live", text, false), turnId: "turn" });
 	let reads = 0;
 	const items = new Proxy(history, {
 		get(target, key, receiver) {
@@ -128,6 +130,8 @@ async function paintedDeltaReads(length: number): Promise<number> {
 	vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
 		frames.push(callback),
 	);
+	const lex = vi.spyOn(Lexer.prototype, "lex");
+	const parse = vi.spyOn(DOMParser.prototype, "parseFromString");
 	try {
 		reads = 0;
 		const next = reduceNotification(state, {
@@ -144,18 +148,30 @@ async function paintedDeltaReads(length: number): Promise<number> {
 		expect(
 			view.container.querySelector(".items > li:last-child")?.textContent,
 		).toContain("started");
-		return reads;
+		const size = (total: number, [input]: readonly unknown[]) =>
+			total + String(input).length;
+		return {
+			reads,
+			lexed: lex.mock.calls.reduce(size, 0),
+			sanitized: parse.mock.calls.reduce(size, 0),
+		};
 	} finally {
+		lex.mockRestore();
+		parse.mockRestore();
 		vi.unstubAllGlobals();
 		view.unmount();
 	}
 }
 
-test("painting one tail delta never copies or regroups a longer history", async () => {
-	const counts = [await paintedDeltaReads(200), await paintedDeltaReads(2000)];
-	expect(counts).toEqual([counts[0], counts[0]]);
-	expect(counts[0]).toBeLessThan(20);
-	expect(counts[0]).toBeGreaterThan(0);
+test("painting one tail delta never copies history or renders the whole reply", {
+	timeout: 60_000,
+}, async () => {
+	const shorter = await paintedDeltaWork(40, 4);
+	const longer = await paintedDeltaWork(400, 40);
+	expect(longer).toEqual(shorter);
+	expect(shorter.reads).toBeGreaterThan(0);
+	expect(shorter.reads).toBeLessThan(20);
+	expect(shorter.sanitized).toBeGreaterThan(0);
 });
 
 test("stream bursts skip intermediate history scans and paint the newest delta", async () => {
