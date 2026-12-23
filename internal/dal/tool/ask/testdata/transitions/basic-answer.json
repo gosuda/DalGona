@@ -1,0 +1,11 @@
+{
+  "arguments": {
+    "questions": [
+      {"header": "Storage", "question": "Where should drafts live?", "options": [
+        {"label": "Memory", "description": "Clears on exit."},
+        {"label": "Disk", "description": "Survives a restart."}
+      ]}
+    ]
+  },
+  "reply": {"answers": {"q1": {"answers": ["Disk"]}}}
+}

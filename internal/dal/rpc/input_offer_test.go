@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"os"
 	"slices"
 	"strings"
@@ -184,5 +185,46 @@ func TestInputOfferChecksEditorBoundsWithoutRewritingNumbers(t *testing.T) {
 		{`"text":"-1.0"`, `"picks":["o1"]`},
 	} {
 		rejectOfferChange(t, base, pair)
+	}
+}
+
+func TestAskTransitionFixturesMatchStrictSchema(t *testing.T) {
+	tests := []struct {
+		file      string
+		wantReply bool
+		wantDraft bool
+	}{
+		{"timeout-defaults.json", false, true},
+		{"dismissal.json", true, false},
+		{"skip.json", true, false},
+		{"no-client.json", false, false},
+		{"basic-answer.json", true, false},
+		{"interrupt.json", false, false},
+	}
+	present := func(v jsontext.Value) bool {
+		return len(v) > 0 && string(v) != "null"
+	}
+	for _, tc := range tests {
+		raw, err := os.ReadFile("../tool/ask/testdata/transitions/" + tc.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fixture struct {
+			Arguments jsontext.Value `json:"arguments"`
+			Reply     jsontext.Value `json:"reply"`
+			Draft     jsontext.Value `json:"draft"`
+		}
+		if err := json.Unmarshal(raw, &fixture, json.RejectUnknownMembers(true)); err != nil {
+			t.Fatalf("%s: %v", tc.file, err)
+		}
+		if !present(fixture.Arguments) {
+			t.Errorf("%s: missing arguments", tc.file)
+		}
+		if present(fixture.Reply) != tc.wantReply {
+			t.Errorf("%s: reply present = %v, want %v", tc.file, present(fixture.Reply), tc.wantReply)
+		}
+		if present(fixture.Draft) != tc.wantDraft {
+			t.Errorf("%s: draft present = %v, want %v", tc.file, present(fixture.Draft), tc.wantDraft)
+		}
 	}
 }
