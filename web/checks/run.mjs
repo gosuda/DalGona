@@ -6,6 +6,7 @@ import { join } from "node:path";
 import process from "node:process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { askLayout } from "./ask-layout.mjs";
 import { evaluate, findBrowser, launch, openTab } from "./browser.mjs";
 import { quietButtons } from "./quiet-buttons.js";
 import { replayWorkbench } from "./workbench.js";
@@ -928,7 +929,7 @@ async function run(browser, url) {
 	if (tab.errors.length > 0) {
 		throw new Error(`page errors while seeding: ${tab.errors.join("; ")}`);
 	}
-	let failed = 0;
+	let failed = await askLayout(tab, url, { act, evaluate, prepare, settle });
 	for (const plan of scenarios) {
 		for (const [name, failures] of await scenario(tab, url, plan)) {
 			const status = failures.length === 0 ? "ok" : "FAIL";
