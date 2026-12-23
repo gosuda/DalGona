@@ -845,6 +845,12 @@ func (m *model) setThread(id string) {
 	if id == m.thread.id {
 		return
 	}
+	if sent := m.thread.interruptSent; sent.TurnID != "" {
+		if m.thread.interruptOthers == nil {
+			m.thread.interruptOthers = make(map[string]interruptReceipt)
+		}
+		m.thread.interruptOthers[sent.ThreadID] = interruptReceipt{turnID: sent.TurnID, acked: m.thread.interruptAcked}
+	}
 	m.thread.id = id
 	m.thread.parentID = ""
 	m.thread.parentTitle = ""
@@ -854,9 +860,6 @@ func (m *model) setThread(id string) {
 	m.thread.seq = 0
 	m.thread.completedTurns = nil
 	m.thread.lastTurnStatus = ""
-	if _, pending := m.thread.interruptOthers[id]; !pending {
-		m.clearOtherInterrupt()
-	}
 	m.clearActiveTimers()
 	m.live.plan = nil
 	m.live.resolved = nil

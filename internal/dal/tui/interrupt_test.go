@@ -286,6 +286,180 @@ func TestStaleInterruptRepliesCannotChangeASuccessorTurn(t *testing.T) {
 	assertContains(t, liveRowText(m), "Done")
 }
 
+func reopenTurn(t *testing.T, m model) model {
+	t.Helper()
+	m.setThread("t2")
+	m.setThread("t1")
+	m, _ = drive(t, m, newNotification("turn/started", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}`)))
+	return m
+}
+
+func TestInterruptSurvivesLeavingAndReturning(t *testing.T) {
+	t.Parallel()
+	t.Run("current thread", func(t *testing.T) {
+		t.Parallel()
+		caller := new(fakeCaller)
+		m := liveTurnModel(t, caller)
+		m, command := acceptedStop(t, m, caller)
+		reply := interruptReply(t, command)
+		m = reopenTurn(t, m)
+		assertStopping(t, m)
+		m = pressEscWhilePending(t, m)
+		assertInterruptParams(t, caller, rpc.TurnInterruptParams{ThreadID: "t1", TurnID: "turn-1"})
+		m, _ = drive(t, m, reply)
+		assertStopping(t, m)
+		m, _ = drive(t, m, turnCompleted("interrupted"))
+		assertNotStopping(t, m)
+		assertLiveState(t, m, "Stopped")
+	})
+	t.Run("child before adoption with an unrelated thread between", func(t *testing.T) {
+		t.Parallel()
+		caller := new(fakeCaller)
+		m := runningModel(caller)
+		want := rpc.TurnInterruptParams{ThreadID: "child", TurnID: "turn-9"}
+		m, command := escOnCardHoldReply(t, m, childCardRequest)
+		reply := interruptReply(t, command)
+		m.setThread("t2")
+		m = visitChildTurn(t, m)
+		assertStopping(t, m)
+		m = pressEscWhilePending(t, m)
+		assertInterruptParams(t, caller, want)
+		m, _ = drive(t, m, reply)
+		assertStopping(t, m)
+		m, _ = drive(t, m, turnCompletedNotification("child", "turn-9"))
+		assertNotStopping(t, m)
+	})
+	t.Run("adopted child leaves and returns", func(t *testing.T) {
+		t.Parallel()
+		caller := new(fakeCaller)
+		m := runningModel(caller)
+		want := rpc.TurnInterruptParams{ThreadID: "child", TurnID: "turn-9"}
+		m, command := escOnCardHoldReply(t, m, childCardRequest)
+		reply := interruptReply(t, command)
+		m = visitChildTurn(t, m)
+		assertStopping(t, m)
+		m.setThread("t2")
+		m = visitChildTurn(t, m)
+		assertStopping(t, m)
+		m = pressEscWhilePending(t, m)
+		assertInterruptParams(t, caller, want)
+		m, _ = drive(t, m, reply)
+		assertStopping(t, m)
+	})
+}
+
+func TestInterruptFailureAfterLeavingAndReturningShowsErrorAndAllowsRetry(t *testing.T) {
+	t.Parallel()
+	t.Run("current thread", func(t *testing.T) {
+		t.Parallel()
+		caller := new(fakeCaller)
+		m := liveTurnModel(t, caller)
+		m, command := acceptedStop(t, m, caller)
+		reply := interruptReply(t, command)
+		m = reopenTurn(t, m)
+		assertStopping(t, m)
+		reply.err = errors.New("context deadline exceeded")
+		m, _ = drive(t, m, reply)
+		assertErrorNotice(t, m, "Interrupt failed: context deadline exceeded. If the turn is still running, press Esc twice, or press Esc once during a retry wait.")
+		assertNotStopping(t, m)
+		m = freshStopOnCurrentTurn(t, m, caller)
+		want := rpc.TurnInterruptParams{ThreadID: "t1", TurnID: "turn-1"}
+		assertInterruptParams(t, caller, want, want)
+		assertStopping(t, m)
+	})
+	t.Run("adopted child thread", func(t *testing.T) {
+		t.Parallel()
+		caller := new(fakeCaller)
+		m := runningModel(caller)
+		want := rpc.TurnInterruptParams{ThreadID: "child", TurnID: "turn-9"}
+		m, command := escOnCardHoldReply(t, m, childCardRequest)
+		failure := interruptReply(t, command)
+		m = visitChildTurn(t, m)
+		assertStopping(t, m)
+		failure.err = errors.New("turn turn-9 is not running")
+		m, _ = drive(t, m, failure)
+		assertErrorNotice(t, m, "Interrupt failed: turn turn-9 is not running. If the turn is still running, press Esc twice, or press Esc once during a retry wait.")
+		assertNotStopping(t, m)
+		m = freshStopOnCurrentTurn(t, m, caller)
+		assertInterruptParams(t, caller, want, want)
+		assertStopping(t, m)
+	})
+}
+
+func TestLateInterruptFailureAfterTheTurnEndedShowsNothing(t *testing.T) {
+	t.Parallel()
+	t.Run("current thread", func(t *testing.T) {
+		t.Parallel()
+		caller := new(fakeCaller)
+		m := liveTurnModel(t, caller)
+		m, command := acceptedStop(t, m, caller)
+		reply := interruptReply(t, command)
+		m, _ = drive(t, m, reply)
+		m, _ = drive(t, m, turnCompleted("interrupted"))
+		if m.thread.state != stateInterrupted {
+			t.Fatalf("state after the host ended the turn = %q, want interrupted", m.thread.state)
+		}
+		entries := len(m.out.entries)
+		reply.err = errors.New("turn turn-1 is not running")
+		m, _ = drive(t, m, reply)
+		if m.notice != "" || m.noticeError {
+			t.Fatalf("notice %q, error %t after a late failure, want none", m.notice, m.noticeError)
+		}
+		assertNotStopping(t, m)
+		assertNoJournalGrowth(t, m, entries)
+	})
+	t.Run("adopted child thread", func(t *testing.T) {
+		t.Parallel()
+		caller := new(fakeCaller)
+		m := runningModel(caller)
+		m, command := escOnCardHoldReply(t, m, childCardRequest)
+		reply := interruptReply(t, command)
+		m = visitChildTurn(t, m)
+		m, _ = drive(t, m, reply)
+		m, _ = drive(t, m, turnCompletedNotification("child", "turn-9"))
+		assertNotStopping(t, m)
+		entries := len(m.out.entries)
+		reply.err = errors.New("turn turn-9 is not running")
+		m, _ = drive(t, m, reply)
+		if m.notice != "" || m.noticeError {
+			t.Fatalf("notice %q, error %t after a late failure, want none", m.notice, m.noticeError)
+		}
+		assertNotStopping(t, m)
+		assertNoJournalGrowth(t, m, entries)
+	})
+}
+
+func TestTurnReportedStartedAgainAfterFailureStaysEnded(t *testing.T) {
+	t.Parallel()
+	caller := new(fakeCaller)
+	m := liveTurnModel(t, caller)
+	want := rpc.TurnInterruptParams{ThreadID: "t1", TurnID: "turn-1"}
+	m, command := acceptedStop(t, m, caller)
+	old := interruptReply(t, command)
+	m, _ = drive(t, m, newNotification("turn/completed", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"failed"}}`)))
+	if m.thread.state != stateFailed {
+		t.Fatalf("state after the failed completion = %q, want failed", m.thread.state)
+	}
+	assertNotStopping(t, m)
+	m, _ = drive(t, m, newNotification("turn/started", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}`)))
+	if m.thread.state != stateFailed {
+		t.Fatalf("state after the turn was reported started again = %q, want failed", m.thread.state)
+	}
+	if command := m.interruptTurn("t1", "turn-1"); command != nil {
+		t.Fatal("interrupt sent for an ended turn reported started again")
+	}
+	assertInterruptParams(t, caller, want)
+	notice, noticeError := m.notice, m.noticeError
+	entries := len(m.out.entries)
+	old.err = errors.New("context deadline exceeded")
+	m, _ = drive(t, m, old)
+	if m.notice != notice || m.noticeError != noticeError {
+		t.Fatalf("notice %q, error %t after the late failure, want %q, %t", m.notice, m.noticeError, notice, noticeError)
+	}
+	assertNotStopping(t, m)
+	assertNoJournalGrowth(t, m, entries)
+}
+
 func TestDisconnectClearsPendingStop(t *testing.T) {
 	t.Parallel()
 	caller := new(fakeCaller)
