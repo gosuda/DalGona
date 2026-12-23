@@ -492,7 +492,7 @@ A `serverRequest/resolved` with `timedOut` closes the card and shows the notice 
 - When pages overlap, the client MUST check earlier pages for threads that moved before the requested offset.
 - On a final page without overlap, the client MUST check the first page. If its thread IDs and update times match in order, the client MUST stop there. If they changed, the client MUST check the other earlier pages.
 - A retry MUST request the failed page with the same cursor. The sidebar MUST remove the error notice when it retries that page.
-- Selecting Reconnect loads the thread list, then resumes the open thread on the new connection, so its transcript keeps streaming. The resume MUST keep queued follow-ups. Opening a different thread MUST discard them.
+- Selecting Reconnect loads the thread list, then resumes the open thread on the new connection, so its transcript keeps streaming. The resume MUST keep queued follow-ups. Opening a different thread MUST keep each thread queue separate.
 - A successful manual resume during reconnect MUST satisfy the pending resume for that thread.
 - A late reconnect page MUST preserve the successfully resumed active thread even when that page omits it.
 - A `thread/resume` that fails with `-32602` (unknown thread) MUST clear the open thread and its transcript.
@@ -509,7 +509,7 @@ A notice with the same text as a notice on the page MUST replace it.
 The page MUST keep at most five notices. It MUST remove the oldest first.
 A failed request on the active connection MUST show `<action>: <detail>.`. While connected, the notice MUST offer `Try again`, which repeats the request. Otherwise it MUST offer `Reconnect`.
 A failed thread start MUST omit RPC codes and direct users without a configured model to `/model` or `/preset`.
-A queued follow-up whose send fails MUST leave the queue. Its notice's `Try again` MUST send it once.
+A queued follow-up whose send fails MUST leave the waiting queue. Its entry MUST stay in the outbox as refused or unknown. An unknown entry MUST be resolved with dalgona/operation/read before any resend. A missing receipt MAY be resent with the same operation id after that read, only when the original request sent an operation id. An id-less unknown entry MUST stay unknown and MUST NOT be resent automatically, nor reported as not sent. Its notice MUST warn that it may already have been sent. That notice MUST offer Send as new message and Discard. A refused entry MUST offer Send as new message and Discard.
 A send or steer retry MUST run at most once and MUST remove its notice. Only a new failure MAY offer a new retry.
 A send retry MUST target the thread that produced the failure, even while another thread is open.
 A send retry for a thread that is not open MUST use the model of the failed send.
@@ -517,6 +517,7 @@ A steer retry MUST target the thread and turn that produced the failure.
 The client MUST confirm that this turn is running from a snapshot or notification of the current connection.
 A late reply MUST NOT mark a turn as running after its completion arrived on the same connection.
 Without that confirmation, the retry MUST send nothing. It MUST show `Message not sent. The turn it was steering has ended.`
+The client MUST mint a UUIDv7 operation id for each send and steer. It MUST send that id as `dalgonaOperationId` only when `mutationReceipts:1` is advertised, the exact method is in `receiptMethods`, and `nonNativeOperationIds:1` is advertised. It MUST omit `dalgonaOperationId` otherwise. The server rejects operation ids more than 24 hours old or more than five minutes in the future. A browser clock skewed beyond that window gets every send refused until corrected.
 A dropped connection MUST show `Disconnected from dalgona.` with `Reconnect` once no attempts remain.
 A failed first or manual connect MUST show `Unable to connect to dalgona: <detail>. Check that dalgona web is still running.` with `Reconnect`.
 A socket error MUST show `Connection error: <message>.` with `Reconnect`.
@@ -642,7 +643,7 @@ The tucked follow-up queue MUST sit directly above the composer card and list ea
 While a turn runs, each queued follow-up MUST offer `Steer now` to remove it from the queue and steer the turn.
 Pressing `Cmd/Ctrl+ArrowUp` in the message field MUST recall the latest queued follow-up into the composer.
 Edit MUST put the follow-up's text into the message field and remove the follow-up from the queue.
-Remove MUST drop only the follow-up that it names.
+Remove MUST drop only the follow-up that it names. A completed turn MUST release at most one held follow-up. A repeated completion MUST NOT release another one. A completion for an older turn MUST NOT end the running turn. A failed or interrupted turn MUST keep the queue held. A resume snapshot MUST NOT replay a release for a turn it already shows ended. The first live completion after a resume MUST release at most one follow-up. With an empty composer and no running turn, Enter MUST send the oldest held follow-up. The queue tray MUST show the held count beside 32. A steer MUST go ahead of the held queue. Unsent entries MUST remain visible in the compact layout without opening Options.
 
 ArrowUp MUST recall the previous message when the caret is at the start of the message field and nothing is selected.
 ArrowDown MUST recall the next message when the caret is at the end or while you browse. It MUST restore the draft after the newest message.

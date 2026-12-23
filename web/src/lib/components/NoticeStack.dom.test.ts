@@ -4,6 +4,7 @@ import { tick } from "svelte";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import NoticeStack from "#lib/components/NoticeStack.svelte";
 import Transcript from "#lib/components/Transcript.svelte";
+import { RpcError } from "#lib/protocol.ts";
 import { type RpcPort, Session } from "#lib/session.svelte.ts";
 import type {
 	JsonValue,
@@ -36,6 +37,17 @@ function failingSendPort(sends: JsonValue[]): RpcPort {
 						platformOs: "linux",
 					}),
 				);
+			}
+			if (method === "dalgona/capabilities/read") {
+				return Promise.resolve(
+					parse({
+						features: { mutationReceipts: 1, nonNativeOperationIds: 1 },
+						receiptMethods: ["turn/start", "turn/steer"],
+					}),
+				);
+			}
+			if (method === "dalgona/operation/read") {
+				return Promise.reject(new RpcError(-32020, "not_found"));
 			}
 			if (method !== "turn/start") {
 				return Promise.withResolvers<T>().promise;

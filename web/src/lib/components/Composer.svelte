@@ -45,6 +45,7 @@ import { handoffFocus, restoreFocus } from "#lib/focus.ts";
 import { isImeKey } from "#lib/ime.ts";
 import { errorSentence } from "#lib/session/connection.svelte.ts";
 import { effortView } from "#lib/session/effort.ts";
+import type { OutboxEntry } from "#lib/session/turns.ts";
 import { isSandboxMode, SANDBOX_MODES } from "#lib/settings.ts";
 import { clusterDeletion } from "#lib/text/editing.ts";
 import { checkText, isBlank, newlinesToLF } from "#lib/text/validate.ts";
@@ -137,6 +138,11 @@ interface Props {
 	onEditFollowup: (index: number) => string | undefined;
 	onRemoveFollowup: (index: number) => void;
 	onSteerFollowup?: (index: number) => void;
+	unsent?: readonly OutboxEntry[];
+	onSendNextHeld?: () => void;
+	onSendAsNew?: (operationId: string) => void;
+	onCheckAgain?: (operationId: string) => void;
+	onDiscardUnsent?: (operationId: string) => void;
 	onMatch?: (text: string) => Promise<readonly KeywordMatch[]>;
 	fileSearchRoot: string | null;
 	onFileSearch?: (query: string) => Promise<readonly FileMatch[]>;
@@ -181,6 +187,11 @@ let {
 	onEditFollowup,
 	onRemoveFollowup,
 	onSteerFollowup,
+	unsent = [],
+	onSendNextHeld,
+	onSendAsNew,
+	onCheckAgain,
+	onDiscardUnsent,
 	onMatch,
 	fileSearchRoot,
 	onFileSearch,
@@ -1063,7 +1074,12 @@ function sendDraft(lastChipId: number): void {
 		attachments.texts.length === 0 &&
 		attachments.images.length === 0
 	) {
-		validText();
+		if (!running && followups.length > 0 && onSendNextHeld !== undefined) {
+			error = "";
+			onSendNextHeld();
+		} else {
+			validText();
+		}
 		return;
 	}
 	if (refused([typed, ...attachments.texts])) return;
@@ -1412,18 +1428,22 @@ function onKeydown(event: KeyboardEvent): void {
 					{/if}
 				</div>
 			{/if}
-			{#if showExtras}
+			{#if showExtras || unsent.length > 0}
 				<FollowupQueue
-					items={followups}
+					items={showExtras ? followups : []}
 					{running}
+					unsent={unsent}
 					onSteerNow={onSteerFollowup}
+					onSendAsNew={onSendAsNew}
+					onCheckAgain={onCheckAgain}
+					onDiscardUnsent={onDiscardUnsent}
 					onEdit={editFollowup}
 					onRemove={onRemoveFollowup}
 				/>
 			{/if}
 			<div
 				class="composer-card"
-				class:has-queue={showExtras && followups.length > 0}
+				class:has-queue={(showExtras && followups.length > 0) || unsent.length > 0}
 				data-invalid={error ? "true" : undefined}
 			>
 				<textarea

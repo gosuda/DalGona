@@ -32,7 +32,6 @@ import { QuestionDraft } from "./questionDraft.svelte";
 import {
 	appendThreadPage,
 	applyOpenThreadNotification,
-	dropSentFollowup,
 	emptyTranscript,
 	familyHeads,
 	forgetPatchChanges,
@@ -78,17 +77,25 @@ import {
 	collectHistoryTexts,
 	deliverAttentionNotification,
 	type Effects,
+	heldEntries,
+	insertSteerEntry,
 	isEffectKind,
 	newOperationId,
+	nextReadyEntry,
 	nextRetryWaits,
+	type OutboxEntry,
 	pushNoticeList,
 	recordRepliedTurn,
 	recordSeenTurn,
+	releaseOldestHeld,
 	runOnce,
 	runShellCommand,
+	type SeenTurn,
 	type SeenTurns,
-	type SendDraft,
 	type SteerDraft,
+	terminalTurnKey,
+	withEntryPatch,
+	withoutEntry,
 } from "./session/turns";
 import {
 	applyAuthStatus,
@@ -161,6 +168,7 @@ import type {
 	TopologyReadResult,
 	TranscriptState,
 	TreeTurn,
+	TurnSnapshot,
 	UndoFilesResult,
 	UsageReadResult,
 	WaitingElsewhere,
@@ -189,6 +197,7 @@ import {
 	parseMcpConfigWriteResponse,
 	parseMcpStatusListResponse,
 	parseModelListResponse,
+	parseOperationReadResponse,
 	parseOutputReadResponse,
 	parsePresetListResponse,
 	parseRecipeRunResponse,
@@ -240,10 +249,6 @@ export interface CapturedOffer {
 interface ReplyFlight {
 	readonly threadId: string;
 	readonly observed: AppNotification[];
-}
-
-function isTurnBoundary({ type }: AppNotification): boolean {
-	return type === "turnStarted" || type === "turnCompleted";
 }
 
 function hasEnded(thread: ThreadDetail, turnId: string): boolean {
@@ -336,6 +341,9 @@ export class Session {
 	});
 	private threadStatus: StatusInfo | null = $state.raw(null);
 	sandboxCapabilities: SandboxCapabilities | null = $state.raw(null);
+	private mutationReceipts = false;
+	private nonNativeOperationIds = false;
+	private receiptMethods: ReadonlySet<string> = new Set();
 	status: StatusInfo = $derived.by(() => {
 		const status = this.threadStatus ?? this.configStatus;
 		return this.sandboxCapabilities?.available === false &&
@@ -388,7 +396,27 @@ export class Session {
 	private readonly pinnedOffers = new SvelteMap<RequestId, CapturedOffer>();
 	private readonly dispatchedOffers = new WeakSet<CapturedOffer>();
 	private readonly dispatchedOfferIds = new Set<RequestId>();
-	queuedFollowups: readonly string[] = $state.raw([]);
+	outbox: readonly OutboxEntry[] = $state.raw([]);
+	private readonly completedTurnKeys = new Set<string>();
+	private readonly outboxWaiters = new Map<string, (ok: boolean) => void>();
+	private readonly entryFlights = new Map<string, ReplyFlight>();
+	private readonly entryBaselines = new Map<string, SeenTurn | undefined>();
+	private readonly outboxNoticeIds = new Map<string, number>();
+	private outboxSending = false;
+	queuedFollowups: readonly string[] = $derived(
+		this.activeThreadId === null
+			? []
+			: heldEntries(this.outbox, this.activeThreadId).map((e) => e.text),
+	);
+	unsentEntries: readonly OutboxEntry[] = $derived(
+		this.activeThreadId === null
+			? []
+			: this.outbox.filter(
+					(entry) =>
+						entry.threadId === this.activeThreadId &&
+						(entry.state === "refused" || entry.state === "unknown"),
+				),
+	);
 	sentTexts: readonly string[] = $state.raw([]);
 	loadingThreads: boolean = $state(false);
 	nextThreadCursor: string | null = $state(null);
@@ -589,6 +617,9 @@ export class Session {
 				this.nextThreadCursor = null;
 				this.clearConnectionRequests();
 				this.sandboxCapabilities = null;
+				this.mutationReceipts = false;
+				this.nonNativeOperationIds = false;
+				this.receiptMethods = new Set();
 				this.notificationsEnabled = false;
 			},
 			bumpSelection: () => {
@@ -1591,7 +1622,6 @@ export class Session {
 			this.pendingResume = null;
 			this.upsertThread(result.thread);
 			if (threadId !== this.activeThreadId) {
-				this.queuedFollowups = [];
 				this.patchChanges = keepPendingPatchChanges(
 					this.patchChanges,
 					this.requests,
@@ -1685,7 +1715,6 @@ export class Session {
 				};
 			}
 			this.selectedModel = result.status.model || this.selectedModel;
-			this.queuedFollowups = [];
 			this.clearErrorsOnOpen();
 			void this.loadAdvisor(result.thread.summary.id);
 		} catch (error) {
@@ -1715,18 +1744,126 @@ export class Session {
 	): Promise<boolean> {
 		const threadId = this.activeThreadId;
 		if (threadId === null) return Promise.resolve(false);
-		return this.startTurn({
+		return this.enqueueOutbox({
+			operationId: newOperationId(),
 			threadId,
+			kind: "turn",
+			expectedTurnId: null,
 			text,
 			attachments,
 			model: this.selectedModel,
+			state: "waiting",
+			released: true,
+			held: false,
 		});
 	}
 
-	private async startTurn(draft: SendDraft): Promise<boolean> {
-		const { threadId, text, attachments } = draft;
+	private enqueueOutbox(entry: OutboxEntry): Promise<boolean> {
+		const { promise: settled, resolve } = Promise.withResolvers<boolean>();
+		this.outboxWaiters.set(entry.operationId, resolve);
+		this.outbox = [...this.outbox, entry];
+		this.entryFlights.set(entry.operationId, this.trackReply(entry.threadId));
+		this.kickOutbox();
+		return settled;
+	}
+
+	private settleOutboxWaiter(operationId: string, ok: boolean): void {
+		const resolve = this.outboxWaiters.get(operationId);
+		if (resolve === undefined) return;
+		this.outboxWaiters.delete(operationId);
+		resolve(ok);
+	}
+
+	private operationIdMember(
+		method: string,
+		operationId: string,
+	): {
+		readonly member: { readonly dalgonaOperationId?: string };
+		readonly sent: boolean;
+	} {
+		const sent =
+			this.mutationReceipts &&
+			this.nonNativeOperationIds &&
+			this.receiptMethods.has(method);
+		return {
+			member: sent ? { dalgonaOperationId: operationId } : {},
+			sent,
+		};
+	}
+
+	private outboxEntry(operationId: string): OutboxEntry | undefined {
+		return this.outbox.find((entry) => entry.operationId === operationId);
+	}
+
+	private patchOutboxEntry(
+		operationId: string,
+		patch: Partial<OutboxEntry>,
+	): void {
+		this.outbox = withEntryPatch(this.outbox, operationId, patch);
+	}
+
+	private threadTurnRunning(threadId: string): boolean {
+		if (threadId === this.activeThreadId && this.running) return true;
+		return this.seenTurns[threadId]?.status === "inProgress";
+	}
+
+	private threadBusy(threadId: string): boolean {
+		if (this.threadTurnRunning(threadId)) return true;
+		return this.outbox.some(
+			(entry) =>
+				entry.threadId === threadId &&
+				(entry.state === "sending" ||
+					(entry.state === "waiting" && entry.released)),
+		);
+	}
+
+	private kickOutbox(): void {
+		if (this.outboxSending) return;
+		this.outboxSending = true;
+		void this.pumpOutbox();
+	}
+
+	private async pumpOutbox(): Promise<void> {
+		try {
+			for (;;) {
+				const entry = nextReadyEntry(this.outbox);
+				if (entry === undefined) break;
+				if (
+					entry.kind === "turn" &&
+					entry.held &&
+					this.threadTurnRunning(entry.threadId)
+				) {
+					this.patchOutboxEntry(entry.operationId, { released: false });
+					continue;
+				}
+				await this.dispatchOutboxEntry(entry.operationId);
+			}
+		} finally {
+			this.outboxSending = false;
+			if (nextReadyEntry(this.outbox) !== undefined) this.kickOutbox();
+		}
+	}
+
+	private async dispatchOutboxEntry(operationId: string): Promise<void> {
+		const entry = this.outboxEntry(operationId);
+		if (entry === undefined || entry.state !== "waiting") return;
+		this.patchOutboxEntry(operationId, { state: "sending", held: false });
+		if (!this.entryBaselines.has(operationId)) {
+			this.entryBaselines.set(operationId, this.seenTurns[entry.threadId]);
+		}
+		if (entry.kind === "steer") {
+			await this.dispatchSteer(entry);
+		} else {
+			await this.dispatchTurn(entry);
+		}
+	}
+
+	private async dispatchTurn(entry: OutboxEntry): Promise<void> {
+		const { threadId, text, attachments } = entry;
 		const model =
-			threadId === this.activeThreadId ? this.selectedModel : draft.model;
+			entry.frozenModel ??
+			(threadId === this.activeThreadId ? this.selectedModel : entry.model);
+		this.patchOutboxEntry(entry.operationId, { frozenModel: model });
 		const generation = this.conn.generation;
 		const selection = this.selectionGeneration;
 		const submission = ++this.submittedTurnSeq;
@@ -1741,7 +1878,12 @@ export class Session {
 			sandboxOverride === null
 				? undefined
 				: sandboxPolicyForMode(sandboxOverride);
-		const flight = this.trackReply(threadId);
+		const flight =
+			this.entryFlights.get(entry.operationId) ?? this.trackReply(threadId);
+		const operationId = this.operationIdMember("turn/start", entry.operationId);
+		this.patchOutboxEntry(entry.operationId, {
+			operationIdSent: operationId.sent,
+		});
 		try {
 			const result = await this.conn.requireClient().call(
 				"turn/start",
@@ -1749,17 +1891,36 @@ export class Session {
 					threadId,
 					input: messageInput(text, attachments),
 					model: model || null,
+					...operationId.member,
 					...(sandboxPolicy === undefined
 						? {}
 						: { sandboxPolicy: { type: sandboxPolicy.type } }),
 				},
 				parseTurnStartResponse,
 			);
-			if (generation !== this.conn.generation) return false;
+			if (generation !== this.conn.generation) {
+				this.failOutboxEntry(entry, new Error("connection changed"), true);
+				return;
+			}
 			this.sentTexts = [...this.sentTexts, text];
-			if (!isCurrent()) return true;
+			this.finishDispatchedEntry(entry.operationId);
+			if (!isCurrent()) {
+				this.settleOutboxWaiter(entry.operationId, true);
+				return;
+			}
 			this.acceptedTurnSeq = submission;
-			if (!flight.observed.some(isTurnBoundary)) {
+			const seenNow = this.seenTurns[threadId];
+			const liveBoundary = flight.observed.some(
+				(notification) =>
+					(notification.type === "turnStarted" ||
+						notification.type === "turnCompleted") &&
+					notification.turn.id === result.turn.id,
+			);
+			const overtaken =
+				seenNow !== undefined &&
+				seenNow.id !== result.turn.id &&
+				seenNow.id !== seenTurn?.id;
+			if (!liveBoundary && !overtaken) {
 				const started: AppNotification = {
 					type: "turnStarted",
 					threadId,
@@ -1769,13 +1930,15 @@ export class Session {
 					this.resuming.observed.push(started);
 				}
 				this.transcript = reduceNotification(this.transcript, started);
+				this.seenTurns = recordSeenTurn(this.seenTurns, threadId, result.turn);
+			} else if (!overtaken) {
+				this.seenTurns = recordRepliedTurn(
+					this.seenTurns,
+					threadId,
+					seenTurn,
+					result.turn,
+				);
 			}
-			this.seenTurns = recordRepliedTurn(
-				this.seenTurns,
-				threadId,
-				seenTurn,
-				result.turn,
-			);
 			this.threads = withThreadPreview(this.threads, threadId, text);
 			if (sandboxOverride !== null) {
 				const turnId = result.turn.id;
@@ -1793,18 +1956,85 @@ export class Session {
 					);
 				});
 			}
-			return true;
+			this.settleOutboxWaiter(entry.operationId, true);
 		} catch (error) {
-			if (generation !== this.conn.generation) return false;
-			this.reportTurnFailure(
-				"Unable to send message",
-				error,
-				() => void this.startTurn({ ...draft, model }),
-			);
-			return false;
+			this.failOutboxEntry(entry, error, generation !== this.conn.generation);
 		} finally {
+			this.entryFlights.delete(entry.operationId);
 			this.replyFlights.delete(flight);
 		}
+	}
+
+	private finishDispatchedEntry(operationId: string): void {
+		this.outbox = withoutEntry(this.outbox, operationId);
+		this.dismissOutboxNotice(operationId);
+		this.entryBaselines.delete(operationId);
+	}
+
+	private dismissOutboxNotice(operationId: string): void {
+		const id = this.outboxNoticeIds.get(operationId);
+		if (id === undefined) return;
+		this.outboxNoticeIds.delete(operationId);
+		this.dismiss(id);
+	}
+
+	private failOutboxEntry(
+		entry: OutboxEntry,
+		error: unknown,
+		generationChanged: boolean,
+	): void {
+		const state =
+			!generationChanged &&
+			error instanceof RpcError &&
+			error.code !== -32017 &&
+			error.code !== -32021 &&
+			error.code !== -32016
+				? "refused"
+				: "unknown";
+		this.patchOutboxEntry(entry.operationId, { state });
+		this.settleOutboxWaiter(entry.operationId, false);
+		if (generationChanged) return;
+		this.reportOutboxFailure(
+			entry.operationId,
+			entry.kind === "steer"
+				? "Unable to steer turn"
+				: "Unable to send message",
+			error,
+			state,
+		);
+		if (state === "unknown") void this.resolveOutboxEntry(entry.operationId);
+	}
+
+	private reportOutboxFailure(
+		operationId: string,
+		action: string,
+		error: unknown,
+		state: "refused" | "unknown",
+	): void {
+		if (state === "refused") {
+			const id = this.pushNotice(
+				"error",
+				`${action}: ${errorSentence(error)}`,
+				[
+					{
+						label: "Send as new message",
+						run: runOnce(() => this.sendOutboxAsNew(operationId)),
+					},
+					{
+						label: "Discard",
+						run: runOnce(() => this.discardOutboxEntry(operationId)),
+					},
+				],
+			);
+			this.outboxNoticeIds.set(operationId, id);
+			return;
+		}
+		const id = this.reportTurnFailure(
+			action,
+			error,
+			() => void this.retryOutboxEntry(operationId),
+		);
+		this.outboxNoticeIds.set(operationId, id);
 	}
 
 	runShell(command: string): Promise<ShellRun | null> | null {
@@ -1836,43 +2066,64 @@ export class Session {
 		) {
 			return;
 		}
-		await this.steerTurn({ threadId, turnId, text, attachments });
+		await this.enqueueSteer({
+			threadId,
+			turnId,
+			text,
+			attachments,
+		});
 	}
 
-	private async steerTurn(draft: SteerDraft): Promise<void> {
-		const { threadId, turnId, text, attachments } = draft;
+	private enqueueSteer(draft: SteerDraft): Promise<void> {
+		const entry: OutboxEntry = {
+			operationId: newOperationId(),
+			threadId: draft.threadId,
+			kind: "steer",
+			expectedTurnId: draft.turnId,
+			text: draft.text,
+			attachments: draft.attachments,
+			model: this.selectedModel,
+			state: "waiting",
+			released: true,
+			held: false,
+		};
+		const { promise: settled, resolve } = Promise.withResolvers<boolean>();
+		this.outboxWaiters.set(entry.operationId, resolve);
+		this.outbox = insertSteerEntry(this.outbox, entry);
+		this.kickOutbox();
+		return settled.then(() => undefined);
+	}
+
+	private async dispatchSteer(entry: OutboxEntry): Promise<void> {
 		const generation = this.conn.generation;
+		const turnId = entry.expectedTurnId ?? "";
+		const operationId = this.operationIdMember("turn/steer", entry.operationId);
+		this.patchOutboxEntry(entry.operationId, {
+			operationIdSent: operationId.sent,
+		});
 		try {
 			await this.conn.requireClient().call(
 				"turn/steer",
 				{
-					threadId,
+					threadId: entry.threadId,
 					expectedTurnId: turnId,
-					input: messageInput(text, attachments),
+					input: messageInput(entry.text, entry.attachments),
+					...operationId.member,
 				},
 				parseTurnSteerResponse,
 			);
-			if (generation !== this.conn.generation) return;
-			if (text !== "") {
-				this.sentTexts = [...this.sentTexts, text];
+			if (generation !== this.conn.generation) {
+				this.failOutboxEntry(entry, new Error("connection changed"), true);
+				return;
 			}
+			if (entry.text !== "") {
+				this.sentTexts = [...this.sentTexts, entry.text];
+			}
+			this.finishDispatchedEntry(entry.operationId);
+			this.settleOutboxWaiter(entry.operationId, true);
 		} catch (error) {
-			if (generation !== this.conn.generation) return;
-			this.reportTurnFailure("Unable to steer turn", error, () =>
-				this.retrySteer(draft),
-			);
+			this.failOutboxEntry(entry, error, generation !== this.conn.generation);
 		}
-	}
-
-	private retrySteer(draft: SteerDraft): void {
-		if (this.steerable(draft)) {
-			void this.steerTurn(draft);
-			return;
-		}
-		this.notify(
-			"warning",
-			"Message not sent. The turn it was steering has ended.",
-		);
 	}
 
 	private steerable({ threadId, turnId }: SteerDraft): boolean {
@@ -1884,40 +2135,338 @@ export class Session {
 		);
 	}
 
+	private steerableEntry(entry: OutboxEntry): boolean {
+		return (
+			entry.expectedTurnId !== null &&
+			this.steerable({
+				threadId: entry.threadId,
+				turnId: entry.expectedTurnId,
+				text: entry.text,
+				attachments: entry.attachments,
+			})
+		);
+	}
+
 	queueFollowup(text: string): boolean {
-		if (!this.running) {
+		const threadId = this.activeThreadId;
+		if (threadId === null) return false;
+		if (!this.threadBusy(threadId)) {
 			void this.sendMessage(text);
 			return true;
 		}
-		if (this.queuedFollowups.length >= 32) {
+		if (heldEntries(this.outbox, threadId).length >= 32) {
 			this.pushNotice(
 				"warning",
 				"Follow-up queue is full (32); wait for the active turn or press Esc",
 			);
 			return false;
 		}
-		this.queuedFollowups = [...this.queuedFollowups, text];
+		this.outbox = [
+			...this.outbox,
+			{
+				operationId: newOperationId(),
+				threadId,
+				kind: "turn",
+				expectedTurnId: null,
+				text,
+				attachments: NO_ATTACHMENTS,
+				model: this.selectedModel,
+				state: "waiting",
+				released: false,
+				held: true,
+			},
+		];
 		return true;
 	}
 
+	sendNextHeld(): void {
+		const threadId = this.activeThreadId;
+		if (threadId === null || this.threadBusy(threadId)) return;
+		this.outbox = releaseOldestHeld(this.outbox, threadId);
+		this.kickOutbox();
+	}
+
+	private heldEntryAt(index: number): OutboxEntry | undefined {
+		const threadId = this.activeThreadId;
+		if (threadId === null) return undefined;
+		return heldEntries(this.outbox, threadId)[index];
+	}
+
 	editFollowup(index: number): string | undefined {
-		const text = this.queuedFollowups[index];
-		if (text === undefined) return undefined;
-		this.removeFollowup(index);
-		return text;
+		const entry = this.heldEntryAt(index);
+		if (entry === undefined) return undefined;
+		this.outbox = withoutEntry(this.outbox, entry.operationId);
+		return entry.text;
 	}
 
 	removeFollowup(index: number): void {
-		this.queuedFollowups = this.queuedFollowups.filter(
-			(_, position) => position !== index,
-		);
+		const entry = this.heldEntryAt(index);
+		if (entry === undefined) return;
+		this.outbox = withoutEntry(this.outbox, entry.operationId);
 	}
 
 	steerFollowup(index: number): void {
-		const text = this.queuedFollowups[index];
-		if (text === undefined) return;
-		this.removeFollowup(index);
-		void this.steerMessage(text);
+		const entry = this.heldEntryAt(index);
+		if (entry === undefined) return;
+		this.outbox = withoutEntry(this.outbox, entry.operationId);
+		const turnId =
+			this.transcript.turnId ?? this.seenTurns[entry.threadId]?.id ?? "";
+		void this.enqueueSteer({
+			threadId: entry.threadId,
+			turnId,
+			text: entry.text,
+			attachments: entry.attachments,
+		});
+	}
+
+	sendOutboxAsNew(operationId: string): void {
+		const entry = this.outboxEntry(operationId);
+		if (entry === undefined || entry.state === "sending") return;
+		this.dismissOutboxNotice(operationId);
+		this.outbox = withoutEntry(this.outbox, operationId);
+		this.entryBaselines.delete(operationId);
+		this.settleOutboxWaiter(operationId, false);
+		const fresh: OutboxEntry = {
+			operationId: newOperationId(),
+			threadId: entry.threadId,
+			kind: "turn",
+			expectedTurnId: null,
+			text: entry.text,
+			attachments: entry.attachments,
+			model: entry.model,
+			state: "waiting",
+			released: true,
+			held: false,
+		};
+		this.outbox = [...this.outbox, fresh];
+		this.kickOutbox();
+	}
+
+	discardOutboxEntry(operationId: string): void {
+		const entry = this.outboxEntry(operationId);
+		if (entry === undefined || entry.state === "sending") return;
+		this.dismissOutboxNotice(operationId);
+		this.outbox = withoutEntry(this.outbox, operationId);
+		this.entryBaselines.delete(operationId);
+		this.settleOutboxWaiter(operationId, false);
+	}
+
+	checkOutboxEntry(operationId: string): void {
+		void this.retryOutboxEntry(operationId);
+	}
+
+	private async retryOutboxEntry(operationId: string): Promise<void> {
+		const entry = this.outboxEntry(operationId);
+		if (entry === undefined || entry.state !== "unknown") return;
+		this.dismissOutboxNotice(operationId);
+		const outcome = await this.readOutboxOutcome(entry);
+		const current = this.outboxEntry(operationId);
+		if (current === undefined || current.state !== "unknown") return;
+		if (outcome.kind === "succeeded") {
+			this.applyOutboxSuccess(current, outcome.result);
+			return;
+		}
+		if (outcome.kind === "failed") {
+			this.patchOutboxEntry(operationId, { state: "refused" });
+			this.reportOutboxFailure(
+				operationId,
+				current.kind === "steer"
+					? "Unable to steer turn"
+					: "Unable to send message",
+				new Error(outcome.errorText ?? "the server refused it"),
+				"refused",
+			);
+			return;
+		}
+		if (outcome.kind === "pending") {
+			const id = this.pushNotice(
+				"error",
+				current.kind === "steer"
+					? "Unable to steer turn: send outcome is still pending. Check again."
+					: "Unable to send message: send outcome is still pending. Check again.",
+				[
+					{
+						label: "Check again",
+						run: runOnce(() => void this.retryOutboxEntry(operationId)),
+					},
+				],
+			);
+			this.outboxNoticeIds.set(operationId, id);
+			return;
+		}
+		if (outcome.kind === "inconclusive") {
+			const id = this.reportTurnFailure(
+				current.kind === "steer"
+					? "Unable to steer turn"
+					: "Unable to send message",
+				new Error("could not read the send outcome"),
+				() => void this.retryOutboxEntry(operationId),
+			);
+			this.outboxNoticeIds.set(operationId, id);
+			return;
+		}
+		if (current.operationIdSent !== true) {
+			const id = this.pushNotice(
+				"error",
+				current.kind === "steer"
+					? "Unable to steer turn: no operation id was sent, so the outcome cannot be checked. It may already have applied."
+					: "Unable to send message: no operation id was sent, so the outcome cannot be checked. It may already have been sent.",
+				[
+					{
+						label: "Send as new message",
+						run: runOnce(() => this.sendOutboxAsNew(operationId)),
+					},
+					{
+						label: "Discard",
+						run: runOnce(() => this.discardOutboxEntry(operationId)),
+					},
+				],
+			);
+			this.outboxNoticeIds.set(operationId, id);
+			return;
+		}
+		if (current.kind === "steer" && !this.steerableEntry(current)) {
+			this.refuseEndedSteer(current);
+			return;
+		}
+		this.patchOutboxEntry(operationId, {
+			state: "waiting",
+			released: true,
+			held: false,
+		});
+		this.kickOutbox();
+	}
+
+	private refuseEndedSteer(entry: OutboxEntry): void {
+		this.patchOutboxEntry(entry.operationId, { state: "refused" });
+		const id = this.pushNotice(
+			"warning",
+			"Message not sent. The turn it was steering has ended.",
+			[
+				{
+					label: "Send as new message",
+					run: runOnce(() => this.sendOutboxAsNew(entry.operationId)),
+				},
+				{
+					label: "Discard",
+					run: runOnce(() => this.discardOutboxEntry(entry.operationId)),
+				},
+			],
+		);
+		this.outboxNoticeIds.set(entry.operationId, id);
+	}
+
+	private async resolveOutboxEntry(operationId: string): Promise<void> {
+		const entry = this.outboxEntry(operationId);
+		if (entry === undefined || entry.state !== "unknown") return;
+		const outcome = await this.readOutboxOutcome(entry);
+		const current = this.outboxEntry(operationId);
+		if (current === undefined || current.state !== "unknown") return;
+		if (outcome.kind === "succeeded") {
+			this.applyOutboxSuccess(current, outcome.result);
+		} else if (outcome.kind === "failed") {
+			this.patchOutboxEntry(operationId, { state: "refused" });
+			this.dismissOutboxNotice(operationId);
+			this.reportOutboxFailure(
+				operationId,
+				current.kind === "steer"
+					? "Unable to steer turn"
+					: "Unable to send message",
+				new Error(outcome.errorText ?? "the server refused it"),
+				"refused",
+			);
+		}
+	}
+
+	private resolveUnknownEntries(): void {
+		for (const entry of this.outbox) {
+			if (entry.state === "unknown") {
+				void this.resolveOutboxEntry(entry.operationId);
+			}
+		}
+	}
+
+	private async readOutboxOutcome(
+		entry: OutboxEntry,
+	): Promise<
+		| { readonly kind: "succeeded"; readonly result: unknown }
+		| { readonly kind: "failed"; readonly errorText: string }
+		| { readonly kind: "missing" }
+		| { readonly kind: "pending" }
+		| { readonly kind: "inconclusive" }
+	> {
+		try {
+			const record = await this.conn
+				.requireClient()
+				.call(
+					"dalgona/operation/read",
+					{ operationId: entry.operationId },
+					parseOperationReadResponse,
+				);
+			const method = entry.kind === "steer" ? "turn/steer" : "turn/start";
+			if (record.method !== method) return { kind: "inconclusive" };
+			if (record.state === "succeeded") {
+				return { kind: "succeeded", result: record.result };
+			}
+			if (record.state === "failed") {
+				return { kind: "failed", errorText: record.errorText ?? "" };
+			}
+			if (
+				record.state === "reserved" ||
+				record.state === "running" ||
+				record.state === "unknown"
+			) {
+				return { kind: "pending" };
+			}
+			return { kind: "inconclusive" };
+		} catch (error) {
+			if (error instanceof RpcError && error.code === -32020) {
+				return { kind: "missing" };
+			}
+			return { kind: "inconclusive" };
+		}
+	}
+
+	private applyOutboxSuccess(entry: OutboxEntry, result: unknown): void {
+		const baseline = this.entryBaselines.get(entry.operationId);
+		this.finishDispatchedEntry(entry.operationId);
+		this.settleOutboxWaiter(entry.operationId, true);
+		if (entry.kind === "steer") {
+			if (entry.text !== "") {
+				this.sentTexts = [...this.sentTexts, entry.text];
+			}
+			return;
+		}
+		let turn: TurnSnapshot;
+		try {
+			turn = parseTurnStartResponse(result).turn;
+		} catch {
+			return;
+		}
+		this.sentTexts = [...this.sentTexts, entry.text];
+		const seenNow = this.seenTurns[entry.threadId];
+		const overtaken =
+			(seenNow !== undefined &&
+				seenNow.id !== turn.id &&
+				seenNow.id !== baseline?.id) ||
+			(entry.threadId === this.activeThreadId &&
+				this.transcript.turnId !== null &&
+				this.transcript.turnId !== turn.id &&
+				this.transcript.turnId !== baseline?.id);
+		if (!overtaken) {
+			if (
+				entry.threadId === this.activeThreadId &&
+				this.transcript.turnId !== turn.id
+			) {
+				const started: AppNotification = {
+					type: "turnStarted",
+					threadId: entry.threadId,
+					turn,
+				};
+				this.transcript = reduceNotification(this.transcript, started);
+			}
+			this.seenTurns = recordSeenTurn(this.seenTurns, entry.threadId, turn);
+		}
 	}
 
 	async interruptTurn(
@@ -2566,7 +3115,7 @@ export class Session {
 		action: string,
 		error: unknown,
 		retry: () => void,
-	): void {
+	): number {
 		const noticeId: number = this.reportFailure(
 			action,
 			error,
@@ -2575,6 +3124,7 @@ export class Session {
 				retry();
 			}),
 		);
+		return noticeId;
 	}
 
 	private async loadInitialData(generation: number): Promise<void> {
@@ -2597,6 +3147,7 @@ export class Session {
 			this.loadSettings(generation),
 			this.loadCapabilities(generation),
 		]);
+		this.resolveUnknownEntries();
 	}
 
 	private async loadCapabilities(generation: number): Promise<void> {
@@ -2606,9 +3157,15 @@ export class Session {
 				.call("dalgona/capabilities/read", {}, parseCapabilitiesReadResponse);
 			if (generation !== this.conn.generation) return;
 			this.sandboxCapabilities = result.sandbox;
+			this.mutationReceipts = result.mutationReceipts;
+			this.nonNativeOperationIds = result.nonNativeOperationIds;
+			this.receiptMethods = new Set(result.receiptMethods);
 		} catch {
 			if (generation !== this.conn.generation) return;
 			this.sandboxCapabilities = null;
+			this.mutationReceipts = false;
+			this.nonNativeOperationIds = false;
+			this.receiptMethods = new Set();
 		}
 	}
 
@@ -2809,9 +3366,23 @@ export class Session {
 		observed: readonly AppNotification[] = [],
 	): void {
 		const snapshot = transcriptForThread(thread, this.knownChildren);
+		for (const turn of thread.turns) {
+			if (turn.status === "completed") {
+				this.completedTurnKeys.add(terminalTurnKey(thread.summary.id, turn.id));
+			}
+		}
+		const lastTurn = thread.turns.at(-1);
 		let transcript = snapshot;
 		for (const notification of observed) {
 			if (reflectedIn(thread, snapshot, notification)) continue;
+			if (
+				notification.type === "turnCompleted" &&
+				((snapshot.turnStatus === "inProgress" &&
+					notification.turn.id !== snapshot.turnId) ||
+					(lastTurn?.status === "inProgress" &&
+						notification.turn.id !== lastTurn.id))
+			)
+				continue;
 			transcript = reduceNotification(transcript, notification);
 			this.replayThreadFact(notification);
 		}
@@ -3042,7 +3613,39 @@ export class Session {
 		}
 	}
 
+	private isStaleTurnBoundary(notification: AppNotification): boolean {
+		if (
+			notification.type !== "turnStarted" &&
+			notification.type !== "turnCompleted"
+		) {
+			return false;
+		}
+		const seen = this.seenTurns[notification.threadId];
+		const newerRunning =
+			(seen !== undefined &&
+				seen.id !== notification.turn.id &&
+				seen.status === "inProgress") ||
+			(notification.threadId === this.activeThreadId &&
+				this.transcript.turnId !== null &&
+				this.transcript.turnId !== notification.turn.id &&
+				this.transcript.turnStatus === "inProgress");
+		if (
+			this.completedTurnKeys.has(
+				terminalTurnKey(notification.threadId, notification.turn.id),
+			) &&
+			((notification.type === "turnStarted" && newerRunning) ||
+				(notification.type === "turnCompleted" &&
+					notification.turn.status === "completed"))
+		) {
+			return true;
+		}
+		if (notification.type === "turnStarted") return false;
+		if (newerRunning) return true;
+		return false;
+	}
+
 	private handleNotification(notification: AppNotification): void {
+		if (this.isStaleTurnBoundary(notification)) return;
 		this.observe(notification);
 		const previous = this.transcript;
 		const update = applyOpenThreadNotification(
@@ -3120,6 +3723,13 @@ export class Session {
 			if (attention !== null) {
 				this.notifyAttention(attention, notification.threadId);
 			}
+			if (notification.turn.status === "completed") {
+				this.completedTurnKeys.add(
+					terminalTurnKey(notification.threadId, notification.turn.id),
+				);
+				this.outbox = releaseOldestHeld(this.outbox, notification.threadId);
+				this.kickOutbox();
+			}
 		}
 		if (isEffectKind(notification.type)) {
 			const effect = this.effects[notification.type] as (
@@ -3127,15 +3737,5 @@ export class Session {
 			) => void;
 			effect(notification);
 		}
-		if (update.sendFollowup && this.activeThreadId !== null) {
-			this.sendNextFollowup(this.activeThreadId);
-		}
-	}
-
-	private sendNextFollowup(threadId: string): void {
-		const next = this.queuedFollowups[0];
-		if (next === undefined || this.activeThreadId !== threadId) return;
-		this.queuedFollowups = dropSentFollowup(this.queuedFollowups);
-		void this.sendMessage(next);
 	}
 }

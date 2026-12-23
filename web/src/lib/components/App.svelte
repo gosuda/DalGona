@@ -1165,6 +1165,11 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				disabled={session.connection !== "connected" || session.activeThreadId === null || session.loadingTranscript}
 				running={session.running}
 				followups={session.queuedFollowups}
+				unsent={session.unsentEntries}
+				onSendNextHeld={() => session.sendNextHeld()}
+				onSendAsNew={(operationId) => session.sendOutboxAsNew(operationId)}
+				onCheckAgain={(operationId) => session.checkOutboxEntry(operationId)}
+				onDiscardUnsent={(operationId) => session.discardOutboxEntry(operationId)}
 				history={session.history}
 				onEditFollowup={(index) => session.editFollowup(index)}
 				onRemoveFollowup={(index) => session.removeFollowup(index)}

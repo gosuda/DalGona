@@ -52,6 +52,88 @@ export interface SeenTurn {
 
 export type SeenTurns = Readonly<Record<string, SeenTurn>>;
 
+export type OutboxState = "waiting" | "sending" | "refused" | "unknown";
+
+export type OutboxKind = "turn" | "steer";
+
+export interface OutboxEntry {
+	readonly operationId: string;
+	readonly operationIdSent?: boolean;
+	readonly threadId: string;
+	readonly kind: OutboxKind;
+	readonly expectedTurnId: string | null;
+	readonly text: string;
+	readonly attachments: Attachments;
+	readonly model: string;
+	readonly frozenModel?: string;
+	readonly state: OutboxState;
+	readonly released: boolean;
+	readonly held: boolean;
+}
+
+export const FOLLOWUP_LIMIT = 32;
+
+export function terminalTurnKey(threadId: string, turnId: string): string {
+	return `${threadId}:${turnId}`;
+}
+
+export function heldEntries(
+	outbox: readonly OutboxEntry[],
+	threadId: string,
+): readonly OutboxEntry[] {
+	return outbox.filter(
+		(entry) =>
+			entry.threadId === threadId &&
+			entry.state === "waiting" &&
+			!entry.released,
+	);
+}
+
+export function nextReadyEntry(
+	outbox: readonly OutboxEntry[],
+): OutboxEntry | undefined {
+	return outbox.find((entry) => entry.state === "waiting" && entry.released);
+}
+
+export function withEntryPatch(
+	outbox: readonly OutboxEntry[],
+	operationId: string,
+	patch: Partial<OutboxEntry>,
+): readonly OutboxEntry[] {
+	return outbox.map((entry) =>
+		entry.operationId === operationId ? { ...entry, ...patch } : entry,
+	);
+}
+
+export function withoutEntry(
+	outbox: readonly OutboxEntry[],
+	operationId: string,
+): readonly OutboxEntry[] {
+	return outbox.filter((entry) => entry.operationId !== operationId);
+}
+
+export function insertSteerEntry(
+	outbox: readonly OutboxEntry[],
+	entry: OutboxEntry,
+): readonly OutboxEntry[] {
+	const index = outbox.findIndex(
+		(existing) =>
+			existing.threadId === entry.threadId && existing.state === "waiting",
+	);
+	if (index === -1) return [...outbox, entry];
+	return [...outbox.slice(0, index), entry, ...outbox.slice(index)];
+}
+
+export function releaseOldestHeld(
+	outbox: readonly OutboxEntry[],
+	threadId: string,
+): readonly OutboxEntry[] {
+	const first = heldEntries(outbox, threadId)[0];
+	return first === undefined
+		? outbox
+		: withEntryPatch(outbox, first.operationId, { released: true });
+}
+
 export function runOnce(run: () => void): () => void {
 	let consumed = false;
 	return () => {

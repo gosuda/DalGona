@@ -504,6 +504,9 @@ export interface SandboxCapabilities {
 
 export interface CapabilitiesReadResult {
 	readonly sandbox: SandboxCapabilities | null;
+	readonly mutationReceipts: boolean;
+	readonly receiptMethods: readonly string[];
+	readonly nonNativeOperationIds: boolean;
 }
 
 export interface SandboxFallback {
@@ -559,6 +562,14 @@ export interface TurnStartResult {
 
 export interface TurnSteerResult {
 	readonly turnId: string;
+}
+
+export interface OperationReadResult {
+	readonly state: "reserved" | "running" | "succeeded" | "failed" | "unknown";
+	readonly method: string;
+	readonly result: unknown;
+	readonly errorText: string | null;
+	readonly expiresAt: string;
 }
 
 export interface InitializeInfo {

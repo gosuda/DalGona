@@ -49,6 +49,7 @@ var nativeFeatures = []nativeFeature{
 	{name: "requestCancellation", version: 1},
 	{name: "history", version: 1, methods: []string{"dalgona/history/open", "dalgona/history/page", "dalgona/history/content/read", "dalgona/history/close"}},
 	{name: "mutationReceipts", version: 1, methods: []string{"dalgona/operation/read"}},
+	{name: rpc.FeatureNonNativeOperationIds, version: 1},
 	{name: "imageRead", version: 1, methods: []string{"dalgona/item/image/read"}},
 	{name: "threadUnsubscribe", version: 1, methods: []string{"thread/unsubscribe", "dalgona/request/details/read"}},
 	{name: "auth", version: 1, methods: []string{"dalgona/auth/providers", "dalgona/auth/start", "dalgona/auth/submit", "dalgona/auth/status", "dalgona/auth/cancel", "dalgona/auth/logout"}},

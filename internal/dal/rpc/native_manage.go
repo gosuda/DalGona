@@ -57,15 +57,16 @@ const (
 )
 
 const (
-	FeatureRunnerManagement = "runnerManagement"
-	FeatureMCPConfig        = "mcpConfig"
-	FeatureAuth             = "auth"
-	FeatureWorkspace        = "workspace"
-	FeatureTerminal         = "terminal"
-	FeatureDiagnostics      = "diagnostics"
-	FeatureFailureRecords   = "failureRecords"
-	FeatureReporting        = "reporting"
-	FeatureMutationReceipts = "mutationReceipts"
+	FeatureRunnerManagement      = "runnerManagement"
+	FeatureMCPConfig             = "mcpConfig"
+	FeatureAuth                  = "auth"
+	FeatureWorkspace             = "workspace"
+	FeatureTerminal              = "terminal"
+	FeatureDiagnostics           = "diagnostics"
+	FeatureFailureRecords        = "failureRecords"
+	FeatureReporting             = "reporting"
+	FeatureMutationReceipts      = "mutationReceipts"
+	FeatureNonNativeOperationIds = "nonNativeOperationIds"
 )
 
 const (

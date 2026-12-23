@@ -50,6 +50,7 @@ import type {
 	ModelOption,
 	ModelPreset,
 	ModelSpendRow,
+	OperationReadResult,
 	PlanStep,
 	PresetItem,
 	PresetListResult,
@@ -823,6 +824,35 @@ export function parseTurnSteerResponse(value: unknown): TurnSteerResult {
 	return { turnId: requiredString(body, "turnId", "turn/steer") };
 }
 
+export function parseOperationReadResponse(
+	value: unknown,
+): OperationReadResult {
+	const label = "dalgona/operation/read";
+	const body = object(value, label);
+	const state = requiredString(body, "state", label);
+	if (
+		state !== "reserved" &&
+		state !== "running" &&
+		state !== "succeeded" &&
+		state !== "failed" &&
+		state !== "unknown"
+	) {
+		fail(label);
+	}
+	const error = body["error"];
+	const errorText =
+		isObject(error) && typeof error["message"] === "string"
+			? error["message"]
+			: null;
+	return {
+		state,
+		method: requiredString(body, "method", label),
+		result: body["result"],
+		errorText,
+		expiresAt: requiredString(body, "expiresAt", label),
+	};
+}
+
 export function parseKeywordsResponse(
 	value: unknown,
 ): readonly KeywordDefinition[] {
@@ -962,12 +992,32 @@ function parseSandboxCapabilities(value: unknown): SandboxCapabilities {
 export function parseCapabilitiesReadResponse(
 	value: unknown,
 ): CapabilitiesReadResult {
-	const body = object(value, "dalgona/capabilities/read");
+	const label = "dalgona/capabilities/read";
+	const body = object(value, label);
+	const features = isObject(body["features"]) ? body["features"] : {};
+	const mutationReceipts =
+		typeof features["mutationReceipts"] === "number" &&
+		features["mutationReceipts"] >= 1;
+	const nonNativeOperationIds =
+		typeof features["nonNativeOperationIds"] === "number" &&
+		features["nonNativeOperationIds"] >= 1;
+	const receiptMethods =
+		optionalStringList(body, "receiptMethods", label) ?? [];
 	const sandbox = body["sandbox"];
 	if (sandbox === undefined || sandbox === null) {
-		return { sandbox: null };
+		return {
+			sandbox: null,
+			mutationReceipts,
+			nonNativeOperationIds,
+			receiptMethods,
+		};
 	}
-	return { sandbox: parseSandboxCapabilities(sandbox) };
+	return {
+		sandbox: parseSandboxCapabilities(sandbox),
+		mutationReceipts,
+		nonNativeOperationIds,
+		receiptMethods,
+	};
 }
 
 function parseSettingValue(

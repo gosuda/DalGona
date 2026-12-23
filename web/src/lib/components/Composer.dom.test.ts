@@ -14,6 +14,7 @@ import { tick } from "svelte";
 import { afterEach, describe, expect, type Mock, test, vi } from "vitest";
 import { quoteText, type ShellRun } from "#lib/attachments.ts";
 import Composer from "#lib/components/Composer.svelte";
+import type { OutboxEntry } from "#lib/session/turns.ts";
 import { Session } from "#lib/session.svelte.ts";
 import { isBlank } from "#lib/text/validate.ts";
 import type { FileMatch } from "#lib/types.ts";
@@ -227,6 +228,141 @@ describe("follow-up queue", () => {
 			screen.getAllByRole("button", { name: "Remove" })[1] as HTMLElement,
 		);
 		expect(onRemoveFollowup).toHaveBeenCalledWith(1);
+	});
+
+	test("empty Enter sends the oldest held follow-up instead of the draft", async () => {
+		const onSendNextHeld = vi.fn();
+		const props = baseProps();
+		render(Composer, {
+			props: {
+				...props,
+				running: false,
+				followups: ["held one"],
+				onSendNextHeld,
+			},
+		});
+		const field = screen.getByRole("textbox", { name: "Message" });
+		await fireEvent.keyDown(field, { key: "Enter" });
+		expect(onSendNextHeld).toHaveBeenCalledTimes(1);
+		expect(props.onSend).not.toHaveBeenCalled();
+	});
+
+	test("unsent entries offer Send as new message, Check again, and Discard", async () => {
+		const onSendAsNew = vi.fn();
+		const onCheckAgain = vi.fn();
+		const onDiscardUnsent = vi.fn();
+		const unsent: OutboxEntry[] = [
+			{
+				operationId: "op-refused",
+				state: "refused",
+				threadId: "t1",
+				kind: "turn",
+				text: "refused text",
+				attachments: { texts: [], images: [] },
+				expectedTurnId: null,
+				model: "",
+				released: false,
+				held: false,
+			},
+			{
+				operationId: "op-unknown",
+				state: "unknown",
+				threadId: "t1",
+				kind: "turn",
+				text: "unknown text",
+				attachments: { texts: [], images: [] },
+				expectedTurnId: null,
+				model: "",
+				released: false,
+				held: false,
+			},
+		];
+		render(Composer, {
+			props: {
+				...baseProps(),
+				unsent,
+				onSendAsNew,
+				onCheckAgain,
+				onDiscardUnsent,
+			},
+		});
+		const list = screen.getByRole("list", { name: "Not sent follow-ups" });
+		expect(list.textContent).toContain("refused text");
+		expect(list.textContent).toContain("unknown text");
+		const clickInRow = async (
+			text: string,
+			name: string,
+			index: number,
+		): Promise<void> => {
+			const row = within(list)
+				.queryAllByRole("listitem")
+				.find((item) => item.textContent?.includes(text));
+			if (row) {
+				await fireEvent.click(within(row).getByRole("button", { name }));
+				return;
+			}
+			const buttons = within(list).getAllByRole("button", { name });
+			await fireEvent.click(buttons[index] as HTMLElement);
+		};
+		await clickInRow("refused text", "Send as new message", 0);
+		expect(onSendAsNew).toHaveBeenCalledTimes(1);
+		expect(onSendAsNew).toHaveBeenCalledWith("op-refused");
+		await clickInRow("unknown text", "Check again", 0);
+		expect(onCheckAgain).toHaveBeenCalledTimes(1);
+		expect(onCheckAgain).toHaveBeenCalledWith("op-unknown");
+		await clickInRow("refused text", "Discard", 0);
+		expect(onDiscardUnsent).toHaveBeenLastCalledWith("op-refused");
+		await clickInRow("unknown text", "Discard", 1);
+		expect(onDiscardUnsent).toHaveBeenCalledTimes(2);
+		expect(onDiscardUnsent).toHaveBeenLastCalledWith("op-unknown");
+	});
+
+	test("unsent entries stay visible in the compact layout without opening Options", async () => {
+		vi.stubGlobal("matchMedia", (query: string) => ({
+			matches: query.includes("28rem"),
+			media: query,
+			onchange: null,
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+			addListener: vi.fn(),
+			removeListener: vi.fn(),
+			dispatchEvent: vi.fn(() => false),
+		}));
+		try {
+			const unsent: OutboxEntry[] = [
+				{
+					operationId: "op-unknown",
+					state: "unknown",
+					threadId: "t1",
+					kind: "turn",
+					text: "compact unsent",
+					attachments: { texts: [], images: [] },
+					expectedTurnId: null,
+					model: "",
+					released: false,
+					held: false,
+				},
+			];
+			render(Composer, {
+				props: {
+					...baseProps(),
+					running: false,
+					followups: ["held hidden"],
+					unsent,
+				},
+			});
+			const options = screen.getByRole("button", { name: "Options" });
+			expect(options.getAttribute("aria-expanded")).not.toBe("true");
+			expect(
+				screen.getByRole("list", { name: "Not sent follow-ups" }).textContent,
+			).toContain("compact unsent");
+			expect(
+				screen.queryByRole("list", { name: "Queued follow-ups" }),
+			).toBeNull();
+			expect(document.body.textContent).not.toContain("held hidden");
+		} finally {
+			vi.unstubAllGlobals();
+		}
 	});
 });
 

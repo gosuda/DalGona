@@ -551,13 +551,15 @@ Idempotent connection-owned cleanup is excluded.
 That exclusion covers history close, unsubscribe, auth cancel, workspace unwatch, and upload abort.
 It also covers workspace close and terminal attachment detach under R11 and R12.
 Those calls release existing resources and never create a replacement effect.
-Negotiated existing mutations accept `dalgonaOperationId`.
-This member is legal only after `mutationReceipts:1` and exact method membership in `receiptMethods`.
+Covered mutations accept `dalgonaOperationId`. That member is legal only after `mutationReceipts:1` is advertised and the method appears in `receiptMethods`.
+Non-native clients may send it only on `turn/start` and `turn/steer`.
+Other covered mutations require the `dalgonaNative` capability for sending it.
+Servers that accept `dalgonaOperationId` from non-native clients on `turn/start` and `turn/steer` MUST advertise `nonNativeOperationIds:1` in `features`. Older servers advertise `mutationReceipts:1` and `receiptMethods` without this feature. They reject operation ids from non-native clients. A non-native client MUST omit `dalgonaOperationId` unless `mutationReceipts:1`, exact method membership in `receiptMethods`, and `nonNativeOperationIds:1` all hold.
 
 Covered existing methods are `thread/start`, `thread/name/set`, `thread/archive`, `thread/unarchive`, `thread/compact/start`, `thread/revert`, and `thread/fork`.
 They also include `turn/start`, `turn/steer`, `turn/interrupt`, `review/start`, `dalgona/thread/leaf/set`, the advisor mutations, and `dalgona/mail/set`.
 Both config write methods and both remote management mutations are covered.
-The new `thread/clear` method uses `dalgonaOperationId` under the same negotiation rules.
+The new `thread/clear` method uses `dalgonaOperationId` after `mutationReceipts:1` is advertised. Sending `dalgonaOperationId` on `thread/clear` requires the `dalgonaNative` capability.
 Native clients MUST NOT assume older backends honor an ignored operation identifier.
 
 The server reserves an operation identifier and canonical parameter digest durably before dispatching its external effect.
