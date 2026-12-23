@@ -45,6 +45,7 @@ import {
 	patchChangesFor,
 	recordPatchChanges,
 	recordThreadTurn,
+	reduceNotification,
 	threadRootLookup,
 	transcriptForThread,
 } from "./reducer";
@@ -231,6 +232,59 @@ export interface CapturedOffer {
 	readonly changes: readonly FileChange[] | null;
 }
 
+interface ReplyFlight {
+	readonly threadId: string;
+	readonly observed: AppNotification[];
+}
+
+function isTurnBoundary({ type }: AppNotification): boolean {
+	return type === "turnStarted" || type === "turnCompleted";
+}
+
+function hasEnded(thread: ThreadDetail, turnId: string): boolean {
+	return thread.turns.some(
+		(turn) => turn.id === turnId && turn.status !== "inProgress",
+	);
+}
+
+function startedUnlisted(
+	thread: ThreadDetail,
+	observed: readonly AppNotification[],
+): boolean {
+	return observed.some(
+		(notification) =>
+			notification.type === "turnStarted" &&
+			!thread.turns.some((turn) => turn.id === notification.turn.id),
+	);
+}
+
+function reflectedIn(
+	thread: ThreadDetail,
+	snapshot: TranscriptState,
+	notification: AppNotification,
+): boolean {
+	switch (notification.type) {
+		case "turnStarted":
+		case "turnCompleted":
+			return hasEnded(thread, notification.turn.id);
+		case "error":
+			return hasEnded(thread, notification.turnId);
+		case "delta": {
+			const index = snapshot.itemIndex?.get(
+				itemKey(notification.turnId, notification.itemId),
+			);
+			const item = index === undefined ? undefined : snapshot.items[index];
+			return (
+				item !== undefined &&
+				(("text" in item && item.text !== "") ||
+					("output" in item && item.output !== ""))
+			);
+		}
+		default:
+			return false;
+	}
+}
+
 export class Session {
 	private readonly conn: ConnectionDriver;
 	private readonly applyThemeSetting: (setting: ThemeSetting) => void;
@@ -249,6 +303,7 @@ export class Session {
 	private submittedTurnSeq = 0;
 	private acceptedTurnSeq = 0;
 	private seenTurns: SeenTurns = {};
+	private readonly replyFlights = new Set<ReplyFlight>();
 	private panelGeneration = 0;
 	private noticeSeq = 0;
 	private insertSeq = 0;
@@ -340,7 +395,11 @@ export class Session {
 	notices: readonly Notice[] = $state.raw([]);
 	private refusalId: number | null = null;
 	private pendingResume: string | null = null;
-	private resuming: { threadId: string; picks: EffortPicks } | null = null;
+	private resuming: {
+		threadId: string;
+		picks: EffortPicks;
+		observed: AppNotification[];
+	} | null = null;
 	private settingsNoticeId: number = $state(0);
 	settingsConflict: boolean = $state(false);
 	settingsFailure: Notice | undefined = $derived(
@@ -1490,7 +1549,12 @@ export class Session {
 	): Promise<void> {
 		const selection = this.beginSelection("resume", source);
 		const seenTurn = this.seenTurns[threadId];
-		const resume = { threadId, picks: noEffortPicks };
+		const flight = this.trackReply(threadId);
+		const resume = {
+			threadId,
+			picks: noEffortPicks,
+			observed: flight.observed,
+		};
 		this.resuming = resume;
 		try {
 			const result = await this.conn
@@ -1509,9 +1573,10 @@ export class Session {
 			this.clearRefusal();
 			this.activeThreadId = threadId;
 			this.openCwd = result.cwd;
-			this.installSnapshot(
-				transcriptForThread(result.thread, this.knownChildren),
-			);
+			if (result.usage !== null) {
+				this.usage = { ...this.usage, [threadId]: result.usage };
+			}
+			this.installSnapshot(result.thread, flight.observed);
 			this.seenTurns = recordRepliedTurn(
 				this.seenTurns,
 				threadId,
@@ -1522,16 +1587,18 @@ export class Session {
 			this.advisor = { kind: "unknown" };
 			if (source === "user" || source === "refresh") this.clearErrorsOnOpen();
 			this.threadStatus = result.status;
-			if (result.usage !== null) {
-				this.usage = { ...this.usage, [threadId]: result.usage };
-			}
 			this.selectedModel = result.status.model || this.selectedModel;
 			void this.loadAdvisor(threadId);
 			if (result.thread.turns.length === 0) {
-				await this.readThread(threadId, selection);
+				await this.readThread(threadId, selection, flight.observed);
 				if (selection !== this.selectionGeneration) return;
 			}
-			this.effortPicks = withSeed(resume.picks, threadId, result.turnEffort);
+			const unlisted = startedUnlisted(result.thread, flight.observed);
+			this.effortPicks = withSeed(
+				resume.picks,
+				threadId,
+				unlisted ? null : result.turnEffort,
+			);
 		} catch (error) {
 			if (selection === this.selectionGeneration) {
 				this.reportFailure(
@@ -1548,6 +1615,7 @@ export class Session {
 				}
 			}
 		} finally {
+			this.replyFlights.delete(flight);
 			if (selection === this.selectionGeneration) {
 				this.resuming = null;
 				this.loadingTranscript = false;
@@ -1576,7 +1644,7 @@ export class Session {
 			this.activeThreadId = threadId;
 			this.openCwd = result.cwd;
 			this.effortPicks = noEffortPicks;
-			this.installSnapshot(transcriptForThread(result.thread));
+			this.installSnapshot(result.thread);
 			this.syncShownRequest();
 			this.threadStatus = result.status;
 			if (this.draftSandboxMode !== null) {
@@ -1646,6 +1714,7 @@ export class Session {
 			sandboxOverride === null
 				? undefined
 				: sandboxPolicyForMode(sandboxOverride);
+		const flight = this.trackReply(threadId);
 		try {
 			const result = await this.conn.requireClient().call(
 				"turn/start",
@@ -1663,19 +1732,17 @@ export class Session {
 			this.sentTexts = [...this.sentTexts, text];
 			if (!isCurrent()) return true;
 			this.acceptedTurnSeq = submission;
-			const started = applyOpenThreadNotification(
-				{
-					transcript: this.transcript,
-					knownChildren: this.knownChildren,
-					activeThreadId: this.activeThreadId,
-				},
-				{
+			if (!flight.observed.some(isTurnBoundary)) {
+				const started: AppNotification = {
 					type: "turnStarted",
 					threadId,
 					turn: result.turn,
-				},
-			);
-			this.transcript = started.transcript;
+				};
+				if (this.resuming?.threadId === threadId) {
+					this.resuming.observed.push(started);
+				}
+				this.transcript = reduceNotification(this.transcript, started);
+			}
 			this.seenTurns = recordRepliedTurn(
 				this.seenTurns,
 				threadId,
@@ -1708,6 +1775,8 @@ export class Session {
 				() => void this.startTurn({ ...draft, model }),
 			);
 			return false;
+		} finally {
+			this.replyFlights.delete(flight);
 		}
 	}
 
@@ -2307,18 +2376,6 @@ export class Session {
 			: Object.freeze([...offered]);
 	}
 
-	private installSnapshot(snapshot: TranscriptState): void {
-		this.transcript = snapshot;
-		this.hasConnectionSnapshot = true;
-		for (const request of this.requests) {
-			if (
-				request.method === "item/fileChange/requestApproval" &&
-				request.threadId === snapshot.threadId
-			)
-				this.captureOffer(request);
-		}
-	}
-
 	private transcriptChanges(
 		request: ServerRequest,
 	): readonly FileChange[] | null {
@@ -2705,7 +2762,69 @@ export class Session {
 		}
 	}
 
-	private async readThread(threadId: string, selection: number): Promise<void> {
+	private trackReply(threadId: string): ReplyFlight {
+		const flight: ReplyFlight = { threadId, observed: [] };
+		this.replyFlights.add(flight);
+		return flight;
+	}
+
+	private observe(notification: AppNotification): void {
+		if (!("threadId" in notification)) return;
+		for (const flight of this.replyFlights) {
+			if (flight.threadId === notification.threadId) {
+				flight.observed.push(notification);
+			}
+		}
+	}
+
+	private installSnapshot(
+		thread: ThreadDetail,
+		observed: readonly AppNotification[] = [],
+	): void {
+		const snapshot = transcriptForThread(thread, this.knownChildren);
+		let transcript = snapshot;
+		for (const notification of observed) {
+			if (reflectedIn(thread, snapshot, notification)) continue;
+			transcript = reduceNotification(transcript, notification);
+			this.replayThreadFact(notification);
+		}
+		this.transcript = transcript;
+		this.hasConnectionSnapshot = true;
+		for (const request of this.requests) {
+			if (
+				request.method === "item/fileChange/requestApproval" &&
+				request.threadId === transcript.threadId
+			)
+				this.captureOffer(request);
+		}
+	}
+
+	private replayThreadFact(notification: AppNotification): void {
+		switch (notification.type) {
+			case "turnStarted":
+			case "turnCompleted":
+				this.threadTurnOutcomes = recordThreadTurn(
+					this.threadTurnOutcomes,
+					notification.threadId,
+					notification.turn.status,
+				);
+				return;
+			case "threadStatus":
+				this.effects.threadStatus(notification);
+				return;
+			case "threadName":
+				this.effects.threadName(notification);
+				return;
+			case "tokenUsage":
+				this.effects.tokenUsage(notification);
+		}
+	}
+
+	private async readThread(
+		threadId: string,
+		selection: number,
+		observed: readonly AppNotification[],
+	): Promise<void> {
 		const seenTurn = this.seenTurns[threadId];
 		const thread = await this.conn
 			.requireClient()
@@ -2720,7 +2839,7 @@ export class Session {
 			thread.summary.id,
 			lastTurnStatus(thread),
 		);
-		this.installSnapshot(transcriptForThread(thread, this.knownChildren));
+		this.installSnapshot(thread, observed);
 		this.seenTurns = recordRepliedTurn(
 			this.seenTurns,
 			threadId,
@@ -2897,6 +3016,7 @@ export class Session {
 	}
 
 	private handleNotification(notification: AppNotification): void {
+		this.observe(notification);
 		const previous = this.transcript;
 		const update = applyOpenThreadNotification(
 			{

@@ -217,6 +217,10 @@ The header MUST retain the full title as text and as a `title` attribute.
 Status MUST disclose the full thread title by touch and keyboard. The heading MUST show at least twelve characters or the whole title when shorter.
 The client MUST map thread status `notLoaded` to idle and display `Ready` when no completed turn is known.
 A `turn/started` notification for a turn already shown as `Done`, `Stopped`, or `Failed` MUST NOT replace that status or clear its error.
+A `thread/resume`, `thread/read`, or `turn/start` response MUST NOT undo a notification that arrived while its request was pending.
+A `turn/start` response MUST NOT mark a turn as running when `turn/started` or `turn/completed` arrived while its request was pending.
+Deltas that arrived while the request was pending MUST NOT extend text that the response already holds.
+Applying those notifications to a response MUST NOT send a queued follow-up again.
 
 The client MUST keep the highest applied `seq` for each thread. It MUST ignore a `thread/status/changed` whose `seq` is lower, as `docs/dal/spec/protocol.md` requires.
 

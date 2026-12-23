@@ -5760,3 +5760,388 @@ describe("late thread action replies", () => {
 		session.stop();
 	});
 });
+
+function live(
+	method: string,
+	params: Record<string, JsonValue>,
+): AppNotification {
+	const parsed = parseNotification({ method, params });
+	if (parsed === null) throw new Error(`${method} did not parse`);
+	return parsed;
+}
+
+function liveItem(
+	phase: "started" | "completed",
+	item: JsonValue,
+): AppNotification {
+	return live(`item/${phase}`, {
+		threadId: "t1",
+		turnId: "turn-1",
+		item,
+		startedAtMs: 1,
+		completedAtMs: 1,
+	});
+}
+
+function textDelta(
+	turnId: string,
+	itemId: string,
+	delta: string,
+	threadId = "t1",
+): AppNotification {
+	return live("item/agentMessage/delta", { threadId, turnId, itemId, delta });
+}
+
+function outputDelta(itemId: string, delta: string): AppNotification {
+	return live("item/commandExecution/outputDelta", {
+		threadId: "t1",
+		turnId: "turn-1",
+		itemId,
+		delta,
+	});
+}
+
+function agentText(id: string, text: string): JsonValue {
+	return { type: "agentMessage", id, text };
+}
+
+function commandItem(status: string, output: string): JsonValue {
+	return {
+		type: "commandExecution",
+		id: "c1",
+		command: "ls",
+		status,
+		aggregatedOutput: output,
+	};
+}
+
+function resumeWithTurns(
+	turnsOf: (threadId: string) => JsonValue,
+): (params: JsonValue) => Record<string, JsonValue> {
+	return (params) => ({
+		...resumeAnswer("none")(params),
+		thread: thread(threadIdOf(params), turnsOf(threadIdOf(params))),
+	});
+}
+
+function usageOf(tokens: number): JsonValue {
+	const breakdown = {
+		totalTokens: tokens,
+		inputTokens: tokens,
+		cachedInputTokens: 0,
+		cacheWriteInputTokens: 0,
+		outputTokens: 0,
+		reasoningOutputTokens: 0,
+	};
+	return { last: breakdown, total: breakdown };
+}
+
+function contents(session: Session): string[][] {
+	return session.transcript.items.map((item) => [
+		item.id,
+		"text" in item ? item.text : "output" in item ? item.output : "",
+	]);
+}
+
+function startsTurns(sent: JsonValue[]): Answer {
+	return (params) => {
+		sent.push(params);
+		return {
+			turn: {
+				id: `turn-${sent.length + 1}`,
+				status: "inProgress",
+				items: [],
+			},
+		};
+	};
+}
+
+describe("replies older than live events", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.stubGlobal("history", { replaceState: vi.fn() });
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	test("a resume reply keeps a completion that arrived first and sends one follow-up", async () => {
+		const starts: JsonValue[] = [];
+		const resume = resumeWithTurns(() => [
+			{
+				id: "turn-1",
+				status: "inProgress",
+				items: [commandItem("inProgress", "")],
+			},
+		]);
+		const { dial, ports } = fakeDial("none", {
+			"thread/resume": (params) => ({
+				...resume(params),
+				turnEffort: "low",
+				turnEffortAuto: true,
+			}),
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t1");
+		session.queueFollowup("first");
+		session.queueFollowup("second");
+		const port = portAt(ports, 0);
+		const reply = Promise.withResolvers<void>();
+		holdMethod(port, "thread/resume", reply.promise);
+		const selecting = session.selectThread("t1");
+		port.deliver(liveItem("completed", commandItem("completed", "done")));
+		port.deliver(completion("t1", "turn-1"));
+		await settle();
+
+		reply.resolve();
+		await selecting;
+		await settle();
+		expect(session.transcript.items).toEqual([
+			expect.objectContaining({ status: "completed", output: "done" }),
+		]);
+		expect(session.transcript.turnId).toBe("turn-2");
+		expect(session.running).toBe(true);
+		expect(session.effortPick).toBeNull();
+		expect(session.queuedFollowups).toEqual(["second"]);
+		expect(starts).toHaveLength(1);
+		session.stop();
+	});
+
+	test("a resume reply keeps the name, status, usage and outcome reported first", async () => {
+		const { dial, ports } = fakeDial("none", {
+			"thread/resume": (params) => ({
+				...resumeAnswer("none")(params),
+				thread: {
+					...thread("t1", [{ id: "turn-1", status: "inProgress", items: [] }]),
+					name: "Old name",
+					status: { type: "active" },
+				},
+				tokenUsage: usageOf(1),
+			}),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t1");
+		const port = portAt(ports, 0);
+		const reply = Promise.withResolvers<void>();
+		holdMethod(port, "thread/resume", reply.promise);
+		const selecting = session.selectThread("t1");
+		port.deliver(completion("t1", "turn-1"));
+		port.deliver(statusNotice(5, "idle"));
+		port.deliver(
+			live("thread/name/updated", { threadId: "t1", threadName: "New name" }),
+		);
+		port.deliver(
+			live("thread/tokenUsage/updated", {
+				threadId: "t1",
+				turnId: "turn-1",
+				tokenUsage: usageOf(9),
+			}),
+		);
+
+		reply.resolve();
+		await selecting;
+		expect(session.threads.find((entry) => entry.id === "t1")).toMatchObject({
+			title: "New name",
+			status: "idle",
+		});
+		expect(session.usage).toHaveProperty(["t1", "total", "totalTokens"], 9);
+		expect(turnOutcome(session, "t1")).toBe("completed");
+		session.stop();
+	});
+
+	test.each([
+		["is still running", false],
+		["has completed", true],
+	])(
+		"an empty fallback read keeps a new turn and its text when the turn %s",
+		async (_, completed) => {
+			const { dial, ports } = fakeDial("none");
+			const session = new Session(dial);
+			await startConnected(session);
+			const port = portAt(ports, 0);
+			const read = Promise.withResolvers<void>();
+			holdMethod(port, "thread/read", read.promise);
+			const selecting = session.selectThread("t1");
+			await settle();
+			port.deliver(turnStarted("t1", "turn-2"));
+			port.deliver(textDelta("turn-2", "a1", "Hello"));
+			if (completed) port.deliver(completion("t1", "turn-2"));
+
+			read.resolve();
+			await selecting;
+			expect(contents(session)).toEqual([["a1", "Hello"]]);
+			expect(session.transcript.turnId).toBe("turn-2");
+			expect(session.running).toBe(!completed);
+			expect(turnOutcome(session, "t1")).toBe(
+				completed ? "completed" : undefined,
+			);
+			session.stop();
+		},
+	);
+
+	test("history and live items that overlap keep one copy each, in order", async () => {
+		const { dial, ports } = fakeDial("none", {
+			"thread/resume": resumeWithTurns((id) =>
+				id === "t1"
+					? [
+							{ id: "turn-0", status: "failed", items: [] },
+							{
+								id: "turn-1",
+								status: "inProgress",
+								items: [
+									agentText("a1", "Hello"),
+									commandItem("inProgress", ""),
+								],
+							},
+						]
+					: [],
+			),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t2");
+		const port = portAt(ports, 0);
+		const reply = Promise.withResolvers<void>();
+		holdMethod(port, "thread/resume", reply.promise);
+		const selecting = session.selectThread("t1");
+		port.deliver(turnStarted("t1", "turn-0"));
+		port.deliver(
+			live("error", {
+				threadId: "t1",
+				turnId: "turn-0",
+				error: { message: "boom" },
+				willRetry: false,
+			}),
+		);
+		port.deliver(completion("t1", "turn-0"));
+		port.deliver(liveItem("started", agentText("a1", "")));
+		port.deliver(textDelta("turn-1", "a1", "Hel"));
+		port.deliver(textDelta("turn-1", "a1", "lo"));
+		port.deliver(liveItem("started", commandItem("inProgress", "")));
+		port.deliver(outputDelta("c1", "ok\n"));
+		port.deliver(textDelta("turn-1", "a2", "Next"));
+
+		reply.resolve();
+		await selecting;
+		expect(contents(session)).toEqual([
+			["a1", "Hello"],
+			["c1", "ok\n"],
+			["a2", "Next"],
+		]);
+		expect(session.transcript.turnId).toBe("turn-1");
+		expect(session.running).toBe(true);
+		expect(session.transcript.error).toBeNull();
+		session.stop();
+	});
+
+	test("a switch while a reply is pending keeps the newest thread's live turn", async () => {
+		const { dial, ports } = fakeDial("none");
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t1");
+		const port = portAt(ports, 0);
+		const reply = Promise.withResolvers<void>();
+		holdMethod(port, "thread/resume", reply.promise);
+		const first = session.selectThread("t1");
+		const second = session.selectThread("t2");
+		port.deliver(turnStarted("t1", "turn-2"));
+		port.deliver(textDelta("turn-2", "a1", "one"));
+		port.deliver(turnStarted("t2", "turn-9"));
+		port.deliver(textDelta("turn-9", "b1", "two", "t2"));
+
+		reply.resolve();
+		await Promise.all([first, second]);
+		expect(session.activeThreadId).toBe("t2");
+		expect(contents(session)).toEqual([["b1", "two"]]);
+		expect(session.transcript.turnId).toBe("turn-9");
+		expect(session.running).toBe(true);
+		session.stop();
+	});
+
+	test("a reconnect keeps order and adds no text twice", async () => {
+		let turns: JsonValue = [{ id: "turn-1", status: "inProgress", items: [] }];
+		const opening = Promise.withResolvers<void>();
+		const { dial, ports } = fakeDial(
+			"none",
+			{ "thread/resume": resumeWithTurns(() => turns) },
+			(index) => (index === 1 ? opening.promise : "open"),
+		);
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t1");
+		portAt(ports, 0).deliver(textDelta("turn-1", "a1", "Hel"));
+		portAt(ports, 0).drop();
+		const connecting = session.connect();
+		const port = portAt(ports, 1);
+		const reply = Promise.withResolvers<void>();
+		holdMethod(port, "thread/resume", reply.promise);
+		turns = [
+			{
+				id: "turn-1",
+				status: "inProgress",
+				items: [agentText("a1", "Hello"), commandItem("inProgress", "")],
+			},
+		];
+		opening.resolve();
+		await settle();
+		expect(session.loadingTranscript).toBe(true);
+		port.deliver(textDelta("turn-1", "a1", "lo"));
+		port.deliver(outputDelta("c1", "two\n"));
+		port.deliver(textDelta("turn-1", "a2", "Next"));
+
+		reply.resolve();
+		await connecting;
+		await settle();
+		expect(contents(session)).toEqual([
+			["a1", "Hello"],
+			["c1", "two\n"],
+			["a2", "Next"],
+		]);
+		session.stop();
+	});
+
+	test.each([
+		["is running", false],
+		["has also completed", true],
+	])(
+		"a late turn/start reply does not revive its turn once a newer turn %s",
+		async (_, completed) => {
+			const starts: JsonValue[] = [];
+			const { dial, ports } = fakeDial("none", {
+				"turn/start": startsTurns(starts),
+			});
+			const session = new Session(dial);
+			await startConnected(session);
+			await session.selectThread("t1");
+			const port = portAt(ports, 0);
+			const first = Promise.withResolvers<void>();
+			holdMethod(port, "turn/start", first.promise);
+			const sendingFirst = session.sendMessage("one");
+			port.deliver(turnStarted("t1", "turn-2"));
+			port.deliver(completion("t1", "turn-2"));
+			first.resolve();
+			await sendingFirst;
+			expect(session.running).toBe(false);
+
+			const second = Promise.withResolvers<void>();
+			holdMethod(port, "turn/start", second.promise);
+			const sendingSecond = session.sendMessage("two");
+			port.deliver(turnStarted("t1", "turn-3"));
+			port.deliver(completion("t1", "turn-3"));
+			port.deliver(turnStarted("t1", "turn-4"));
+			if (completed) port.deliver(completion("t1", "turn-4"));
+
+			second.resolve();
+			await sendingSecond;
+			expect(starts).toHaveLength(2);
+			expect(session.transcript.turnId).toBe("turn-4");
+			expect(session.running).toBe(!completed);
+			session.stop();
+		},
+	);
+});
