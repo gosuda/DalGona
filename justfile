@@ -661,8 +661,61 @@ verify-go: fmt-check vet lint test vuln driftgate
 verify-native-build:
     go build ./...
 
-verify-native-test:
-    go test -count=1 ./...
+verify-native-test scope="all":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    failed=0
+    require_pass() {
+        local package=$1 name out pattern
+        shift
+        pattern="^($(IFS='|'; echo "$*"))\$"
+        out=$(go test -v -count=1 -timeout 5m -run "$pattern" "$package" 2>&1) || failed=1
+        printf '%s\n' "$out"
+        for name in "$@"; do
+            if ! grep -q "^--- PASS: $name (" <<<"$out"; then
+                printf 'verify-native-test: %s %s did not pass\n' "$package" "$name" >&2
+                failed=1
+            fi
+        done
+    }
+    case "{{ scope }}" in
+        all)
+            go test -count=1 ./...
+            ;;
+        darwin)
+            require_pass ./cmd/internal/herdr \
+                TestWaitDelayStopsDescendantAfterLeaderExits \
+                TestFIFOClosedWriterNeedsNoPoll \
+                TestFIFOReleaseMarkerSurvivesInterruptedReadAndPoll \
+                TestFIFOInterruptedPollsKeepOriginalDeadline \
+                TestFIFOSilentWriterIsNotEOF
+            ;;
+        windows)
+            require_pass ./internal/dal/app \
+                TestBackgroundJobSurvivesModelSwitchOnSameThread \
+                TestBackgroundJobFinalPollRetiresNormallyExitedWorker
+            require_pass ./internal/dal/syntax \
+                TestQueryFlowMaskedPathRejectsLiteralCollisionAndSymbolOverride
+            require_pass ./internal/dal/tui \
+                TestToolSummaryLinksLiteralButNotSynthesizedFileName \
+                TestDraftEraseReportsCacheLostAfterSave \
+                TestColourOffKeepsLiveTagReverseOnDumbTerminal
+            require_pass ./internal/dal/model/claudesub \
+                TestIsolatedConfigDirAndEnvSanitization \
+                TestConfigDirFollowsSymlinkedAncestorsAboveRoot \
+                TestAuthStatusNegativeControlsAndLogin \
+                TestFakeLoginRejectsFixtureWriteFailure \
+                TestLoginDrainsStdoutBeforeWaitAcrossFastExits
+            require_pass ./internal/dal/model/cursor \
+                TestZeroTokenResourceExhaustedRotatesConversationIDAndPersists
+            require_pass ./internal/dalgona/daemon TestWindowsFileURIPathDropsSlashBeforeDriveLetter TestFileURIToPathReturnsRootRelativePathOnHost
+            ;;
+        *)
+            printf 'verify-native-test: unknown scope %s\n' "{{ scope }}" >&2
+            exit 2
+            ;;
+    esac
+    exit "$failed"
 
 verify-shared: hashline-model spec-style docs-links web-check cf-check
 
