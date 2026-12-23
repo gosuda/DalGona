@@ -268,6 +268,7 @@ The document title MUST be `dalgona · <title> · <state>`, with the same state 
 - A later turn change MUST NOT repeat an unchanged review.
 - When a waiting request clears, the status region MUST replace its prompt with the current turn state or a new review.
 - Items with `waitingOnRequest` or `awaitingApproval` MUST show `Waiting`. A status alone MUST NOT offer a reply.
+- While an unsent question or approval holds the open thread's running turn, the live row MUST show the `Waiting` state and `for your reply`. It MUST keep `Working · new output appears here` while another call of that turn runs. A request of another thread or a subagent MUST NOT change the row.
 - Other recognized item states use the [client state words](../../dal/decisions/client-state-words.md). Unrecognized public states retain their text.
 - Unknown item kinds show their type in plain words, such as `Web search`.
 - A `dynamicToolCall` item with tool `advisor` shows as a note card: `advisor · <severity>: <note>`. The note is the text of `contentItems`. The severity is always text. The card's inline-start border marks the severity as a second cue.
@@ -434,7 +435,9 @@ A structured card MUST show one question at a time, its position, header, prompt
 Only explicit defaults MAY preselect or recommend an answer. Option order MUST NOT imply a recommendation.
 The countdown MUST start at `max(0, expiresAt - serverTime)` on receipt and subtract elapsed monotonic time.
 Waiting in the queue, switching threads, editing, and correction MUST NOT restart it.
-The card MUST show `Recommendations apply at timeout` through Review and correction.
+The card MUST show `Recommendations apply at timeout` when any question of the offer has a recommendation.
+Otherwise it MUST show `No choice is made at timeout`.
+The card MUST keep that line through Review and correction.
 At zero, an unsent card MUST show `Waiting for the host` and send neither answers nor dismissal.
 Only the host decides expiry.
 

@@ -9,10 +9,12 @@ import TextRow from "#lib/components/rows/TextRow.svelte";
 import ThinkingRow from "#lib/components/rows/ThinkingRow.svelte";
 import ToolCard from "#lib/components/rows/ToolCard.svelte";
 import type { RowProps } from "#lib/components/rows/types.ts";
+import StateTag from "#lib/components/StateTag.svelte";
 import { handoffFocus, messageOrTranscript } from "#lib/focus.ts";
 import { isImeKey } from "#lib/ime.ts";
 import {
 	initialScrollFollow,
+	itemDisplayStatus,
 	itemKey,
 	onJumpToLatest,
 	onScrollPosition,
@@ -40,6 +42,7 @@ import type {
 import {
 	isLiveItem,
 	isPrivateAsk,
+	isToolItem,
 	presentRow,
 	type Verbosity,
 } from "#lib/verbosity.ts";
@@ -54,6 +57,7 @@ interface Props {
 	connected: boolean;
 	loading: boolean;
 	awaitingApproval: ReadonlySet<string>;
+	replyPending?: ReadonlySet<string>;
 	questionFacts?: ReadonlyMap<string, QuestionFact>;
 	childThreadIds: readonly string[];
 	threads: readonly ThreadSummary[];
@@ -96,6 +100,7 @@ let {
 	connected,
 	loading,
 	awaitingApproval,
+	replyPending = new Set<string>(),
 	childThreadIds,
 	threads,
 	userAgent,
@@ -117,6 +122,14 @@ let {
 let viewport = $state<HTMLElement>();
 let inner = $state<HTMLElement>();
 let running = $derived(turnStatus === "inProgress");
+const blockedOnUser = $derived(
+	replyPending.size > 0 &&
+		!items.some(
+			(item) =>
+				isToolItem(item) &&
+				itemDisplayStatus(item, threadId, replyPending) === "inProgress",
+		),
+);
 const priorityAnnouncement = $derived.by(() => {
 	if (loading) return "Loading transcript…";
 	if (turnStatus === "failed") return error ? `Failed: ${error}` : "Failed";
@@ -659,7 +672,9 @@ function jumpToLatest(): void {
 		{/if}
 		<PlanPanel {plan} />
 
-		{#if running}
+		{#if running && blockedOnUser}
+			<p class="turn-outcome prose"><StateTag state="awaitingApproval" /> for your reply</p>
+		{:else if running}
 			<p class="turn-outcome prose">
 				{error ? `Retrying after an error: ${error}` : "Working · new output appears here"}
 			</p>

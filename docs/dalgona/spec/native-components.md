@@ -224,6 +224,9 @@ Repeated thread identifiers on different endpoints MUST remain distinct.
 Notifications MUST update only their named endpoint, thread, and turn.
 Nested calls MUST appear directly after their owning `eval` row.
 Rows MUST be selected by item kind rather than tool name.
+While an unanswered question or approval holds the running turn, the live row MUST read `? Waiting for your reply`.
+It MUST keep `Working · new output appears here` while another call of that turn runs. A question or approval whose turn is not yet read MUST hold the running turn, even while another call runs.
+A request of another thread or a subagent MUST NOT change the row.
 
 History loading MUST use the bounded history contract in [native protocol](native-protocol.md).
 Virtualization, anchor retention, selection, and full-content access MUST satisfy [native documents](native-documents.md).
@@ -894,6 +897,8 @@ An active IME composition MUST retain its candidate-selection keys.
 
 A structured countdown MUST display the remaining time under [native protocol](native-protocol.md#r06-detachment-and-decisions).
 Only the host MUST decide expiry.
+The card and its heading description MUST say `Recommendations apply at timeout` when any question of the offer has a recommendation.
+Otherwise they MUST say `No choice is made at timeout`.
 At zero, the card MUST say `Waiting for dalgona`, disable actions, and retain the draft without sending it.
 Timeout MUST NOT submit defaults or drafts or recall a response already dispatched before expiry.
 A recommendation or timeout MUST NOT grant permission or select an action.

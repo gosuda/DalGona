@@ -81,8 +81,15 @@ func DecisionOptionNoteField(source string) string {
 	return strings.Replace("optionNotes.{source}", "{source}", source, 1)
 }
 
-func DecisionHeadingDescription(kicker, status string) string {
-	return strings.NewReplacer("{kicker}", kicker, "{status}", status).Replace("{kicker}. {status}. Recommendations apply at timeout.")
+func DecisionTimeoutNotice(recommended bool) string {
+	if recommended {
+		return "Recommendations apply at timeout"
+	}
+	return "No choice is made at timeout"
+}
+
+func DecisionHeadingDescription(kicker, status, notice string) string {
+	return strings.NewReplacer("{kicker}", kicker, "{status}", status, "{notice}", notice).Replace("{kicker}. {status}. {notice}.")
 }
 
 func DecisionPreviewName(label string) string {

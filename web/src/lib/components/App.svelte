@@ -1121,6 +1121,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				onStart={() => void session.createThread()}
 				loading={session.loadingTranscript}
 				awaitingApproval={session.awaitingApproval}
+				replyPending={session.replyPending}
 				questionFacts={session.questionFacts}
 				verbosity={session.verbosity}
 				readOutput={(itemId, offset) => session.readItemOutput(itemId, offset)}

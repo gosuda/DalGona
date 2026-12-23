@@ -15,6 +15,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
+	"github.com/gosuda/dalgona/internal/uilanguage"
 )
 
 type synth uint8
@@ -61,6 +62,7 @@ type row struct {
 	patchProjected bool
 	turn           state.TurnView
 	latest         bool
+	blocked        bool
 	children       []*childLink
 	field          *viewField
 	open           form.Control
@@ -123,7 +125,7 @@ func (t *Transcript) desired(tv *state.ThreadView, p *pane, v *state.View) []*ro
 	}
 	last := len(tv.Turns) - 1
 	for ti, turn := range tv.Turns {
-		out = t.turnRows(out, p, key, turn, ti == last)
+		out = t.turnRows(out, p, tv, turn, ti == last)
 	}
 	if len(tv.Children) > 0 {
 		r := p.row(identity(key, synthTurn, itemChildren), synthChildren)
@@ -148,7 +150,8 @@ func rowExpanded(p *pane, r *row) bool {
 	return r.entry.Kind == KindThinking && r.pres.Mode == ModeFull && r.entry.Live()
 }
 
-func (t *Transcript) turnRows(out []*row, p *pane, key state.ThreadKey, turn state.TurnView, latest bool) []*row {
+func (t *Transcript) turnRows(out []*row, p *pane, tv *state.ThreadView, turn state.TurnView, latest bool) []*row {
+	key := tv.Key
 	for _, e := range orderTurn(key, turn, t.factsOf) {
 		r := p.row(identity(key, turn.ID, e.Item.Key.Item), synthNone)
 		r.entry, r.pres, r.turn, r.latest = e, present(e, t.level), turn, latest
@@ -160,6 +163,7 @@ func (t *Transcript) turnRows(out []*row, p *pane, key state.ThreadKey, turn sta
 		}
 		r := p.row(identity(key, turn.ID, synthItems[kind]), kind)
 		r.turn, r.latest = turn, latest
+		r.blocked = kind == synthOutcome && turn.Status == rpc.StatusInProgress && t.awaitsUser(tv, turn)
 		out = append(out, r)
 	}
 	return out
@@ -178,6 +182,37 @@ func turnShows(kind synth, turn state.TurnView, latest bool) bool {
 	case synthNone, synthHistory, synthChildren, synthField:
 	}
 	return false
+}
+
+const permissionMethod = "dalgona/workspace/requestPermission"
+
+func openWait(rq state.RequestView, thread state.ThreadKey, turn string) bool {
+	unknown := rq.Turn == "" && rq.Method != permissionMethod
+	return !rq.Answered && rq.Key.Thread == thread && (rq.Turn == turn || unknown) && state.RequestWait(rq.Method) != state.NoWait
+}
+
+func (t *Transcript) awaitsUser(tv *state.ThreadView, turn state.TurnView) bool {
+	held := make(map[string]bool)
+	asked := false
+	for _, rq := range tv.Requests {
+		if !openWait(rq, tv.Key, turn.ID) {
+			continue
+		}
+		if rq.Turn == "" {
+			return true
+		}
+		asked = true
+		for item := rq.Item; item != "" && !held[item]; {
+			held[item] = true
+			item, _ = nestedOwner(item)
+		}
+	}
+	if !asked {
+		return false
+	}
+	return !slices.ContainsFunc(turn.Items, func(it state.ItemView) bool {
+		return t.factsOf(it).status == rpc.StatusInProgress && !held[it.Key.Item]
+	})
 }
 
 func outcomeText(turn state.TurnView, latest bool) string {
@@ -254,6 +289,9 @@ func (t *Transcript) entrySheet(p *pane, r *row) sheet {
 
 func outcomeSheet(r *row) sheet {
 	text := outcomeText(r.turn, r.latest)
+	if r.blocked {
+		text = uilanguage.WaitingReply()
+	}
 	role := roleDim
 	if r.turn.Status == rpc.StatusFailed {
 		role = roleFailed

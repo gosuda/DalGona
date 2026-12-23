@@ -92,7 +92,7 @@ func (v *askView) headingLines(gtx layout.Context, kicker, status string, room i
 		return chrome.DrawText(gtx, v.shaper, label(v.palette.Dim), kicker)
 	}
 	var notice layout.Widget = func(gtx layout.Context) layout.Dimensions {
-		return chrome.DrawText(gtx, v.shaper, label(v.palette.Dim), "Recommendations apply at timeout")
+		return chrome.DrawText(gtx, v.shaper, label(v.palette.Dim), v.card.timeoutNotice())
 	}
 	clock, dims := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
 		style := mono(v.palette.Text, theme.SizeCaption)
@@ -120,6 +120,12 @@ func (v *askView) headingLines(gtx layout.Context, kicker, status string, room i
 	return dims
 }
 
+func (c *card) timeoutNotice() string {
+	return messages.DecisionTimeoutNotice(slices.ContainsFunc(c.details.questions.Questions, func(q rpc.ToolRequestUserInputQuestion) bool {
+		return q.Default != nil && (len(q.Default.Picks) > 0 || q.Default.Text != "")
+	}))
+}
+
 func (v *askView) header(gtx layout.Context, room int) layout.Dimensions {
 	c := v.card
 	kicker := kickerLine(c.details.kicker(), v.total, v.pending.endpoint)
@@ -132,7 +138,7 @@ func (v *askView) header(gtx layout.Context, room int) layout.Dimensions {
 			break
 		}
 	}
-	n := platform.SemanticNode{ID: "heading", Role: platform.RoleHeading, Level: 2, Name: c.askTitle(), Description: messages.DecisionHeadingDescription(kicker, status)}
+	n := platform.SemanticNode{ID: "heading", Role: platform.RoleHeading, Level: 2, Name: c.askTitle(), Description: messages.DecisionHeadingDescription(kicker, status, c.timeoutNotice())}
 	n.Add(gtx.Ops)
 	access.Add(gtx, image.Rectangle{Max: dims.Size}, n, access.Actions{Tag: &c.title})
 	if gtx.Focused(&c.title) {

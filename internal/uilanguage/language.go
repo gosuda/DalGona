@@ -109,6 +109,11 @@ func States(yield func(State, Label) bool) {
 	}
 }
 
+func WaitingReply() string {
+	label := Waiting.Label()
+	return label.Mark + " " + label.Word + " for your reply"
+}
+
 const (
 	NeedsApproval = "needs approval"
 	NeedsAnswer   = "needs an answer"

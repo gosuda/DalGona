@@ -45,10 +45,12 @@ func questions() []cases.Case {
 	single := card{
 		component: 16, name: "choice", method: questionMethod, title: "Answer this question",
 		params: prompt(choice), actions: []string{"Review", "Skip", "Dismiss"},
+		notice: "No choice is made at timeout.",
 	}
 	recommended := single
 	choice.Default = &rpc.QuestionDefault{Picks: []string{"o1"}}
 	recommended.params = prompt(choice)
+	recommended.notice = "Recommendations apply at timeout."
 	choice.Default, choice.MultiSelect = &rpc.QuestionDefault{}, true
 	multi := single
 	multi.name, multi.params = "multiple", prompt(choice)
@@ -313,7 +315,7 @@ func questionHeading(t *testing.T, r *guitest.Rig, title string) (platform.Seman
 	t.Helper()
 	n := r.Access.Find(t, title, platform.RoleHeading)
 	body, endpoint := strings.CutPrefix(n.Description, "Question required · on Local. ")
-	body, notice := strings.CutSuffix(body, " left. Recommendations apply at timeout.")
+	body, _, notice := strings.Cut(body, " left. ")
 	status, clock, separated := strings.Cut(body, " · ")
 	seconds := questionSeconds(t, r)
 	if !endpoint || !notice || !separated || clock != fmt.Sprintf("%d:%02d", seconds/60, seconds%60) || n.Bounds.Empty() {
@@ -335,7 +337,7 @@ func askPage(t *testing.T, r *guitest.Rig, title string, page, total int) platfo
 func askHeading(t *testing.T, r *guitest.Rig, title, status string) platform.SemanticNode {
 	t.Helper()
 	n, got := questionHeading(t, r, title)
-	if got != status {
+	if got != status || !strings.HasSuffix(n.Description, " left. No choice is made at timeout.") {
 		t.Fatalf("question %q state %q, want %q", title, got, status)
 	}
 	return n

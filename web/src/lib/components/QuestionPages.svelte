@@ -52,6 +52,11 @@ let confirming = $state(false);
 let composing = $state(false);
 let remaining = $state(untrack(() => questionRemainingMs(request)));
 const question = $derived(request.questions[draft.page]);
+const recommended = $derived(
+	request.questions.some(
+		({ default: value }) => value.picks.length > 0 || value.text !== "",
+	),
+);
 const sent = $derived(submission?.correction === null);
 const waiting = $derived(sent || remaining === 0);
 const correction = $derived(waiting ? null : submission?.correction);
@@ -208,7 +213,7 @@ function composition(event: CompositionEvent): void {
 		<QuestionTime {request} bind:remaining />
 	</header>
 	<h2 id="question-title" tabindex="-1" bind:this={heading}><EscapedText text={title} /></h2>
-	<p class="timeout">Recommendations apply at timeout</p>
+	<p class="timeout">{recommended ? "Recommendations apply at timeout" : "No choice is made at timeout"}</p>
 	<div role="region" aria-label="Question details" class="question-body" bind:this={details}>
 		{#if subagent !== null}<p>From subagent <EscapedText text={projectLine(subagent)} /></p>{/if}
 		{#if waiting}

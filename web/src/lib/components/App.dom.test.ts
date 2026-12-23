@@ -393,7 +393,7 @@ describe("thread header state", () => {
 		cleanup();
 	});
 
-	function openTurn(flags: readonly string[]) {
+	function openTurnWithHandlers(flags: readonly string[]) {
 		const { session, handlers } = sessionWithHandler();
 		session.activeThreadId = "thread-1";
 		handlers.onNotification(
@@ -413,7 +413,29 @@ describe("thread header state", () => {
 				turn: { id: "turn-2", status: "inProgress", items: [] },
 			}),
 		);
-		return session;
+		return { session, handlers };
+	}
+
+	function openTurn(flags: readonly string[]) {
+		return openTurnWithHandlers(flags).session;
+	}
+
+	function startCall(handlers: RpcHandlers, id: string) {
+		handlers.onNotification(
+			parsed("item/started", {
+				threadId: "thread-1",
+				turnId: "turn-2",
+				startedAtMs: 1000,
+				item: {
+					id,
+					type: "commandExecution",
+					command: "pwd",
+					cwd: "/work",
+					commandActions: [],
+					status: "inProgress",
+				},
+			}),
+		);
 	}
 
 	test("keeps the open header and sidebar on the same delivered causes", () => {
@@ -461,6 +483,101 @@ describe("thread header state", () => {
 			session.stop();
 		},
 	);
+
+	function askApproval(handlers: RpcHandlers, threadId: string) {
+		handlers.onRequest({
+			id: "approval-1",
+			method: "item/commandExecution/requestApproval",
+			threadId,
+			turnId: "turn-2",
+			itemId: "call-1",
+			title: "pwd",
+			detail: "/work",
+			reason: null,
+		});
+	}
+
+	const liveRow = (container: HTMLElement) =>
+		container.querySelector(".turn-outcome")?.textContent?.trim() ?? "";
+
+	test("says the agent waits for this user until the answer is sent", async () => {
+		const { session, handlers } = openTurnWithHandlers([]);
+		const { container } = render(App, { props: { session } });
+		startCall(handlers, "call-1");
+		askApproval(handlers, "thread-1");
+		await tick();
+		expect(liveRow(container)).toContain("Waiting");
+		expect(liveRow(container)).toContain("for your reply");
+		expect(liveRow(container)).not.toContain("new output appears here");
+
+		const [request] = session.requests;
+		if (
+			request === undefined ||
+			request.method === "item/tool/requestUserInput"
+		)
+			throw new Error("no approval is open");
+		session.respondApproval(request, "accept");
+		await tick();
+		expect(liveRow(container)).toBe("Working · new output appears here");
+	});
+
+	test("returns to Working once the question is dismissed and still open", async () => {
+		const { session, handlers } = openTurnWithHandlers([]);
+		const { container } = render(App, { props: { session } });
+		handlers.onQuestion({
+			id: "question-1",
+			method: "item/tool/requestUserInput",
+			threadId: "thread-1",
+			turnId: "turn-2",
+			itemId: "call-1",
+			questions: [
+				{
+					id: "q1",
+					header: "Target",
+					question: "Which one?",
+					options: [],
+					isOther: true,
+					multiSelect: false,
+				},
+			],
+		});
+		await tick();
+		expect(liveRow(container)).toContain("for your reply");
+
+		const [request] = session.requests;
+		if (request?.method !== "item/tool/requestUserInput")
+			throw new Error("no question is open");
+		session.cancelQuestion(request);
+		await tick();
+		expect(session.requests).toHaveLength(1);
+		expect(liveRow(container)).toBe("Working · new output appears here");
+	});
+
+	test("keeps Working while another call of the turn still runs", async () => {
+		const { session, handlers } = openTurnWithHandlers([]);
+		const { container } = render(App, { props: { session } });
+		startCall(handlers, "call-1");
+		startCall(handlers, "call-2");
+		askApproval(handlers, "thread-1");
+		await tick();
+		expect(liveRow(container)).toBe("Working · new output appears here");
+	});
+
+	test.each([
+		["another thread", "thread-other"],
+		["a subagent", "child-1"],
+	])("keeps Working for a request of %s", async (_, threadId) => {
+		const { session, handlers } = openTurnWithHandlers([]);
+		const { container } = render(App, { props: { session } });
+		handlers.onNotification({
+			type: "childSpawned",
+			threadId: "thread-1",
+			childId: "child-1",
+		});
+		askApproval(handlers, threadId);
+		await tick();
+		expect(liveRow(container)).toBe("Working · new output appears here");
+	});
 
 	test("shows Waiting while the open thread waits on an approval", () => {
 		const { container } = render(App, {

@@ -500,6 +500,15 @@ export class Session {
 			this.transcript.childThreadIds,
 		),
 	);
+	replyPending: ReadonlySet<string> = $derived(
+		itemsAwaitingApproval(
+			this.requests.filter(
+				({ id }) => this.questionSubmissions.get(id)?.correction !== null,
+			),
+			this.activeThreadId,
+			[],
+		),
+	);
 	approvalChanges: readonly FileChange[] = $derived.by(() => {
 		const request = this.currentRequest;
 		if (request === null) return [];
