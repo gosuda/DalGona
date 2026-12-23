@@ -22,12 +22,12 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
-	gmath "github.com/gosuda/dalgona/internal/dalgona/gui/figure/math"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
+	gmath "github.com/gosuda/dalgona/internal/figuremath"
 )
 
 const factCacheLimit = 4096

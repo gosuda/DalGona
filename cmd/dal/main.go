@@ -24,6 +24,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/diagram"
+	"github.com/gosuda/dalgona/internal/dal/figure"
 	"github.com/gosuda/dalgona/internal/dal/model/claudesub"
 	"github.com/gosuda/dalgona/internal/dal/rpcserver"
 	"github.com/gosuda/dalgona/internal/dal/runner"
@@ -46,6 +47,9 @@ func main() {
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == diagram.WorkerArgument {
 		return diagram.WorkerMain(args[1:], stdin, stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == figure.WorkerArgument {
+		return figure.WorkerMain(args[1:], stdin, stdout, stderr)
 	}
 	if err := config.AnchorHome(); err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", binary, err)

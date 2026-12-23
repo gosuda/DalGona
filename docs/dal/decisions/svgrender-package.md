@@ -6,9 +6,9 @@
 
 ## Scope
 
-This decision applies to `internal/dal/svgrender`, its depguard rule `svgrender-leaf` in `.golangci.yml`, and its authorized consumers (`internal/dalgona/gui/figure`, `internal/dalgona/gui/figure/math`, and `internal/dal/diagram`).
+This decision applies to `internal/dal/svgrender`, its depguard rule `svgrender-leaf` in `.golangci.yml`, and its authorized consumers (`internal/dalgona/gui/figure`, `internal/figuremath`, and `internal/dal/diagram`).
 
-The package owns the SVG XML/CSS parser, profile checks, path/stroke/gradient/clip/mask/filter flattening, display list validation, font-face text shaping and outline placement, and pure-Go banded PNG/SVG export. Desktop GUI canvas painting (`internal/dalgona/gui/figure/draw.go`), Gio widgets, and math formula typesetting stay under `internal/dalgona/gui/figure`.
+The package owns the SVG XML/CSS parser, profile checks, path/stroke/gradient/clip/mask/filter flattening, display list validation, font-face text shaping and outline placement, and pure-Go banded PNG/SVG export. Desktop GUI canvas painting (`internal/dalgona/gui/figure/draw.go`), Gio widgets, and the Gio drawing of laid-out formulas (`internal/dalgona/gui/figure/math`) stay under `internal/dalgona/gui/figure`, while the headless math typesetting core is `internal/figuremath`.
 
 ## Enforcement
 

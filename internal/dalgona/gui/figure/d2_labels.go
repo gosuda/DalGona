@@ -20,7 +20,7 @@ import (
 	"github.com/d2lang/d2/lib/textmeasure"
 	"github.com/go-text/typesetting/font/opentype"
 
-	figmath "github.com/gosuda/dalgona/internal/dalgona/gui/figure/math"
+	figmath "github.com/gosuda/dalgona/internal/figuremath"
 )
 
 const (

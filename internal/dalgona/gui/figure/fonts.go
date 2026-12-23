@@ -13,7 +13,7 @@ import (
 	"sync"
 
 	"github.com/gosuda/dalgona/internal/dal/svgrender"
-	figmath "github.com/gosuda/dalgona/internal/dalgona/gui/figure/math"
+	figmath "github.com/gosuda/dalgona/internal/figuremath"
 )
 
 type Fonts struct {

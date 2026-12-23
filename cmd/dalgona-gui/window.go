@@ -22,7 +22,6 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/composer"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/decision"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
-	gmath "github.com/gosuda/dalgona/internal/dalgona/gui/figure/math"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/manage"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/panel"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
@@ -31,6 +30,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/transcript"
+	gmath "github.com/gosuda/dalgona/internal/figuremath"
 )
 
 const (

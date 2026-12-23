@@ -25,10 +25,10 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
-	gmath "github.com/gosuda/dalgona/internal/dalgona/gui/figure/math"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
+	gmath "github.com/gosuda/dalgona/internal/figuremath"
 )
 
 func (h *harness) placedText(text string) placed {

@@ -22,7 +22,8 @@ The implementation MUST use these boundaries:
 | Owner | Required responsibility |
 |---|---|
 | `internal/dalgona/gui/document` | Parse Markdown, maintain document revisions, shape text, map positions, manage selection, and emit Gio operations. |
-| `internal/dalgona/gui/figure` | Compile diagrams and math, decode static SVG, supervise renderer children, and validate figure results. |
+| `internal/dalgona/gui/figure` | Compile diagrams, decode static SVG, supervise renderer children, and validate figure results. |
+| `internal/figuremath` | Parse and lay out math into glyphs, rules, and text runs, and write SVG and PNG exports for a laid-out formula. |
 | `internal/dalgona/gui/terminal` | Maintain terminal cells, terminal selection, scrollback, and terminal input encoding. |
 | `internal/dalgona/gui/platform` | Supply fonts, clipboard formats, native dialogs, accessibility, and window handles. |
 
@@ -438,7 +439,7 @@ Retry MUST follow the worker restart policy in D11.
 Status: `internal/dalgona/gui/figure` compiles D2 with the bundled dagre layout.
 It refuses D2 imports, icons, and image shapes, sketch mode, fill patterns, and other layout engines at their source spans.
 D2 Markdown labels are parsed by the `internal/dalgona/gui/document` model and laid out as native text runs measured with the bundled figure faces.
-`internal/dalgona/gui/figure/math` parses and lays out D2 LaTeX labels. It draws them as glyph outlines. The formula source is the semantic label.
+`internal/figuremath` parses and lays out D2 LaTeX labels. It draws them as glyph outlines. The formula source is the semantic label.
 It runs the vendored Mermaid, elkjs, entities, nomnoml, and graphre bundles in QuickJS. The only host API is the text measure function `__measureText`.
 The files `js/SHA256SUMS` and `js/NOTICE` pin the bytes, versions, and licenses of these bundles.
 A test compares each version and integrity string in `js/NOTICE` with `web/pnpm-lock.yaml`.
@@ -527,7 +528,7 @@ Save SVG and Save PNG MUST export the rendered formula.
 Accessibility MUST expose a formula role, source, and a navigable semantic expression.
 Source inspection alone MUST NOT satisfy the math accessibility gate.
 
-Status: `internal/dalgona/gui/figure/math` parses this grammar into an owned semantic tree with source spans.
+Status: `internal/figuremath` parses this grammar into an owned semantic tree with source spans.
 It enforces the formula source, nesting, node, and array bounds in D11.
 It reports each refusal with its source span.
 It reads the OpenType MATH table itself.
@@ -740,7 +741,7 @@ Status: `internal/dalgona/gui/document` streams Save Markdown from loaded and pa
 It keeps the old destination when an export fails or stops before the replacement.
 A failed folder sync after the replacement returns an error that says the destination already holds the new content.
 `WriteSource` writes the exact code, diagram, or formula source.
-Save SVG and Save PNG belong to the figure package, and `internal/dalgona/gui/figure/math` writes both for a laid-out formula.
+Save SVG and Save PNG belong to the figure package, and `internal/figuremath` writes both for a laid-out formula.
 Save PNG sends a Scale choice with the save dialog request. The options are 1×, 2×, 3×, 4×, and the display density, and the display density is the default.
 The status line gives the scale of the saved file.
 The Save source button of a figure or a display formula in `internal/dalgona/gui/transcript` saves the `WriteSource` bytes through the save dialog.

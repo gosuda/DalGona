@@ -35,8 +35,6 @@ func (s source) inkConversion() bool {
 		return s.owner == "nrgba"
 	case "figure/image.go":
 		return s.owner == "straightColor" || s.owner == "previewSum.color"
-	case "figure/math/png.go":
-		return s.owner == "inkAlpha"
 	}
 	return false
 }

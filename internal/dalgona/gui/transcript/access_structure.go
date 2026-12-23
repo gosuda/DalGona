@@ -13,9 +13,9 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
-	gmath "github.com/gosuda/dalgona/internal/dalgona/gui/figure/math"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
+	gmath "github.com/gosuda/dalgona/internal/figuremath"
 )
 
 func (t *Transcript) registerSpecial(gtx layout.Context, b document.Block, n platform.SemanticNode, a access.Actions) {

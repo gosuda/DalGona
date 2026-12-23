@@ -261,6 +261,7 @@ linters:
             - "github.com/gosuda/dalgona/internal/dal/svgrender$"
             - "github.com/gosuda/dalgona/internal/uilanguage$"
             - "github.com/gosuda/dalgona/internal/dalgona/gui"
+            - "github.com/gosuda/dalgona/internal/figuremath$"
         native-form:
           files:
             - "**/internal/dalgona/gui/form/**"
@@ -334,6 +335,7 @@ linters:
             - "github.com/gosuda/dalgona/internal/dalgona/gui"
             - "github.com/gosuda/dalgona/internal/dal/config$"
             - "github.com/gosuda/dalgona/internal/dalgona/doctor$"
+            - "github.com/gosuda/dalgona/internal/figuremath$"
         gui-root-test-imports:
           list-mode: lax
           files:
@@ -356,6 +358,7 @@ linters:
             - "github.com/gosuda/dalgona/internal/dalgona/doctor$"
             - "github.com/gosuda/dalgona/internal/dal/app$"
             - "github.com/gosuda/dalgona/internal/dal/rpcserver$"
+            - "github.com/gosuda/dalgona/internal/figuremath$"
         vtstate-leaf:
           files:
             - "**/internal/dalgona/vtstate/**"

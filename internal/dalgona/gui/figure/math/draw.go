@@ -10,20 +10,22 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"github.com/go-text/typesetting/font/opentype"
+
+	"github.com/gosuda/dalgona/internal/figuremath"
 )
 
-func (l *Layout) Draw(ops *op.Ops, ink color.NRGBA) {
-	l.outline(func(path []Segment) bool {
+func Draw(ops *op.Ops, l *figuremath.Layout, ink color.NRGBA) {
+	_ = l.Paths(func(path []figuremath.Segment) error {
 		fillOutline(ops, path, ink)
-		return true
+		return nil
 	})
 }
 
-func pt(p Point) f32.Point {
+func pt(p figuremath.Point) f32.Point {
 	return f32.Pt(p.X, p.Y)
 }
 
-func fillOutline(ops *op.Ops, segments []Segment, ink color.NRGBA) {
+func fillOutline(ops *op.Ops, segments []figuremath.Segment, ink color.NRGBA) {
 	var path clip.Path
 	path.Begin(ops)
 	for _, segment := range segments {

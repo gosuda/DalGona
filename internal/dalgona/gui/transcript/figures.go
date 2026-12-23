@@ -23,11 +23,12 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/clipboardimage"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
-	gmath "github.com/gosuda/dalgona/internal/dalgona/gui/figure/math"
+	mathdraw "github.com/gosuda/dalgona/internal/dalgona/gui/figure/math"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
+	gmath "github.com/gosuda/dalgona/internal/figuremath"
 )
 
 const formulaCacheLimit = 1024
@@ -642,7 +643,7 @@ func (t *Transcript) formula(f *frame, b document.Block) (layout.Dimensions, boo
 	stack := op.Offset(image.Pt(0, f.y)).Push(gtx.Ops)
 	s.zoom.clipped(gtx, f.column, func(gtx layout.Context) layout.Dimensions {
 		semantic.LabelOp(messages.ReaderFormula(source)).Add(gtx.Ops)
-		s.formula.Draw(gtx.Ops, t.palette.Text)
+		mathdraw.Draw(gtx.Ops, s.formula, t.palette.Text)
 		return layout.Dimensions{Size: size}
 	})
 	stack.Pop()
@@ -753,7 +754,7 @@ func (t *Transcript) paintFormulas(gtx layout.Context, b document.Block, rl *doc
 			continue
 		}
 		stack := op.Affine(f32.AffineId().Offset(f32.Pt(object.Rect.X0, object.Rect.Y0))).Push(gtx.Ops)
-		l.Draw(gtx.Ops, ink)
+		mathdraw.Draw(gtx.Ops, l, ink)
 		stack.Pop()
 	}
 }

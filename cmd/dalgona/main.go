@@ -10,6 +10,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/diagram"
+	"github.com/gosuda/dalgona/internal/dal/figure"
 	"github.com/gosuda/dalgona/internal/dal/model/claudesub"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool/search"
@@ -84,6 +85,7 @@ var hidden = map[string]func([]string, stdio) int{
 	"__search-index":       func(args []string, std stdio) int { return search.BuildMain(args, std.out) },
 	"__fetch":              func(args []string, std stdio) int { return webfetch.Main(args, std.out) },
 	diagram.WorkerArgument: func(args []string, std stdio) int { return diagram.WorkerMain(args, std.in, std.out, std.errOut) },
+	figure.WorkerArgument:  func(args []string, std stdio) int { return figure.WorkerMain(args, std.in, std.out, std.errOut) },
 }
 
 var commands = map[string]func(context.Context, []string, stdio) int{
