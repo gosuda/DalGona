@@ -297,11 +297,10 @@ func (t *Tool) expireJob(job *bgJob, gen uint64) {
 	}
 	job.expired = true
 	job.done = true
-	run, id, offset := job.run, job.runID, job.offset
+	target := stopTarget{run: job.run, id: job.runID, offset: job.offset}
 	job.mu.Unlock()
-	termErr := signalProcess(context.Background(), run, id, runner.SignalTerm)
-	_, waitErr := t.awaitExit(context.Background(), run, id, offset, termErr)
-	table.finishExpiry(job.id, result, errors.Join(termErr, waitErr))
+	_, waitErr := t.awaitExit(context.Background(), target, nil)
+	table.finishExpiry(job.id, result, waitErr)
 }
 
 func (job *bgJob) launched() bool {
@@ -441,15 +440,14 @@ func (t *Tool) stopJob(ctx context.Context, job *bgJob) error {
 	if !ok {
 		return nil
 	}
-	termErr := signalProcess(ctx, target.run, target.id, runner.SignalTerm)
-	out, waitErr := t.awaitExit(ctx, target.run, target.id, target.offset, termErr)
+	out, waitErr := t.awaitExit(ctx, target, nil)
 	if out.Exit == nil {
 		table := t.ensureJobs()
 		table.mu.Lock()
 		table.missingExit = true
 		table.mu.Unlock()
 	}
-	return errors.Join(termErr, waitErr)
+	return waitErr
 }
 
 func (t *Tool) listBackground() tool.Result {

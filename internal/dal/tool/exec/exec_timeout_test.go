@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/runner"
@@ -18,6 +19,7 @@ type deadlineReadRunner struct {
 	runner.Runner
 	mu       sync.Mutex
 	signaled bool
+	ioErr    error
 }
 
 func (f *deadlineReadRunner) Start(context.Context, runner.ProcessSpec) error {
@@ -44,6 +46,9 @@ func (f *deadlineReadRunner) Read(ctx context.Context, _ string, _ int64) (runne
 		}, nil
 	}
 	<-ctx.Done()
+	if f.ioErr != nil {
+		return runner.Output{}, errors.Join(ctx.Err(), f.ioErr)
+	}
 	return runner.Output{}, fmt.Errorf("runner: read: %w", ctx.Err())
 }
 
@@ -75,6 +80,30 @@ func TestExecTimeoutReadDeadline(t *testing.T) {
 	if !strings.Contains(string(result.Output), "early") {
 		t.Fatalf("output before the timeout is missing: %q", result.Output)
 	}
+}
+
+func TestExecInitialReadJoinedDeadlineKeepsIOErrorAndTerminalOutput(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		boom := errors.New("output read failed")
+		env := tool.Env{
+			Runner:  &deadlineReadRunner{ioErr: boom},
+			Cwd:     t.TempDir(),
+			Sandbox: runner.Sandbox{Mode: runner.SandboxOff},
+		}
+		result, err := New().Run(t.Context(), tool.Call{
+			ID:   "timeout-race",
+			Args: jsontext.Value(`{"command":"true","timeout_ms":100}`),
+		}, env)
+		if !errors.Is(err, boom) {
+			t.Errorf("error = %v, want the joined I/O failure", err)
+		}
+		if result.ExitCode == nil || *result.ExitCode != 143 {
+			t.Errorf("exit code = %v, want 143", result.ExitCode)
+		}
+		if string(result.Output) != "early" || result.ObservedOutputBytes != int64(len("early")) {
+			t.Errorf("output = %q (%d bytes observed), want early exactly once", result.Output, result.ObservedOutputBytes)
+		}
+	})
 }
 
 type ioErrorAfterDeadlineRunner struct {

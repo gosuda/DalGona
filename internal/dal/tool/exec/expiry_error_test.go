@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -12,6 +13,72 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 )
+
+type transientBackgroundRead struct {
+	*bgCloseTestRunner
+	offsets []int64
+}
+
+func (r *transientBackgroundRead) Read(_ context.Context, _ string, offset int64) (runner.Output, error) {
+	r.offsets = append(r.offsets, offset)
+	switch len(r.offsets) {
+	case 1:
+		return runner.Output{}, errors.New("temporary process read failure")
+	case 2:
+		return runner.Output{Alive: true, Data: []byte("x"), Next: 1}, nil
+	default:
+		return runner.Output{Exit: &runner.Exit{Code: 0}, Next: 1}, nil
+	}
+}
+
+func startTransientBackgroundRead(t *testing.T) (*Tool, tool.Env, *transientBackgroundRead) {
+	t.Helper()
+	run := &transientBackgroundRead{bgCloseTestRunner: newBGCloseTestRunner(false)}
+	env := tool.Env{Runner: run, Cwd: "/", Sandbox: runner.Sandbox{Mode: runner.SandboxOff}}
+	et := New()
+	mustExecCall(t, et, env, "retry", `{"command":"sleep 30","background":true,"lease_ms":50}`)
+	return et, env, run
+}
+
+func (r *transientBackgroundRead) assertGraceExit(t *testing.T) {
+	t.Helper()
+	if !slices.Equal(r.offsets, []int64{0, 0, 1}) {
+		t.Fatalf("read offsets = %v, want failure, retry, then exit on next page", r.offsets)
+	}
+	if got := r.signals["retry"]; !slices.Equal(got, []runner.Signal{runner.SignalTerm}) {
+		t.Fatalf("signals = %v, want only one TERM", got)
+	}
+}
+
+func TestBackgroundTransientReadStopConfirmsExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		et, env, run := startTransientBackgroundRead(t)
+		stopped := mustExecCall(t, et, env, "stop", `{"action":"stop","job_id":"retry"}`)
+		run.assertGraceExit(t)
+		if !stopped.OK || !strings.Contains(string(stopped.Output), "status=stopped") {
+			t.Fatalf("stop after confirmed exit = %+v", stopped)
+		}
+		if err := et.Close(); err != nil {
+			t.Fatalf("Close after stop: %v", err)
+		}
+	})
+}
+
+func TestBackgroundTransientReadExpiryConfirmsExit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		et, env, run := startTransientBackgroundRead(t)
+		time.Sleep(150 * time.Millisecond)
+		synctest.Wait()
+		run.assertGraceExit(t)
+		expired := mustExecCall(t, et, env, "poll", `{"action":"poll","job_id":"retry"}`)
+		if expired.ExitCode == nil || *expired.ExitCode != 0 || !strings.Contains(string(expired.Output), "status=expired") {
+			t.Fatalf("poll after lease expiry = %+v", expired)
+		}
+		if err := et.Close(); err != nil {
+			t.Fatalf("Close after confirmed expiry exit: %v", err)
+		}
+	})
+}
 
 type refusedTermRunner struct {
 	*bgCloseTestRunner

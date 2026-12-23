@@ -106,6 +106,8 @@ The poll MUST end when the caller's context ends, and it MUST return that contex
 
 After `KILL`, the tool MUST poll `Read` until `Exit` exists or the deadline passes. It MUST then return the error `exec: process did not report an exit after SIGKILL`.
 
+A foreground tool MUST observe each new page once during `TERM` and `KILL` waits. It MUST advance the byte offset after each page without extending either deadline. On I/O error or missing exit, it MUST retain the latest bounded output and total. It MUST preserve the original cause through all such failures.
+
 The shim MUST pause only when `DALGONA_SHIM_TEST_PAUSE` is set to `<phase>:<socket>`. At that phase it MUST connect to the Unix socket at `<socket>` and wait until the peer closes the connection. A failed connect or read MUST end the pause. Phase `pid` pauses before the shim writes `pid`. Phase `start` pauses after the first `cancel` check and before the command starts. Phase `group` pauses after the shim writes `pgid` and assigns the job object, and before the second `cancel` check. Only tests MAY set this variable.
 
 The shim MUST append stdout and stderr to `out`. After `out` reaches 1 GiB the shim MUST stop appending command bytes. It MUST append this line once, with a line break before and after it:
