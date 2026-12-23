@@ -303,9 +303,16 @@ func clean(s string) string {
 	return strings.ToValidUTF8(s, "\uFFFD")
 }
 
+func (r *row) holdsShownOutput(s sheet) bool {
+	return s.wait && s.source == "" && s.format == document.FormatCode && r.doc != nil && r.doc.Format() == s.format && r.doc.Source() != ""
+}
+
 func (r *row) refresh(st *document.State, wake func()) (fresh bool, changed bool) {
 	s := r.sheet
 	s.source = clean(s.source)
+	if r.holdsShownOutput(s) {
+		return false, false
+	}
 	if r.doc == nil || r.doc.Format() != s.format || r.patchProjected != s.patchProjection || (!r.doc.Open() && s.open) {
 		r.stopParse()
 		doc, job, err := document.Build(document.Header{Identity: r.id, Format: s.format, Open: s.open, PatchProjection: s.patchProjection}, s.source, wake)
@@ -466,8 +473,12 @@ func (t *Transcript) prepareRow(p *pane, r *row) {
 	}
 }
 
+func (r *row) docShowsSheet() bool {
+	return r.doc.Format() == r.sheet.format && r.doc.Open() == r.sheet.open &&
+		r.patchProjected == r.sheet.patchProjection && (r.doc.Source() == clean(r.sheet.source) || r.holdsShownOutput(r.sheet))
+}
+
 func (r *row) settle() {
 	r.current = r.prep.skippable && !r.sourceEvicted && r.parse == nil && r.doc != nil && !r.doc.Placeholder() &&
-		r.doc.Format() == r.sheet.format && r.doc.Open() == r.sheet.open &&
-		r.patchProjected == r.sheet.patchProjection && r.doc.Source() == clean(r.sheet.source)
+		r.docShowsSheet()
 }

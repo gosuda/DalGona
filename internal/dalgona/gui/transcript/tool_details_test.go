@@ -3,6 +3,7 @@
 package transcript
 
 import (
+	"fmt"
 	"image"
 	"strings"
 	"testing"
@@ -230,5 +231,98 @@ func TestFailedSpillSummarizesTheFirstDiagnosticAndOpensTheTail(t *testing.T) {
 		h.click("Details")
 		h.settleUntil("last result")
 		h.expect("Open full text")
+	})
+}
+
+func numberedText(prefix, separator string, count int) string {
+	var text strings.Builder
+	for i := range count {
+		fmt.Fprintf(&text, "%s %03d%s", prefix, i, separator)
+	}
+	return text.String()
+}
+
+type liveCall struct {
+	done  rpc.ItemHeader
+	later rpc.ItemHeader
+}
+
+func startExpandedCall(t *testing.T, h *harness) liveCall {
+	t.Helper()
+	h.d.event("t1", "turn/started", map[string]any{"turn": map[string]any{"id": "live", "status": rpc.StatusInProgress}})
+	h.d.mu.Lock()
+	live := h.d.header("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusInProgress}, fieldData{name: "command", data: "make"})
+	call := liveCall{
+		done: h.d.header("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusFailed, "exitCode": 1},
+			fieldData{name: "command", data: "make"}, fieldData{name: "aggregatedOutput", data: "first fault\n" + numberedText("output", "\n", 1000)}),
+		later: h.d.header("later", rpc.KindAgent, nil, fieldData{name: "text", data: numberedText("later", "\n\n", 60)}),
+	}
+	h.d.mu.Unlock()
+	call.done.ItemRevision += "-failed"
+	publishLiveTail(h, live, numberedText("output", "\n", 8))
+	h.settle()
+	h.activateControl(&h.tr.panes[h.key].rows[identity(h.key, "live", "cmd")].toggle)
+	h.settleUntil("output 007")
+	h.d.event("t1", "item/completed", map[string]any{"turnId": "live", "item": call.later})
+	h.settleUntil("later 059")
+	return call
+}
+
+func (h *harness) detachAtFirstLine(t *testing.T, dy float32, prefix string) (string, int) {
+	t.Helper()
+	h.scroll(dy)
+	h.settle()
+	text, y := h.firstVisibleText()
+	if h.tr.panes[h.key].vp.Following() || !strings.HasPrefix(text, prefix) {
+		t.Fatalf("setup: reader at %q, following %t", text, h.tr.panes[h.key].vp.Following())
+	}
+	return text, y
+}
+
+func (h *harness) expectHeld(t *testing.T, text string, y int, change string) {
+	t.Helper()
+	after := h.placedText(text).y
+	if h.tr.panes[h.key].vp.Following() || after < y-1 || after > y+1 {
+		t.Fatalf("%s moved %q from %d to %d", change, text, y, after)
+	}
+}
+
+func TestExpandedCallAboveDetachedReaderHoldsContentThroughGrowthAndCompletion(t *testing.T) {
+	withTranscript(t, func(d *daemon) []rpc.HistoryTurn { return nil }, func(t *testing.T, h *harness) {
+		call := startExpandedCall(t, h)
+		p := h.tr.panes[h.key]
+		text, y := h.detachAtFirstLine(t, -600, "later")
+		total := p.vp.Total()
+		h.d.event("t1", "item/commandExecution/outputDelta", map[string]any{"turnId": "live", "itemId": "cmd", "delta": numberedText("more", "\n", 30)})
+		h.settle()
+		if p.vp.Total() == total {
+			t.Fatal("setup: live output did not change the height above the reader")
+		}
+		h.expectHeld(t, text, y, "live output above")
+		h.d.event("t1", "item/completed", map[string]any{"turnId": "live", "item": call.done})
+		h.settle()
+		if shown := p.rows[identity(h.key, "live", "cmd")].doc.Source(); !strings.Contains(shown, "output 999") {
+			t.Fatalf("setup: completion did not replace the live output: %q", shown)
+		}
+		h.expectHeld(t, text, y, "completion above")
+	})
+}
+
+func TestDetachedReaderInsideExpandedLiveOutputHoldsItsLineThroughCompletion(t *testing.T) {
+	withTranscript(t, func(d *daemon) []rpc.HistoryTurn { return nil }, func(t *testing.T, h *harness) {
+		startExpandedCall(t, h)
+		output := numberedText("output", "\n", 40)
+		h.d.event("t1", "item/commandExecution/outputDelta", map[string]any{"turnId": "live", "itemId": "cmd", "delta": strings.TrimPrefix(output, numberedText("output", "\n", 8))})
+		h.settle()
+		h.scroll(-1e6)
+		text, y := h.detachAtFirstLine(t, 200, "output")
+		h.d.mu.Lock()
+		done := h.d.header("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusCompleted, "exitCode": 0},
+			fieldData{name: "command", data: "make"}, fieldData{name: "aggregatedOutput", data: output})
+		h.d.mu.Unlock()
+		done.ItemRevision += "-completed"
+		h.d.event("t1", "item/completed", map[string]any{"turnId": "live", "item": done})
+		h.settleUntil("Done")
+		h.expectHeld(t, text, y, "completion of the read call")
 	})
 }

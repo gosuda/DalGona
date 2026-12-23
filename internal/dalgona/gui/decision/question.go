@@ -323,6 +323,7 @@ func (d *Dock) questionBody(gtx layout.Context, ps paints, q rpc.ToolRequestUser
 }
 
 type choiceRow struct {
+	number      string
 	source      string
 	label       string
 	about       string
@@ -351,6 +352,13 @@ func (d *Dock) optionList(ps paints, q rpc.ToolRequestUserInputQuestion, a *answ
 	}
 }
 
+func (r choiceRow) shownLabel() string {
+	if r.number == "" {
+		return r.label
+	}
+	return r.number + "  " + r.label
+}
+
 func (d *Dock) option(gtx layout.Context, ps paints, row choiceRow) layout.Dimensions {
 	row.click.Disabled = !row.editable
 	about := row.about
@@ -372,7 +380,9 @@ func (d *Dock) optionFace(gtx layout.Context, ps paints, row choiceRow, hovered 
 	inner.Constraints.Max.X = max(0, width-2*padI-markColumn-gap)
 	textCall, textDims := chrome.Record(inner, func(gtx layout.Context) layout.Dimensions {
 		return column(gtx, 0,
-			func(gtx layout.Context) layout.Dimensions { return d.choiceLine(gtx, ps, row.label, row.recommended) },
+			func(gtx layout.Context) layout.Dimensions {
+				return d.choiceLine(gtx, ps, row.shownLabel(), row.recommended)
+			},
 			func(gtx layout.Context) layout.Dimensions {
 				return chrome.PaintText(gtx, ps.shaper, small(p.Dim), row.about)
 			})

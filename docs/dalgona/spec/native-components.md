@@ -233,6 +233,7 @@ The transcript itself MUST NOT announce streamed tokens as live updates.
 Following MUST remain active while the reader stays within the registered end distance.
 Output arriving between layout and scroll handling MUST NOT falsely detach following.
 After detachment, incoming output MUST preserve the visible anchor and its offset.
+Completion of an expanded call MUST keep its shown output until the recorded output loads.
 Jump to latest MUST appear whenever detached, including idle threads.
 It MUST display appended items as `· N new`.
 Activation MUST restore following and focus the last row without another scroll.
@@ -866,6 +867,10 @@ Only a host-marked default pick MUST carry Recommended or initial selection.
 Only a nonempty default text value MUST supply an editor recommendation.
 Option order MUST NOT create a recommendation in basic, legacy host, or structured offers.
 Focused option previews MUST appear in monospace without selecting that option or changing the answer.
+Structured question pages MUST show the numbers `1` through `9` before the first nine options, in offer order.
+Outside editors, a digit key MUST move focus to the option with that number without selecting it or submitting.
+A digit without a matching option MUST do nothing.
+In the `Other` field, a note, or an active input composition, a digit MUST stay text.
 
 Basic submission MUST use exact offered labels in declared order, followed by typed text without trimming or normalization.
 Structured submission MUST use distinct option IDs in offer order and preserve text, Other, and notes as separate fields.

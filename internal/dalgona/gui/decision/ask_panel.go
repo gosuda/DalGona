@@ -355,6 +355,9 @@ func (v *askView) question(gtx layout.Context) {
 
 func (v *askView) choice(q rpc.ToolRequestUserInputQuestion, a *answer, i int) {
 	row := choiceRow{source: q.ID + "." + q.Options[i].ID, label: a.shown.labels[i], about: a.shown.descriptions[i], click: &a.picks[i], role: platform.RoleRadioButton, picked: a.picked[i], recommended: slices.Contains(q.Default.Picks, q.Options[i].ID), editable: v.card.editable(v.pending)}
+	if i < len(digitKeys) {
+		row.number = string(digitKeys[i])
+	}
 	if q.MultiSelect {
 		row.role = platform.RoleCheckBox
 	}
