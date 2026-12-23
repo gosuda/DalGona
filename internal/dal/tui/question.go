@@ -813,7 +813,7 @@ func (m *model) correctBasicAnswer(card *questionCard, event rpc.WarningNotifica
 	if m.approvals[0].card == card {
 		m.approvals[0].armedAt = m.now()
 	}
-	m.errorf("Answer not accepted: %s; edit it and submit again", event.Message)
+	m.errorf("Answer not accepted. %s", card.namedRefusal(event))
 }
 
 func questionResolvedNotice(resolution string, sent bool) string {

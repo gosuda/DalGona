@@ -122,7 +122,7 @@ func TestQuestionCorrectionWarningRestoresDraftUnderSameRequest(t *testing.T) {
 	if !m.noticeError {
 		t.Fatalf("notice %q is not an error", m.notice)
 	}
-	assertContains(t, m.notice, "Answer not accepted", "answers.q1.answers[0]", "disallowed_control")
+	assertContains(t, m.notice, "Answer not accepted", "Remove the NUL character from this answer.")
 	m = submitTyped(t, typeText(t, armModel(m), " now"))
 	if got := answerJSON(t, answer); !strings.Contains(got, `"q1":{"answers":["because now"]}`) {
 		t.Fatalf("corrected answer = %s", got)
@@ -185,7 +185,7 @@ func TestQuestionCorrectionWarningOpensTheNamedAnswer(t *testing.T) {
 		t.Fatalf("warning opened question %d typing %v, want the typed Features answer", card.index, card.typing)
 	}
 	assertField(t, m, "Mongo", "the correction warning")
-	assertContains(t, m.notice, "Answer not accepted", "answers.q2.answers[1]", "disallowed_control")
+	assertContains(t, m.notice, "Answer not accepted", "Features: Remove the NUL character from this answer.")
 	assertContains(t, stripANSI(strings.Join(m.questionLines(80, 12), "\n")), "Question 2 of 2 · Features")
 }
 

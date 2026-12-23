@@ -109,7 +109,7 @@ func TestStructuredAskFocusDefaultAndPrimaryCells(t *testing.T) {
 		m.thread.id = "t1"
 		m, _ = drive(t, m, tea.BackgroundColorMsg{Color: color.Black})
 		m, _ = drive(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
-		before := askScreen(t, m, "Storage", "1/3", "4:12", "Recommendations apply at timeout", "Choose where to keep this draft.", "1 ( ) Memory", "2 (x) Disk", "3 ( ) Other", "1-3", "Clears on exit.")
+		before := askScreen(t, m, "Storage", "1/3", "4:12", "Only recommendations apply at timeout", "Choose where to keep this draft.", "1 ( ) Memory", "2 (x) Disk", "3 ( ) Other", "1-3", "Clears on exit.")
 		if strings.Contains(before, "Memory  Recommended") || strings.Contains(before, "Retention") {
 			t.Fatal("focus implied a recommendation or showed another question")
 		}
@@ -126,15 +126,15 @@ func TestStructuredAskFocusDefaultAndPrimaryCells(t *testing.T) {
 		m = askKeys(t, m, "down")
 		askScreen(t, m, "● 2 (x) Disk", "drafts/current.txt", "Survives a restart.")
 		m = askKeys(t, m, "up", "enter")
-		askScreen(t, m, "Retention", "7", "Recommended", "4:12", "Recommendations apply at timeout")
+		askScreen(t, m, "Retention", "7", "Recommended", "4:12", "Only recommendations apply at timeout")
 		m = askKeys(t, m, "enter", "enter")
 		askScreen(t, m, "Copies", "Skip")
 		m = askKeys(t, m, "s")
-		askScreen(t, m, "Review", "Disk", "7", "Skipped", "Enter Submit", "4:12", "Recommendations apply at timeout")
+		askScreen(t, m, "Review", "Disk", "7", "Skipped", "Enter Submit", "4:12", "Only recommendations apply at timeout")
 		assertQuestionUnsent(t, answer)
 		m = askKeys(t, m, "enter")
 		requireAskReply(t, answer, `{"answers":{"q1":{"picks":["o2"]},"q2":{"text":"7"},"q3":{}}}`)
-		askScreen(t, m, "Answer sent", "4:12", "Recommendations apply at timeout")
+		askScreen(t, m, "Answer sent", "4:12", "Only recommendations apply at timeout")
 		if row := liveRowText(m); row != "? Waiting for the server" {
 			t.Fatalf("sent question at %d columns still invites a reply or lacks confirmation status: %q", width, row)
 		}
@@ -173,7 +173,7 @@ func TestStructuredAskNotesCorrectionAndPrivateReview(t *testing.T) {
 	}
 	m = askKeys(t, m, "esc")
 	m, _ = drive(t, m, correctionWarning("t1", "req-1", "answers.q3.optionNotes.o2"))
-	askScreen(t, m, "Copies", "Archive note", "disallowed_control", "4:12", "Recommendations apply at timeout")
+	askScreen(t, m, "Copies", "Archive note", "Remove the NUL character", "4:12", "Only recommendations apply at timeout")
 	m = askKeys(t, armModel(m), " corrected", "esc", "enter", "enter")
 	requireAskReply(t, answer, `{"answers":{"q1":{"picks":["o1"],"note":"private-note"},"q2":{"text":"3.0"},"q3":{"picks":["o1","o2"],"optionNotes":{"o2":"Archive note corrected"},"other":"Local"}}}`)
 	m, _ = drive(t, m, requestResolved("t1", "req-1", "answered"))
@@ -189,7 +189,7 @@ func TestStructuredAskUnmarkedBooleanRequiresVerdictOrSkip(t *testing.T) {
 	m, answer := openQuestion(t, askVerdicts)
 	m = askKeys(t, m, "down", "enter")
 	view := askScreen(t, m, "Remove the old format?", "1 ( ) Remove", "2 ( ) Keep", "Skip")
-	if strings.Contains(view, "Other") || strings.Contains(view, "Recommended") {
+	if strings.Contains(view, "( ) Other") || strings.Contains(view, "Recommended") {
 		t.Fatal("unmarked boolean gained a hidden default or Other")
 	}
 	m = askKeys(t, m, "n")
@@ -652,7 +652,7 @@ func TestStructuredAskRejectedSteerKeepsRefusedEditPrivate(t *testing.T) {
 	m, cmd, answer := beginAskSteer(t, readyModel(t, new(refusedSteers)), askEditorInput("text", ""))
 	m, _ = drive(t, m, tea.PasteMsg{Content: "\x00"})
 	m = runCommand(t, m, cmd, "missing steer")
-	askScreen(t, m, "Edit refused", "disallowed_control")
+	askScreen(t, m, "Remove the NUL character from this answer.")
 	m = askKeys(t, m, "n")
 	assertComposerValue(t, m.input.composer, "public")
 	askKeys(t, armModel(m), "enter", "enter")
@@ -809,16 +809,16 @@ func TestStructuredAskShortErrorsKeepActionAndDeadline(t *testing.T) {
 		m = askKeys(t, m, "2025-02-29", "enter")
 		askScreen(t, m, "2025-02-29", "YYYY-MM-DD", "Enter Review", "4:58 left")
 		m, _ = drive(t, m, tea.PasteMsg{Content: "\x00"})
-		askScreen(t, m, "2025-02-29", "disallowed_control", "Enter Review", "4:58 left")
+		askScreen(t, m, "2025-02-29", "Remove the", "Enter Review", "4:58 left")
 		assertQuestionUnsent(t, answer)
 		m = askKeys(t, m, "clear", "2024-02-29", "enter", "enter")
 		requireAskReply(t, answer, `{"answers":{"q1":{"text":"2024-02-29"}}}`)
 		now = now.Add(time.Second)
 		m, _ = drive(t, m, correctionWarning("t1", "req-1", "answers.q1.text"))
-		askScreen(t, m, "2024-02-29", "disallowed_control", "arming…", "4:57 left")
+		askScreen(t, m, "2024-02-29", "Remove the", "arming…", "4:57 left")
 		now = now.Add(time.Second)
-		askScreen(t, m, "disallowed_control", "Enter Review", "4:56 left")
-		assertNoEntry(t, m, "disallowed_control")
+		askScreen(t, m, "Remove the", "Enter Review", "4:56 left")
+		assertNoEntry(t, m, "Remove the")
 		assertNoEntry(t, m, "2024-02-29")
 		now = now.Add(296 * time.Second)
 		m = askKeys(t, m, "enter", "enter")
@@ -832,7 +832,7 @@ func TestStructuredAskShortDockKeepsFocusAndPreview(t *testing.T) {
 	m, answer := openQuestion(t, askBatchInput(t))
 	for _, height := range []int{6, 8, 12} {
 		m, _ = drive(t, m, tea.WindowSizeMsg{Width: 40, Height: height})
-		askScreen(t, m, "Storage", "4:12", "Recommendations apply at timeout", "1 ( ) Memory", "Enter Next")
+		askScreen(t, m, "Storage", "4:12", "Only recommendations apply at timeout", "1 ( ) Memory", "Enter Next")
 		m = askKeys(t, m, "down")
 		askScreen(t, m, "2 (x) Disk")
 		m = askKeys(t, m, "p", "down", "down", "down")
@@ -844,7 +844,7 @@ func TestStructuredAskShortDockKeepsFocusAndPreview(t *testing.T) {
 	m = askKeys(t, m, "esc")
 	requireAskReply(t, answer, `{"answers":{}}`)
 	sent := askScreen(t, m, "Answer sent", "4:12")
-	if strings.Count(sent, "Recommendations apply at timeout") != 1 {
+	if strings.Count(sent, "Only recommendations apply at timeout") != 1 {
 		t.Fatal("short sent card lost or repeated the timeout consequence")
 	}
 }
@@ -885,7 +885,7 @@ func TestStructuredAskQueueClockDisarmAndHostOnlyTimeout(t *testing.T) {
 	requireAskReply(t, answer, `{"answers":{"q1":{"picks":["o2"]},"q2":{"text":"7"},"q3":{}}}`)
 	now = now.Add(29 * time.Second)
 	m, _ = drive(t, m, correctionWarning("t1", "req-1", "answers.q2.text"))
-	askScreen(t, m, "Retention", "2:30", "7", "disallowed_control", "Recommendations apply at timeout")
+	askScreen(t, m, "Retention", "2:30", "7", "Remove the", "Only recommendations apply at timeout")
 	now = now.Add(151 * time.Second)
 	m = askKeys(t, m, "clear", "25")
 	askScreen(t, m, "Retention", "0:00", "25")
@@ -908,7 +908,7 @@ func timedAskModel(t *testing.T, now *time.Time) model {
 func assertAskWaiting(t *testing.T, m model) {
 	t.Helper()
 	screen := askScreen(t, m, "0:00", "Waiting for the host")
-	for _, stale := range []string{"Submit", "Dismiss", "Answer sent", "Question timed out", "Waiting for your answer", "Needs an answer", "needs an answer", "Click again to confirm", "Recommendations apply at timeout"} {
+	for _, stale := range []string{"Submit", "Dismiss", "Answer sent", "Question timed out", "Waiting for your answer", "Needs an answer", "needs an answer", "Click again to confirm", "Recommendations apply at timeout", "apply at timeout"} {
 		if strings.Contains(screen, stale) {
 			t.Fatalf("waiting card still shows %q:\n%s", stale, screen)
 		}
@@ -979,7 +979,7 @@ func TestStructuredAskDeadlineKeepsLateCorrectionLocal(t *testing.T) {
 	askScreen(t, m, "0:00", "Answer sent", "Waiting for the host")
 	m, _ = drive(t, m, correctionWarning("t1", "req-1", "answers.q1.text"))
 	assertAskWaiting(t, m)
-	askScreen(t, m, "private-note", "disallowed_control")
+	askScreen(t, m, "private-note", "Remove the")
 	now = now.Add(time.Second)
 	m = askKeys(t, m, " corrected", "enter", "enter", "d", "enter")
 	assertQuestionUnsent(t, answer)

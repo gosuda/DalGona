@@ -1385,15 +1385,22 @@ A queued or replayed structured offer MUST keep its original monotonic deadline.
 While earlier decisions stand in front of queued structured offers, the live row MUST show `<n> queued · <clocks>`.
 The card header MUST show the current page title and a `M:SS` countdown rounded up to whole seconds and clamped at `0:00`.
 At width 25 or wider, the header MUST show `<i/n> · <clock> left` on question pages and `<clock> left` on other pages.
-Unsent cards of four or more rows and sent cards MUST show `Recommendations apply at timeout` in the footer before `0:00`.
-On shorter unsent cards without a notice or hint, the live row MUST show `Recommendations apply at timeout`.
+Unsent cards of four or more rows and sent cards MUST show the timeout line in the footer before `0:00`.
+On shorter unsent cards without a notice or hint, the live row MUST show the timeout line.
+The timeout line MUST read `Recommendations apply at timeout` when every open question has a recommendation.
+With no recommendation, it MUST read `No choice is made at timeout`.
+Otherwise it MUST read `Only recommendations apply at timeout`.
 
 Only explicit offered `default.picks` and nonempty `default.text` MAY preselect answers or show a bold accent `Recommended` badge.
 Focus (`●`) and option order MUST NOT imply a recommendation.
 Each question page MUST show one question, its optional context, and either choices or a typed editor.
 Typed editors MUST label `Text`, `Multiline text`, `Number`, `Range`, `Date (YYYY-MM-DD)`, `Email`, or `URL`, plus offered `min`, `max`, and placeholder.
 Choices MUST use `( )`/`(x)` for single or boolean questions and `[ ]`/`[x]` for multi-select, plus `Other` when `isOther` is true.
-The focused option MUST show its description, any option note when picked, and its preview, or `No preview` when another option has a preview.
+The focused option MUST show its dimmed description directly below it, indented under its label.
+Any option note of a picked option, or `No preview` when another option has a preview, MUST follow there.
+Its preview MUST follow the options under `Preview · <label>`.
+The card MUST scroll so that the focused option and these rows stay visible when they fit.
+At a window height of 9 or less, the focused description MAY need `PgDn` to show.
 Boolean questions MUST accept `y` and `n` to choose and advance, forbid `Other` and multi-select, and require a verdict or Skip when unmarked.
 
 On a question page, `↑`/`Shift+Tab` and `↓`/`Tab` MUST cycle focus, and digits `1-N` or `Space` MUST choose or toggle.
@@ -1404,7 +1411,8 @@ On a question page, `↑`/`Shift+Tab` and `↓`/`Tab` MUST cycle focus, and digi
 `p` MUST open the scrollable preview sub-panel, and `?` MUST open Keys.
 Clearing `Other` MUST remove it without restoring recommendations, and typed `Other` text MUST NOT match option labels.
 While editing a field, the input line MUST show `Answer: `, `Other: `, `Note: `, or `Option note: `.
-Edits MUST apply `internal/dal/textinput` grapheme boundaries, newline folding, NUL rejection, and the 2000-scalar limit, reporting rejections as `Edit refused: <cause>`.
+Edits MUST apply `internal/dal/textinput` grapheme boundaries, newline folding, NUL rejection, and the 2000-scalar limit.
+A rejected edit MUST use the same plain words as a refused answer.
 `Ctrl+U` MUST clear the field, `Enter` MUST insert a newline in `textarea` (`Esc` finishes), and `Enter` in single-line `text` MUST advance.
 While editing, shortcut letters such as `s`, `d`, and `n` MUST stay literal text.
 Before advancing, the client MUST check that the current non-skipped question has a valid answer, date `YYYY-MM-DD`, or finite bounded JSON number.
@@ -1413,6 +1421,7 @@ Pressing `Tab` or `Esc` MUST return focus to the Ask card and re-arm the 500 ms 
 
 Advancing past the last question MUST open `Review · 1 question` or `Review · <n> questions`, even for a single question, without submitting.
 Review MUST list each question header, its status (`Recommended`, `Edited`, `Skipped`, or `Unanswered`), selected answers, notes, and `Submit`.
+Review MUST show each header in bold and indent its answers and notes below it.
 In Review, `Enter` or `e` on a question MUST reopen it for revision.
 Pressing `Enter` on `Submit` MUST check every question, reopening the first invalid one for revision, before sending the structured JSON reply.
 The primary action hint MUST carry the view fill once armed and show dim `arming…` without fill during the 500 ms disarm window.
@@ -1424,6 +1433,10 @@ After sending a reply or dismissal (`{"answers":{}}`), the card MUST stay open s
 A replay of an open structured Ask MUST keep the card, `sent` state, draft, and original deadline.
 A matching `warning` with `reason`, `message`, and structured `field` path MUST reopen that question or Review and keep the draft and deadline.
 That warning MUST show the error in bold failed text and re-arm the 500 ms guard.
+A refusal that concerns one question MUST open that question, so the title names its header.
+The error MUST say in plain words what to change, and name a note when the note is at fault.
+It MUST NOT show a field path or a reason code.
+When the error does not fit one line, its first words MUST stay visible.
 A warning for another thread or request, or after `serverRequest/resolved`, MUST change nothing.
 The host alone decides expiry.
 At or after `0:00`, the card MUST show `0:00` and `Waiting for the host`.
@@ -1490,7 +1503,7 @@ Duplicate resolution MUST NOT print another status entry, and this behavior MUST
 
 After a basic submit, the card MUST retain its answers until `serverRequest/resolved`, show `Answer sent; waiting for the agent`, and send nothing on keys.
 A matching basic validation warning (`answers.<questionId>.answers[<index>]`) MUST restore editing at that question and keep the request ID, deadline, and answer text.
-The notice MUST read `Answer not accepted: <message>; edit it and submit again`, and warnings for other threads or requests MUST change no card.
+The notice MUST read `Answer not accepted. <header>: <what to change>`, and warnings for other threads or requests MUST change no card.
 After this window sent an answer, an `answered` resolution MUST show `Question answered`, without treating local submission as proof of acceptance.
 A replay of the same basic request MUST keep the card, its answers, and its attempt count, and MUST permit a new response.
 
