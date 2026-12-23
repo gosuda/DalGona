@@ -37,7 +37,7 @@ Recovery MUST walk the tool calls of the last `assistant.message` of the open tu
 |`tool.started`, class `edit`, no `files`|Plan and apply the edit again. Journal `recovered=replayed`.|
 |`tool.started`, class `edit`, every file sha equals `post_sha`|Journal `ok=true`, `recovered=replayed`, output `the edit was applied before the host restarted`.|
 |`tool.started`, class `edit`, every file sha equals `pre_sha`|Plan and apply the edit again. Journal `recovered=replayed`.|
-|`tool.started`, class `edit`, any other mix|Restore each file whose sha equals `post_sha` from its `pre_blob` with the current file's mode (`0644` when the file is absent). Remove the file when `pre_sha` is empty. Journal `ok=false`, `recovered=interrupted`, output `interrupted: files changed during recovery: <paths>`. `<paths>` lists every file whose sha differed from `pre_sha`, joined with `, `.|
+|`tool.started`, class `edit`, any other mix|First [verify every pre-image](#pre-image-verification). Restore each file whose sha equals `post_sha` from its `pre_blob` with the current file's mode (`0644` when the file is absent). Remove the file when `pre_sha` is empty. Journal `ok=false`, `recovered=interrupted`, output `interrupted: files changed during recovery: <paths>`. `<paths>` lists every file whose sha differed from `pre_sha`, joined with `, `.|
 |`tool.started`, class `exec`, exit recorded|Complete with the recorded output, projected from the tail, and the exit code. Recovery MUST query the latest `tool.process_bound` identifier when present, or `call_id` otherwise. Journal `recovered=replayed`.|
 |`tool.started`, class `exec`, process alive|Wait through the exec tool using the latest `tool.process_bound` identifier when present, or `call_id` otherwise. `runner.Start` with the same process id MUST be a no-op. Journal `recovered=replayed`.|
 |`tool.started`, class `exec`, process gone without exit|Complete with the output read so far and the line `interrupted: the host restarted while this command ran; it may have partly run`. Journal `ok=false`, `recovered=interrupted`.|
@@ -81,6 +81,12 @@ A recovered turn MUST take its reasoning effort in this order: the `effort` fiel
 The model, approval, and sandbox of a turn step MUST come from the last `user.message` on the active path that sets each field. A field that no such message sets MUST come from `session.created`. Thread-scoped preset and role overrides MUST fold from `thread.preset_set` and `thread.role_set` on the active path. Thread-scoped directory grants from `sandbox.root_granted` MUST fold over the full journal so they survive a restart. A fork copies the active path, so the fork MUST keep these values. A turn step MUST rebuild the tool set when its model differs from the model of the current tool set. The rebuilt tool set makes the edit style follow the model.
 
 Recovery MUST start at most one worker per thread. A second resume of a thread that is already open MUST return the open thread and MUST NOT start another recovery.
+
+## Pre-image verification
+
+Before the first write or removal of a mixed edit, recovery MUST verify every file with a non-empty `pre_sha`. Each such file MUST have a `pre_blob` that loads and unmasks. The unmasked bytes MUST have the digest `pre_sha`. A file with an empty `pre_sha` is a creation and needs no pre-image.
+
+If any file fails, recovery MUST NOT write or remove any file of the call. Recovery MUST NOT journal a successful completion for the call. The turn MUST end with status `failed` and an error that names the file.
 
 ## Crash loop
 

@@ -330,29 +330,24 @@ func (w *worker) fileSHA(ctx context.Context, path string) (string, error) {
 	return snapshot.Digest(data), nil
 }
 
+type editRestore struct {
+	file event.FileChange
+	data []byte
+}
+
 func (w *worker) restoreEdit(ctx context.Context, callID string, files []event.FileChange, current []string) error {
 	var changed []string
-	var targets []event.FileChange
 	for i, file := range files {
-		if current[i] == file.PreSHA {
-			continue
+		if current[i] != file.PreSHA {
+			changed = append(changed, file.Path)
 		}
-		changed = append(changed, file.Path)
-		if current[i] != file.PostSHA {
-			continue
-		}
-		targets = append(targets, file)
 	}
-	restored := make([][]byte, len(targets))
-	for i, file := range targets {
-		data, err := w.preImage(file)
-		if err != nil {
-			return err
-		}
-		restored[i] = data
+	restores, err := w.verifiedRestores(files, current)
+	if err != nil {
+		return err
 	}
-	for i, file := range targets {
-		if err := w.writeRestored(ctx, file, restored[i]); err != nil {
+	for _, restore := range restores {
+		if err := w.writeRestored(ctx, restore.file, restore.data); err != nil {
 			return err
 		}
 	}
@@ -360,9 +355,26 @@ func (w *worker) restoreEdit(ctx context.Context, callID string, files []event.F
 	return w.completeRecovered(ctx, callID, output, recoveredStopped)
 }
 
+func (w *worker) verifiedRestores(files []event.FileChange, current []string) ([]editRestore, error) {
+	var restores []editRestore
+	for i, file := range files {
+		var data []byte
+		if file.PreSHA != "" {
+			var err error
+			if data, err = w.preImage(file); err != nil {
+				return nil, err
+			}
+		}
+		if current[i] != file.PreSHA && current[i] == file.PostSHA {
+			restores = append(restores, editRestore{file: file, data: data})
+		}
+	}
+	return restores, nil
+}
+
 func (w *worker) preImage(file event.FileChange) ([]byte, error) {
 	if file.PreBlob == nil {
-		return nil, nil
+		return nil, fmt.Errorf("agent: pre-image of %s is missing", file.Path)
 	}
 	data, err := w.t.host.journal.Blob(file.PreBlob.Blob)
 	if err != nil {
@@ -372,12 +384,16 @@ func (w *worker) preImage(file event.FileChange) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("agent: restore %s: %w", file.Path, err)
 	}
-	return []byte(raw), nil
+	restored := []byte(raw)
+	if snapshot.Digest(restored) != file.PreSHA {
+		return nil, fmt.Errorf("agent: pre-image of %s does not match its recorded digest", file.Path)
+	}
+	return restored, nil
 }
 
 func (w *worker) writeRestored(ctx context.Context, file event.FileChange, data []byte) error {
 	path := absPath(w.t.created.Cwd, file.Path)
-	if file.PreBlob == nil {
+	if file.PreSHA == "" {
 		if err := w.t.runner.Remove(ctx, path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("agent: restore %s: %w", file.Path, err)
 		}

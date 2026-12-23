@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/json/jsontext"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -197,6 +199,109 @@ func TestRecoverMixedEditRestoresPostFiles(t *testing.T) {
 	if h.read("a.txt") != "a-old\n" || h.read("b.txt") != "b-foreign\n" {
 		t.Fatalf("files a=%q b=%q", h.read("a.txt"), h.read("b.txt"))
 	}
+}
+
+func (h *harness) recoverMixedEdit(files ...event.FileChange) []event.Seqd {
+	h.t.Helper()
+	args := `{"changes":[]}`
+	h.seed(prefix(openTurn("edit"), []event.Event{assistantCall("c1", "patch", args)}, approved("c1", "edit"),
+		[]event.Event{startedCall("c1", "patch", "edit", args, files...)})...)
+	return h.recoverSession()
+}
+
+func (h *harness) createdChange(path, post string) event.FileChange {
+	return event.FileChange{Path: path, PostSHA: snapshot.Digest([]byte(post))}
+}
+
+func corruptPreImage(h *harness, change *event.FileChange) {
+	h.t.Helper()
+	if err := os.WriteFile(filepath.Join(h.home, "blobs", change.PreBlob.Blob), []byte("B-old\n"), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func deletePreImage(h *harness, change *event.FileChange) {
+	h.t.Helper()
+	if err := os.Remove(filepath.Join(h.home, "blobs", change.PreBlob.Blob)); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func dropPreImageRef(_ *harness, change *event.FileChange) { change.PreBlob = nil }
+
+func (h *harness) requireFiles(want map[string]string) {
+	h.t.Helper()
+	for path, content := range want {
+		if got := h.read(path); got != content {
+			h.t.Fatalf("%s = %q, want %q", path, got, content)
+		}
+	}
+}
+
+func testUnverifiablePreImage(t *testing.T, damage func(*harness, *event.FileChange)) {
+	t.Helper()
+	h := newHarness(t)
+	current := map[string]string{"new.txt": "created\n", "a.txt": "a-new\n", "b.txt": "b-new\n", "c.txt": "c-foreign\n"}
+	for path, content := range current {
+		h.write(path, content)
+	}
+	damaged := h.fileChange("b.txt", "b-old\n", "b-new\n")
+	damage(h, &damaged)
+	events := h.recoverMixedEdit(h.createdChange("new.txt", "created\n"), h.fileChange("a.txt", "a-old\n", "a-new\n"),
+		damaged, h.fileChange("c.txt", "c-old\n", "c-new\n"))
+	turn, got := lastTurn(events), completedOutputs(events)["c1"]
+	if turn.Status != statusFailed || !strings.Contains(turn.Error, "pre-image of b.txt") || got.OK {
+		t.Fatalf("turn = %+v, completion = %+v", turn, got)
+	}
+	h.requireFiles(current)
+}
+
+func TestRecoverEditRefusesUnverifiablePreImage(t *testing.T) {
+	t.Parallel()
+	cases := map[string]func(*harness, *event.FileChange){
+		"same length content":   corruptPreImage,
+		"blob file gone":        deletePreImage,
+		"blob reference absent": dropPreImageRef,
+	}
+	for name, damage := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			testUnverifiablePreImage(t, damage)
+		})
+	}
+}
+
+func TestRecoverEditRestoresMaskedPreImageAndRemovesCreation(t *testing.T) {
+	t.Parallel()
+	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`token-[a-z0-9]{8,}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, func(h *harness) { h.cfg.Auth = store })
+	const before, after = "key=token-abcd1234\nold\n", "key=token-abcd1234\nnew\n"
+	h.write("secret.txt", after)
+	h.write("new.txt", "created\n")
+	h.write("c.txt", "c-foreign\n")
+	ref, err := h.host.maskedBlob([]byte(before))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := h.journal.Blob(ref.Blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(stored), "token-abcd1234") {
+		t.Fatalf("stored pre-image keeps the secret: %q", stored)
+	}
+	masked := event.FileChange{Path: "secret.txt", PreSHA: snapshot.Digest([]byte(before)), PostSHA: snapshot.Digest([]byte(after)), PreBlob: ref}
+	got := completedOutputs(h.recoverMixedEdit(masked, h.createdChange("new.txt", "created\n"), h.fileChange("c.txt", "c-old\n", "c-new\n")))["c1"]
+	if got.OK || got.Output != "interrupted: files changed during recovery: secret.txt, new.txt, c.txt" {
+		t.Fatalf("completion = %+v", got)
+	}
+	if _, err := os.Stat(filepath.Join(h.cwd, "new.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("created file remains: %v", err)
+	}
+	h.requireFiles(map[string]string{"secret.txt": before, "c.txt": "c-foreign\n"})
 }
 
 func (h *harness) startExitedProcess(id, command string) {
