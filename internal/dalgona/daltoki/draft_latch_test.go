@@ -46,6 +46,18 @@ func newLatchTestServer(t *testing.T) (*latchTestServer, *github.Client) {
 	return srv, client
 }
 
+func (s *latchTestServer) setFailStatus(status int) {
+	s.mu.Lock()
+	s.failStatus = status
+	s.mu.Unlock()
+}
+
+func (s *latchTestServer) setPRs(prs []map[string]any) {
+	s.mu.Lock()
+	s.prs = prs
+	s.mu.Unlock()
+}
+
 func (s *latchTestServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	failStatus := s.failStatus
@@ -187,7 +199,7 @@ func publishedDraftFixture(t *testing.T) (*Service, *latchTestServer, Draft) {
 
 func TestDraftPublishReconcilesOnlyIntendedPullRequest(t *testing.T) {
 	svc, api, draft := publishedDraftFixture(t)
-	api.prs = []map[string]any{
+	api.setPRs([]map[string]any{
 		{
 			"id": 1041, "number": 41, "state": "open", "html_url": "https://github.test/pull/41",
 			"head": map[string]any{"ref": "daltoki/other", "sha": draft.Commit},
@@ -197,7 +209,7 @@ func TestDraftPublishReconcilesOnlyIntendedPullRequest(t *testing.T) {
 			"head": map[string]any{"ref": draft.Head, "sha": draft.Commit},
 			"base": map[string]any{"ref": draft.Base},
 		},
-	}
+	})
 	if err := svc.publish(t.Context(), draft); err != nil {
 		t.Fatalf("publish already landed fix: %v", err)
 	}
@@ -256,11 +268,11 @@ func TestRestartSettlesPullRequestAfterBranchDeletion(t *testing.T) {
 			if _, err := svc.store.MarkSending(ctx, draft.ID, draft.Revision()); err != nil {
 				t.Fatalf("MarkSending: %v", err)
 			}
-			api.prs = []map[string]any{{
+			api.setPRs([]map[string]any{{
 				"id": 1087, "number": 87, "state": "closed", "html_url": "https://github.test/pull/87", "body": draft.publishedBody(),
 				"head": map[string]any{"ref": draft.Head, "sha": draft.Commit},
 				"base": map[string]any{"ref": draft.Base},
-			}}
+			}})
 			if err := svc.recoverState(ctx); err != nil {
 				t.Fatalf("recoverState: %v", err)
 			}
@@ -273,11 +285,11 @@ func TestRestartSettlesPullRequestAfterBranchDeletion(t *testing.T) {
 
 func TestPullRequestFromOtherRepositoryIsNoMatch(t *testing.T) {
 	svc, api, draft := publishedDraftFixture(t)
-	api.prs = []map[string]any{{
+	api.setPRs([]map[string]any{{
 		"id": 1087, "number": 87, "state": "open", "html_url": "https://github.test/pull/87", "body": draft.publishedBody(),
 		"head": map[string]any{"ref": draft.Head, "sha": draft.Commit, "repo": map[string]any{"full_name": "octo/other"}},
 		"base": map[string]any{"ref": draft.Base},
-	}}
+	}})
 	if receipt, found, err := svc.findPullRequest(t.Context(), draft); found || err != nil {
 		t.Fatalf("lookup = %+v, %t, %v, want no match", receipt, found, err)
 	}
@@ -298,7 +310,7 @@ func TestDraftRetryRejectsUnrelatedPullHead(t *testing.T) {
 		t.Fatalf("approve retry: %v", err)
 	}
 	unrelated := strings.Repeat("c", 40)
-	api.prs = []map[string]any{
+	api.setPRs([]map[string]any{
 		{
 			"id": 1041, "number": 41, "state": "open",
 			"head": map[string]any{"ref": "daltoki/other", "sha": draft.Commit},
@@ -308,7 +320,7 @@ func TestDraftRetryRejectsUnrelatedPullHead(t *testing.T) {
 			"head": map[string]any{"ref": draft.Head, "sha": unrelated},
 			"base": map[string]any{"ref": draft.Base},
 		},
-	}
+	})
 	if err := svc.publish(ctx, draftState(svc, draft.ID)); !errors.Is(err, errPullConflict) {
 		t.Fatalf("publish = %v, want %v", err, errPullConflict)
 	}
@@ -321,7 +333,7 @@ func TestDraftRetryRejectsUnrelatedPullHead(t *testing.T) {
 func TestPushDraftWriteLatchPreservesWaitingJobState(t *testing.T) {
 	ctx := context.Background()
 	srv, client := newLatchTestServer(t)
-	srv.failStatus = http.StatusTooManyRequests
+	srv.setFailStatus(http.StatusTooManyRequests)
 
 	trees := &latchedPushWorktrees{}
 	deps := fakeDeps(t, t.TempDir())
@@ -402,14 +414,14 @@ func TestPushDraftRefusesUnmarkedPullRequestWithoutPushing(t *testing.T) {
 	concurrentHead := strings.Repeat("b", 40)
 
 	srv, client := newLatchTestServer(t)
-	srv.prs = []map[string]any{
+	srv.setPRs([]map[string]any{
 		{
 			"id":     99,
 			"number": 99,
 			"state":  "open",
 			"head":   map[string]any{"ref": "daltoki/j-fix", "sha": concurrentHead},
 		},
-	}
+	})
 
 	trees := &fakeWorktrees{}
 	deps := fakeDeps(t, t.TempDir())
