@@ -44,6 +44,7 @@ type Service struct {
 	publishing bool
 	reclaimer  threadReclaimer
 	active     int
+	unsaved    []unsavedOutcome
 	wakeup     chan struct{}
 	startupErr error
 	runCancel  context.CancelFunc

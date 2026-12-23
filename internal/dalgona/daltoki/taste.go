@@ -165,7 +165,7 @@ func (s *Service) checkWriteAllowed(repo github.Repository) error {
 		return errPublicationClosed
 	}
 	if !s.repoAllowed(repo) {
-		return errors.New("daltoki: repository is not allowlisted")
+		return definiteError{errors.New("daltoki: repository is not allowlisted")}
 	}
 	if latch, latched := s.deps.Client.WriteLatch(); latched {
 		return &github.WriteLatchedError{Latch: latch}
@@ -373,19 +373,52 @@ func (s *Service) PushFixBranchCAS(ctx context.Context, req FixPushRequest) erro
 	if path, touched := workflowChange(req.Changes); touched {
 		return fmt.Errorf("daltoki: fix changes workflow file %s", path)
 	}
-	if req.PullRequest > 0 {
-		pr, _, err := s.deps.Client.PullRequest(ctx, req.Repository, req.PullRequest)
-		if err != nil {
-			return fmt.Errorf("daltoki: read pull request head: %w", err)
-		}
-		if pr.Head.SHA != req.ExpectedRevision {
-			return &StaleDraftError{Expected: req.ExpectedRevision, Current: pr.Head.SHA}
-		}
-	}
-	return s.deps.Worktrees.Push(ctx, PushIntent{
+	intent := PushIntent{
 		Repository:      req.Repository,
 		Branch:          req.Branch,
 		Commit:          req.Commit,
 		ExpectedHeadSHA: req.ExpectedRevision,
+	}
+	if req.PullRequest > 0 {
+		published, err := s.checkFixPullHead(ctx, req.PullRequest, intent)
+		if err != nil || published {
+			return err
+		}
+	}
+	return s.deps.Worktrees.Push(ctx, intent, nil)
+}
+
+func (s *Service) checkFixPullHead(ctx context.Context, number int64, intent PushIntent) (bool, error) {
+	pr, _, err := s.deps.Client.PullRequest(ctx, intent.Repository, number)
+	if err != nil {
+		return false, fmt.Errorf("daltoki: read pull request head: %w", err)
+	}
+	if pr.Number != number || pr.Head.Ref != intent.Branch {
+		return false, &StaleDraftError{Expected: intent.Branch, Current: pr.Head.Ref}
+	}
+	published, err := intent.compareHead(pr.Head.SHA)
+	if err != nil || !published {
+		return false, err
+	}
+	return true, s.confirmPublishedHead(ctx, intent)
+}
+
+func (s *Service) confirmPublishedHead(ctx context.Context, intent PushIntent) error {
+	if err := validatePushIntent(ctx, intent); err != nil {
+		return err
+	}
+	reader, ok := s.deps.Worktrees.(interface {
+		publishedBranchHead(context.Context, PushIntent) (string, error)
 	})
+	if !ok {
+		return nil
+	}
+	current, err := reader.publishedBranchHead(ctx, intent)
+	if err != nil {
+		return err
+	}
+	if !strings.EqualFold(current, intent.Commit) {
+		return &StaleDraftError{Expected: intent.Commit, Current: current}
+	}
+	return nil
 }

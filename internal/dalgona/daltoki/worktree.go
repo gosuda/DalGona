@@ -55,7 +55,7 @@ type WorktreeManager interface {
 	Prepare(ctx context.Context, request WorktreeRequest) (Worktree, error)
 	Changes(ctx context.Context, dir string) (map[string]string, error)
 	Commit(ctx context.Context, dir, message string) (string, error)
-	Push(ctx context.Context, intent PushIntent) error
+	Push(ctx context.Context, intent PushIntent, begin func() error) error
 	Remove(ctx context.Context, repo github.Repository, jobID string) error
 	Close() error
 }
@@ -64,6 +64,7 @@ type Worktrees struct {
 	root       string
 	remoteBase string
 	credential github.Credential
+	publishGit func(context.Context, string, [][2]string, func(pid int), ...string) (string, error)
 	mu         sync.Mutex
 	closed     bool
 	repoLocks  map[github.Repository]*sync.Mutex
@@ -72,7 +73,7 @@ type Worktrees struct {
 
 func NewWorktrees(home, remoteBase string, credential github.Credential) *Worktrees {
 	return &Worktrees{
-		root: filepath.Join(home, "daltoki-work"), remoteBase: remoteBase, credential: credential,
+		root: filepath.Join(home, "daltoki-work"), remoteBase: remoteBase, credential: credential, publishGit: startGit,
 		repoLocks: map[github.Repository]*sync.Mutex{}, bases: map[string]string{},
 	}
 }
@@ -354,7 +355,10 @@ func validCommit(commit string) bool {
 	return err == nil
 }
 
-func (w *Worktrees) Push(ctx context.Context, intent PushIntent) error {
+func (w *Worktrees) Push(ctx context.Context, intent PushIntent, begin func() error) error {
+	if begin == nil {
+		begin = func() error { return nil }
+	}
 	if err := validatePushIntent(ctx, intent); err != nil {
 		return err
 	}
@@ -368,16 +372,18 @@ func (w *Worktrees) Push(ctx context.Context, intent PushIntent) error {
 		return err
 	}
 	mirror := w.mirror(intent.Repository)
-	if casErr := w.verifyRemoteHeadCAS(ctx, mirror, auth, intent); casErr != nil {
-		return casErr
+	done, err := w.checkPushHead(ctx, mirror, auth, intent)
+	if err != nil || done {
+		return movedBranch(intent.Branch, err)
 	}
-	refspec := intent.Commit + ":refs/heads/" + intent.Branch
-	_, err = runGit(ctx, mirror, auth, "push", "--quiet", w.remote(intent.Repository), refspec)
-	return err
+	return w.pushBranch(ctx, mirror, auth, intent, begin)
 }
 
 func validatePushIntent(ctx context.Context, intent PushIntent) error {
-	if !validCommit(intent.Commit) {
+	if intent.Branch == "" {
+		return errors.New("daltoki: a destination branch is required")
+	}
+	if !validCommit(intent.Commit) || strings.Trim(intent.Commit, "0") == "" {
 		return fmt.Errorf("daltoki: invalid push commit %q", intent.Commit)
 	}
 	if intent.ExpectedHeadSHA != "" && !validCommit(intent.ExpectedHeadSHA) {
@@ -386,33 +392,80 @@ func validatePushIntent(ctx context.Context, intent PushIntent) error {
 	return checkBranchNames(ctx, intent.Branch)
 }
 
-func (w *Worktrees) verifyRemoteHeadCAS(ctx context.Context, mirror string, auth [][2]string, intent PushIntent) error {
-	currentHead, err := w.remoteBranchHead(ctx, mirror, auth, intent)
+func (w *Worktrees) checkPushHead(ctx context.Context, mirror string, auth [][2]string, intent PushIntent) (bool, error) {
+	current, err := w.remoteBranchHead(ctx, mirror, auth, intent)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if intent.ExpectedHeadSHA != "" {
-		if currentHead != intent.ExpectedHeadSHA {
-			return &StaleDraftError{Expected: intent.ExpectedHeadSHA, Current: currentHead}
-		}
-		return nil
+	return intent.compareHead(current)
+}
+
+type movedBranchError struct {
+	branch string
+	stale  *StaleDraftError
+}
+
+func (e *movedBranchError) Error() string {
+	return fmt.Sprintf("daltoki: stale_revision: branch %s holds %s, but the draft expects %s", e.branch, headName(e.stale.Current), headName(e.stale.Expected))
+}
+
+func (e *movedBranchError) Unwrap() error {
+	return e.stale
+}
+
+func headName(commit string) string {
+	if commit == "" {
+		return "no commit"
 	}
-	if currentHead != "" && currentHead != intent.Commit {
-		return &StaleDraftError{Expected: "", Current: currentHead}
+	return "commit " + commit
+}
+
+func movedBranch(branch string, err error) error {
+	if stale, ok := errors.AsType[*StaleDraftError](err); ok {
+		return &movedBranchError{branch: branch, stale: stale}
 	}
-	return nil
+	return err
+}
+
+func (intent PushIntent) compareHead(current string) (bool, error) {
+	if strings.EqualFold(current, intent.Commit) {
+		return true, nil
+	}
+	if !strings.EqualFold(current, intent.ExpectedHeadSHA) {
+		return false, &StaleDraftError{Expected: intent.ExpectedHeadSHA, Current: current}
+	}
+	return false, nil
+}
+
+func (w *Worktrees) publishedBranchHead(ctx context.Context, intent PushIntent) (string, error) {
+	unlock, err := w.lock(intent.Repository)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	auth, err := w.authorization(ctx, intent.Repository)
+	if err != nil {
+		return "", err
+	}
+	return w.remoteBranchHead(ctx, w.mirror(intent.Repository), auth, intent)
 }
 
 func (w *Worktrees) remoteBranchHead(ctx context.Context, mirror string, auth [][2]string, intent PushIntent) (string, error) {
 	ref := "refs/heads/" + intent.Branch
-	out, err := runGit(ctx, mirror, auth, "ls-remote", "--heads", w.remote(intent.Repository), ref)
+	out, err := w.publishGit(ctx, mirror, auth, nil, "ls-remote", "--heads", w.remote(intent.Repository), ref)
 	if err != nil {
 		return "", err
 	}
-	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[1] == ref {
-			return fields[0], nil
+	for line := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		oid, name, ok := strings.Cut(line, "\t")
+		if !ok || !validCommit(oid) {
+			return "", errors.New("daltoki: invalid remote branch advertisement")
+		}
+		if name == ref {
+			return oid, nil
 		}
 	}
 	return "", nil
@@ -452,6 +505,10 @@ func gitEnvironment(extra [][2]string) []string {
 }
 
 func runGit(ctx context.Context, dir string, extra [][2]string, args ...string) (string, error) {
+	return startGit(ctx, dir, extra, nil, args...)
+}
+
+func startGit(ctx context.Context, dir string, extra [][2]string, started func(pid int), args ...string) (string, error) {
 	full := args
 	if dir != "" {
 		full = append([]string{"-C", dir}, args...)
@@ -460,8 +517,14 @@ func runGit(ctx context.Context, dir string, extra [][2]string, args ...string) 
 	cmd.Env = gitEnvironment(extra)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("daltoki: git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("%w: %s: %w", errGitNotStarted, args[0], err)
+	}
+	if started != nil {
+		started(cmd.Process.Pid)
+	}
+	if err := cmd.Wait(); err != nil {
+		return stdout.String(), fmt.Errorf("daltoki: git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
 	return stdout.String(), nil
 }

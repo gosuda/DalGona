@@ -601,7 +601,7 @@ func assertCASRefusesStaleAndPreservesRemote(t *testing.T, fx casFixture) {
 
 	gitErr := fx.trees.Push(ctx, PushIntent{
 		Repository: repo, Branch: fx.branch, Commit: fx.fixCommit, ExpectedHeadSHA: fx.expectedHead,
-	})
+	}, nil)
 	assertStaleRevisionError(t, gitErr, fx.concurrentHead)
 
 	bare := filepath.Join(fx.remoteBase, "octo", "repo.git")
@@ -1106,7 +1106,7 @@ func assertTasteBlockedUntilResume(t *testing.T, svc *Service, ts *tasteServer, 
 	if _, err := svc.UpsertTasteComment(ctx, TasteCommentRequest{Repository: repo, PullRequest: pr, Body: "While paused"}); !errors.Is(err, errPublicationClosed) {
 		t.Fatalf("UpsertTasteComment while paused err = %v, want errPublicationClosed", err)
 	}
-	outcome := svc.tasted(ctx, Job{ID: "j-direct", Kind: JobTaste, Repository: repo, Issue: pr}, GraphResult{
+	outcome := svc.tasted(ctx, Job{ID: "j-direct", Kind: JobTaste, Repository: repo, Issue: pr}, strings.Repeat("a", 40), GraphResult{
 		Final: `{"verdict":"pass","summary":"Direct tasted while paused."}`,
 	})
 	if outcome.state == JobCompleted {

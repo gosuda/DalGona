@@ -109,7 +109,7 @@ func (plainWorktrees) Changes(context.Context, string) (map[string]string, error
 
 func (plainWorktrees) Commit(context.Context, string, string) (string, error) { return "", nil }
 
-func (plainWorktrees) Push(context.Context, daltoki.PushIntent) error { return nil }
+func (plainWorktrees) Push(context.Context, daltoki.PushIntent, func() error) error { return nil }
 
 func (plainWorktrees) Remove(context.Context, github.Repository, string) error { return nil }
 

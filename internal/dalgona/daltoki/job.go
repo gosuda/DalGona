@@ -47,9 +47,10 @@ const (
 
 var jobTransitions = map[JobState][]JobState{
 	JobQueued:          {JobRunning, JobBlocked},
-	JobRunning:         {JobWaitingApproval, JobCompleted, JobFailed, JobUncertain},
+	JobRunning:         {JobWaitingApproval, JobCompleted, JobFailed, JobUncertain, JobQueued},
 	JobUncertain:       {JobQueued},
 	JobWaitingApproval: {JobCompleted, JobFailed},
+	JobFailed:          {JobWaitingApproval},
 }
 
 func (s JobState) terminal() bool {
@@ -75,8 +76,9 @@ type JobThread struct {
 }
 
 type JobPush struct {
-	Branch string
-	Commit string
+	Branch  string
+	Commit  string
+	Started bool
 }
 
 type Job struct {
@@ -90,27 +92,35 @@ type Job struct {
 	State      JobState
 	Reason     string
 	Usage      Usage
+	Attempts   int
+	RetryAt    time.Time
+	Review     keptReview
 	Threads    []JobThread
 	Push       *JobPush
 	runThreads int
 }
 
 type jobRecord struct {
-	ID         string   `json:"id"`
-	Kind       JobKind  `json:"kind,omitempty"`
-	Repository string   `json:"repository,omitempty"`
-	Issue      int64    `json:"issue,omitempty"`
-	Title      string   `json:"title,omitempty"`
-	Body       string   `json:"body,omitempty"`
-	Actor      string   `json:"actor,omitempty"`
-	Trigger    string   `json:"trigger,omitempty"`
-	State      JobState `json:"state,omitempty"`
-	Reason     string   `json:"reason,omitempty"`
-	Usage      *Usage   `json:"usage,omitempty"`
-	Node       string   `json:"node,omitempty"`
-	Thread     string   `json:"thread,omitempty"`
-	Branch     string   `json:"branch,omitempty"`
-	Commit     string   `json:"commit,omitempty"`
+	ID         string    `json:"id"`
+	Kind       JobKind   `json:"kind,omitempty"`
+	Repository string    `json:"repository,omitempty"`
+	Issue      int64     `json:"issue,omitempty"`
+	Title      string    `json:"title,omitempty"`
+	Body       string    `json:"body,omitempty"`
+	Actor      string    `json:"actor,omitempty"`
+	Trigger    string    `json:"trigger,omitempty"`
+	State      JobState  `json:"state,omitempty"`
+	Reason     string    `json:"reason,omitempty"`
+	Usage      *Usage    `json:"usage,omitempty"`
+	Attempts   int       `json:"attempts,omitzero"`
+	RetryAt    time.Time `json:"retryAt,omitzero"`
+	Review     string    `json:"review,omitempty"`
+	ReviewHead string    `json:"reviewHead,omitempty"`
+	Node       string    `json:"node,omitempty"`
+	Thread     string    `json:"thread,omitempty"`
+	Branch     string    `json:"branch,omitempty"`
+	Commit     string    `json:"commit,omitempty"`
+	Started    bool      `json:"started,omitzero"`
 }
 
 func repositoryName(repo github.Repository) string {
@@ -191,17 +201,25 @@ func (s *serviceStore) applyJob(kind string, record jobRecord) {
 	job := s.jobs[record.ID]
 	switch kind {
 	case kindJobState:
-		job.State, job.Reason = record.State, record.Reason
-		if record.Usage != nil {
-			job.Usage = *record.Usage
-		}
-		if record.State == JobRunning {
-			job.runThreads = len(job.Threads)
-		}
+		job.applyState(record)
 	case kindJobThread:
 		job.Threads = append(job.Threads, JobThread{Node: record.Node, Thread: record.Thread})
 	case kindJobPush:
-		job.Push = &JobPush{Branch: record.Branch, Commit: record.Commit}
+		job.Push = &JobPush{Branch: record.Branch, Commit: record.Commit, Started: record.Started}
+	}
+}
+
+func (j *Job) applyState(record jobRecord) {
+	j.State, j.Reason, j.RetryAt = record.State, record.Reason, record.RetryAt
+	j.Attempts = max(j.Attempts, record.Attempts)
+	if record.ReviewHead != "" {
+		j.Review = keptReview{Body: record.Review, Head: record.ReviewHead}
+	}
+	if record.State == JobRunning {
+		j.runThreads = len(j.Threads)
+	}
+	if record.Usage != nil {
+		j.Usage = *record.Usage
 	}
 }
 
@@ -229,6 +247,16 @@ func (s *serviceStore) Jobs() []Job {
 	return jobs
 }
 
+func (j *Job) pushStarted() bool {
+	return j.State == JobWaitingApproval && j.Push != nil && j.Push.Started
+}
+
+func (j *Job) endPush() {
+	if j.Push != nil {
+		j.Push.Started = false
+	}
+}
+
 func (j *Job) snapshot() Job {
 	copied := *j
 	copied.Threads = slices.Clone(j.Threads)
@@ -247,6 +275,13 @@ func (s *serviceStore) Job(id string) (Job, bool) {
 		return Job{}, false
 	}
 	return job.snapshot(), true
+}
+
+func (s *serviceStore) hasDraft(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.drafts[id]
+	return ok
 }
 
 func (s *serviceStore) jobStateRecord(id string, state JobState, reason string, usage *Usage) serviceRecord {

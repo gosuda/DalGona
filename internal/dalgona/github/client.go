@@ -3,6 +3,7 @@ package github
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
@@ -61,6 +62,10 @@ type WriteLatchState struct {
 	At      time.Time
 }
 
+func (s WriteLatchState) expired(now time.Time) bool {
+	return !s.RetryAt.IsZero() && !now.Before(s.RetryAt)
+}
+
 type WriteLatchedError struct {
 	Latch WriteLatchState
 }
@@ -79,10 +84,18 @@ type APIError struct {
 	RequestID string
 	Message   string
 	RetryAt   time.Time
+
+	RateLimited bool
 }
 
 func (e *APIError) Error() string {
 	return fmt.Sprintf("github: %s: status %d", e.Operation, e.Status)
+}
+
+func (e *APIError) Throttled() bool {
+	text := strings.ToLower(e.Message)
+	return e.RateLimited || e.Status == http.StatusTooManyRequests || isSecondaryLimitText(text) ||
+		strings.Contains(text, "too quickly") || strings.Contains(text, "spammed")
 }
 
 type AmbiguousWriteError struct {
@@ -258,6 +271,10 @@ func (c *Client) WriteLatch() (WriteLatchState, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	latch, ok := c.writeLatches[c.hostKey()]
+	if ok && latch.expired(c.now()) {
+		delete(c.writeLatches, c.hostKey())
+		return WriteLatchState{}, false
+	}
 	return latch, ok
 }
 
@@ -276,14 +293,16 @@ func (c *Client) checkWriteLatch() error {
 
 func (c *Client) tripWriteLatch(result roundResult) {
 	host := c.hostKey()
-	c.mu.Lock()
-	c.writeLatches[host] = WriteLatchState{
+	now := c.now()
+	latch := WriteLatchState{
 		Host:    host,
 		Status:  result.meta.Status,
-		RetryAt: retryAt(result.meta),
+		RetryAt: latchEnd(result.meta, now),
 		Message: apiMessage(result.data),
-		At:      c.now().UTC(),
+		At:      now.UTC(),
 	}
+	c.mu.Lock()
+	c.writeLatches[host] = latch
 	c.mu.Unlock()
 }
 
@@ -502,7 +521,9 @@ func (c *Client) botStatus(ctx context.Context, spec requestSpec, progress *botP
 func (c *Client) botMutationStatus(spec requestSpec, result roundResult) (roundResult, bool, error) {
 	status := result.meta.Status
 	if status == http.StatusTooManyRequests || status == http.StatusForbidden {
-		c.tripWriteLatch(result)
+		if isRateLimited(status, result.meta, result.data, c.now()) {
+			c.tripWriteLatch(result)
+		}
 		return result, false, newAPIError(spec.operation, result)
 	}
 	if status >= 500 {
@@ -559,6 +580,18 @@ func retryDelay(attempt int) time.Duration {
 	return time.Duration(1<<attempt) * time.Second
 }
 
+const minimumLimitWait = time.Minute
+
+func latchEnd(meta ResponseMeta, now time.Time) time.Time {
+	switch {
+	case !meta.RetryAfter.IsZero():
+		return meta.RetryAfter
+	case meta.Limit > 0 && meta.Remaining == 0 && !meta.Reset.IsZero():
+		return meta.Reset.Add(time.Second)
+	}
+	return now.Add(minimumLimitWait)
+}
+
 func retryAt(meta ResponseMeta) time.Time {
 	if !meta.RetryAfter.IsZero() {
 		return meta.RetryAfter
@@ -571,12 +604,16 @@ func retryAt(meta ResponseMeta) time.Time {
 
 func apiMessage(data []byte) string {
 	var decoded struct {
-		Message string `json:"message"`
+		Message string         `json:"message"`
+		Errors  jsontext.Value `json:"errors"`
 	}
-	if err := json.Unmarshal(data, &decoded); err == nil {
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return ""
+	}
+	if len(decoded.Errors) == 0 {
 		return decoded.Message
 	}
-	return ""
+	return decoded.Message + " " + string(decoded.Errors)
 }
 
 func newAPIError(operation string, result roundResult) error {
@@ -586,5 +623,7 @@ func newAPIError(operation string, result roundResult) error {
 		RequestID: result.requestID,
 		Message:   apiMessage(result.data),
 		RetryAt:   retryAt(result.meta),
+
+		RateLimited: isRateLimited(result.meta.Status, result.meta, result.data, time.Time{}),
 	}
 }

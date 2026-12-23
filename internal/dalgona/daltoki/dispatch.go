@@ -3,8 +3,10 @@ package daltoki
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"path"
 	"slices"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/agent"
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/scripthost"
+	"github.com/gosuda/dalgona/internal/dalgona/github"
 	model "github.com/gosuda/dalgona/llm"
 )
 
@@ -24,6 +27,10 @@ const (
 	workflowsDir      = ".github/workflows/"
 	interruptedRun    = "daltoki: run was interrupted"
 	interruptedSend   = "daltoki: send was interrupted"
+	rejectedDraft     = "daltoki: draft was rejected"
+	maxJobAttempts    = 5
+	jobRetryDelay     = time.Minute
+	maxJobRetryDelay  = time.Hour
 	triageInstruction = "Triage the GitHub issue below in this checkout against SOUL.md, INVARIANTS.md, and TASTE.md. " +
 		"Read the code it concerns and do not change any file or mutate GitHub state. " +
 		"Classify scope as in_scope, needs_clarification, or out_of_scope, or reply with the maintainer comment text naming likely cause, affected files, and next step."
@@ -35,21 +42,45 @@ const (
 )
 
 type jobOutcome struct {
-	state  JobState
-	reason string
-	usage  Usage
-	draft  *draftRecord
+	state    JobState
+	reason   string
+	usage    Usage
+	draft    *draftRecord
+	attempts int
+	retryAt  time.Time
+	review   keptReview
+}
+
+var errHeadMoved = errors.New("daltoki: the pull request head moved after the review")
+
+type keptReview struct {
+	Body string
+	Head string
+}
+
+type unsavedOutcome struct {
+	job     string
+	outcome jobOutcome
 }
 
 func (s *serviceStore) Finish(ctx context.Context, id string, outcome jobOutcome) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.writable(); err != nil {
+		return err
+	}
+	if job, ok := s.jobs[id]; ok && job.State != JobRunning {
+		return nil
+	}
 	var records []serviceRecord
-	if outcome.draft != nil {
+	if outcome.draft != nil && s.drafts[outcome.draft.ID] == nil {
 		records = append(records, s.draftRecordOf(kindDraftCreated, *outcome.draft))
 	}
 	usage := outcome.usage
-	records = append(records, s.jobStateRecord(id, outcome.state, outcome.reason, &usage))
+	record := s.jobStateRecord(id, outcome.state, outcome.reason, &usage)
+	record.Job.Attempts, record.Job.RetryAt = outcome.attempts, outcome.retryAt
+	record.Job.Review, record.Job.ReviewHead = outcome.review.Body, outcome.review.Head
+	records = append(records, record)
 	return s.commit(ctx, records...)
 }
 
@@ -72,6 +103,7 @@ func (s *Service) dispatchLoop(ctx context.Context) {
 	ticker := time.NewTicker(dispatchPeriod)
 	defer ticker.Stop()
 	for {
+		s.storeUnsaved(ctx)
 		s.startQueued(ctx)
 		if s.publicationOpen() {
 			s.publishApproved(ctx)
@@ -107,7 +139,7 @@ func (s *Service) startQueued(ctx context.Context) {
 		if err != nil {
 			s.deps.Logger.Error("daltoki: job dispatch failed", "error", err)
 		}
-		if err != nil || !started {
+		if !started {
 			s.releaseSlot()
 			return
 		}
@@ -124,16 +156,78 @@ func (s *Service) runJob(ctx context.Context, job Job) {
 	if outcome.state != JobUncertain {
 		s.discard(ctx, job)
 	}
-	if err := s.store.Finish(context.WithoutCancel(ctx), job.ID, outcome); err != nil {
-		s.deps.Logger.Error("daltoki: job outcome was not recorded", "job", job.ID, "error", err)
+	s.finish(ctx, unsavedOutcome{job: job.ID, outcome: outcome})
+}
+
+func (s *Service) finish(ctx context.Context, finished unsavedOutcome) {
+	err := s.store.Finish(context.WithoutCancel(ctx), finished.job, finished.outcome)
+	if err == nil {
+		return
+	}
+	s.deps.Logger.Error("daltoki: job outcome was not recorded", "job", finished.job, "error", err)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unsaved = append(s.unsaved, finished)
+}
+
+func (s *Service) storeUnsaved(ctx context.Context) {
+	s.mu.Lock()
+	unsaved := s.unsaved
+	s.unsaved = nil
+	s.mu.Unlock()
+	for _, finished := range unsaved {
+		s.finish(ctx, finished)
 	}
 }
 
-func (s *Service) settle(ctx context.Context, usage Usage, err error) jobOutcome {
+func (s *Service) settle(ctx context.Context, job Job, usage Usage, err error) jobOutcome {
 	if ctx.Err() != nil || s.isClosed() {
 		return jobOutcome{state: JobUncertain, reason: interruptedRun, usage: usage}
 	}
-	return jobOutcome{state: JobFailed, reason: err.Error(), usage: usage}
+	outcome := jobOutcome{state: JobFailed, reason: err.Error(), usage: usage, attempts: job.Attempts + 1}
+	if definiteFailure(err) || outcome.attempts >= maxJobAttempts {
+		return outcome
+	}
+	outcome.state, outcome.retryAt = JobQueued, retryTime(s.store.clock().UTC(), outcome.attempts, err)
+	return outcome
+}
+
+type definiteError struct{ error }
+
+func (e definiteError) Unwrap() error {
+	return e.error
+}
+
+var definiteStatuses = []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusGone, http.StatusUnprocessableEntity}
+
+func definiteFailure(err error) bool {
+	if _, marked := errors.AsType[definiteError](err); marked || errors.Is(err, errJobBudget) {
+		return true
+	}
+	api, ok := errors.AsType[*github.APIError](err)
+	return ok && slices.Contains(definiteStatuses, api.Status) && !api.Throttled()
+}
+
+func retryTime(now time.Time, attempts int, err error) time.Time {
+	delay := jobRetryDelay << (attempts - 1)
+	at := now.Add(delay)
+	if reset := rateLimitReset(err); reset.After(at) {
+		at = reset
+	}
+	if latest := now.Add(maxJobRetryDelay); at.After(latest) {
+		at = latest
+	}
+	return at
+}
+
+func rateLimitReset(err error) time.Time {
+	if latched, ok := errors.AsType[*github.WriteLatchedError](err); ok {
+		return latched.Latch.RetryAt
+	}
+	if api, ok := errors.AsType[*github.APIError](err); ok && (api.RateLimited || api.Status == http.StatusTooManyRequests) {
+		return api.RetryAt
+	}
+	return time.Time{}
 }
 
 func fixBranch(job string) string {
@@ -141,17 +235,20 @@ func fixBranch(job string) string {
 }
 
 func (s *Service) execute(ctx context.Context, job Job) jobOutcome {
+	if job.Review.Body != "" {
+		return s.postReview(ctx, job, job.Usage, job.Review)
+	}
 	request, graph, err := s.prepareJobExecution(ctx, job)
 	if err != nil {
-		return s.settle(ctx, job.Usage, err)
+		return s.settle(ctx, job, job.Usage, err)
 	}
 	tree, err := s.deps.Worktrees.Prepare(ctx, request)
 	if err != nil {
-		return s.settle(ctx, job.Usage, err)
+		return s.settle(ctx, job, job.Usage, err)
 	}
 	if job.Kind == JobTriage {
 		if _, err = LoadCharter(tree.Dir); err != nil {
-			return s.settle(ctx, job.Usage, err)
+			return s.settle(ctx, job, job.Usage, definiteError{err})
 		}
 	}
 	result, err := s.deps.Graphs.Run(ctx, GraphRun{
@@ -164,9 +261,9 @@ func (s *Service) execute(ctx context.Context, job Job) jobOutcome {
 		Changes: s.deps.Worktrees.Changes,
 	})
 	if err != nil {
-		return s.settle(ctx, result.Usage, err)
+		return s.settle(ctx, job, result.Usage, err)
 	}
-	return s.settleJobOutcome(ctx, job, tree, result)
+	return s.settleJobOutcome(ctx, job, tree, request.HeadSHA, result)
 }
 
 func (s *Service) prepareJobExecution(ctx context.Context, job Job) (WorktreeRequest, scripthost.Graph, error) {
@@ -198,12 +295,12 @@ func (s *Service) prepareTasteJob(ctx context.Context, job Job) (WorktreeRequest
 	return tasteWorktreeRequest(job.ID, resolved), tasteReviewGraph(resolved), nil
 }
 
-func (s *Service) settleJobOutcome(ctx context.Context, job Job, tree Worktree, result GraphResult) jobOutcome {
+func (s *Service) settleJobOutcome(ctx context.Context, job Job, tree Worktree, head string, result GraphResult) jobOutcome {
 	switch job.Kind {
 	case JobTriage:
 		return s.triaged(job, result)
 	case JobTaste:
-		return s.tasted(ctx, job, result)
+		return s.tasted(ctx, job, head, result)
 	case JobFix:
 		return s.fixed(ctx, job, tree, result)
 	default:
@@ -249,20 +346,40 @@ func (s *Service) triaged(job Job, result GraphResult) jobOutcome {
 	return jobOutcome{state: JobWaitingApproval, usage: result.Usage, draft: draft}
 }
 
-func (s *Service) tasted(ctx context.Context, job Job, result GraphResult) jobOutcome {
+func (s *Service) tasted(ctx context.Context, job Job, head string, result GraphResult) jobOutcome {
 	body, err := formatTasteResult(job.Issue, result.Final)
 	if err != nil {
 		return jobOutcome{state: JobFailed, reason: err.Error(), usage: result.Usage}
 	}
-	if !s.publicationOpen() {
-		return s.settle(ctx, result.Usage, errPublicationClosed)
+	review := keptReview{Body: body + "\n\nReviewed commit: `" + head + "`", Head: head}
+	return s.postReview(ctx, job, result.Usage, review)
+}
+
+func (s *Service) postReview(ctx context.Context, job Job, usage Usage, review keptReview) jobOutcome {
+	current, err := s.sendReview(ctx, job, review)
+	if err == nil {
+		return jobOutcome{state: JobCompleted, usage: usage}
 	}
-	if _, err := s.UpsertTasteComment(ctx, TasteCommentRequest{
-		Repository: job.Repository, PullRequest: job.Issue, Body: body,
-	}); err != nil {
-		return s.settle(ctx, result.Usage, err)
+	outcome := s.settle(ctx, job, usage, err)
+	outcome.review = review
+	if errors.Is(err, errHeadMoved) {
+		outcome.review = keptReview{Head: current}
 	}
-	return jobOutcome{state: JobCompleted, usage: result.Usage}
+	return outcome
+}
+
+func (s *Service) sendReview(ctx context.Context, job Job, review keptReview) (string, error) {
+	pr, _, err := s.deps.Client.PullRequest(ctx, job.Repository, job.Issue)
+	if err != nil {
+		return "", fmt.Errorf("daltoki: read pull request head: %w", err)
+	}
+	if pr.Head.SHA != review.Head {
+		return pr.Head.SHA, errHeadMoved
+	}
+	_, err = s.UpsertTasteComment(ctx, TasteCommentRequest{
+		Repository: job.Repository, PullRequest: job.Issue, Body: review.Body,
+	})
+	return review.Head, err
 }
 
 func isWorkflowPath(raw string) bool {
@@ -309,7 +426,7 @@ func fixSummaryText(result GraphResult) string {
 func (s *Service) fixed(ctx context.Context, job Job, tree Worktree, result GraphResult) jobOutcome {
 	changes, err := s.deps.Worktrees.Changes(ctx, tree.Dir)
 	if err != nil {
-		return s.settle(ctx, result.Usage, err)
+		return s.settle(ctx, job, result.Usage, err)
 	}
 	if len(changes) == 0 {
 		return jobOutcome{state: JobCompleted, reason: "daltoki: fix produced no change", usage: result.Usage}
@@ -323,7 +440,7 @@ func (s *Service) fixed(ctx context.Context, job Job, tree Worktree, result Grap
 	issue := "#" + strconv.FormatInt(job.Issue, 10)
 	commit, err := s.deps.Worktrees.Commit(ctx, tree.Dir, "Fix "+issue+": "+job.Title)
 	if err != nil {
-		return s.settle(ctx, result.Usage, err)
+		return s.settle(ctx, job, result.Usage, err)
 	}
 	summary := fixSummaryText(result)
 	draft := &draftRecord{
@@ -342,10 +459,7 @@ func (s *Service) recoverState(ctx context.Context) error {
 		}
 	}
 	for _, draft := range s.store.Drafts() {
-		if draft.State != DraftSending {
-			continue
-		}
-		if err := s.store.MarkUncertain(ctx, draft.ID, interruptedSend); err != nil {
+		if err := s.recoverDraft(ctx, draft); err != nil {
 			return err
 		}
 	}
@@ -360,9 +474,48 @@ func (s *Service) recoverState(ctx context.Context) error {
 	return nil
 }
 
+func (s *Service) recoverDraft(ctx context.Context, draft Draft) error {
+	switch draft.State {
+	case DraftSending:
+		reason := interruptedSend
+		if draft.pushUnresolved() {
+			reason = draft.Reason
+		}
+		return s.store.MarkUncertain(ctx, draft.ID, reason)
+	case DraftPending:
+		return s.store.reviveDraft(ctx, draft.ID)
+	case DraftPosted:
+		return s.completeDecidedJob(ctx, draft.JobID, "")
+	case DraftRejected:
+		return s.completeDecidedJob(ctx, draft.JobID, rejectedDraft)
+	case DraftApproved:
+		return s.recoverApproved(ctx, draft)
+	case DraftUncertain:
+		return nil
+	}
+	return nil
+}
+
+func (s *Service) recoverApproved(ctx context.Context, draft Draft) error {
+	if job, ok := s.store.Job(draft.JobID); ok && job.pushStarted() {
+		return s.store.markPushUncertain(ctx, draft, errPushUncertain.Error())
+	}
+	return s.store.reviveDraft(ctx, draft.ID)
+}
+
+func (s *Service) completeDecidedJob(ctx context.Context, id, reason string) error {
+	if job, ok := s.store.Job(id); !ok || job.State != JobWaitingApproval {
+		return nil
+	}
+	return s.store.MoveJob(ctx, id, JobCompleted, reason, nil)
+}
+
 func (s *Service) recoverJob(ctx context.Context, job Job) error {
 	if job.State == JobRunning {
 		usage := s.reclaimJobThreads(ctx, job)
+		if s.store.hasDraft(draftID(job.ID)) {
+			return s.store.MoveJob(ctx, job.ID, JobWaitingApproval, "", &usage)
+		}
 		if err := s.store.MoveJob(ctx, job.ID, JobUncertain, interruptedRun, &usage); err != nil {
 			return err
 		}

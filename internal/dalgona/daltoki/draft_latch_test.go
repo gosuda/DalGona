@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -17,12 +18,21 @@ type latchTestServer struct {
 	mu         sync.Mutex
 	failStatus int
 	prs        []map[string]any
+	pullPosts  int
 }
 
 func newLatchTestServer(t *testing.T) (*latchTestServer, *github.Client) {
 	t.Helper()
 	srv := &latchTestServer{}
-	httpSrv := httptest.NewServer(srv)
+	mux := http.NewServeMux()
+	mux.Handle("/", srv)
+	mux.HandleFunc("POST /repos/octo/repo/pulls", func(w http.ResponseWriter, r *http.Request) {
+		srv.mu.Lock()
+		srv.pullPosts++
+		srv.mu.Unlock()
+		srv.ServeHTTP(w, r)
+	})
+	httpSrv := httptest.NewServer(mux)
 	t.Cleanup(httpSrv.Close)
 
 	client, err := github.NewClient(github.ClientConfig{
@@ -69,11 +79,11 @@ type latchedPushWorktrees struct {
 	pushErr error
 }
 
-func (w *latchedPushWorktrees) Push(ctx context.Context, intent PushIntent) error {
+func (w *latchedPushWorktrees) Push(ctx context.Context, intent PushIntent, begin func() error) error {
 	if w.pushErr != nil {
 		return w.pushErr
 	}
-	return w.fakeWorktrees.Push(ctx, intent)
+	return w.fakeWorktrees.Push(ctx, intent, begin)
 }
 
 func setupWaitingFixDraft(t *testing.T, svc *Service, repo github.Repository, expectedHeadSHA string) Draft {
@@ -111,6 +121,201 @@ func assertJobWaiting(t *testing.T, svc *Service, jobID string) {
 	if !ok || job.State != JobWaitingApproval {
 		t.Fatalf("job state = %v (ok=%v), want JobWaitingApproval", job.State, ok)
 	}
+}
+
+func TestPushFixBranchCASSettlesOnlyPublishedTarget(t *testing.T) {
+	ctx := t.Context()
+	remote := t.TempDir() + string(filepath.Separator)
+	branch := "feature/published"
+	expected := seedPRBranchRemote(t, remote, branch)
+	intended := pushConcurrentCommit(t, remote, branch)
+	head, err := runGit(ctx, filepath.Join(remote, "octo", "repo.git"), nil, "rev-parse", "refs/heads/"+branch)
+	if err != nil || strings.TrimSpace(head) != intended {
+		t.Fatalf("published head = %q, err=%v, want %s", head, err, intended)
+	}
+
+	api, client := newTasteServer(t)
+	api.pr[73] = map[string]any{
+		"id": 1073, "number": 73, "state": "open",
+		"head": map[string]any{"ref": branch, "sha": strings.TrimSpace(head)},
+	}
+	trees := &fakeWorktrees{}
+	deps := fakeDeps(t, t.TempDir())
+	deps.Client, deps.Worktrees = client, trees
+	svc := newService(t, enabledConfig(), deps)
+	defer func() { _ = svc.Close(ctx) }()
+	svc.publishing = true
+	req := FixPushRequest{
+		Repository: github.Repository{Owner: "octo", Name: "repo"}, PullRequest: 73,
+		Branch: branch, Commit: intended, ExpectedRevision: expected,
+	}
+	if err := svc.PushFixBranchCAS(ctx, req); err != nil {
+		t.Errorf("already published target: %v", err)
+	}
+	other := req
+	other.Branch = "feature/other"
+	if err := svc.PushFixBranchCAS(ctx, other); err == nil {
+		t.Error("same commit on another branch settled the requested branch")
+	}
+	other = req
+	other.Commit = strings.Repeat("c", 40)
+	assertStaleRevisionError(t, svc.PushFixBranchCAS(ctx, other), intended)
+	if pushes := trees.pushed(); len(pushes) != 0 {
+		t.Fatalf("replayed or redirected publication: %+v", pushes)
+	}
+}
+
+func publishedDraftFixture(t *testing.T) (*Service, *latchTestServer, Draft) {
+	t.Helper()
+	api, client := newLatchTestServer(t)
+	trees := &fakeWorktrees{}
+	deps := fakeDeps(t, t.TempDir())
+	deps.Client, deps.Worktrees = client, trees
+	svc := newService(t, enabledConfig(), deps)
+	svc.publishing = true
+	t.Cleanup(func() {
+		_ = svc.Close(context.Background())
+		api.mu.Lock()
+		defer api.mu.Unlock()
+		if pushes := trees.pushed(); len(pushes) != 0 || api.pullPosts != 0 {
+			t.Errorf("unexpected publication: pushes=%+v PR creations=%d", pushes, api.pullPosts)
+		}
+	})
+	repo := github.Repository{Owner: "octo", Name: "repo"}
+	return svc, api, setupWaitingFixDraft(t, svc, repo, strings.Repeat("b", 40))
+}
+
+func TestDraftPublishReconcilesOnlyIntendedPullRequest(t *testing.T) {
+	svc, api, draft := publishedDraftFixture(t)
+	api.prs = []map[string]any{
+		{
+			"id": 1041, "number": 41, "state": "open", "html_url": "https://github.test/pull/41",
+			"head": map[string]any{"ref": "daltoki/other", "sha": draft.Commit},
+		},
+		{
+			"id": 1087, "number": 87, "state": "open", "html_url": "https://github.test/pull/87", "body": draft.publishedBody(),
+			"head": map[string]any{"ref": draft.Head, "sha": draft.Commit},
+			"base": map[string]any{"ref": draft.Base},
+		},
+	}
+	if err := svc.publish(t.Context(), draft); err != nil {
+		t.Fatalf("publish already landed fix: %v", err)
+	}
+	got := draftState(svc, draft.ID)
+	if got.State != DraftPosted || got.ReceiptID != 1087 || got.URL != "https://github.test/pull/87" {
+		t.Fatalf("draft = %+v, want existing PR #87 with receipt 1087", got)
+	}
+	if job, ok := svc.store.Job(draft.JobID); !ok || job.State != JobCompleted {
+		t.Fatalf("job = %+v, want completed", job)
+	}
+}
+
+type remoteHeadWorktrees struct {
+	fakeWorktrees
+	head    string
+	readErr error
+}
+
+func (w *remoteHeadWorktrees) publishedBranchHead(context.Context, PushIntent) (string, error) {
+	return w.head, w.readErr
+}
+
+func TestPushFixBranchCASRejectsMatchingPullWithMovedBranch(t *testing.T) {
+	commit, moved := strings.Repeat("a", 40), strings.Repeat("c", 40)
+	api, client := newTasteServer(t)
+	api.pr[73] = map[string]any{
+		"id": 1073, "number": 73, "state": "open",
+		"head": map[string]any{"ref": "feature/published", "sha": commit},
+	}
+	deps := fakeDeps(t, t.TempDir())
+	deps.Client, deps.Worktrees = client, &remoteHeadWorktrees{head: moved}
+	svc := newService(t, enabledConfig(), deps)
+	t.Cleanup(func() { _ = svc.Close(context.Background()) })
+	svc.publishing = true
+	err := svc.PushFixBranchCAS(t.Context(), FixPushRequest{
+		Repository: github.Repository{Owner: "octo", Name: "repo"}, PullRequest: 73,
+		Branch: "feature/published", Commit: commit, ExpectedRevision: strings.Repeat("b", 40),
+	})
+	assertStaleRevisionError(t, err, moved)
+}
+
+func TestRestartSettlesPullRequestAfterBranchDeletion(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		head    string
+		readErr error
+	}{
+		{name: "deleted"},
+		{name: "moved", head: strings.Repeat("c", 40)},
+		{name: "unreadable", readErr: errors.New("daltoki test: the branch read failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			svc, api, draft := publishedDraftFixture(t)
+			svc.deps.Worktrees = &remoteHeadWorktrees{head: tc.head, readErr: tc.readErr}
+			if _, err := svc.store.MarkSending(ctx, draft.ID, draft.Revision()); err != nil {
+				t.Fatalf("MarkSending: %v", err)
+			}
+			api.prs = []map[string]any{{
+				"id": 1087, "number": 87, "state": "closed", "html_url": "https://github.test/pull/87", "body": draft.publishedBody(),
+				"head": map[string]any{"ref": draft.Head, "sha": draft.Commit},
+				"base": map[string]any{"ref": draft.Base},
+			}}
+			if err := svc.recoverState(ctx); err != nil {
+				t.Fatalf("recoverState: %v", err)
+			}
+			if got := draftState(svc, draft.ID); got.State != DraftPosted || got.ReceiptID != 1087 {
+				t.Fatalf("draft = %+v, want posted with receipt 1087", got)
+			}
+		})
+	}
+}
+
+func TestPullRequestFromOtherRepositoryIsNoMatch(t *testing.T) {
+	svc, api, draft := publishedDraftFixture(t)
+	api.prs = []map[string]any{{
+		"id": 1087, "number": 87, "state": "open", "html_url": "https://github.test/pull/87", "body": draft.publishedBody(),
+		"head": map[string]any{"ref": draft.Head, "sha": draft.Commit, "repo": map[string]any{"full_name": "octo/other"}},
+		"base": map[string]any{"ref": draft.Base},
+	}}
+	if receipt, found, err := svc.findPullRequest(t.Context(), draft); found || err != nil {
+		t.Fatalf("lookup = %+v, %t, %v, want no match", receipt, found, err)
+	}
+}
+
+func TestDraftRetryRejectsUnrelatedPullHead(t *testing.T) {
+	ctx := t.Context()
+	svc, api, draft := publishedDraftFixture(t)
+	sent, err := svc.store.MarkSending(ctx, draft.ID, draft.Revision())
+	if err != nil {
+		t.Fatalf("MarkSending: %v", err)
+	}
+	if err := svc.store.MarkUncertain(ctx, sent.ID, "lost response"); err != nil {
+		t.Fatalf("MarkUncertain: %v", err)
+	}
+	uncertain := draftState(svc, draft.ID)
+	if err := svc.store.DecideDraft(ctx, draft.ID, uncertain.Revision(), DraftApproved); err != nil {
+		t.Fatalf("approve retry: %v", err)
+	}
+	unrelated := strings.Repeat("c", 40)
+	api.prs = []map[string]any{
+		{
+			"id": 1041, "number": 41, "state": "open",
+			"head": map[string]any{"ref": "daltoki/other", "sha": draft.Commit},
+		},
+		{
+			"id": 1087, "number": 87, "state": "open",
+			"head": map[string]any{"ref": draft.Head, "sha": unrelated},
+			"base": map[string]any{"ref": draft.Base},
+		},
+	}
+	if err := svc.publish(ctx, draftState(svc, draft.ID)); !errors.Is(err, errPullConflict) {
+		t.Fatalf("publish = %v, want %v", err, errPullConflict)
+	}
+	if got := draftState(svc, draft.ID); got.State != DraftUncertain || got.ReceiptID != 0 || !strings.Contains(got.Reason, "#87") {
+		t.Fatalf("draft = %+v, want uncertain with pull request #87 in the reason", got)
+	}
+	assertJobWaiting(t, svc, draft.JobID)
 }
 
 func TestPushDraftWriteLatchPreservesWaitingJobState(t *testing.T) {
@@ -191,7 +396,7 @@ func TestPushDraftRejectsDisallowedRepositoryBeforePush(t *testing.T) {
 	}
 }
 
-func TestPushDraftStalePRHeadTriggersStaleDraftErrorWithoutPushing(t *testing.T) {
+func TestPushDraftRefusesUnmarkedPullRequestWithoutPushing(t *testing.T) {
 	ctx := context.Background()
 	expectedHead := strings.Repeat("a", 40)
 	concurrentHead := strings.Repeat("b", 40)
@@ -218,12 +423,8 @@ func TestPushDraftStalePRHeadTriggersStaleDraftErrorWithoutPushing(t *testing.T)
 	draft := setupWaitingFixDraft(t, svc, repo, expectedHead)
 
 	err := svc.pushDraft(ctx, draft)
-	if !errors.Is(err, ErrStaleRevision) {
-		t.Fatalf("pushDraft stale PR head err = %v, want ErrStaleRevision", err)
-	}
-	stale, ok := errors.AsType[*StaleDraftError](err)
-	if !ok || stale.Expected != expectedHead || stale.Current != concurrentHead {
-		t.Fatalf("stale error = %+v, want expected=%s current=%s", stale, expectedHead, concurrentHead)
+	if !errors.Is(err, errPullConflict) || !strings.Contains(err.Error(), "#99") {
+		t.Fatalf("pushDraft with an unmarked pull request = %v, want %v naming #99", err, errPullConflict)
 	}
 	if len(trees.pushed()) != 0 {
 		t.Fatalf("pushed = %d on stale PR head, want 0", len(trees.pushed()))
