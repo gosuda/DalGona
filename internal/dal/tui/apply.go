@@ -489,7 +489,6 @@ func (m *model) applyTurnCompleted(params jsontext.Value) (tea.Cmd, error) {
 }
 
 func (m *model) endLiveItems(threadID string) {
-	m.live.asks = nil
 	m.finishAnswers(threadID)
 	m.live.retryBoundary = nil
 	m.live.items = slices.DeleteFunc(m.live.items, func(item liveItem) bool { return !isAdvisorItem(item.Item) })
@@ -861,7 +860,6 @@ func (m *model) setThread(id string) {
 	m.clearActiveTimers()
 	m.live.plan = nil
 	m.live.resolved = nil
-	m.live.asks = nil
 	m.live.retry = retryState{}
 	m.live.retryBoundary = nil
 	m.live.caughtUp = ""

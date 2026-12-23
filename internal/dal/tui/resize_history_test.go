@@ -161,7 +161,7 @@ func TestLiveStopSkipsFillerOverTmuxReserve(t *testing.T) {
 			now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
 			m := liveModel(t, &now)
 			now = now.Add(2 * time.Second)
-			m = notifyItem(t, m, "item/started", "{\"type\":\"commandExecution\",\"id\":\"c1\",\"command\":\"show build\",\"status\":\"inProgress\"}")
+			m = notifyItem(t, m, "item/started", "{\"type\":\"commandExecution\",\"id\":\"c1\",\"command\":\"show build\",\"target\":\"show build\",\"status\":\"inProgress\"}")
 			if tc.detected {
 				m.updateTerminal(tea.TerminalVersionMsg{Name: "tmux 3.6"})
 			}
@@ -188,7 +188,7 @@ func TestLiveStopSkipsFillerOverTmuxReserve(t *testing.T) {
 func requireExactFitStopCue(t *testing.T, m model) {
 	t.Helper()
 	m.screen.width = 40
-	m.live.items = []liveItem{{ID: "c2", Type: "commandExecution", Command: "abcdefg", Status: "inProgress"}}
+	m.live.items = []liveItem{{ID: "c2", Type: "commandExecution", Command: "abcdefg", Target: "abcdefg", Status: "inProgress"}}
 	if exact := stripANSI(m.liveRow()); !strings.HasSuffix(exact, "Working Running abcdefg Esc Esc stops") {
 		t.Fatalf("exact-fit stop cue = %q", exact)
 	}

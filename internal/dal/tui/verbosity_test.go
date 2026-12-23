@@ -37,7 +37,11 @@ func numberedLines(n int) string {
 }
 
 func commandItem(id, status string, lines int) string {
-	return fmt.Sprintf(`{"type":"commandExecution","id":%q,"command":"seq %d","cwd":"/work","status":%q,"aggregatedOutput":%s,"exitCode":0}`, id, lines, status, strconv.Quote(numberedLines(lines)))
+	diagnostic := ""
+	if status == rpc.StatusFailed || status == rpc.StatusDeclined {
+		diagnostic = "line 1"
+	}
+	return fmt.Sprintf(`{"type":"commandExecution","id":%q,"command":"seq %d","target":"seq %d","diagnostic":%q,"cwd":"/work","status":%q,"aggregatedOutput":%s,"exitCode":0}`, id, lines, lines, diagnostic, status, strconv.Quote(numberedLines(lines)))
 }
 
 func entryKeys(m model) []string {
@@ -83,8 +87,8 @@ func TestVerbosityLowPrintsOneRowPerCallBeforeTurnEnd(t *testing.T) {
 	m := verbosityModel(t, "low")
 	m = notifyItem(t, m, "item/completed", commandItem("c1", "completed", 3))
 	m = notifyItem(t, m, "item/completed", commandItem("e1/1", "completed", 3))
-	m = notifyItem(t, m, "item/completed", `{"type":"fileChange","id":"f1","status":"completed","changes":[{"path":"a.go","kind":{"type":"update"},"diff":"","additions":1,"deletions":1},{"path":"b.go","kind":{"type":"add"},"diff":"","additions":2,"deletions":0}]}`)
-	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"d1","tool":"read","arguments":{"path":"a.go"},"status":"completed"}`)
+	m = notifyItem(t, m, "item/completed", `{"type":"fileChange","id":"f1","target":"a.go","status":"completed","changes":[{"path":"a.go","kind":{"type":"update"},"diff":"","additions":1,"deletions":1},{"path":"b.go","kind":{"type":"add"},"diff":"","additions":2,"deletions":0}]}`)
+	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"d1","tool":"read","target":"a.go","arguments":{"path":"a.go"},"status":"completed"}`)
 	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"e1","tool":"eval","arguments":{"code":"1"},"status":"completed"}`)
 	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"x1","tool":"todo","arguments":{"items":[]},"status":"completed"}`)
 	before := stripANSI(strings.Join(pendingText(m.out.pending), "\n"))
@@ -149,7 +153,7 @@ func TestSettledDiffKeepsAllLinesInReviewOnly(t *testing.T) {
 	for i := 1; i <= 70; i++ {
 		fmt.Fprintf(&diff, "+line %d\n", i)
 	}
-	item := fmt.Sprintf(`{"type":"fileChange","id":"f1","status":"completed","changes":[{"path":"a.go","kind":{"type":"update"},"diff":%s,"additions":70,"deletions":0}]}`, strconv.Quote(diff.String()))
+	item := fmt.Sprintf(`{"type":"fileChange","id":"f1","target":"a.go","status":"completed","changes":[{"path":"a.go","kind":{"type":"update"},"diff":%s,"additions":70,"deletions":0}]}`, strconv.Quote(diff.String()))
 	medium := notifyItem(t, holdPrints(rowModel(t, 80)), "item/completed", item)
 	printed := stripANSI(strings.Join(pendingText(medium.out.pending), "\n"))
 	assertContains(t, printed, "Edited a.go", "+70 −0")
@@ -192,7 +196,7 @@ func TestFailedFileChangeKeepsFullDiffInReview(t *testing.T) {
 	for i := 1; i <= 100; i++ {
 		fmt.Fprintf(&diff, "+line %d\n", i)
 	}
-	item := fmt.Sprintf(`{"type":"fileChange","id":"f1","status":"failed","changes":[{"path":"a.go","kind":{"type":"update"},"diff":%s,"additions":100,"deletions":0}]}`, strconv.Quote(diff.String()))
+	item := fmt.Sprintf(`{"type":"fileChange","id":"f1","target":"a.go","status":"failed","changes":[{"path":"a.go","kind":{"type":"update"},"diff":%s,"additions":100,"deletions":0}]}`, strconv.Quote(diff.String()))
 	m := notifyItem(t, holdPrints(rowModel(t, 80)), "item/completed", item)
 	text := stripANSI(strings.Join(pendingText(m.out.pending), "\n"))
 	assertContains(t, text, "Failed", "a.go")

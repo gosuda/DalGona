@@ -88,9 +88,11 @@ func (m *model) applyShell(msg shellResultMsg) {
 	if msg.excluded {
 		rowMark = "!!"
 	}
-	detail := textLines(sanitizeText(textinput.DisplayBlock(msg.command)))
+	marked := textinput.ApprovalText(withoutEscapes(msg.command))
+	shown := textinput.DisplayLine(marked)
+	detail := textLines(textinput.DisplayBlock(marked))
 	if msg.err != nil {
-		r := row{label: rowMark, subject: command, state: rpc.StatusFailed, duration: durationText(&ms), body: textLines(sanitizeText(msg.err.Error())), dimBody: true}
+		r := row{label: rowMark, subject: shown, state: rpc.StatusFailed, duration: durationText(&ms), body: textLines(sanitizeText(msg.err.Error())), dimBody: true}
 		full := r
 		full.detail = detail
 		m.commitFull(key, m.renderRow(r), m.renderRow(full))
@@ -107,15 +109,31 @@ func (m *model) applyShell(msg shellResultMsg) {
 	item := rpc.Item{Type: "commandExecution", Command: command, Status: status, Output: output, ExitCode: &exit, DurationMs: &ms}
 	full := m.commandRow(item, verbosityFull)
 	full.mark, full.label, full.detail = "", rowMark, detail
+	full.subject = shown
+	if exit != 0 {
+		full.diagnostic = firstDiagnostic(full.body)
+	}
 	summary := full
 	summary.body, summary.detail = nil, nil
-	summary.output(full.body, verbosityMedium)
 	m.commitSummary(key, summary, m.renderRow(full))
 	if msg.excluded || !m.draftHoldsOnlyShellOutput() {
 		return
 	}
 	label := fmt.Sprintf("[Shell #%d exit %d, %s]", msg.n, exit, pluralText(len(textLines(output)), "line"))
 	m.input.composer.addChip(chip{label: label, text: shellExpansion(command, exit, output), shell: true})
+}
+
+func withoutEscapes(text string) string {
+	var out strings.Builder
+	for i := 0; i < len(text); {
+		if end, ok := textinput.EscapeEnd(text, i); ok {
+			i = end
+			continue
+		}
+		out.WriteByte(text[i])
+		i++
+	}
+	return out.String()
 }
 
 func (m *model) draftHoldsOnlyShellOutput() bool {
@@ -156,4 +174,13 @@ func longestBacktickRun(text string) int {
 		longest = max(longest, run)
 	}
 	return longest
+}
+
+func firstDiagnostic(lines []string) string {
+	for _, line := range lines {
+		if text := strings.TrimSpace(line); text != "" {
+			return text
+		}
+	}
+	return ""
 }

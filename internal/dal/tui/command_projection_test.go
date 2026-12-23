@@ -7,7 +7,7 @@ func TestCommandSubjectExposesOverrideWithoutChangingClipboard(t *testing.T) {
 	const command = "printf 'safe\u202eabc'"
 	turns := copyTurns()
 	item := &turns[0].Items[2]
-	item.Command = command
+	item.Command, item.Target = command, command
 	m := copyModel(t, &treeCaller{turns: turns})
 	if got := m.commandRow(*item, verbosityFull).subject; got != "printf 'safe<U+202E>abc'" {
 		t.Errorf("command subject = %q", got)
@@ -17,7 +17,7 @@ func TestCommandSubjectExposesOverrideWithoutChangingClipboard(t *testing.T) {
 	if got := clipboardText(t, cmd); got != command {
 		t.Errorf("copied command = %q", got)
 	}
-	item.Command = "printf '<U+202E>'\nnext"
+	item.Command, item.Target = "printf '<U+202E>'\nnext", "printf '<U+202E>'"
 	if got := m.commandRow(*item, verbosityFull).subject; got != "printf '<U+003C>U+202E>'" {
 		t.Errorf("literal marker on first line = %q", got)
 	}

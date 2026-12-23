@@ -165,7 +165,7 @@ func assertDiffRhythm(t *testing.T, m *model, th theme) {
 func assertCommandAndFileRhythm(t *testing.T, m *model, th theme) {
 	t.Helper()
 	exitOne := 1
-	cmdLines := m.renderItem(rpc.Item{Type: "commandExecution", Command: "go test", Status: "failed", ExitCode: &exitOne, Output: numberedOutput(12)}, verbosityMedium)
+	cmdLines := m.renderItem(rpc.Item{Type: "commandExecution", Command: "go test", Target: "go test", Diagnostic: "out-01", Status: "failed", ExitCode: &exitOne, Output: numberedOutput(12)}, verbosityMedium)
 	joined := strings.Join(cmdLines, "\n")
 	assertNoBackgroundSGR(t, "command row", joined)
 	if !th.hasTextColour() && colourSGR(t, joined) {
@@ -180,7 +180,7 @@ func assertCommandAndFileRhythm(t *testing.T, m *model, th theme) {
 	if len(cmdLines) != 2 || !strings.Contains(cmdLines[0], "out-01") {
 		t.Fatalf("failed command lost its first diagnostic or opened its body: %q", cmdLines)
 	}
-	full := m.renderItem(rpc.Item{Type: "commandExecution", Command: "go test", Status: "failed", ExitCode: &exitOne, Output: numberedOutput(12)}, verbosityFull)
+	full := m.renderItem(rpc.Item{Type: "commandExecution", Command: "go test", Target: "go test", Status: "failed", ExitCode: &exitOne, Output: numberedOutput(12)}, verbosityFull)
 	if !strings.Contains(full[3], th.paint(roleDim, "out-03")) {
 		t.Fatalf("command review body line not dim: %q", full[3])
 	}

@@ -132,9 +132,9 @@ func churnTurns(t *testing.T, m model, turns, itemsPerTurn int) model {
 		m, _ = drive(t, m, churnNotify("turn/started", fmt.Sprintf(`{"threadId":"t1","turn":{"id":%q,"items":[],"status":"inProgress"}}`, turnID)))
 		for item := range itemsPerTurn {
 			itemID := fmt.Sprintf("c%d", item)
-			m, _ = drive(t, m, churnNotify("item/started", fmt.Sprintf(`{"threadId":"t1","turnId":%q,"startedAtMs":1,"item":{"type":"commandExecution","id":%q,"command":"cmd-%02d-%02d","commandActions":[],"cwd":"/w","status":"inProgress","aggregatedOutput":null}}`, turnID, itemID, turn, item)))
+			m, _ = drive(t, m, churnNotify("item/started", fmt.Sprintf(`{"threadId":"t1","turnId":%q,"startedAtMs":1,"item":{"type":"commandExecution","id":%q,"command":"cmd-%02d-%02d","target":"cmd-%02d-%02d","commandActions":[],"cwd":"/w","status":"inProgress","aggregatedOutput":null}}`, turnID, itemID, turn, item, turn, item)))
 			m, _ = drive(t, m, churnNotify("item/commandExecution/outputDelta", fmt.Sprintf(`{"threadId":"t1","turnId":%q,"itemId":%q,"delta":"line one\\nline two\\n"}`, turnID, itemID)))
-			m, _ = drive(t, m, churnNotify("item/completed", fmt.Sprintf(`{"threadId":"t1","turnId":%q,"completedAtMs":2,"item":{"type":"commandExecution","id":%q,"command":"cmd-%02d-%02d","commandActions":[],"cwd":"/w","status":"completed","aggregatedOutput":"done","exitCode":0}}`, turnID, itemID, turn, item)))
+			m, _ = drive(t, m, churnNotify("item/completed", fmt.Sprintf(`{"threadId":"t1","turnId":%q,"completedAtMs":2,"item":{"type":"commandExecution","id":%q,"command":"cmd-%02d-%02d","target":"cmd-%02d-%02d","commandActions":[],"cwd":"/w","status":"completed","aggregatedOutput":"done","exitCode":0}}`, turnID, itemID, turn, item, turn, item)))
 		}
 		m, _ = drive(t, m, churnNotify("turn/completed", fmt.Sprintf(`{"threadId":"t1","turn":{"id":%q,"items":[],"status":"completed"}}`, turnID)))
 	}
@@ -293,8 +293,8 @@ func staleTurnChecks(t *testing.T, m model) model {
 
 func dupCompletedCheck(t *testing.T, m model) model {
 	t.Helper()
-	m, _ = drive(t, m, churnNotify("item/started", `{"threadId":"t1","turnId":"turn-1","startedAtMs":1,"item":{"type":"commandExecution","id":"c1","command":"ls","commandActions":[],"cwd":"/w","status":"inProgress","aggregatedOutput":null}}`))
-	done := `{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"commandExecution","id":"c1","command":"ls","commandActions":[],"cwd":"/w","status":"completed","aggregatedOutput":"out","exitCode":0}}`
+	m, _ = drive(t, m, churnNotify("item/started", `{"threadId":"t1","turnId":"turn-1","startedAtMs":1,"item":{"type":"commandExecution","id":"c1","command":"ls","target":"ls","commandActions":[],"cwd":"/w","status":"inProgress","aggregatedOutput":null}}`))
+	done := `{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"commandExecution","id":"c1","command":"ls","target":"ls","commandActions":[],"cwd":"/w","status":"completed","aggregatedOutput":"out","exitCode":0}}`
 	before := len(m.out.entries)
 	m, _ = drive(t, m, churnNotify("item/completed", done))
 	m, _ = drive(t, m, churnNotify("item/completed", done))
@@ -356,7 +356,7 @@ func TestInterleavedResizeAndChurn(t *testing.T) {
 	assertStormFrame(t, m, 100, 24)
 	m, _ = drive(t, m, churnNotify("item/agentMessage/delta", `{"threadId":"t1","turnId":"turn-1","itemId":"a1","delta":"\nresize tail"}`))
 	m = settleFrames(m)
-	m, _ = drive(t, m, churnNotify("item/completed", `{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"commandExecution","id":"c1","command":"ls","commandActions":[],"cwd":"/w","status":"completed","aggregatedOutput":"out","exitCode":0}}`))
+	m, _ = drive(t, m, churnNotify("item/completed", `{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"commandExecution","id":"c1","command":"ls","target":"ls","commandActions":[],"cwd":"/w","status":"completed","aggregatedOutput":"out","exitCode":0}}`))
 	m = settleFrames(m)
 	if content := m.View().Content; !strings.Contains(content, "resize tail") {
 		t.Errorf("missing live answer after resize:\n%s", content)
@@ -369,8 +369,8 @@ func TestInterleavedResizeAndChurn(t *testing.T) {
 func TestResizeDuringPrintRebuildsFrozenFrame(t *testing.T) {
 	t.Parallel()
 	m := stormSeed(t)
-	m, _ = drive(t, m, churnNotify("item/started", `{"threadId":"t1","turnId":"turn-1","startedAtMs":1,"item":{"type":"commandExecution","id":"c9","command":"ls","commandActions":[],"cwd":"/w","status":"inProgress","aggregatedOutput":null}}`))
-	m = rawUpdate(t, m, churnNotify("item/completed", `{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"commandExecution","id":"c9","command":"ls","commandActions":[],"cwd":"/w","status":"completed","aggregatedOutput":"out","exitCode":0}}`))
+	m, _ = drive(t, m, churnNotify("item/started", `{"threadId":"t1","turnId":"turn-1","startedAtMs":1,"item":{"type":"commandExecution","id":"c9","command":"ls","target":"ls","commandActions":[],"cwd":"/w","status":"inProgress","aggregatedOutput":null}}`))
+	m = rawUpdate(t, m, churnNotify("item/completed", `{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"commandExecution","id":"c9","command":"ls","target":"ls","commandActions":[],"cwd":"/w","status":"completed","aggregatedOutput":"out","exitCode":0}}`))
 	if !m.out.printing {
 		t.Fatal("precondition: completed item did not start a print")
 	}

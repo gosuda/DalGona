@@ -399,7 +399,7 @@ func TestDiagramResultAfterThreadSwitchPrintsOnce(t *testing.T) {
 		defer run.finish()
 		run.send(agentDelta(diagramFence))
 		run.quiet()
-		other := rpc.Thread{ID: "t2", Name: "other", Turns: []rpc.Turn{{ID: "turn-9", Status: "completed", Items: []rpc.Item{{Type: "commandExecution", ID: "c-other", Command: "echo other", Status: "completed", Output: "other-output"}}}}}
+		other := rpc.Thread{ID: "t2", Name: "other", Turns: []rpc.Turn{{ID: "turn-9", Status: "completed", Items: []rpc.Item{{Type: "commandExecution", ID: "c-other", Command: "echo other", Target: "echo other", Status: "completed", Output: "other-output"}}}}}
 		run.send(resultMsg{op: "resumed", value: &resumedThread{Thread: other}})
 		run.quiet()
 		run.send(press('k', 0, "k"))

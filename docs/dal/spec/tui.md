@@ -1221,7 +1221,23 @@ The state word MUST be `Done` for `completed`, `Failed` for `failed`, `Declined`
 A failed row MUST show `Failed` in bold failed-text, with no background.
 Every settled tool item (`commandExecution`, `fileChange`, `mcpToolCall`, and non-advisor `dynamicToolCall`) MUST print one collapsed row at every verbosity.
 The collapsed row MUST hide output, diff, and argument bodies on both successful and failed calls.
-For `Failed` or `Declined`, the collapsed row MUST append the first non-blank visible diagnostic to the subject.
+The collapsed row MUST take its subject and diagnostic from the `target` and `diagnostic` fields of the item.
+For a `task` row, a file change and a command, the client MUST NOT derive them from arguments or output.
+An `eval` row takes its code line count and first code line from the arguments.
+A declined `fileChange` without changes takes its file count from the arguments.
+If a field is absent, the row MUST omit that text.
+A command item without `target` prints no command on its collapsed row, and its `Ctrl+O` review entry MUST show `command`.
+For `Failed` or `Declined`, the collapsed row MUST append `diagnostic` to the subject.
+A shortened path, glob, or address target MUST keep its last element visible.
+A shortened command, query, or prompt MUST keep its beginning.
+A file change and the `read`, `read_file`, `write`, `edit`, `ls`, `list`, `list_dir`, `glob`, `find`, and `web_fetch` tools name a path, glob, or address.
+A last element wider than its room keeps its end.
+A shortened `<n> files · <path>` subject MUST keep the whole file count and shorten only the path.
+The `Ctrl+O` review header MUST show the same state, subject, diagnostic, and meta as the collapsed row, except the `eval` subject.
+A failed or declined command with spilled output carries no `diagnostic`.
+Its row MUST append the last non-blank retained output line that is not the `[output truncated:` notice.
+The row of a `!` or `!!` command has no server item, so the client takes its command and first output line locally.
+The row and its review entry MUST mark each hidden character of the typed command once.
 The separator MUST be ` · ` or ` : ` in ASCII mode.
 When a server omits tool arguments with `Arguments unavailable`, the collapsed row MUST show `Arguments unavailable` without inventing arguments.
 A successful `todo` call MUST NOT print a tool row.
@@ -1231,13 +1247,18 @@ In `Ctrl+O` review, an `eval` entry MUST show its first code line as subject, fu
 A failed `eval` review body MUST show printed lines followed by the error message without the JSON envelope.
 The message MUST preserve line breaks and include the stage unless it is `run` or absent.
 An `ask` tool item MUST show `Ask` as its live activity and print one collapsed `Ask` row at every verbosity.
-Its `Ask` row and `Ctrl+O` review entry MUST show only its state word plus any matching same-turn offer count and resolution.
-Once printed, an `Ask` row MUST stay immutable and MUST NOT infer an outcome or reuse offer facts across turns.
+Its `Ask` row and `Ctrl+O` review entry MUST show only its state word plus the `questionCount` and `resolution` of the item.
+An `inProgress` item with `questionCount` and no `resolution` MUST show `Waiting`.
+The row MUST append `answered`, `skipped`, or `dismissed`, and MUST use `timedOut`, `interrupted`, or `declined` as its state.
+Once printed, an `Ask` row MUST stay immutable and MUST NOT take facts from a later event.
 An `Ask` row and its review entry MUST NEVER disclose arguments, questions, options, drafts, answers, outputs, spills, or attachments.
 A `fileChange` item MUST print one collapsed row with its change label, path, and counts, or `Changed` and `<n> files · <path>` for multiple files.
 A declined `fileChange` without changes MUST show its first proposed path (or `<n> files · <path>`) and decision reason on one collapsed row.
 Diff hunks and `AST ·` headers MUST NOT expand in the collapsed transcript row at any verbosity.
-In `Ctrl+O` review, a `fileChange` MUST show one row per file with counts, or one `Declined` row per proposed path with reason.
+In `Ctrl+O` review, a `fileChange` with changes MUST show one row per file with counts.
+In `Ctrl+O` review, a declined `fileChange` without changes MUST start with its collapsed row.
+For one proposed path, the reason MUST follow as the body of that row, and a cut path MUST print in full above it.
+For several, one `Declined` row per proposed path with reason MUST follow.
 When an AST diff summary is available, `Ctrl+O` review MUST render the `AST · <summary>` header above the verbatim unified diff.
 A file change whose diff the server omitted MUST show `diff omitted` without counts in its collapsed row, and `diff omitted, larger than 1 MiB` in `Ctrl+O` review.
 A diff line in a hunk MUST show the old line number, the new line number, and the sign, then its text.

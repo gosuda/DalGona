@@ -127,8 +127,8 @@ func rowStateCases() []rowStateCase {
 	statuses := []struct{ status, word, mark string }{{"completed", "Done", "+"}, {"failed", "Failed", "x"}, {"declined", "Declined", "-"}, {"inProgress", "Working", "▪"}}
 	var cases []rowStateCase
 	for _, s := range statuses {
-		command := rpc.Item{Type: "commandExecution", Command: strings.Repeat("a", 200), Status: s.status}
-		change := rpc.Item{Type: "fileChange", Status: s.status, Changes: []rpc.FileChange{{Path: "a.go", Kind: "update", Additions: 1, Deletions: 1}}}
+		command := rpc.Item{Type: "commandExecution", Command: strings.Repeat("a", 200), Target: strings.Repeat("a", 200), Status: s.status}
+		change := rpc.Item{Type: "fileChange", Status: s.status, Target: "a.go", Changes: []rpc.FileChange{{Path: "a.go", Kind: "update", Additions: 1, Deletions: 1}}}
 		cases = append(cases,
 			rowStateCase{"command " + s.word, command, []string{"$", s.word, "Shell", "a"}},
 			rowStateCase{"file change " + s.word, change, []string{s.mark, s.word, "Edited", "a.go"}},
@@ -171,7 +171,7 @@ func TestCommandSubjectUsesEmptyFieldsAtFortyColumns(t *testing.T) {
 		{22, new(0), new(int64(2000)), ""},
 	} {
 		command := strings.Repeat("x", tc.length)
-		item := rpc.Item{Type: "commandExecution", Status: "completed", Command: command, ExitCode: tc.exit, DurationMs: tc.duration}
+		item := rpc.Item{Type: "commandExecution", Status: "completed", Command: command, Target: command, ExitCode: tc.exit, DurationMs: tc.duration}
 		header := plainLines(m.renderItem(item, verbosityMedium))[0]
 		if !strings.Contains(header, command) || !strings.HasSuffix(header, tc.want) || m.screen.cells(header) > 39 {
 			t.Errorf("command length %d, suffix %q: header %q must fit both in 39 cells", tc.length, tc.want, header)
@@ -194,7 +194,7 @@ func TestFileChangeRowShowsPathsAndDiff(t *testing.T) {
 	t.Parallel()
 	m := newModel(nil, Options{}, nil)
 	m.screen.width = 100
-	item := rpc.Item{Type: "fileChange", Status: "completed", Changes: []rpc.FileChange{{Path: "a.go", Kind: "update", Diff: "@@\n-old\n+new", Additions: 1, Deletions: 1}}}
+	item := rpc.Item{Type: "fileChange", Status: "completed", Target: "a.go", Changes: []rpc.FileChange{{Path: "a.go", Kind: "update", Diff: "@@\n-old\n+new", Additions: 1, Deletions: 1}}}
 	assertContains(t, stripANSI(settledText(&m, item)), "Edited a.go", "+1 −1")
 	assertContains(t, settledEntry(t, item, verbosityMedium), "-old", "+new")
 }
@@ -203,7 +203,7 @@ func TestFileChangeRowWithOmittedDiffShowsNoCutMeta(t *testing.T) {
 	t.Parallel()
 	m := newModel(nil, Options{}, nil)
 	m.screen.width = 100
-	item := rpc.Item{Type: "fileChange", Status: "completed", Changes: []rpc.FileChange{{Path: "big.sql", Kind: "update", Additions: 3, Deletions: 2, DiffOmitted: true}}}
+	item := rpc.Item{Type: "fileChange", Status: "completed", Target: "big.sql", Changes: []rpc.FileChange{{Path: "big.sql", Kind: "update", Additions: 3, Deletions: 2, DiffOmitted: true}}}
 	text := stripANSI(settledText(&m, item))
 	assertContains(t, text, "Edited big.sql", "diff omitted")
 	assertContains(t, settledEntry(t, item, verbosityMedium), "diff omitted, larger than 1 MiB")
@@ -253,8 +253,8 @@ func TestNestedReadRowKeepsSlashID(t *testing.T) {
 	t.Parallel()
 	m := rowModel(t, 100)
 	m = notifyItem(t, m, "item/started", `{"type":"dynamicToolCall","id":"e1","tool":"eval","arguments":{"code":"tools.read(path = 'a.go')"},"status":"inProgress"}`)
-	m = notifyItem(t, m, "item/started", `{"type":"dynamicToolCall","id":"e1/1","tool":"read","arguments":{"path":"a.go"},"status":"inProgress"}`)
-	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"e1/1","tool":"read","arguments":{"path":"a.go"},"status":"completed"}`)
+	m = notifyItem(t, m, "item/started", `{"type":"dynamicToolCall","id":"e1/1","tool":"read","target":"a.go","arguments":{"path":"a.go"},"status":"inProgress"}`)
+	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"e1/1","tool":"read","target":"a.go","arguments":{"path":"a.go"},"status":"completed"}`)
 	assertContains(t, entryText(t, m, fixtureItemKey("e1/1")), "Read a.go")
 }
 
@@ -262,8 +262,8 @@ func TestNestedRowPrintsBeforeItsEvalRow(t *testing.T) {
 	t.Parallel()
 	m := holdPrints(rowModel(t, 100))
 	m = notifyItem(t, m, "item/started", `{"type":"dynamicToolCall","id":"e1","tool":"eval","arguments":{"code":"tools.read(path = 'a.go')"},"status":"inProgress"}`)
-	m = notifyItem(t, m, "item/started", `{"type":"dynamicToolCall","id":"e1/1","tool":"read","arguments":{"path":"a.go"},"status":"inProgress"}`)
-	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"e1/1","tool":"read","arguments":{"path":"a.go"},"status":"completed"}`)
+	m = notifyItem(t, m, "item/started", `{"type":"dynamicToolCall","id":"e1/1","tool":"read","target":"a.go","arguments":{"path":"a.go"},"status":"inProgress"}`)
+	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"e1/1","tool":"read","target":"a.go","arguments":{"path":"a.go"},"status":"completed"}`)
 	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"e1","tool":"eval","arguments":{"code":"tools.read(path = 'a.go')"},"status":"completed"}`)
 	printed := stripANSI(strings.Join(pendingText(m.out.pending), "\n"))
 	nested, eval := strings.Index(printed, "Read a.go"), strings.Index(printed, "Eval")
@@ -293,7 +293,7 @@ func TestNestedExecRowIsCommand(t *testing.T) {
 func TestNestedPatchRowIsEdit(t *testing.T) {
 	t.Parallel()
 	m := rowModel(t, 100)
-	m = notifyItem(t, m, "item/completed", `{"type":"fileChange","id":"e1/7","status":"completed","changes":[{"path":"a.go","kind":{"type":"update"},"diff":"@@\n-old\n+new","additions":1,"deletions":1}]}`)
+	m = notifyItem(t, m, "item/completed", `{"type":"fileChange","id":"e1/7","target":"a.go","status":"completed","changes":[{"path":"a.go","kind":{"type":"update"},"diff":"@@\n-old\n+new","additions":1,"deletions":1}]}`)
 	assertContains(t, entryText(t, m, fixtureItemKey("e1/7")), "Edited a.go", "+1 −1", "-old", "+new")
 }
 
@@ -341,7 +341,7 @@ func TestFailedEvalTranscript(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			raw, err := rpc.Marshal(rpc.Item{Type: rpc.KindDynamic, ID: "e1", Tool: "eval", Status: rpc.StatusFailed, Arguments: []byte(`{"code":"lookup()"}`), Output: tc.output})
+			raw, err := rpc.Marshal(rpc.Item{Type: rpc.KindDynamic, ID: "e1", Tool: "eval", Status: rpc.StatusFailed, Arguments: []byte(`{"code":"lookup()"}`), Output: tc.output, Diagnostic: firstLine(tc.body)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -353,7 +353,7 @@ func TestFailedEvalTranscript(t *testing.T) {
 			}
 			full := entryText(t, m, fixtureItemKey("e1"))
 			indent := "\n" + strings.Repeat(" ", bodyColumn)
-			assertContains(t, full, "x Failed   Eval lookup()"+indent+strings.ReplaceAll(tc.body, "\n", indent))
+			assertContains(t, full, "x Failed   Eval lookup() · "+firstLine(tc.body)+indent+strings.ReplaceAll(tc.body, "\n", indent))
 			if strings.Contains(full, "invocation_id") {
 				t.Fatalf("eval review leaked a wire envelope: %q", full)
 			}
@@ -369,7 +369,7 @@ func TestFailedEvalKeepsAllEvidenceInReview(t *testing.T) {
 	for i := 1; i <= 12; i++ {
 		output = append(output, fmt.Sprintf("out %02d", i))
 	}
-	item := rpc.Item{Type: "dynamicToolCall", Tool: "eval", Status: "failed", Arguments: []byte(`{"code":"tools.read(path = 'x')"}`), Output: strings.Join(output, "\n")}
+	item := rpc.Item{Type: "dynamicToolCall", Tool: "eval", Status: "failed", Diagnostic: "out 01", Arguments: []byte(`{"code":"tools.read(path = 'x')"}`), Output: strings.Join(output, "\n")}
 	text := stripANSI(settledText(&m, item))
 	assertContains(t, text, "Failed   Eval 1 line of code", "out 01")
 	if strings.Contains(text, "out 02") {
@@ -655,7 +655,7 @@ func TestEveryVerbosityKeepsCompleteDiffInReviewOnly(t *testing.T) {
 func TestFailedToolShowsFirstVisibleDiagnosticWithoutExpanding(t *testing.T) {
 	t.Parallel()
 	m := rowModel(t, 100)
-	item := rpc.Item{Type: rpc.KindDynamic, Tool: "search", Arguments: []byte(`{"pattern":"*"}`), Status: rpc.StatusFailed, Output: "\n[a.go#ABCD]\n" + countedLines("out", 15)}
+	item := rpc.Item{Type: rpc.KindDynamic, Tool: "search", Arguments: []byte(`{"pattern":"*"}`), Status: rpc.StatusFailed, Diagnostic: "out 001", Output: "\n[a.go#ABCD]\n" + countedLines("out", 15)}
 	for _, level := range []string{verbosityLow, verbosityMedium, verbosityHigh} {
 		text := stripANSI(strings.Join(m.renderItem(item, level), "\n"))
 		assertContains(t, text, "Failed", "out 001")

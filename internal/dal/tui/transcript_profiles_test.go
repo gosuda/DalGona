@@ -44,13 +44,13 @@ func TestTranscriptProfilesPairStates(t *testing.T) {
 			if !strings.HasPrefix(rows[0], tc.mark+" "+tc.word+" ") || !strings.Contains(rows[0], "Called docs/check") || leadingSpaces(rows[1]) != 11 {
 				t.Errorf("%s %q: lost state pair, target or body column: %q", profile.setting, tc.status, rows)
 			}
-			item.Type, item.Command = "commandExecution", "show"
-			shell := plainLines(m.renderItem(item, verbosityMedium))[0]
+			item.Type, item.Command, item.Target = "commandExecution", "show", "show"
 			target := "Shell show"
 			switch tc.status {
 			case "failed", "declined":
-				target += profile.separator + "trace"
+				item.Diagnostic, target = "trace", target+profile.separator+"trace"
 			}
+			shell := plainLines(m.renderItem(item, verbosityMedium))[0]
 			if !strings.HasPrefix(shell, "$ "+tc.word+" ") || !strings.HasSuffix(shell, target) {
 				t.Errorf("%s %q: command gutter displaced the word or target: %q", profile.setting, tc.status, shell)
 			}
@@ -90,7 +90,7 @@ func TestTranscriptASCIIPreviewPreservesEvidence(t *testing.T) {
 	summary := &rpc.ASTDiffSummary{Language: source, ChangedLines: 2, CollapseBody: true}
 	change := rpc.FileChange{Path: source, Kind: "update", Diff: "-old " + source + "\n+new " + source, Additions: 12345, Deletions: 3000, ASTSummary: summary}
 	item := rpc.Item{
-		Type: "fileChange", Status: "completed", Changes: []rpc.FileChange{change},
+		Type: "fileChange", Status: "completed", Target: source, Changes: []rpc.FileChange{change},
 		Images: []rpc.ItemImage{{Name: source, Mime: "image/png", Bytes: 2}}, Spill: &rpc.OutputSpill{Path: source, Bytes: 3, SHA256: "abcd"},
 	}
 	m.settleItem("change", item, nil)
@@ -110,12 +110,12 @@ func TestTranscriptASCIICommandKeepsSourceInReview(t *testing.T) {
 	const source = "Failed · ↑/↓ … 文"
 	m := rowModel(t, 120)
 	m.screen.iconsSetting = "ascii"
-	m = notifyItem(t, m, "item/started", `{"type":"commandExecution","id":"c1","command":"show `+source+`","status":"inProgress"}`)
+	m = notifyItem(t, m, "item/started", `{"type":"commandExecution","id":"c1","command":"show `+source+`","target":"show `+source+`","status":"inProgress"}`)
 	m = rawUpdate(t, m, newNotification("item/commandExecution/outputDelta", []byte(`{"threadId":"t1","turnId":"turn-1","itemId":"c1","delta":"`+source+`"}`)))
 	live := stripANSI(m.liveRow())
 	assertContains(t, live, "Running show "+source, "Esc Esc stops")
 	output := numberedLines(11) + source
-	completed := newNotification("item/completed", []byte(`{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"commandExecution","id":"c1","status":"failed","exitCode":2,"aggregatedOutput":`+viewQuote(t, output)+`}}`))
+	completed := newNotification("item/completed", []byte(`{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"commandExecution","id":"c1","status":"failed","target":"show `+source+`","diagnostic":"line 1","exitCode":2,"aggregatedOutput":`+viewQuote(t, output)+`}}`))
 	m, cmd := updateWithCommand(t, m, completed)
 	chunks := printedChunks(cmd)
 	if m.out.settling {

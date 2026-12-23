@@ -16,6 +16,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
+	"github.com/gosuda/dalgona/internal/uilanguage"
 )
 
 var anchorLine = regexp.MustCompile(`^\[.*\S(?:#[0-9A-F]{4}(?:[0-9A-F]{4})?|@r[0-9a-f]{32}\.[0-9a-z]+)\]$`)
@@ -40,21 +41,32 @@ func expanded(level string) bool {
 }
 
 func (m *model) commandRow(item rpc.Item, level string) row {
-	command := textinput.ApprovalText(item.Command)
-	r := row{mark: "$", label: "Shell", subject: firstLine(command), state: item.Status, duration: durationText(item.DurationMs)}
+	r := row{mark: "$", label: "Shell", subject: targetText(item), state: item.Status, duration: durationText(item.DurationMs), diagnostic: commandDiagnostic(item)}
 	if level == verbosityFull {
+		command := textinput.ApprovalText(item.Command)
 		r.detail = textLines(command)
 		if item.Cwd != "" {
 			r.detail = append(r.detail, textLines("Directory: "+textinput.ApprovalText(item.Cwd))...)
 		}
-		r.output(itemBody(item), level)
-	} else {
-		r.output(tailoredLines(textLines(item.Output)), level)
+		r.body, r.dimBody = itemBody(item), true
 	}
 	if item.ExitCode != nil {
 		r.meta = fmt.Sprintf("exit %d", *item.ExitCode)
 	}
 	return r
+}
+
+func commandDiagnostic(item rpc.Item) string {
+	state := uilanguage.Status(item.Status)
+	if item.Spill == nil || state != uilanguage.Failed && state != uilanguage.Declined {
+		return item.Diagnostic
+	}
+	for _, line := range slices.Backward(tailoredLines(textLines(item.Output))) {
+		if text := strings.TrimSpace(line); text != "" && !strings.HasPrefix(text, "[output truncated: ") {
+			return text
+		}
+	}
+	return ""
 }
 
 func changeLabel(kind string) string {
@@ -71,7 +83,7 @@ func changeLabel(kind string) string {
 
 func (m *model) changeRow(change rpc.FileChange, state string) row {
 	path := textinput.ApprovalText(change.Path)
-	r := row{label: changeLabel(change.Kind), subject: firstLine(path), state: state, detail: textLines(path)}
+	r := row{label: changeLabel(change.Kind), subject: firstLine(path), keep: keepName, state: state, detail: textLines(path)}
 	if change.DiffOmitted {
 		r.body = []string{m.dimText("diff omitted, larger than 1 MiB")}
 		return r
@@ -94,39 +106,27 @@ func (m *model) diffBody(diff string) []string {
 	return out
 }
 
-var patchTarget = regexp.MustCompile(`(?m)^\*\*\* (?:Add File|Update File|Delete File|Move to): ([^\r\n]+)`)
-
 func declinedEditTargets(raw jsontext.Value) []string {
 	var args struct {
-		Path  string   `json:"path"`
 		Paths []string `json:"paths"`
-		Input string   `json:"input"`
 	}
 	if json.Unmarshal(raw, &args) != nil {
 		return nil
-	}
-	if len(args.Paths) != 0 {
-		return args.Paths
-	}
-	if args.Path != "" {
-		return []string{args.Path}
-	}
-	for _, match := range patchTarget.FindAllStringSubmatch(args.Input, -1) {
-		args.Paths = append(args.Paths, match[1])
 	}
 	return args.Paths
 }
 
 func (m *model) declinedEdit(item rpc.Item) []string {
-	targets := declinedEditTargets(item.Arguments)
-	if len(targets) == 0 {
-		targets = []string{"Change"}
-	}
+	summary, targets := m.fileSummary(item), declinedEditTargets(item.Arguments)
 	reason := cmp.Or(item.Output, item.Text)
+	if len(targets) < 2 {
+		summary.detail = textLines(textinput.ApprovalText(strings.Join(targets, "")))
+		summary.body, targets = textLines(reason), nil
+	}
 	if reason != "" {
 		reason = ": " + reason
 	}
-	out := make([]string, 0, 2*len(targets))
+	out := m.renderRow(summary)
 	for _, target := range targets {
 		out = append(out, m.stateRows("Declined", textLines(textinput.ApprovalText(target)+reason))...)
 		out = append(out, "")
@@ -141,17 +141,16 @@ func (m *model) renderFileChange(item rpc.Item, level string) []string {
 	if item.Status == rpc.StatusDeclined {
 		return m.declinedEdit(item)
 	}
-	if len(item.Changes) == 0 {
-		return m.renderRow(row{label: "Change", state: item.Status, body: itemBody(item)})
+	summary, files := m.fileSummary(item), item.Changes
+	if len(files) == 1 {
+		one := m.changeRow(files[0], item.Status)
+		summary.detail, summary.body, files = one.detail, one.body, nil
 	}
-	var out []string
-	if len(item.Changes) > 1 {
-		out = append(out, rowGutter+"Changed "+pluralText(len(item.Changes), "file"))
-	}
-	for _, change := range item.Changes {
+	out := m.renderRow(summary)
+	for _, change := range files {
 		out = append(out, m.renderRow(m.changeRow(change, item.Status))...)
 	}
-	return append(out, m.bodyRows(itemBody(item), true)...)
+	return slices.Insert(out, len(out)-1, m.bodyRows(itemBody(item), true)...)
 }
 
 func toolLabel(tool string) string {
@@ -165,32 +164,22 @@ func toolLabel(tool string) string {
 
 const argumentsUnavailable = "Arguments unavailable"
 
-func toolSubject(item rpc.Item) string {
+func targetText(item rpc.Item) string {
+	return firstLine(textinput.ApprovalText(item.Target))
+}
+
+func argumentsOmitted(item rpc.Item) bool {
 	var args struct {
-		Path    string `json:"path"`
-		Pattern string `json:"pattern"`
-		URL     string `json:"url"`
-		Prompt  string `json:"prompt"`
 		Omitted string `json:"omitted"`
 	}
-	if json.Unmarshal(item.Arguments, &args) != nil {
-		return ""
-	}
-	if args.Omitted == argumentsUnavailable {
+	return json.Unmarshal(item.Arguments, &args) == nil && args.Omitted == argumentsUnavailable
+}
+
+func toolSubject(item rpc.Item) string {
+	if argumentsOmitted(item) {
 		return argumentsUnavailable
 	}
-	var value string
-	switch item.Tool {
-	case readTool, "write", "edit", "ls", "apply_patch", "patch":
-		value = args.Path
-	case "search", "grep", "glob", "find":
-		value = cmp.Or(args.Pattern, args.Path)
-	case "web_fetch":
-		value = args.URL
-	case subagentTool:
-		value = args.Prompt
-	}
-	return firstLine(textinput.ApprovalText(value))
+	return targetText(item)
 }
 
 func (m *model) advisorCard(item rpc.Item) ([]string, bool) {
@@ -210,7 +199,7 @@ func (m *model) evalRow(item rpc.Item, level string) row {
 		Omitted string  `json:"omitted"`
 	}
 	r := row{label: "Eval", state: item.Status, duration: durationText(item.DurationMs)}
-	r.output(itemBody(item), level)
+	r.output(item, itemBody(item), level)
 	if json.Unmarshal(item.Arguments, &args) == nil {
 		switch {
 		case args.Omitted == argumentsUnavailable:
@@ -226,15 +215,16 @@ func (m *model) evalRow(item rpc.Item, level string) row {
 }
 
 func (m *model) toolRow(item rpc.Item, level string) row {
-	r := row{label: toolLabel(item.Tool), subject: toolSubject(item), state: item.Status, duration: durationText(item.DurationMs)}
+	r := row{label: toolLabel(item.Tool), subject: toolSubject(item), keep: kindOfTarget(item), state: item.Status, duration: durationText(item.DurationMs)}
 	body := itemBody(item)
-	r.output(body, level)
+	r.output(item, body, level)
 	if level == verbosityFull {
 		r.detail = argumentLines(item.Arguments)
 		if m.screen.cells(r.label) > rowLabelCells {
 			r.detail = append([]string{"tool " + item.Tool}, r.detail...)
 		}
-	} else if item.Status == rpc.StatusCompleted && (item.Tool == readTool || len(body) != 0) && item.Spill == nil {
+	}
+	if item.Status == rpc.StatusCompleted && (item.Tool == readTool || len(body) != 0) && item.Spill == nil {
 		r.meta = m.lineCountText(len(body))
 	}
 	return r
@@ -298,7 +288,7 @@ func (m *model) renderDynamic(item rpc.Item, level string) []string {
 	if silentTodo(item) {
 		return nil
 	}
-	return m.renderRow(m.callRow("", item, level))
+	return m.renderRow(m.callRow(item, level))
 }
 
 func (m *model) renderItem(item rpc.Item, level string) []string {
@@ -348,8 +338,7 @@ func (m *model) renderSettled(item rpc.Item, children []string, level string) []
 
 func (m *model) subagentRow(item rpc.Item, children []string, level string) row {
 	r := row{label: "Subagent", subject: toolSubject(item), state: item.Status, duration: durationText(item.DurationMs)}
-	result, hasError := subagentResult(item)
-	r.output(result, level)
+	r.output(item, subagentResult(item), level)
 	if level == verbosityFull {
 		r.detail = argumentLines(item.Arguments)
 		separator := m.iconSet().separator
@@ -357,28 +346,26 @@ func (m *model) subagentRow(item rpc.Item, children []string, level string) row 
 			id = textinput.DisplayLine(id)
 			r.detail = append(r.detail, "child "+id+separator+"/resume "+id)
 		}
-	} else if hasError {
-		r.diagnostic = firstDiagnostic(result)
 	}
 	return r
 }
 
-func subagentResult(item rpc.Item) ([]string, bool) {
+func subagentResult(item rpc.Item) []string {
 	var result struct {
 		Data  jsontext.Value `json:"data"`
 		Error string         `json:"error"`
 	}
 	text := cmp.Or(item.Output, item.Text)
 	if json.Unmarshal([]byte(text), &result) != nil {
-		return itemBody(item), false
+		return itemBody(item)
 	}
 	if result.Error != "" {
-		return tailoredLines(textLines("error: " + sanitizeText(result.Error))), true
+		return tailoredLines(textLines("error: " + sanitizeText(result.Error)))
 	}
 	if len(result.Data) == 0 {
-		return nil, false
+		return nil
 	}
-	return visibleLines(tailoredLines(textLines(argumentText(result.Data)))), false
+	return visibleLines(tailoredLines(textLines(argumentText(result.Data))))
 }
 
 func subagentData(data jsontext.Value) string {
@@ -427,11 +414,12 @@ func (m *model) fallbackBody(item rpc.Item, level string) []string {
 func (m *model) mcpRow(item rpc.Item, level string) row {
 	name := textinput.ApprovalText(item.Server + "/" + item.Tool)
 	r := row{label: "Called", subject: firstLine(name), state: item.Status, duration: durationText(item.DurationMs)}
-	r.output(itemBody(item), level)
+	r.output(item, itemBody(item), level)
+	if argumentsOmitted(item) {
+		r.subject += m.iconSet().separator + argumentsUnavailable
+	}
 	if level == verbosityFull {
 		r.detail = append(textLines(name), keyedLines(decodedArguments(item.Arguments))...)
-	} else if toolSubject(item) == argumentsUnavailable {
-		r.subject += m.iconSet().separator + argumentsUnavailable
 	}
 	return r
 }

@@ -899,12 +899,9 @@ func activityLabel(item rpc.Item) string {
 	case "agentMessage":
 		return "Writing"
 	case "commandExecution":
-		return "Running " + firstLine(sanitizeText(item.Command))
+		return strings.TrimSpace("Running " + firstLine(sanitizeText(item.Target)))
 	case "fileChange":
-		if len(item.Changes) == 0 {
-			return "Editing files"
-		}
-		return "Editing " + item.Changes[0].Path
+		return "Editing " + cmp.Or(firstLine(sanitizeText(item.Target)), "files")
 	case "mcpToolCall":
 		return "Calling " + item.Server + "/" + item.Tool
 	case "dynamicToolCall":

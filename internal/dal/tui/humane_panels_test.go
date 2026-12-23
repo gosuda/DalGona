@@ -751,7 +751,7 @@ func TestAdaptiveASTDiffHeaderPreservesVerbatimDiff(t *testing.T) {
 	collapsedSummary.CollapseBody = true
 	changeCollapsed := change
 	changeCollapsed.ASTSummary = &collapsedSummary
-	item2 := rpc.Item{Type: "fileChange", ID: "fc2", Status: "completed", Changes: []rpc.FileChange{changeCollapsed}}
+	item2 := rpc.Item{Type: "fileChange", ID: "fc2", Status: "completed", Target: "auth.go", Changes: []rpc.FileChange{changeCollapsed}}
 	collapsed := stripANSI(strings.Join(m.renderFileChange(item2, verbosityMedium), "\n"))
 	assertContains(t, collapsed, "Edited auth.go", "+2 −1")
 	if strings.Contains(collapsed, "AST ·") || strings.Contains(collapsed, "+func Helper() {}") {

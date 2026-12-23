@@ -304,55 +304,25 @@ func silentTodo(item rpc.Item) bool {
 	return item.Type == "dynamicToolCall" && item.Tool == "todo" && item.Status == "completed"
 }
 
-type askRecord struct {
-	count      int
-	resolution string
-}
-
-func (m *model) noteAskResolution(card *questionCard, resolution string) {
-	p := card.params
-	key := itemKey(card.threadID, p.TurnID, p.ItemID)
-	if _, printed := m.out.printed[key]; printed || card.threadID != m.thread.id || m.otherTurn(p.TurnID) {
-		return
-	}
-	if m.live.asks == nil {
-		m.live.asks = make(map[string]askRecord)
-	}
-	m.live.asks[key] = askRecord{len(p.Questions), resolution}
-}
-
-func (m *model) askFact(key string) askRecord {
-	if fact, ok := m.live.asks[key]; ok {
-		return fact
-	}
-	for _, open := range m.approvals {
-		card := open.card
-		if card != nil && key == itemKey(card.threadID, card.params.TurnID, card.params.ItemID) {
-			return askRecord{count: len(card.params.Questions)}
-		}
-	}
-	return askRecord{}
-}
-
-func (m *model) askRow(key string, item rpc.Item) row {
-	fact := m.askFact(key)
+func (m *model) askRow(item rpc.Item) row {
 	r := row{label: "Ask", state: item.Status}
 	if uilanguage.Status(item.Status) == uilanguage.Unknown {
 		r.state = "Unknown"
 	}
-	if fact.count > 0 {
-		r.subject = pluralText(fact.count, "question")
-		if fact.resolution == "" && item.Status == rpc.StatusInProgress {
+	if item.Questions > 0 {
+		r.subject = pluralText(item.Questions, "question")
+		if item.Resolution == "" && item.Status == rpc.StatusInProgress {
 			r.state = uilanguage.Waiting.Label().Key
 		}
 	}
-	switch fact.resolution {
-	case "answered":
-		r.subject += m.iconSet().separator + "answered"
-	case "cancelled":
-		r.subject += m.iconSet().separator + "dismissed"
+	switch item.Resolution {
+	case "answered", "skipped", "dismissed":
+		if r.subject != "" {
+			r.subject += m.iconSet().separator
+		}
+		r.subject += item.Resolution
 	case "interrupted", "timedOut", "declined":
-		r.state = fact.resolution
+		r.state = item.Resolution
 	}
 	return r
 }
@@ -736,6 +706,8 @@ type row struct {
 	detail    []string
 
 	diagnostic string
+	keep       targetKind
+	prefixLen  int
 	cuts       linkCuts
 }
 
@@ -753,18 +725,18 @@ func (m *model) rowHead(r row, cuts *linkCuts) (string, int) {
 	room := max(0, width-s.cells(lead))
 	suffix := m.rowSuffix(r, room)
 	subjectWidth := max(0, room-s.cells(suffix))
-	subject := s.rowSubject(r, subjectWidth, len(lead), cuts)
+	subject, subjectRoom := s.rowSubject(r, subjectWidth, len(lead), cuts)
 	if suffix != "" {
 		subject = s.pad(subject, subjectWidth)
 	}
 	head := lead + subject + suffix
-	return strings.TrimRight(cuts.fit(s, head, width, 0), " "), subjectWidth
+	return strings.TrimRight(cuts.fit(s, head, width, 0), " "), subjectRoom
 }
 
 func (m *model) renderRow(r row) []string {
-	head, subjectWidth := m.rowHead(r, nil)
+	head, subjectRoom := m.rowHead(r, nil)
 	out := []string{head}
-	if subjectCut(&m.screen, r, subjectWidth) {
+	if subjectCut(&m.screen, r, subjectRoom) {
 		out = append(out, m.bodyRows(r.detail, false)...)
 	}
 	return append(append(out, m.bodyRows(r.body, r.dimBody)...), "")

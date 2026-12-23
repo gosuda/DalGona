@@ -163,9 +163,10 @@ func skipShortEscape(text []byte, i int) int {
 
 func sanitizeItem(item rpc.Item) rpc.Item {
 	if isAskItem(item) {
-		return rpc.Item{Type: item.Type, ID: item.ID, Tool: item.Tool, Status: item.Status}
+		return rpc.Item{Type: item.Type, ID: item.ID, Tool: item.Tool, Status: item.Status, Questions: item.Questions, Resolution: sanitizeText(item.Resolution)}
 	}
 	item.Text = sanitizeText(item.Text)
+	item.Diagnostic = sanitizeText(item.Diagnostic)
 	item.Output = sanitizeText(item.Output)
 	item.Tool = sanitizeText(item.Tool)
 	item.Server = sanitizeText(item.Server)

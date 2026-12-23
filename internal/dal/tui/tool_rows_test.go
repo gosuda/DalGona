@@ -84,8 +84,8 @@ func TestToolSummaryCellsKeepOneRowPerCallAtEveryLevel(t *testing.T) {
 		m := holdPrints(rowModel(t, 40))
 		m.screen.verbosity = level
 		m = rawUpdate(t, m, commandOutput("echo hello", "stdout-witness"))
-		m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"s","tool":"search","arguments":{"pattern":"needle"},"status":"completed","aggregatedOutput":"result-witness"}`)
-		m = notifyItem(t, m, "item/completed", `{"type":"fileChange","id":"e","status":"completed","changes":[{"path":"one","kind":{"type":"add"},"diff":"+diff-witness"},{"path":"two","kind":{"type":"update"},"diff":"-before"}]}`)
+		m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"s","tool":"search","target":"needle","arguments":{"pattern":"needle"},"status":"completed","aggregatedOutput":"result-witness"}`)
+		m = notifyItem(t, m, "item/completed", `{"type":"fileChange","id":"e","target":"one","status":"completed","changes":[{"path":"one","kind":{"type":"add"},"diff":"+diff-witness"},{"path":"two","kind":{"type":"update"},"diff":"-before"}]}`)
 		m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"u","tool":"unknown","arguments":{"path":"private-witness"},"status":"completed"}`)
 		chunk, _ := m.nextChunk(24)
 		got := toolCells(t, chunk, 40, 24)
@@ -100,7 +100,7 @@ func TestToolSummaryCellsKeepOneRowPerCallAtEveryLevel(t *testing.T) {
 func TestHeldToolFitsResizedScreenWithoutLosingExit(t *testing.T) {
 	t.Parallel()
 	m := holdPrints(rowModel(t, 100))
-	m = notifyItem(t, m, "item/completed", `{"type":"commandExecution","id":"c","command":"check","status":"failed","durationMs":8800,"exitCode":17,"aggregatedOutput":"broken\nprivate-tail"}`)
+	m = notifyItem(t, m, "item/completed", `{"type":"commandExecution","id":"c","command":"check","target":"check","diagnostic":"broken","status":"failed","durationMs":8800,"exitCode":17,"aggregatedOutput":"broken\nprivate-tail"}`)
 	m = rawUpdate(t, m, tea.WindowSizeMsg{Width: 40, Height: 12})
 	chunk, _ := m.nextChunk(10)
 	cells := toolCells(t, chunk, 40, 12)
@@ -129,8 +129,8 @@ func TestToolSummaryClippedURLStaysPlain(t *testing.T) {
 	t.Parallel()
 	const source = "https://example.org/reports/final"
 	m := holdPrints(rowModel(t, 48))
-	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"w","tool":"web_fetch","arguments":{"url":"`+source+`"},"status":"completed"}`)
-	checkToolLinkRow(t, &m, "Done", "https://example.org/rep...")
+	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"w","tool":"web_fetch","target":"`+source+`","arguments":{"url":"`+source+`"},"status":"completed"}`)
+	checkToolLinkRow(t, &m, "Done", "https://example.o.../final")
 	assertContains(t, entryText(t, m, fixtureItemKey("w")), source)
 }
 
@@ -138,18 +138,19 @@ func TestHeldToolLinksOnlyWholeSubjectOrDiagnosticAfterResize(t *testing.T) {
 	t.Parallel()
 	const whole = "https://other.test/page"
 	const source = "https://example.org/reports/final"
-	const clipped = "https://example.org/rep..."
+	const clippedAddress = "https://example.o.../final"
+	const clippedText = "https://example.org/rep..."
 	link := ansi.SetHyperlink(whole) + whole + ansi.ResetHyperlink()
 	for _, tc := range []struct {
 		name, subject, diagnostic, want string
 	}{
-		{"cut subject", source, whole, clipped + " · " + link},
-		{"cut diagnostic", whole, source, link + " · " + clipped},
+		{"cut subject", source, whole, clippedAddress + " · " + link},
+		{"cut diagnostic", whole, source, link + " · " + clippedText},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			m := holdPrints(rowModel(t, 100))
-			m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"w","tool":"web_fetch","arguments":{"url":"`+tc.subject+`"},"status":"failed","aggregatedOutput":"`+tc.diagnostic+`\nreview-only"}`)
+			m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"w","tool":"web_fetch","target":"`+tc.subject+`","diagnostic":"`+tc.diagnostic+`","arguments":{"url":"`+tc.subject+`"},"status":"failed","aggregatedOutput":"`+tc.diagnostic+`\nreview-only"}`)
 			assertContains(t, strings.Join(pendingText(m.out.pending), "\n"), tc.subject, tc.diagnostic)
 			m = rawUpdate(t, m, tea.WindowSizeMsg{Width: 74, Height: 12})
 			checkToolLinkRow(t, &m, "Failed", tc.want)
@@ -185,7 +186,7 @@ func TestToolSummaryLinksLiteralButNotSynthesizedFileName(t *testing.T) {
 		t.Fatal(err)
 	}
 	target := url.URL{Scheme: "file", Host: host, Path: filepath.ToSlash(resolved)}
-	m = notifyItem(t, m, "item/completed", `{"type":"commandExecution","id":"c","command":"`+command+`","status":"completed"}`)
+	m = notifyItem(t, m, "item/completed", `{"type":"commandExecution","id":"c","command":"`+command+`","target":"`+command+`","status":"completed"}`)
 	want := "cat " + ansi.SetHyperlink(target.String()) + literal + ansi.ResetHyperlink() + " " + literal
 	checkToolLinkRow(t, &m, "Done", want)
 	assertContains(t, entryText(t, m, fixtureItemKey("c")), command)
@@ -248,14 +249,14 @@ func TestResumedCommandMarksGapUntilAuthoritativeCompletion(t *testing.T) {
 	}
 }
 
-func TestResumedCommandFailureUsesRetainedDiagnostic(t *testing.T) {
+func TestResumedCommandFailureShowsItemDiagnosticAndKeepsRetainedOutput(t *testing.T) {
 	t.Parallel()
 	const notice = "Earlier output unavailable"
 	for _, first := range []string{"missing file", notice} {
 		m := resumedCommandReview(t)
 		m = rawUpdate(t, m, toolOutputDelta(t, " \n[file#ABCD]\n"+first+"\nlater line"))
 		assertContains(t, stripANSI(m.View().Content), "check", notice, first, "later line")
-		m = notifyItem(t, m, "item/completed", `{"type":"commandExecution","id":"c","status":"failed","exitCode":17}`)
+		m = notifyItem(t, m, "item/completed", `{"type":"commandExecution","id":"c","status":"failed","target":"check","diagnostic":"stat failed","exitCode":17}`)
 		review := stripANSI(m.View().Content)
 		assertContains(t, review, "Failed", "check", notice, first, "later line")
 		if strings.Count(review, notice) != 1+strings.Count(first, notice) {
@@ -263,8 +264,8 @@ func TestResumedCommandFailureUsesRetainedDiagnostic(t *testing.T) {
 		}
 		chunk, _ := m.nextChunk(24)
 		cells := toolCells(t, chunk, 80, 24)
-		assertContains(t, cells, "Failed", "check · "+first, "exit 17")
-		if strings.Contains(cells, "later line") || strings.Count(cells, notice) != strings.Count(first, notice) {
+		assertContains(t, cells, "Failed", "check · stat failed", "exit 17")
+		if strings.Contains(cells, "later line") || strings.Contains(cells, notice) {
 			t.Fatalf("summary included review metadata or extra output: %q", cells)
 		}
 	}
@@ -273,9 +274,9 @@ func TestResumedCommandFailureUsesRetainedDiagnostic(t *testing.T) {
 func TestAskOfferCountSurvivesCompletionBeforeResolution(t *testing.T) {
 	t.Parallel()
 	m := streamingTurn(t, 80)
-	m = notifyItem(t, m, "item/started", `{"type":"dynamicToolCall","id":"call-q","tool":"ask","status":"inProgress"}`)
+	m = notifyItem(t, m, "item/started", `{"type":"dynamicToolCall","id":"call-q","tool":"ask","questionCount":2,"status":"inProgress"}`)
 	m = rawUpdate(t, m, questionRequest(make(chan requestAnswer, 1), questionParamsJSON))
-	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"call-q","tool":"ask","status":"completed","aggregatedOutput":"private-answer"}`)
+	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"call-q","tool":"ask","questionCount":2,"status":"completed","aggregatedOutput":"private-answer"}`)
 	before := entryText(t, m, fixtureItemKey("call-q"))
 	assertContains(t, before, "Ask", "2 questions")
 	m = rawUpdate(t, m, requestResolved("t1", "req-1", "answered"))
@@ -314,7 +315,7 @@ func TestToolWaitFlagsDoNotInventLocalDecisions(t *testing.T) {
 func TestToolReviewFollowsSelectedCallThroughSplitAndCompletion(t *testing.T) {
 	t.Parallel()
 	m := streamingTurn(t, 80)
-	m = notifyItem(t, m, "item/started", `{"type":"commandExecution","id":"c","command":"check","cwd":"/work","status":"inProgress"}`)
+	m = notifyItem(t, m, "item/started", `{"type":"commandExecution","id":"c","command":"check","target":"check","cwd":"/work","status":"inProgress"}`)
 	m = notifyItem(t, m, "item/started", `{"type":"dynamicToolCall","id":"s","tool":"search","arguments":{"pattern":"other"},"status":"inProgress"}`)
 	m = rawUpdate(t, m, press('o', tea.ModCtrl, ""))
 	m = rawUpdate(t, m, press('[', 0, "["))
@@ -327,7 +328,7 @@ func TestToolReviewFollowsSelectedCallThroughSplitAndCompletion(t *testing.T) {
 		t.Fatalf("split controls changed the visible output: %q", view)
 	}
 	m = notifyItem(t, m, "item/completed", `{"type":"dynamicToolCall","id":"s","tool":"search","status":"completed","aggregatedOutput":"other-witness"}`)
-	const failure = `{"type":"commandExecution","id":"c","command":"check","cwd":"/work","status":"failed","exitCode":17,"durationMs":2100,"aggregatedOutput":"broken\nfinal-witness"}`
+	const failure = `{"type":"commandExecution","id":"c","command":"check","target":"check","cwd":"/work","status":"failed","exitCode":17,"durationMs":2100,"diagnostic":"broken","aggregatedOutput":"broken\nfinal-witness"}`
 	m = notifyItem(t, m, "item/completed", failure)
 	m = notifyItem(t, m, "item/completed", failure)
 	m = checkCompletedToolCells(t, m)
@@ -398,8 +399,9 @@ func checkAskLiveRow(t *testing.T, m model) {
 func TestAskToolReviewUsesOnlyMatchingOfferFacts(t *testing.T) {
 	t.Parallel()
 	m := rowModel(t, 40)
-	const started = `{"type":"dynamicToolCall","id":"call-q","tool":"ask","arguments":{"prompt":"private-prompt"},"text":"private-text","status":"inProgress"}`
-	const done = `{"type":"dynamicToolCall","id":"call-q","tool":"ask","arguments":{"questions":["private-question"]},"status":"completed","aggregatedOutput":"private-answer","outputSpill":{"path":"private-spill","bytes":999,"sha256":"private-digest"}}`
+	const started = `{"type":"dynamicToolCall","id":"call-q","tool":"ask","questionCount":2,"arguments":{"prompt":"private-prompt"},"text":"private-text","status":"inProgress"}`
+	const unoffered = `{"type":"dynamicToolCall","id":"call-q","tool":"ask","arguments":{"questions":["private-question"]},"status":"completed","aggregatedOutput":"private-answer","outputSpill":{"path":"private-spill","bytes":999,"sha256":"private-digest"}}`
+	done := `{"questionCount":2,"resolution":"answered",` + unoffered[1:]
 	m = notifyItem(t, m, "item/started", started)
 	checkAskLiveRow(t, m)
 	m = rawUpdate(t, m, questionRequest(make(chan requestAnswer, 1), questionParamsJSON))
@@ -413,7 +415,7 @@ func TestAskToolReviewUsesOnlyMatchingOfferFacts(t *testing.T) {
 	if strings.Count(cells, "Ask") != 1 || strings.Contains(text+cells, "private-") || strings.Contains(text+cells, "Database") {
 		t.Fatalf("private or duplicate Ask settlement: %q / %q", cells, text)
 	}
-	m = rawUpdate(t, m, newNotification("item/completed", []byte(`{"threadId":"t1","turnId":"next","item":`+done+`}`)))
+	m = rawUpdate(t, m, newNotification("item/completed", []byte(`{"threadId":"t1","turnId":"next","item":`+unoffered+`}`)))
 	replayed := entryText(t, m, itemKey("t1", "next", "call-q"))
 	assertContains(t, replayed, "Ask", "Done")
 	if strings.Contains(replayed, "questions") || strings.Contains(replayed, "answered") || strings.Contains(replayed, "private-") {

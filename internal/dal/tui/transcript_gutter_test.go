@@ -251,7 +251,7 @@ func requireToolGutters(t *testing.T, m *model) {
 	}{
 		{"command", "$ Done ", 1, rpc.Item{Type: "commandExecution", Command: "check", Status: "completed", Output: "result"}},
 		{"eval", "x Failed ", 1, rpc.Item{Type: "dynamicToolCall", Tool: "eval", Status: "failed", Arguments: []byte(`{"code":"x"}`), Output: "boom"}},
-		{"files", "+ Done ", 2, rpc.Item{Type: "fileChange", Status: "completed", Changes: []rpc.FileChange{{Path: "a", Kind: "add"}, {Path: "b", Kind: "add"}}}},
+		{"files", "+ Done ", 3, rpc.Item{Type: "fileChange", Status: "completed", Changes: []rpc.FileChange{{Path: "a", Kind: "add"}, {Path: "b", Kind: "add"}}}},
 	} {
 		key := m.screen.iconsSetting + ":" + m.screen.verbosity + ":" + tc.name
 		start := len(m.out.pending)

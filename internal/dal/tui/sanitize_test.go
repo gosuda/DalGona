@@ -42,7 +42,7 @@ func TestRenderSettledItemStripsEscapes(t *testing.T) {
 	t.Parallel()
 	m := newModel(nil, Options{}, nil)
 	m.screen.width = 80
-	item := rpc.Item{Type: "commandExecution", Command: "\x1b[8mrm -rf /\x1b[0m", Output: "esc\x1b]0;pwn\x07aped"}
+	item := rpc.Item{Type: "commandExecution", Command: "\x1b[8mrm -rf /\x1b[0m", Target: "\x1b[8mrm -rf /\x1b[0m", Output: "esc\x1b]0;pwn\x07aped"}
 	rendered := settledText(&m, item)
 	details := strings.Join(m.renderItem(item, verbosityFull), "\n")
 	for _, text := range []string{rendered, details} {

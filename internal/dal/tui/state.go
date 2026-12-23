@@ -195,7 +195,6 @@ type liveState struct {
 	deltas        *deltaDecoder
 	plan          []rpc.TurnPlanStep
 	retryUntil    time.Time
-	asks          map[string]askRecord
 	planN         int
 	planTurn      string
 	retry         retryState

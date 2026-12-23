@@ -187,7 +187,7 @@ func TestInterruptedExecAfterApprovalFillsTheFreedRows(t *testing.T) {
 		})
 		time.Sleep(500 * time.Millisecond)
 		synctest.Wait()
-		run.send(newNotification("item/completed", []byte(`{"threadId":"t1","turnId":"turn-1","completedAtMs":4,"item":{"type":"commandExecution","id":"c-sleep","command":"sleep 6","commandActions":[],"cwd":"/work","status":"failed","aggregatedOutput":"interrupted: the turn was interrupted","exitCode":null}}`)))
+		run.send(newNotification("item/completed", []byte(`{"threadId":"t1","turnId":"turn-1","completedAtMs":4,"item":{"type":"commandExecution","id":"c-sleep","command":"sleep 6","target":"sleep 6","diagnostic":"interrupted: the turn was interrupted","commandActions":[],"cwd":"/work","status":"failed","aggregatedOutput":"interrupted: the turn was interrupted","exitCode":null}}`)))
 		run.send(turnCompleted("interrupted"))
 		run.waitFor(t, "interrupted turn stopped", func(_, s string) bool { return strings.Contains(s, "Stopped") })
 		run.waitFor(t, "exec row printed", func(h, s string) bool { return rowCount(h, s, "the turn was interrupted") == 1 })

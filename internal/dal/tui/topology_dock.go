@@ -73,7 +73,7 @@ func (m *model) syncSubagentItem(item rpc.Item, completed bool) tea.Cmd {
 			id:      item.ID,
 			label:   cmp.Or(toolSubject(item), sanitizeText(item.ID)),
 			state:   uilanguage.Failed.Label().Word,
-			summary: sanitizeText(firstLine(item.Output)),
+			summary: sanitizeText(item.Diagnostic),
 			failed:  true,
 		})
 	}
