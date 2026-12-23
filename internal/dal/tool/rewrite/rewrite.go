@@ -96,10 +96,26 @@ func (c *collection) add(item changed) {
 	c.retained = append(c.retained, item)
 }
 
+func decodeArgs(raw jsontext.Value) (args, error) {
+	type Fields = args
+	var input struct {
+		Fields
+		Replace *string `json:"replace"`
+	}
+	if err := json.Unmarshal(raw, &input, json.RejectUnknownMembers(true)); err != nil {
+		return args{}, fmt.Errorf("rewrite: invalid arguments: %w", err)
+	}
+	if input.Replace == nil {
+		return args{}, errors.New("rewrite: replace must be a string")
+	}
+	input.Fields.Replace = *input.Replace
+	return input.Fields, nil
+}
+
 func (e Editor) Plan(ctx context.Context, call tool.Call, env tool.Env) (tool.Plan, error) {
-	var a args
-	if err := json.Unmarshal(call.Args, &a, json.RejectUnknownMembers(true)); err != nil {
-		return tool.Plan{}, fmt.Errorf("rewrite: invalid arguments: %w", err)
+	a, err := decodeArgs(call.Args)
+	if err != nil {
+		return tool.Plan{}, err
 	}
 	pattern, replace, err := unmaskArgs(env, a.Pattern, a.Replace)
 	if err != nil {
