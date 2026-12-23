@@ -403,6 +403,12 @@ Draft bodies live in separate private files, with 1 MiB per draft and 16 MiB com
 Draft persistence keys include the stable window identifier, `EndpointID`, and draft identifier.
 Restoring two windows cannot overwrite either window's draft for the same endpoint and thread.
 Draft attachment blobs use a separate 64 MiB combined budget and content digests.
+Each image attachment MUST be stored once as a blob file named by the SHA-256 digest of its bytes.
+Only distinct blobs referenced by the drafts of a manifest MUST count against that budget.
+The client MUST write and read back every new blob before the draft file that references it.
+Restore MUST verify the digest of every referenced blob.
+A missing or damaged blob MUST affect only the drafts that reference it.
+Restore MUST keep reading inline image attachments from draft files written before blob storage.
 A source file can remain referenced only while its identity and digest still match.
 
 At a persistence limit, editing continues in memory with an explicit unsaved indicator.
@@ -414,16 +420,81 @@ Large pasted attachments retain their normal send limits and receive a visible s
 The native client writes the manifest `restore.json` in the GUI state directory with permission 0600.
 Version 1 contains `version`, `endpoints`, `windows`, and `drafts`.
 Each window has an `id` and an ordered list of `{endpoint, thread}` views.
+A window that holds only a draft without a thread is saved with an empty list.
 A saved window frame MAY include the optional `drawerWidth` width preference for the right inspection drawer.
 Restore MUST NOT persist inspection drawer open state across restarts, so every window starts with the right drawer closed.
 Each draft reference has `endpoint`, `window`, `thread`, and `file`.
 The file name is the first 16 bytes of the SHA-256 digest of the draft key, in hexadecimal, with the suffix `.draft`.
-A draft file contains its key, its text, and its attachments.
-The client writes each file to a temporary file, syncs it, and renames it.
-It writes the draft files before the manifest. It removes unreferenced draft files after the manifest. A draft remains unsaved until the manifest commit confirms its current revision. If that commit fails, ordinary final close requests a decision before losing unsaved content. A confirmation from an older save clears only the revision it committed. Edits made after that save remain unsaved. A cleanup warning after a successful commit remains visible. That warning does not make committed text unsaved.
+Every save writes to the key-based file name.
+A save never replaces a draft file that the start did not read.
+It moves that file to the `unrecovered` folder first.
+A draft file contains its key, its text, its text attachments, and one reference per image attachment.
+An image reference names a blob file by the full SHA-256 digest of the image bytes, in hexadecimal, with the suffix `.blob`.
+An image attachment without base64 data URL bytes stays in the draft file as its URL.
+The client writes each draft and blob file to a temporary file, syncs it, and renames it.
+It first removes the files of sent and discarded drafts.
+It then writes blobs and draft files, removes unused blobs, and writes the manifest.
+A file whose removal failed stays known, and the next save tries again.
+The program deletes or replaces only a file that it read or wrote in this run.
+When the start did not read every draft file, the run deletes no blob.
+A missing image keeps its blob name, size and media type in every later save.
+A manifest with `retired` set to true was written after its retired files were removed.
+Without that field, an unlisted draft file older than the manifest is set aside.
+The window of an unread draft file that the manifest lists stays reserved.
+A stale temporary file that was read and cannot be parsed is removed during cleanup.
+A complete temporary draft finishes its write only when it is newer than the draft and the manifest.
+A complete temporary blob finishes its write only when the blob file is missing.
+Every other complete temporary file moves to the `unrecovered` folder.
+A restart after a crash between any two file operations of a save loses no text that a file already holds.
+A draft remains unsaved until the manifest commit confirms its current revision.
+If that commit fails, ordinary final close requests a decision before losing unsaved content.
+A confirmation from an older save clears only the revision it committed.
+Edits made after that save remain unsaved.
+A cleanup warning after a successful commit remains visible.
+That warning does not make committed text unsaved.
+
+Every draft file that can be parsed is an ordinary, visible draft.
+Every file that cannot be parsed is set aside once and never deleted by the program.
+There is no third state.
+A draft with an unreadable or missing image loads its text into the composer and shows the image as missing.
+Sending such a draft asks the user to remove or replace the missing image first.
+Typing, closing and saving treat it like every other draft.
+A file that cannot be parsed moves to the `unrecovered` folder of the GUI state directory.
+The folder also receives each unused blob whose name the text of that file contains.
+At every start, one notice gives the number of files in that folder and its path, until the user empties it.
+At later starts, blob cleanup does not wait for these files.
+A blob that no parsed draft uses is removed by the next save, when the start read every draft file.
+A link in place of the `unrecovered` folder or of `owner.lock` is refused.
+Sending or discarding a draft removes every file of that key.
+An older draft of a key never returns after the newer one was sent.
+
+A window that the manifest does not list and that holds a draft with a thread opens on the thread of its newest draft.
+A window identifier is free only if no open window, no saved draft and no failed window uses it.
+Notices about drafts form one summary, not one entry for each draft, so the five-place stack never hides one.
 Restore refuses a manifest with an unknown version or more references than the limits, and shows one notice.
-Restore skips a draft file that is damaged, too large, or names a different key.
-It shows one notice for each skipped draft. Each notice names the thread, the endpoint, and the file.
+A first start without draft files MUST stay silent.
+
+Restore does not open symbolic links, folders, pipes, or files above the size limit of their kind.
+It checks the file type without following links before it opens the manifest, a draft or a blob.
+One start examines at most 4096 entries and 81 MiB.
+One notice says when that limit was reached.
+Nothing beyond the limit is opened, moved or deleted.
+A blob file larger than 64 MiB is not opened.
+
+Only one desktop process owns a state folder.
+A process holds the lock file `owner.lock` for its lifetime, and the operating system drops it when the process dies.
+A process that does not get the lock neither restores, cleans nor overwrites.
+It tells the user that another window of dalgona owns the saved drafts and that its own drafts are kept only until it closes.
+A state folder that cannot be locked or read is left untouched for that session, and the notice names the cause.
+
+Clearing the composer or closing the window of a draft discards it.
+Sending or queueing a draft also releases its saved version.
+Quitting the app MUST NOT discard a draft.
+A window that ends with an error MUST NOT discard its drafts.
+A discard removes the files of its key in the same save, before the save writes anything.
+Every save MUST charge the saved drafts first, then open threads, then new and changed drafts.
+A change that does not fit a limit MUST leave the last saved version of that draft in place.
+An open thread whose endpoint does not fit the endpoint limit MUST be left out of the manifest.
 The [C07](native-components.md#c07-notice-stack) limit of five notices applies.
 A draft that does not fit a limit stays in memory, and `View.Unsaved` reports it for the unsaved indicator.
 

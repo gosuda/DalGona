@@ -463,3 +463,19 @@ func TestReconciliationReadsEachReceiptOnlyThroughItsOwningEndpoint(t *testing.T
 		}
 	})
 }
+
+func TestADeclineNoteNeverReplacesTheDraftInTheComposer(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		p.handle(methodTurnSteer, func(context.Context, portCall) (any, error) { return map[string]string{"turnId": "turn-1"}, nil })
+		p.owner.Submit(OpenView{Window: "w1", Thread: localThread})
+		settled(p)
+		p.event(p.link("local"), "t1", "turn/started", turnNote{Turn: liveTurn{ID: "turn-1", Status: turnInProgress}})
+		turn := threadView(t, p, localThread).ActiveTurn
+		p.owner.Submit(PutDraft{Key: localDraft, Draft: Draft{Text: "restored draft"}})
+		p.owner.Submit(SteerNote{Key: localDraft, Turn: turn, Text: "use dry-run instead"})
+		v := settled(p)
+		if got := v.Draft(localDraft); got.Text != "restored draft" || !oneReceipted(p.calls(methodTurnSteer)) {
+			t.Fatalf("after a decline note the composer holds %+v with steers %+v, want the draft kept and one steer", got, p.calls(methodTurnSteer))
+		}
+	})
+}

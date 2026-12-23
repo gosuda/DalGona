@@ -177,7 +177,7 @@ func TestShrinkingDeclineNoteKeepsCompositionAndShortcutText(t *testing.T) {
 func requireDeclineSteer(t *testing.T, h *harness, turn, text string) {
 	t.Helper()
 	for _, intent := range h.submitted {
-		if steer, ok := intent.(state.Steer); ok && steer.Turn == turn && steer.Draft.Text == text {
+		if steer, ok := intent.(state.SteerNote); ok && steer.Turn == turn && steer.Text == text {
 			return
 		}
 	}

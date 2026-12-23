@@ -125,7 +125,7 @@ func (d *Dock) steerDeclineNote(env shell.Env, p pending, c *card) {
 		return
 	}
 	key := state.DraftKey{Endpoint: p.view.Key.Thread.Endpoint, Window: env.Window, Thread: p.view.Key.Thread.Thread}
-	env.Submit(state.Steer{Key: key, Turn: p.view.Turn, Draft: state.Draft{Text: note}})
+	env.Submit(state.SteerNote{Key: key, Turn: p.view.Turn, Text: note})
 }
 
 func (d *Dock) declineSection(ps paints, f frame) layout.Widget {

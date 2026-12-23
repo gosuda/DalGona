@@ -350,6 +350,19 @@ func (t *ThreadView) promptText(item ItemView) (string, bool) {
 	return "", false
 }
 
+func (m *machine) windowIDs() []WindowID {
+	ids := map[WindowID]bool{}
+	for id := range m.windows {
+		ids[id] = true
+	}
+	for key, d := range m.drafts {
+		if !d.empty() {
+			ids[key.Window] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(ids))
+}
+
 func (m *machine) view() *View {
 	v := &View{
 		lanes:     map[client.EndpointID]LaneView{},
@@ -371,7 +384,7 @@ func (m *machine) view() *View {
 			v.order = append(v.order, ts.key)
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(m.windows)) {
+	for _, id := range m.windowIDs() {
 		v.windows = append(v.windows, WindowView{ID: id, Threads: slices.Clone(m.windows[id]), Frame: m.frames[id], Refusal: m.refusals[id]})
 	}
 	for _, mu := range m.mutations {

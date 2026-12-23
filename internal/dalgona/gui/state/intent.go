@@ -42,6 +42,11 @@ type (
 		Turn  string
 		Draft Draft
 	}
+	SteerNote struct {
+		Key  DraftKey
+		Turn string
+		Text string
+	}
 	Enqueue struct {
 		Key   DraftKey
 		Draft Draft
@@ -275,6 +280,14 @@ func (i Steer) apply(m *machine) {
 		return
 	}
 	m.submit(i.Key, i.Draft, steerMutation(i.Key, i.Turn, i.Draft))
+}
+
+func (i SteerNote) apply(m *machine) {
+	note := Draft{Text: i.Text}
+	if m.requireTurn(i.Key.thread(), i.Turn, messages.EndpointNoTurnToSteer) && m.admit(m.endpoint(i.Key.Endpoint), steerMutation(i.Key, i.Turn, note)) {
+		return
+	}
+	m.place(i.Key, note)
 }
 
 func steerMutation(key DraftKey, turn string, payload Draft) *mutation {

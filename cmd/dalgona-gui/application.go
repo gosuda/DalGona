@@ -257,7 +257,7 @@ func (a *application) closed(win *window, err error) {
 		a.failure = err
 	}
 	a.mu.Unlock()
-	if !final {
+	if err == nil && !final {
 		a.owner.Submit(state.CloseWindow{Window: win.id})
 	}
 	if err != nil && !final {

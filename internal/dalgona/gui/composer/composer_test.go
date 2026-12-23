@@ -2020,3 +2020,17 @@ func TestDisplayedTurnQueuedKeyEscapeStillCancelsPopupAndSearch(t *testing.T) {
 		})
 	}
 }
+
+func TestAMissingImageIsNamedAndNeverSent(t *testing.T) {
+	h := newHarness(t, Host{})
+	h.view.openThread("")
+	h.view.drafts[testKey] = state.Draft{Text: "look", Attachments: []state.Attachment{{ID: "img", Kind: state.AttachmentImage, Name: "shot.png"}}}
+	h.focus()
+	if !h.shows(messages.ComposerImageMissing("shot.png")) {
+		t.Fatal("the chip does not say that the image is missing")
+	}
+	h.click("Send")
+	if sent := intentsOf[state.Send](h); len(sent) != 0 || !h.shows(string(errImageMissing)) {
+		t.Fatalf("sending a draft with a missing image dispatched %+v, want it refused with the reason", sent)
+	}
+}

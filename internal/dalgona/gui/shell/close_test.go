@@ -372,3 +372,17 @@ func checkFinalDraftClose(t *testing.T, v *state.View) {
 		t.Fatalf("/exit closed=%d pending confirmation=%t", h.windows.closed, h.shell.close.asking())
 	}
 }
+
+func TestClosingAWindowAsksAboutADraftOutsideTheShownEndpoints(t *testing.T) {
+	for name, endpoint := range map[string]client.EndpointID{"no thread open": "", "endpoint gone": "gone"} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			snap := state.Snapshot{Drafts: map[state.DraftKey]state.Draft{{Endpoint: endpoint, Window: testWindow}: {Text: "typed without a thread"}}}
+			v := snap.View()
+			h.settle(v)
+			if !h.shell.Closing(v, CloseScope{}) {
+				t.Fatal("closing a window with an unsent draft proceeded without asking")
+			}
+		})
+	}
+}

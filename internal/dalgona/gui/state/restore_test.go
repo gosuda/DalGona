@@ -89,15 +89,12 @@ func TestRestoreRecreatesWindowsAndDraftsWithoutSendingAnything(t *testing.T) {
 	}
 }
 
-func TestRestoreSkipsADamagedDraftAndIgnoresAnInterruptedWrite(t *testing.T) {
+func TestRestoreSetsADamagedDraftAsideAndIgnoresAnInterruptedWrite(t *testing.T) {
 	dir := t.TempDir()
 	saveSession(t, dir)
-	if err := os.WriteFile(filepath.Join(dir, draftFile(boxDraft)), []byte(`{"endpoint":"box","win`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "."+manifestName+"-interrupted"), []byte(`{"version":1,"windows":[`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	damaged := `{"endpoint":"win`
+	mustWrite(t, filepath.Join(dir, draftFile(boxDraft)), damaged)
+	mustWrite(t, filepath.Join(dir, "."+manifestName+"-interrupted"), `{"version":1,"windows":[`)
 	v, sent := restoredView(t, dir)
 	wantDrafts := maps.Clone(savedDrafts)
 	delete(wantDrafts, boxDraft)
@@ -105,8 +102,13 @@ func TestRestoreSkipsADamagedDraftAndIgnoresAnInterruptedWrite(t *testing.T) {
 	if !sameDrafts(got, wantDrafts) || len(v.Windows()) != 2 || sent != 0 {
 		t.Fatalf("after damage: drafts %+v windows %+v sends %d", got, v.Windows(), sent)
 	}
-	if notices := noticeTexts(v); len(notices) != 1 || !strings.Contains(notices[0], "Could not restore a saved draft") {
-		t.Fatalf("notices %q", notices)
+	expectSetAside(t, v, 1, dir)
+	expectKept(t, dir, draftFile(boxDraft))
+	if got, err := os.ReadFile(filepath.Join(dir, setAsideDir, draftFile(boxDraft))); err != nil || string(got) != damaged {
+		t.Fatalf("the set-aside file reads %q (%v), want the damaged bytes", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "."+manifestName+"-interrupted")); err != nil {
+		t.Fatalf("a fresh interrupted write was removed: %v", err)
 	}
 }
 
@@ -242,6 +244,8 @@ func TestClosingAWindowForgetsItsFrame(t *testing.T) {
 	})
 }
 
+const ownerLock = "owner.lock"
+
 func mustWrite(t *testing.T, path, body string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
@@ -257,23 +261,20 @@ func padded(body string, size int) string {
 	return body + strings.Repeat(" ", size-len(body))
 }
 
-func TestRestoreShowsOneNoticeForEachSkippedDraft(t *testing.T) {
+func TestRestoreShowsOneNoticeForEveryDamagedDraft(t *testing.T) {
 	dir := t.TempDir()
 	saveSession(t, dir)
 	for key := range savedDrafts {
 		mustWrite(t, filepath.Join(dir, draftFile(key)), `{"endpoint":`)
 	}
 	v, sent := restoredView(t, dir)
-	notices := noticeTexts(v)
-	if got := draftsOf(v, localDraft, boxDraft, otherWindow); len(got) != 0 || len(notices) != 3 || sent != 0 {
-		t.Fatalf("three damaged drafts restored %+v with notices %q after %d sends, want none, three notices, none", got, notices, sent)
+	if got := draftsOf(v, localDraft, boxDraft, otherWindow); len(got) != 0 || sent != 0 {
+		t.Fatalf("three damaged drafts restored %+v after %d sends, want none and none", got, sent)
 	}
-	for key := range savedDrafts {
-		named := fmt.Sprintf("thread %s on %s (%s)", key.Thread, key.Endpoint, draftFile(key))
-		if !slices.ContainsFunc(notices, func(text string) bool { return strings.Contains(text, named) }) {
-			t.Fatalf("no notice names %q in %q", named, notices)
-		}
+	if notices := noticeTexts(v); len(notices) != 1 || !strings.Contains(notices[0], "3 saved files") {
+		t.Fatalf("notices %q, want one that counts three files", notices)
 	}
+	expectKept(t, dir, draftFile(localDraft), draftFile(boxDraft), draftFile(otherWindow))
 }
 
 type referenceLimits struct {
@@ -320,8 +321,8 @@ func expectReferencesRefused(t *testing.T, v *View, sent int, c referenceLimits)
 	t.Helper()
 	shown, kept := restoredReferences(v, c.drafts)
 	notices := noticeTexts(v)
-	if shown != 0 || kept != 0 || sent != 0 || len(notices) != 1 || !strings.Contains(notices[0], c.refusal) {
-		t.Fatalf("restored %d views and %d drafts after %d sends with notices %q, want nothing and one notice with %q", shown, kept, sent, notices, c.refusal)
+	if shown != min(1, c.drafts) || kept != c.drafts || sent != 0 || len(notices) != 1 || !strings.Contains(notices[0], c.refusal) {
+		t.Fatalf("restored %d views and %d drafts after %d sends with notices %q, want %d views, %d drafts and one notice with %q", shown, kept, sent, notices, min(1, c.drafts), c.drafts, c.refusal)
 	}
 }
 
@@ -368,32 +369,20 @@ func moveBoxReference(t *testing.T, dir string) {
 	mustWrite(t, filepath.Join(dir, "00000000000000000000000000000000.draft"), draftBody(boxDraft, "moved"))
 }
 
-func expectBoxDraftNotice(t *testing.T, notices []string, notice string) {
-	t.Helper()
-	if notice == "" && len(notices) != 0 || notice != "" && (len(notices) != 1 || !strings.Contains(notices[0], notice) || !strings.Contains(notices[0], "thread t9 on box")) {
-		t.Fatalf("notices %q, want %q for thread t9 on box", notices, notice)
-	}
-}
-
-func TestRestoreSkipsADraftThatNamesAnotherKeyOrIsTooLarge(t *testing.T) {
+func TestRestoreSetsAsideADraftFileThatCannotBeRead(t *testing.T) {
 	boxFile := draftFile(boxDraft)
-	atLimit := padded(draftBody(boxDraft, "fits"), 1<<20)
 	cases := []struct {
 		name   string
 		damage func(t *testing.T, dir string)
-		notice string
 		text   string
 	}{
 		{"the file holds another key", func(t *testing.T, dir string) {
 			mustWrite(t, filepath.Join(dir, boxFile), draftBody(otherWindow, "stolen"))
-		}, "belongs to another thread", ""},
-		{"the reference names another draft's file", moveBoxReference, "unknown format", ""},
+		}, ""},
+		{"the manifest names another draft's file", moveBoxReference, "box draft"},
 		{"1 MiB and one byte", func(t *testing.T, dir string) {
-			mustWrite(t, filepath.Join(dir, boxFile), atLimit+" ")
-		}, "exceeds 1048576 bytes", ""},
-		{"1 MiB", func(t *testing.T, dir string) {
-			mustWrite(t, filepath.Join(dir, boxFile), atLimit)
-		}, "", "fits"},
+			mustWrite(t, filepath.Join(dir, boxFile), padded(draftBody(boxDraft, "fits"), 1<<20)+" ")
+		}, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -401,14 +390,24 @@ func TestRestoreSkipsADraftThatNamesAnotherKeyOrIsTooLarge(t *testing.T) {
 			saveSession(t, dir)
 			c.damage(t, dir)
 			v, sent := restoredView(t, dir)
-			notices := noticeTexts(v)
 			others := draftsOf(v, localDraft, otherWindow)
 			if v.Draft(boxDraft).Text != c.text || len(others) != 2 || others[otherWindow].Text != "same thread in another window" || len(v.Windows()) != 2 || sent != 0 {
 				t.Fatalf("restored box draft %q beside %+v in windows %+v after %d sends, want %q and the two other drafts untouched", v.Draft(boxDraft).Text, others, v.Windows(), sent, c.text)
 			}
-			expectBoxDraftNotice(t, notices, c.notice)
+			expectSetAside(t, v, 1, dir)
 		})
 	}
+}
+
+func TestRestoreReadsADraftFileOfExactlyOneMiB(t *testing.T) {
+	dir := t.TempDir()
+	saveSession(t, dir)
+	mustWrite(t, filepath.Join(dir, draftFile(boxDraft)), padded(draftBody(boxDraft, "fits"), 1<<20))
+	v, sent := restoredView(t, dir)
+	if v.Draft(boxDraft).Text != "fits" || sent != 0 {
+		t.Fatalf("a draft file of 1 MiB restored %q after %d sends, want its text and none", v.Draft(boxDraft).Text, sent)
+	}
+	expectNotices(t, v)
 }
 
 func stateFiles(t *testing.T, dir string) []string {
@@ -528,16 +527,18 @@ func TestDraftManifestFailureKeepsWrittenDraftUnsavedUntilRetry(t *testing.T) {
 
 func TestDraftManifestCleanupFailureWarnsWithoutMarkingCommittedDraftUnsaved(t *testing.T) {
 	dir := t.TempDir()
-	orphan := filepath.Join(dir, draftFile(boxDraft))
-	if err := os.Mkdir(orphan, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	mustWrite(t, filepath.Join(orphan, "keep"), "not empty")
 	want := savedDrafts[localDraft]
 	want.Revision = 1
 	var saved *View
 	synctest.Test(t, func(t *testing.T) {
+		orphan := filepath.Join(dir, blobName(imageBytes(16, 7)))
+		mustWrite(t, orphan, string(imageBytes(16, 7)))
 		runOwner(t, dir, func(t *testing.T, p *fakePort) {
+			synctest.Wait()
+			mustRemove(t, orphan)
+			if err := os.MkdirAll(filepath.Join(orphan, "keep"), 0o700); err != nil {
+				t.Error(err)
+			}
 			p.owner.Submit(PutDraft{Key: localDraft, Draft: want})
 			saved = settled(p)
 		})
@@ -635,7 +636,7 @@ func TestDraftRecreatedAfterItsWindowClosedStaysUnsavedUntilItsOwnManifest(t *te
 	expectManifestRestart(t, dir, draft)
 }
 
-func TestRestoreFilesArePrivateAndDraftsAreWrittenBeforeTheManifestAndOrphansRemovedAfterIt(t *testing.T) {
+func TestRestoreFilesArePrivateAndDraftsAreWrittenBeforeTheManifestAndOrphansRemovedBeforeIt(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "state")
 	local, box, other := draftFile(localDraft), draftFile(boxDraft), draftFile(otherWindow)
 	synctest.Test(t, func(t *testing.T) {
@@ -644,7 +645,7 @@ func TestRestoreFilesArePrivateAndDraftsAreWrittenBeforeTheManifestAndOrphansRem
 			p.owner.Submit(PutDraft{Key: boxDraft, Draft: Draft{Text: "drop", Revision: 1}})
 			synctest.Wait()
 			expectPrivateDir(t, dir)
-			if got, want := stateFiles(t, dir), private(manifestName, local, box); !slices.Equal(got, want) {
+			if got, want := stateFiles(t, dir), private(ownerLock, manifestName, local, box); !slices.Equal(got, want) {
 				t.Fatalf("after the first save the directory holds %q, want %q", got, want)
 			}
 			blockManifest(t, dir)
@@ -655,16 +656,16 @@ func TestRestoreFilesArePrivateAndDraftsAreWrittenBeforeTheManifestAndOrphansRem
 			if runtime.GOOS != "windows" {
 				blocked += " 0700"
 			}
-			want := append(private(local, box, other), blocked)
+			want := append(private(ownerLock, local, other), blocked)
 			slices.Sort(want)
 			if got := stateFiles(t, dir); !slices.Equal(got, want) {
-				t.Fatalf("after a failed manifest write the directory holds %q, want the new draft, the old draft, and no temporary file: %q", got, want)
+				t.Fatalf("after a failed manifest write the directory holds %q, want the new draft, no discarded draft and no temporary file: %q", got, want)
 			}
 			expectSaveFailureNotices(t, v)
 			mustRemove(t, filepath.Join(dir, manifestName))
 			p.owner.Submit(PutDraft{Key: localDraft, Draft: Draft{Text: "keep more", Revision: 2}})
 			synctest.Wait()
-			if got, want := stateFiles(t, dir), private(manifestName, local, other); !slices.Equal(got, want) {
+			if got, want := stateFiles(t, dir), private(ownerLock, manifestName, local, other); !slices.Equal(got, want) {
 				t.Fatalf("after the manifest write the directory holds %q, want %q without the unreferenced draft", got, want)
 			}
 			expectManifestRefs(t, dir, local, other, box)

@@ -29,6 +29,13 @@ type Attachment struct {
 	Name string
 	Text string
 	URL  string
+	lost imageRef
+}
+
+type imageRef struct {
+	blob  string
+	media string
+	size  int64
 }
 
 type Draft struct {
@@ -63,6 +70,8 @@ func (f FollowUp) draft() Draft {
 }
 
 func (d Draft) empty() bool { return d.Text == "" && len(d.Attachments) == 0 }
+
+func (a Attachment) Missing() bool { return a.Kind == AttachmentImage && a.URL == "" }
 
 func (d Draft) input() []rpc.InputItem {
 	items := make([]rpc.InputItem, 0, 1+len(d.Attachments))
@@ -123,7 +132,7 @@ func (m *machine) place(key DraftKey, d Draft) bool {
 }
 
 func (m *machine) submit(key DraftKey, d Draft, mu *mutation) {
-	if !m.fresh(key, d) || d.empty() {
+	if !m.fresh(key, d) || d.empty() || m.refuseImage(key, d) {
 		return
 	}
 	if m.admit(m.endpoint(key.Endpoint), mu) {
@@ -141,6 +150,32 @@ func (m *machine) activeTurn(key ThreadKey) string {
 	return ts.proj.activeTurn
 }
 
+func (d Draft) missingImage() string {
+	for _, a := range d.Attachments {
+		if a.Missing() {
+			return cmp.Or(a.Name, "image")
+		}
+	}
+	return ""
+}
+
+func (m *machine) refuseImage(key DraftKey, d Draft) bool {
+	name := d.missingImage()
+	if name != "" {
+		m.notify(Notice{Endpoint: key.Endpoint, Thread: key.Thread, Text: messages.EndpointDraftImageBlocked(name)})
+	}
+	return name != ""
+}
+
+func (m *machine) unsavedDrafts() {
+	clear(m.unsaved)
+	for key, d := range m.drafts {
+		if !d.empty() {
+			m.unsaved[key] = true
+		}
+	}
+}
+
 func (m *machine) requireTurn(key ThreadKey, turn, refusal string) bool {
 	if turn != m.activeTurn(key) {
 		refusal = messages.EndpointTurnEnded
@@ -154,7 +189,7 @@ func (m *machine) requireTurn(key ThreadKey, turn, refusal string) bool {
 }
 
 func (m *machine) enqueue(key DraftKey, d Draft) {
-	if !m.fresh(key, d) || d.empty() {
+	if !m.fresh(key, d) || d.empty() || m.refuseImage(key, d) {
 		return
 	}
 	queue := m.queues[key]

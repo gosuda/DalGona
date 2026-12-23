@@ -121,6 +121,49 @@ func EndpointWindowsRestoreFailed(cause error) string {
 	return strings.Replace("Could not restore the saved windows: {cause}", "{cause}", fmt.Sprint(cause), 1)
 }
 
-func EndpointDraftRestoreFailed(thread, endpoint, file string, cause error) string {
-	return strings.NewReplacer("{thread}", thread, "{endpoint}", endpoint, "{file}", file, "{cause}", fmt.Sprint(cause)).Replace("Could not restore a saved draft for thread {thread} on {endpoint} ({file}): {cause}")
+func EndpointDraftsSetAside(count int, folder string) string {
+	return strings.Replace(counted(count, "1 saved file was set aside. It is kept in {folder} until you delete it", "{count} saved files were set aside. They are kept in {folder} until you delete them"), "{folder}", folder, 1)
+}
+
+func EndpointFileNotMoved(file string, cause error) string {
+	return strings.NewReplacer("{file}", file, "{cause}", fmt.Sprint(cause)).Replace("The saved file {file} could not be moved aside: {cause}")
+}
+
+func EndpointBlobsSetAside(folder string) string {
+	return strings.Replace("Unreadable image files were moved to {folder}", "{folder}", folder, 1)
+}
+
+func EndpointDraftNotFinished(file string, cause error) string {
+	return strings.NewReplacer("{file}", file, "{cause}", fmt.Sprint(cause)).Replace("The interrupted save of {file} could not be finished: {cause}")
+}
+
+func EndpointFolderUnreadable(cause error) string {
+	return strings.Replace("The folder of kept draft files could not be read: {cause}", "{cause}", fmt.Sprint(cause), 1)
+}
+
+func EndpointStateFolderLimit(files, mib int) string {
+	return strings.NewReplacer("{files}", strconv.Itoa(files), "{mib}", strconv.Itoa(mib)).Replace("The state folder holds more than {files} files or {mib} MiB. Dalgona opened only part of it and left the rest untouched.")
+}
+
+func EndpointDraftImageMissing(thread, endpoint, name string) string {
+	if thread == "" {
+		return strings.NewReplacer("{name}", name, "{endpoint}", endpoint).Replace("The image {name} is missing from an unsent new message on {endpoint}. Remove or replace it before sending")
+	}
+	return strings.NewReplacer("{name}", name, "{endpoint}", endpoint, "{thread}", thread).Replace("The image {name} is missing from the unsent message for thread {thread} on {endpoint}. Remove or replace it before sending")
+}
+
+func EndpointDraftImageBlocked(name string) string {
+	return strings.Replace("{name} is missing. Remove or replace the image before sending", "{name}", name, 1)
+}
+
+func EndpointDraftsUnreadable(cause error) string {
+	return strings.Replace("Dalgona cannot read the saved drafts ({cause}), so it saves none in this session. Messages typed now are kept only until this window closes", "{cause}", fmt.Sprint(cause), 1)
+}
+
+func EndpointDraftsOwnedElsewhere() string {
+	return "Another dalgona window owns the saved drafts. Messages typed in this one are kept only until it closes"
+}
+
+func EndpointDraftsNotLocked(cause error) string {
+	return strings.Replace("Dalgona cannot lock its state folder ({cause}), so it does not read or change the saved drafts. Messages typed now are kept only until this window closes", "{cause}", fmt.Sprint(cause), 1)
 }
