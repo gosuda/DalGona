@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"image"
+	"os"
 	"time"
 
 	"charm.land/bubbles/v2/spinner"
@@ -229,6 +230,7 @@ type inputState struct {
 	shellExcluded bool
 	draftRestored string
 	draftFailure  string
+	draftRemover  func(string) error
 	pasting       bool
 }
 
@@ -374,7 +376,7 @@ type shellResultMsg struct {
 func newModel(client caller, opts Options, done <-chan struct{}) model {
 	return model{
 		conn:    connInfo{client: client, opts: opts, done: done, clock: time.Now, resumeSlot: make(chan struct{}, 1)},
-		input:   inputState{composer: newEditor()},
+		input:   inputState{composer: newEditor(), draftRemover: os.Remove},
 		prefs:   map[string]string{"approval": "auto"},
 		screen:  screenState{width: 80, focused: true, color: true, profile: colorprofile.ASCII, motion: true, spin: newSpinner(motionTick, unicodeIcons.solid), notifications: true, keys: opts.bindings},
 		out:     outState{markdown: make(map[mdKey]goldmark.Markdown), printed: make(map[string]struct{})},

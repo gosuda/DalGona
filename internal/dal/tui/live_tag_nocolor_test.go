@@ -45,26 +45,49 @@ func requireCellAttrs(t *testing.T, run *emulatedRun, text string, want uint8, w
 	}
 }
 
-func requireColourOffLiveRow(t *testing.T, profile colorprofile.Profile, profileFirst bool) {
+func requireColourOffLiveRow(t *testing.T, messages ...tea.Msg) {
 	t.Helper()
 	run := startEmulated(80, 24, nil)
 	defer run.stop()
 	run.send(commandDone("seq 1"))
 	run.waitFor(t, "first row printed", func(h, s string) bool { return rowCount(h, s, "seq 1") == 1 })
-	if profileFirst {
-		run.send(tea.ColorProfileMsg{Profile: profile})
-	}
-	run.send(tea.EnvMsg([]string{"TERM=dumb", "NO_COLOR=1"}))
-	if !profileFirst {
+	for _, msg := range messages {
+		run.send(msg)
 		synctest.Wait()
-		run.send(tea.ColorProfileMsg{Profile: profile})
 	}
 	run.send(newNotification("turn/started", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}`)))
 	waitModel(t, run, "turn running", func(m model) bool { return m.thread.state == stateRunning })
-	time.Sleep(12 * time.Second)
-	run.waitFor(t, "live row with elapsed", func(_, screen string) bool {
-		return strings.Contains(screen, "Working") && strings.Contains(screen, "12s")
+	time.Sleep(12*time.Second + 250*time.Millisecond)
+	synctest.Wait()
+	checkMonochromeDock(t, run)
+}
+
+func checkMonochromeDock(t *testing.T, run *emulatedRun) {
+	t.Helper()
+	var logical string
+	waitModel(t, run, "running dock", func(m model) bool {
+		logical = m.View().Content
+		return m.thread.state == stateRunning
 	})
+	raw := run.raw()
+	run.mu.Lock()
+	screen := run.em.String()
+	run.mu.Unlock()
+	defer func() {
+		if t.Failed() {
+			t.Logf("logical=%q\nemitted=%q\nemulated=%q", logical, raw, screen)
+		}
+	}()
+
+	if !hasLiveElapsedRow(stripANSI(logical)) {
+		t.Error("logical dock has no Working row with 12s elapsed")
+	}
+	if colourSGR(t, raw) {
+		t.Error("emitted colour sequence with colour off")
+	}
+	if !hasLiveElapsedRow(screen) {
+		t.Fatal("emulated dock has no Working row with 12s elapsed")
+	}
 	requireCellAttrs(t, run, "Working", emulatorBold|emulatorReverse, "tag")
 	y, x := liveRowCells(t, run, "12s")
 	for i, attrs := range liveRowAttrs(run, y, x, 3) {
@@ -72,22 +95,35 @@ func requireColourOffLiveRow(t *testing.T, profile colorprofile.Profile, profile
 			t.Fatalf("elapsed cell %d is dimmed with colour off: %b", i, attrs)
 		}
 	}
-	if raw := run.raw(); colourSGR(t, raw) {
-		t.Fatalf("colour-off output holds a colour sequence:\n%q", raw)
+}
+
+func hasLiveElapsedRow(view string) bool {
+	for line := range strings.SplitSeq(view, "\n") {
+		if strings.Contains(line, "Working") && strings.Contains(line, "12s") {
+			return true
+		}
 	}
+	return false
 }
 
 func TestColourOffKeepsLiveTagReverseOnDumbTerminal(t *testing.T) {
 	t.Parallel()
 	for _, profile := range []colorprofile.Profile{colorprofile.NoTTY, colorprofile.ASCII} {
-		for _, profileFirst := range []bool{true, false} {
-			order := "ProfileAfterEnv"
-			if profileFirst {
-				order = "ProfileBeforeEnv"
-			}
-			t.Run(profile.String()+"/"+order, func(t *testing.T) {
+		colour := tea.ColorProfileMsg{Profile: profile}
+		env := tea.EnvMsg([]string{"TERM=dumb", "NO_COLOR=1"})
+		for _, order := range []struct {
+			name   string
+			first  tea.Msg
+			second tea.Msg
+		}{
+			{"ProfileBeforeEnv", colour, env},
+			{"ProfileAfterEnv", env, colour},
+		} {
+			t.Run(profile.String()+"/"+order.name, func(t *testing.T) {
 				t.Parallel()
-				synctest.Test(t, func(t *testing.T) { requireColourOffLiveRow(t, profile, profileFirst) })
+				synctest.Test(t, func(t *testing.T) {
+					requireColourOffLiveRow(t, order.first, order.second)
+				})
 			})
 		}
 	}

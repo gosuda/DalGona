@@ -204,12 +204,39 @@ func (m *model) removeWorkspaceDraft(path string) {
 	if m.thread.id == "" && m.input.draftRestored != m.workDir() {
 		return
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := removeDraftFile(m.input.draftRemover, path); err != nil {
 		m.errorf("Draft removal failed: %s. Check cache permissions.", failureCause(err))
 		return
 	}
 	m.input.draftFailure = ""
 }
+
+func removeDraftFile(remove func(string) error, path string) error {
+	err := remove(path)
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return missingDraftFailure(path)
+}
+
+func missingDraftFailure(path string) error {
+	for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		info, err := os.Stat(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return &os.PathError{Op: "remove", Path: path, Err: errNotDirectory}
+		}
+		return nil
+	}
+	return nil
+}
+
+var errNotDirectory = errors.New("not a directory")
 
 func (m *model) restoreWorkspaceDraft() {
 	cwd := m.workDir()

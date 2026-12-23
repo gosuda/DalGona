@@ -135,7 +135,7 @@ func reflowWideDock(t *testing.T, run *emulatedRun, dock []string, width int) {
 	for _, line := range dock[2:] {
 		below += (ansi.StringWidth(line)-1)/width + 1
 	}
-	redraw := ansi.SetModeAutoWrap + ansi.CursorUp(1) + "\r" + strings.Join(dock, "\n")
+	redraw := ansi.SetModeAutoWrap + ansi.CursorUp(1) + "\r" + strings.Join(dock, "\r\n")
 	caret := "\r" + ansi.CursorUp(below) + ansi.CursorForward(2)
 	if _, err := run.wire.Write([]byte(redraw + caret)); err != nil {
 		t.Fatalf("emulate tmux reflow: %v", err)
