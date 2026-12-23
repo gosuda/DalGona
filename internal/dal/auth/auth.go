@@ -16,10 +16,13 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 )
 
 var (
@@ -35,6 +38,7 @@ type (
 		Access    string `json:"access,omitempty"`
 		Refresh   string `json:"refresh,omitempty"`
 		Expires   string `json:"expires,omitempty"`
+		Rotation  int    `json:"rotation,omitempty"`
 		Account   string `json:"account,omitempty"`
 		Email     string `json:"email,omitempty"`
 		AccountID string `json:"account_id,omitempty"`
@@ -591,6 +595,10 @@ func decodeCredential(raw jsontext.Value) (Credential, error) {
 }
 
 func assignCredentialField(c *Credential, name string, value jsontext.Value) error {
+	if name == "rotation" {
+		c.Rotation = rotationCount(value)
+		return nil
+	}
 	target := credentialFieldPointer(c, name)
 	if target == nil {
 		return nil
@@ -604,6 +612,14 @@ func assignCredentialField(c *Credential, name string, value jsontext.Value) err
 	}
 	*target = text
 	return nil
+}
+
+func rotationCount(value jsontext.Value) int {
+	rotation, err := strconv.Atoi(string(value))
+	if err != nil || rotation < 0 {
+		return 0
+	}
+	return rotation
 }
 
 func credentialFieldPointer(c *Credential, name string) *string {
@@ -969,6 +985,7 @@ func (s *Store) refreshSlotLocked(ctx context.Context, provider, slotID string, 
 		return next, err
 	}
 	next.ID = list[slotIndex].ID
+	next.Rotation = list[slotIndex].Rotation + 1
 	updated := slices.Clone(list)
 	updated[slotIndex] = next
 	s.slots[provider] = updated
@@ -1130,16 +1147,36 @@ func writeCredential(encoder *jsontext.Encoder, c Credential) error {
 			return err
 		}
 	}
+	if err := writeRotation(encoder, c.Rotation); err != nil {
+		return err
+	}
 	if err := encoder.WriteToken(jsontext.EndObject); err != nil {
 		return fmt.Errorf("finish credential: %w", err)
 	}
 	return nil
 }
 
+func writeRotation(encoder *jsontext.Encoder, rotation int) error {
+	if rotation == 0 {
+		return nil
+	}
+	if err := errors.Join(
+		encoder.WriteToken(jsontext.String("rotation")),
+		encoder.WriteToken(jsontext.Int(int64(rotation))),
+	); err != nil {
+		return fmt.Errorf("write credential rotation: %w", err)
+	}
+	return nil
+}
+
+func publishCredentials(temporary, path string) error {
+	return fsutil.ReplaceFile(temporary, path, 0o600)
+}
+
 func WriteSecure(path string, encode func(*jsontext.Encoder) error) error {
 	return writeSecure(path, func(file *os.File) error {
 		return encode(jsontext.NewEncoder(file))
-	}, os.Rename)
+	}, publishCredentials)
 }
 
 func writeSecure(path string, write func(*os.File) error, publish func(string, string) error) (err error) {

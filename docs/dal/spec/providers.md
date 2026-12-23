@@ -36,6 +36,14 @@ OAuth adapters MUST take their credential from a caller callback. `oauth.Source`
 
 A token that expires without a refresh token MUST return the error `<provider> token expired and has no refresh token; log in again`.
 
+The credential pool MUST clear the stored expiry when a refresh returns a token without one.
+
+A credential `id` MUST NOT change when a refresh rotates the token or adds an account detail. The `id` field MAY name a slot publicly. An added login without an email MUST NOT replace a saved slot that holds an email.
+
+A pool refresh MUST increase the credential `rotation` counter by one in the write that saves the new token. A caller MUST read that counter when it asks, before it takes any lock. A caller MUST use an unexpired token with a higher counter, even within 60 seconds of expiry. A caller whose read failed MUST NOT treat any token as newer.
+
+A direct request holds no pool lease. On a direct request, a 401 answer for a refreshable OAuth credential MUST cause one refresh and one repeat. A second 401 MUST reach the caller. A failed token lookup MUST NOT cause a refresh. A pooled request MUST follow the [rotation pool](oauth.md#multi-slot-credentials-and-rotation-pool) rules. On both routes, concurrent rejections of one token MUST share one refresh, even when the reply repeats the access token. A refresh after a rejection MUST NOT accept an expired replacement.
+
 ### Copilot
 
 The `copilot` provider MUST use chat-compatible requests at `https://api.githubcopilot.com`.

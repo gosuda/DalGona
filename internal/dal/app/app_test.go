@@ -163,7 +163,7 @@ func requireSavedRefresh(t *testing.T, home string) {
 	}
 	saved.Expires = ""
 	saved.ID = ""
-	if want := (auth.Credential{Type: "oauth", Access: "fresh-access", Refresh: "fresh-refresh", Account: "acct-7"}); saved != want {
+	if want := (auth.Credential{Type: "oauth", Access: "fresh-access", Refresh: "fresh-refresh", Rotation: 1, Account: "acct-7"}); saved != want {
 		t.Fatalf("saved credential = %+v, want %+v", saved, want)
 	}
 }

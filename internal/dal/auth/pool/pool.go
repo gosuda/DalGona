@@ -205,7 +205,15 @@ func New(opts Options) *Pool {
 	}
 }
 
+func (p *Pool) Asked(ctx context.Context) context.Context {
+	if p == nil {
+		return ctx
+	}
+	return p.store.Asked(ctx)
+}
+
 func (p *Pool) Resolve(ctx context.Context, req ResolveRequest) (Lease, error) {
+	ctx = p.Asked(ctx)
 	if err := ctx.Err(); err != nil {
 		return Lease{}, err
 	}
@@ -235,6 +243,10 @@ func (p *Pool) Resolve(ctx context.Context, req ResolveRequest) (Lease, error) {
 }
 
 func (p *Pool) EnsureFresh(ctx context.Context, provider string, slot int) (auth.Credential, error) {
+	if p.store == nil {
+		return auth.Credential{}, errors.New("auth pool: nil store")
+	}
+	mark := p.store.MarkOf(ctx)
 	if err := ctx.Err(); err != nil {
 		return auth.Credential{}, err
 	}
@@ -245,7 +257,7 @@ func (p *Pool) EnsureFresh(ctx context.Context, provider string, slot int) (auth
 	if !needsProactiveRefresh(cred, p.now()) {
 		return cred, nil
 	}
-	refreshed, err := p.refreshSlot(ctx, provider, cred.ID, "", false)
+	refreshed, err := p.refreshExpiring(ctx, provider, cred, mark)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return auth.Credential{}, ctxErr
 	}
@@ -263,9 +275,6 @@ func (p *Pool) EnsureFresh(ctx context.Context, provider string, slot int) (auth
 }
 
 func (p *Pool) loadSlot(ctx context.Context, provider string, slot int) (auth.Credential, error) {
-	if p.store == nil {
-		return auth.Credential{}, errors.New("auth pool: nil store")
-	}
 	if err := p.store.AdoptExternalChanges(ctx); err != nil {
 		return auth.Credential{}, fmt.Errorf("adopt external auth changes: %w", err)
 	}
@@ -411,7 +420,7 @@ func (p *Pool) tryCandidate(ctx context.Context, req ResolveRequest, item candid
 	}
 	cred := item.credential
 	if needsProactiveRefresh(cred, now) && item.index >= 0 {
-		refreshed, err := p.refreshSlot(ctx, req.Provider, cred.ID, "", false)
+		refreshed, err := p.refreshExpiring(ctx, req.Provider, cred, p.store.MarkOf(ctx))
 		if ctx.Err() != nil {
 			return Lease{}, SlotSummary{}, false
 		}
@@ -480,7 +489,7 @@ func (p *Pool) checkReserve(req ResolveRequest, item candidate) (bool, SlotSumma
 }
 
 func (p *Pool) tryStepBRefresh(ctx context.Context, req RecoverRequest) (Recovery, bool) {
-	refreshed, err := p.refreshSlot(ctx, req.Provider, req.Current.Credential.ID, req.Current.Credential.Access, true)
+	refreshed, err := p.RefreshRejected(ctx, req.Provider, req.Current.Credential)
 	if ctx.Err() != nil {
 		return Recovery{}, false
 	}
@@ -505,15 +514,33 @@ func (p *Pool) tryStepBRefresh(ctx context.Context, req RecoverRequest) (Recover
 	return Recovery{Lease: lease, Action: ActionRefreshSame, Notice: notice}, true
 }
 
-func (p *Pool) refreshSlot(ctx context.Context, provider, slotID, rejectedAccess string, forced bool) (auth.Credential, error) {
+func (p *Pool) refreshExpiring(ctx context.Context, provider string, seen auth.Credential, mark auth.Mark) (auth.Credential, error) {
+	return p.refreshUnless(ctx, provider, seen.ID, func(current auth.Credential, now time.Time) bool {
+		if !needsProactiveRefresh(current, now) {
+			return true
+		}
+		return mark.Precedes(provider, current) && !expiresWithin(current, now, 0)
+	})
+}
+
+func (p *Pool) RefreshRejected(ctx context.Context, provider string, seen auth.Credential) (auth.Credential, error) {
+	return p.refreshUnless(ctx, provider, seen.ID, func(current auth.Credential, now time.Time) bool {
+		return grantReplaced(current, seen) && !expiresWithin(current, now, 0)
+	})
+}
+
+func grantReplaced(current, seen auth.Credential) bool {
+	return current.Rotation > seen.Rotation || seen.Access != "" && current.Access != "" && current.Access != seen.Access
+}
+
+func (p *Pool) refreshUnless(ctx context.Context, provider, slotID string, usable func(auth.Credential, time.Time) bool) (auth.Credential, error) {
 	def, ok := p.lookup(provider)
 	if !ok {
 		return auth.Credential{}, fmt.Errorf("no OAuth provider definition for %s", provider)
 	}
 	return p.store.RefreshSlotUnderLock(ctx, provider, slotID, func(callCtx context.Context, current auth.Credential) (auth.Credential, bool, error) {
-		now := p.now()
-		if adopted, ok := adoptAlreadyRefreshed(current, rejectedAccess, forced, now); ok {
-			return adopted, false, nil
+		if usable(current, p.now()) {
+			return current, false, nil
 		}
 		if current.Refresh == "" {
 			return auth.Credential{}, false, fmt.Errorf("%s token expired and has no refresh token; log in again", provider)
@@ -526,19 +553,6 @@ func (p *Pool) refreshSlot(ctx context.Context, provider, slotID, rejectedAccess
 	})
 }
 
-func adoptAlreadyRefreshed(current auth.Credential, rejectedAccess string, forced bool, now time.Time) (auth.Credential, bool) {
-	if forced {
-		if rejectedAccess != "" && current.Access != "" && current.Access != rejectedAccess {
-			return current, true
-		}
-		return auth.Credential{}, false
-	}
-	if !needsProactiveRefresh(current, now) {
-		return current, true
-	}
-	return auth.Credential{}, false
-}
-
 func mergeRefreshedCredential(current auth.Credential, token oauth.Token) auth.Credential {
 	updated := current
 	updated.Type = "oauth"
@@ -546,6 +560,7 @@ func mergeRefreshedCredential(current auth.Credential, token oauth.Token) auth.C
 	if token.Refresh != "" {
 		updated.Refresh = token.Refresh
 	}
+	updated.Expires = ""
 	if !token.Expires.IsZero() {
 		updated.Expires = token.Expires.UTC().Format(time.RFC3339)
 	}
@@ -643,6 +658,10 @@ func (p *Pool) pinSticky(sessionID, provider string, interactive bool, slotID st
 }
 
 func needsProactiveRefresh(cred auth.Credential, now time.Time) bool {
+	return expiresWithin(cred, now, refreshLeadMargin)
+}
+
+func expiresWithin(cred auth.Credential, now time.Time, margin time.Duration) bool {
 	if cred.Type != "oauth" || cred.Expires == "" {
 		return false
 	}
@@ -650,7 +669,7 @@ func needsProactiveRefresh(cred auth.Credential, now time.Time) bool {
 	if err != nil {
 		return false
 	}
-	return expires.Sub(now) <= refreshLeadMargin
+	return expires.Sub(now) <= margin
 }
 
 func canRefreshSlot(lease Lease) bool {

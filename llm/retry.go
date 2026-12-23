@@ -245,12 +245,15 @@ func hasTransientText(body []byte) bool {
 	return false
 }
 
+type Authorize func(context.Context) (context.Context, func(context.Context) bool)
+
 type RetryOptions struct {
 	StartTimeout time.Duration
 	IdleTimeout  time.Duration
 	Sleep        func(context.Context, time.Duration) error
 	OnRetry      func(attempt int, verdict Verdict, status int, delay time.Duration)
 	Random       func() float64
+	Authorize    Authorize
 }
 
 type AttemptResult struct {
@@ -292,7 +295,32 @@ func DefaultRetryOptions() RetryOptions {
 	return RetryOptions{StartTimeout: time.Minute, IdleTimeout: 5 * time.Minute, Sleep: sleepContext, Random: rand.Float64}
 }
 
+func reauthorizing(ctx context.Context, authorize Authorize, attempt func(context.Context) AttemptResult) (context.Context, func(context.Context) AttemptResult) {
+	if authorize == nil {
+		return ctx, attempt
+	}
+	authorized, refresh := authorize(ctx)
+	return authorized, func(attemptCtx context.Context) AttemptResult {
+		result := attempt(attemptCtx)
+		if refresh == nil || !rejectedBeforeOutput(result) || !retryWatchFrom(attemptCtx).replaySafe() {
+			return result
+		}
+		spend := refresh
+		refresh = nil
+		if !spend(attemptCtx) {
+			return result
+		}
+		return attempt(attemptCtx)
+	}
+}
+
+func rejectedBeforeOutput(result AttemptResult) bool {
+	answer, answered := errors.AsType[*HTTPError](result.Err)
+	return answered && answer.Status == http.StatusUnauthorized && !result.SawTool && !result.SawContent
+}
+
 func RunRetries(ctx context.Context, options RetryOptions, attempt func(context.Context) AttemptResult) AttemptResult {
+	ctx, attempt = reauthorizing(ctx, options.Authorize, attempt)
 	for index := range 4 {
 		result := attempt(ctx)
 		if result.Err == nil {

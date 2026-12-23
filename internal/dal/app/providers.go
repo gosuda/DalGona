@@ -104,9 +104,8 @@ func (c *credentials) refreshQuotaCredential(ctx context.Context, provider strin
 	if err != nil {
 		return auth.Credential{}, err
 	}
-	targetKey := cred.IdentityKey()
 	for idx, slot := range slots {
-		if slot.IdentityKey() == targetKey {
+		if slot.ID == cred.ID {
 			return c.pool.EnsureFresh(ctx, provider, idx)
 		}
 	}
@@ -197,6 +196,7 @@ func (c *credentials) ensureFreshPrimary(ctx context.Context, provider string) (
 	if err != nil {
 		return auth.Credential{}, fmt.Errorf("%s credential: %w", provider, err)
 	}
+	noteServed(ctx, provider, cred)
 	return cred, nil
 }
 
@@ -211,6 +211,7 @@ func (c *credentials) apiKey(provider, env string) func(context.Context) (string
 		if err != nil {
 			return "", err
 		}
+		noteServed(ctx, provider, credential)
 		if key := cmp.Or(credential.Key, credential.Access); key != "" {
 			return key, nil
 		}
@@ -257,6 +258,7 @@ func (c *credentials) access(provider string) func(context.Context) (string, err
 }
 
 func (c *credentials) anthropicToken(ctx context.Context) (string, error) {
+	ctx = c.pool.Asked(ctx)
 	credential, err := c.store.TokenWithEnv(ctx, "anthropic", "")
 	if err != nil {
 		if errors.Is(err, auth.ErrNoCredential) {
@@ -566,6 +568,9 @@ func (p anthropicDispatchProvider) WebSearch(ctx context.Context, id, query stri
 }
 
 func (p anthropicDispatchProvider) Stream(ctx context.Context, req model.Request) (model.Stream, error) {
+	if p.creds != nil {
+		ctx = p.creds.pool.Asked(ctx)
+	}
 	if cred, ok := p.resolveClaudeSub(ctx); ok {
 		dir := claudesub.ResolveSlotConfigDir(p.baseDir, cred.IdentityKey())
 		return p.sub.StreamWith(ctx, req, claudesub.StreamOptions{ConfigDir: dir})
@@ -583,6 +588,7 @@ func (p anthropicDispatchProvider) Models(ctx context.Context) ([]model.Model, e
 func (c *credentials) build(cfg config.Config, cfgFn func() config.Config, onRetry agent.RetryFunc, override keyOverride) (*model.Registry, error) {
 	retry := model.DefaultRetryOptions()
 	retry.StartTimeout, retry.IdleTimeout, retry.OnRetry = cfg.StreamStartTimeout, cfg.StreamIdleTimeout, onRetry
+	retry.Authorize = c.authorize
 	windows := contextWindows(cfg.Models)
 	cacheDir := filepath.Join(cfg.Home, "cache")
 	overrides := modelCapabilityOverrides(cfg.Models)

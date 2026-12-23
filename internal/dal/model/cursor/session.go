@@ -121,7 +121,7 @@ func (s *session) readFrames(ctx context.Context, gate *model.StartGate) error {
 func (s *session) endStream(payload []byte) error {
 	if err := connectwire.TrailerError(payload); err != nil {
 		s.failed = bytes.Clone(payload)
-		return fmt.Errorf("cursor: stream: %w", err)
+		return &model.HTTPError{Status: connectwire.ErrorStatus(err), Err: fmt.Errorf("cursor: stream: %w", err)}
 	}
 	return errStreamCut
 }
