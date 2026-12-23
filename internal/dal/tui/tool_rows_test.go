@@ -169,11 +169,22 @@ func TestToolSummaryLinksLiteralButNotSynthesizedFileName(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(m.thread.cwd, original), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	resolved, err := filepath.EvalSymlinks(filepath.Join(m.thread.cwd, literal))
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("literal link target %q is not a regular file", resolved)
+	}
 	host, err := os.Hostname()
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := url.URL{Scheme: "file", Host: host, Path: filepath.ToSlash(filepath.Join(m.thread.cwd, literal))}
+	target := url.URL{Scheme: "file", Host: host, Path: filepath.ToSlash(resolved)}
 	m = notifyItem(t, m, "item/completed", `{"type":"commandExecution","id":"c","command":"`+command+`","status":"completed"}`)
 	want := "cat " + ansi.SetHyperlink(target.String()) + literal + ansi.ResetHyperlink() + " " + literal
 	checkToolLinkRow(t, &m, "Done", want)

@@ -5,9 +5,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
+	"syscall"
 	"testing"
+)
+
+const (
+	windowsErrorDirectory   syscall.Errno = 267
+	windowsErrorInvalidName syscall.Errno = 123
 )
 
 func TestQueryFlowMaskedPathRejectsLiteralCollisionAndSymbolOverride(t *testing.T) {
@@ -34,14 +39,49 @@ func TestQueryFlowMaskedPathRejectsLiteralCollisionAndSymbolOverride(t *testing.
 	}
 }
 
+func TestMaskedNameRefusedAcceptsOnlyWindowsNameErrors(t *testing.T) {
+	t.Parallel()
+	const (
+		dir    = `src\{{secret:EDIT_PROBE_TOKEN}}`
+		target = dir + `\target.go`
+	)
+	mkdir := func(err error) error {
+		return &os.PathError{Op: "mkdir", Path: dir, Err: err}
+	}
+	lookup := func(err error) error {
+		return &os.PathError{Op: "CreateFile", Path: target, Err: err}
+	}
+	for _, tc := range []struct {
+		name     string
+		mkdirErr error
+		statErr  error
+		want     bool
+	}{
+		{"documented refusal", mkdir(windowsErrorDirectory), lookup(windowsErrorInvalidName), true},
+		{"refusal with missing path", mkdir(windowsErrorDirectory), lookup(syscall.ENOENT), true},
+		{"invalid name from mkdir", mkdir(windowsErrorInvalidName), lookup(windowsErrorInvalidName), false},
+		{"directory error from lookup", mkdir(windowsErrorDirectory), lookup(windowsErrorDirectory), false},
+		{"missing path from mkdir", mkdir(syscall.ENOENT), lookup(windowsErrorInvalidName), false},
+		{"denied mkdir", mkdir(syscall.EACCES), lookup(windowsErrorInvalidName), false},
+		{"denied lookup", mkdir(windowsErrorDirectory), lookup(syscall.EACCES), false},
+		{"present after refusal", mkdir(windowsErrorDirectory), nil, false},
+	} {
+		if got := maskedNameRefused(tc.mkdirErr, tc.statErr); got != tc.want {
+			t.Errorf("%s: maskedNameRefused = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+func maskedNameRefused(mkdirErr, statErr error) bool {
+	return errors.Is(mkdirErr, windowsErrorDirectory) &&
+		(errors.Is(statErr, windowsErrorInvalidName) || errors.Is(statErr, fs.ErrNotExist))
+}
+
 func writeLiteralCollision(t *testing.T, full string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		if runtime.GOOS != "windows" {
-			t.Fatal(err)
-		}
-		if _, statErr := os.Lstat(full); !errors.Is(statErr, fs.ErrNotExist) {
-			t.Fatalf("collision name refused (%v) yet present: %v", err, statErr)
+	if err := os.Mkdir(filepath.Dir(full), 0o755); err != nil {
+		if _, statErr := os.Lstat(full); !maskedNameRefused(err, statErr) {
+			t.Fatalf("literal collision directory unavailable: %v, lookup: %v", err, statErr)
 		}
 		return
 	}
