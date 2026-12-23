@@ -24,6 +24,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/diagram"
+	"github.com/gosuda/dalgona/internal/dal/model/claudesub"
 	"github.com/gosuda/dalgona/internal/dal/rpcserver"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool/search"
@@ -33,6 +34,9 @@ import (
 const binary = "dal"
 
 func main() {
+	if handled, code := claudesub.ServeBrowserCapture(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	stop()

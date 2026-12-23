@@ -10,6 +10,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/diagram"
+	"github.com/gosuda/dalgona/internal/dal/model/claudesub"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool/search"
 	"github.com/gosuda/dalgona/internal/dal/tool/webfetch"
@@ -35,6 +36,9 @@ func (e *commandWriteError) Error() string { return e.message }
 func (e *commandWriteError) Unwrap() error { return e.cause }
 
 func main() {
+	if handled, code := claudesub.ServeBrowserCapture(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	if err := config.AnchorHome(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", binary, err)
 		os.Exit(1)

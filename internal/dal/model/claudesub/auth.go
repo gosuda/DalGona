@@ -12,14 +12,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gosuda/dalgona/internal/dal/auth"
 )
 
 const (
@@ -407,17 +411,17 @@ func loginStatusError(status AuthStatus) error {
 	return fmt.Errorf("claudesub: login finished with state %s", status.State)
 }
 
-func runLoginCLI(ctx context.Context, opts LoginOptions) error {
+func runLoginCLI(ctx context.Context, opts LoginOptions) (err error) {
 	capture, err := newBrowserCapture(opts.Method, opts.OnURL)
 	if err != nil {
 		return err
 	}
-	defer capture.close()
+	defer func() { err = closeBrowserCapture(capture, err) }()
 
 	bin := cmp.Or(opts.Binary, defaultBinary)
 	cmd := exec.Command(bin, "auth", "login", "--claudeai")
 	cmd.Dir = opts.ConfigDir
-	cmd.Env = BuildEnv(opts.ParentEnv, opts.ConfigDir, map[string]string{"BROWSER": capture.helper})
+	cmd.Env = BuildEnv(opts.ParentEnv, opts.ConfigDir, capture.env)
 
 	pipes, err := openPipes(cmd)
 	if err != nil {
@@ -428,6 +432,18 @@ func runLoginCLI(ctx context.Context, opts LoginOptions) error {
 	}
 
 	return waitLoginProcess(ctx, cmd, pipes, capture, opts)
+}
+
+func closeBrowserCapture(capture *browserCapture, loginErr error) error {
+	closeErr := capture.close()
+	switch {
+	case closeErr == nil:
+		return loginErr
+	case loginErr == nil:
+		slog.Warn("claudesub: kept the browser capture folder of a finished login", "error", closeErr)
+		return nil
+	}
+	return errors.Join(loginErr, closeErr)
 }
 
 type loginPipes struct {
@@ -602,7 +618,12 @@ func extractManualURL(raw string) (string, bool) {
 	return matches[1], isAllowedSignInURL(matches[1])
 }
 
+const maxSignInURLBytes = 2048
+
 func isAllowedSignInURL(raw string) bool {
+	if len(raw) > maxSignInURLBytes || !validSignInURLChars(raw) {
+		return false
+	}
 	parsed, err := url.Parse(raw)
 	if err != nil {
 		return false
@@ -610,35 +631,113 @@ func isAllowedSignInURL(raw string) bool {
 	return parsed.Scheme == "https" && parsed.User == nil && parsed.Port() == "" && allowedSignInHosts[parsed.Hostname()]
 }
 
+func validSignInURLChars(raw string) bool {
+	for _, r := range raw {
+		if forbiddenSignInRune(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func inRuneRange(r, lo, hi rune) bool {
+	return r >= lo && r <= hi
+}
+
+func forbiddenSignInRune(r rune) bool {
+	switch r {
+	case '\'', '"', '`', 0x7f, '\u2028', '\u2029':
+		return true
+	default:
+		return r < 0x20 || inRuneRange(r, 0x80, 0x9f) || inRuneRange(r, 0x202a, 0x202e) || inRuneRange(r, 0x2066, 0x2069)
+	}
+}
+
 type browserCapture struct {
 	dir      string
 	sink     string
-	helper   string
+	env      map[string]string
 	onURL    func(string)
 	mu       sync.Mutex
 	consumed int
 	ticker   *time.Ticker
 	stop     chan struct{}
+	done     chan struct{}
 }
 
 func newBrowserCapture(method LoginMethod, onURL func(string)) (*browserCapture, error) {
-	dir, err := os.MkdirTemp("", "dalgona-claude-browser-*")
+	c, err := prepareBrowserCapture(runtime.GOOS, os.Executable, method, allowedSignInCallback(onURL))
+	if err != nil {
+		return nil, err
+	}
+	c.startPoll()
+	return c, nil
+}
+
+func allowedSignInCallback(onURL func(string)) func(string) {
+	if onURL == nil {
+		return nil
+	}
+	return func(address string) {
+		if isAllowedSignInURL(address) {
+			onURL(address)
+		}
+	}
+}
+
+func prepareBrowserCapture(goos string, locate func() (string, error), method LoginMethod, onURL func(string)) (*browserCapture, error) {
+	dir, err := os.MkdirTemp("", captureDirPrefix+"*")
 	if err != nil {
 		return nil, fmt.Errorf("claudesub: browser capture dir: %w", err)
 	}
-	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // G302: browser helper temp dir requires 0700 directory permissions
+	if err := auth.ProtectHomeDir(dir); err != nil {
 		_ = os.RemoveAll(dir)
-		return nil, fmt.Errorf("claudesub: chmod browser dir: %w", err)
+		return nil, fmt.Errorf("claudesub: protect browser dir: %w", err)
 	}
-	sink := filepath.Join(dir, "urls")
-	helper := filepath.Join(dir, "browser")
-	if err := writeBrowserHelper(helper, method, sink); err != nil {
+	c := &browserCapture{dir: dir, sink: filepath.Join(dir, captureSinkName), stop: make(chan struct{})}
+	if method == LoginMethodBrowser {
+		c.onURL = onURL
+	}
+	if err := c.installHelper(goos, locate, method); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	c := &browserCapture{dir: dir, sink: sink, helper: helper, onURL: onURL, stop: make(chan struct{})}
-	c.startPoll(method)
 	return c, nil
+}
+
+func (c *browserCapture) installHelper(goos string, locate func() (string, error), method LoginMethod) error {
+	if goos != "windows" {
+		c.env = map[string]string{"BROWSER": filepath.Join(c.dir, "browser")}
+		return writeBrowserHelper(c.env["BROWSER"], method, c.sink)
+	}
+	return c.installProgramHelper(locate)
+}
+
+func (c *browserCapture) installProgramHelper(locate func() (string, error)) error {
+	helper, err := locate()
+	if err != nil {
+		return fmt.Errorf("claudesub: locate browser helper: %w", err)
+	}
+	nonce, err := captureNonce()
+	if err != nil {
+		return fmt.Errorf("claudesub: browser capture nonce: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(c.dir, captureNonceName), []byte(nonce), 0o600); err != nil {
+		return fmt.Errorf("claudesub: write browser capture nonce: %w", err)
+	}
+	if err := os.WriteFile(c.sink, nil, 0o600); err != nil {
+		return fmt.Errorf("claudesub: create browser capture sink: %w", err)
+	}
+	c.env = map[string]string{"BROWSER": helper, browserSinkEnv: c.sink, browserNonceEnv: nonce}
+	return nil
+}
+
+func captureNonce() (string, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw), nil
 }
 
 func writeBrowserHelper(helper string, method LoginMethod, sink string) error {
@@ -653,12 +752,111 @@ func writeBrowserHelper(helper string, method LoginMethod, sink string) error {
 	return nil
 }
 
-func (c *browserCapture) startPoll(method LoginMethod) {
-	if method != LoginMethodBrowser || c.onURL == nil {
+const (
+	browserSinkEnv   = "DALGONA_BROWSER_SINK"
+	browserNonceEnv  = "DALGONA_BROWSER_NONCE"
+	captureDirPrefix = "dalgona-claude-browser-"
+	captureSinkName  = "urls"
+	captureNonceName = "nonce"
+)
+
+func ServeBrowserCapture(args []string) (bool, int) {
+	if runtime.GOOS != "windows" {
+		return false, 0
+	}
+	handled, err := serveBrowserCapture(os.Getenv, os.TempDir(), args)
+	if !handled {
+		return false, 0
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "claudesub: %v\n", err)
+		return true, 1
+	}
+	return true, 0
+}
+
+func serveBrowserCapture(getenv func(string) string, tempDir string, args []string) (bool, error) {
+	sink := getenv(browserSinkEnv)
+	nonce := getenv(browserNonceEnv)
+	if sink == "" || nonce == "" || len(args) != 1 {
+		return false, nil
+	}
+	address := browserAddress(args[0])
+	if !isBrowserAddress(address) || !isOwnCaptureSink(sink, tempDir, nonce) {
+		return false, nil
+	}
+	return true, appendBrowserAddress(sink, address)
+}
+
+func browserAddress(arg string) string {
+	if len(arg) > 1 && arg[0] == '"' && arg[len(arg)-1] == '"' {
+		return arg[1 : len(arg)-1]
+	}
+	return arg
+}
+
+func isBrowserAddress(address string) bool {
+	return isAllowedSignInURL(address)
+}
+
+func isOwnCaptureSink(sink, tempDir, nonce string) bool {
+	if !filepath.IsAbs(sink) || sink != filepath.Join(filepath.Dir(sink), captureSinkName) {
+		return false
+	}
+	dir := filepath.Dir(sink)
+	return isCaptureDir(dir, tempDir) && matchesCaptureNonce(dir, nonce) && isRegularNoLink(sink)
+}
+
+func isCaptureDir(dir, tempDir string) bool {
+	if filepath.Dir(dir) != filepath.Clean(tempDir) {
+		return false
+	}
+	name := filepath.Base(dir)
+	if !strings.HasPrefix(name, captureDirPrefix) || len(name) == len(captureDirPrefix) {
+		return false
+	}
+	info, err := os.Lstat(dir)
+	return err == nil && info.IsDir()
+}
+
+func matchesCaptureNonce(dir, nonce string) bool {
+	path := filepath.Join(dir, captureNonceName)
+	if !isRegularNoLink(path) {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	return err == nil && string(data) == nonce
+}
+
+func isRegularNoLink(path string) bool {
+	info, err := os.Lstat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func appendBrowserAddress(sink, address string) error {
+	f, err := os.OpenFile(sink, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return fmt.Errorf("claudesub: open browser capture sink: %w", err)
+	}
+	_, err = io.WriteString(f, address+"\n")
+	if err != nil {
+		_ = f.Close()
+		return fmt.Errorf("claudesub: write browser capture sink: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("claudesub: close browser capture sink: %w", err)
+	}
+	return nil
+}
+
+func (c *browserCapture) startPoll() {
+	if c.onURL == nil {
 		return
 	}
 	c.ticker = time.NewTicker(50 * time.Millisecond)
+	c.done = make(chan struct{})
 	go func() {
+		defer close(c.done)
 		for {
 			select {
 			case <-c.stop:
@@ -692,17 +890,22 @@ func (c *browserCapture) flush() {
 	}
 }
 
-func (c *browserCapture) close() {
+func (c *browserCapture) close() error {
 	if c.ticker != nil {
 		c.ticker.Stop()
 	}
 	close(c.stop)
-	disposed := c.dir + "-disposed"
-	if os.Rename(c.dir, disposed) == nil {
-		_ = os.RemoveAll(disposed)
-		return
+	if c.done != nil {
+		<-c.done
 	}
-	_ = os.RemoveAll(c.dir)
+	disposed := c.dir + "-disposed"
+	if err := os.Rename(c.dir, disposed); err != nil {
+		disposed = c.dir
+	}
+	if err := os.RemoveAll(disposed); err != nil {
+		return fmt.Errorf("claudesub: remove browser capture dir: %w", err)
+	}
+	return nil
 }
 
 func exitStatusOf(cmd *exec.Cmd, err error) int {

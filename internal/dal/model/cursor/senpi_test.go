@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -210,7 +211,8 @@ func TestZeroTokenResourceExhaustedRotatesConversationIDAndPersists(t *testing.T
 
 func assertRotationPersisted(t *testing.T, provider *cursor.Provider, dir string, persistedID string, seenIDs *[]string) {
 	t.Helper()
-	if rotInfo, statErr := os.Stat(filepath.Join(dir, "rotation.json")); statErr != nil || rotInfo.Mode().Perm() != 0o600 {
+	rotInfo, statErr := os.Stat(filepath.Join(dir, "rotation.json"))
+	if statErr != nil || (runtime.GOOS != "windows" && rotInfo.Mode().Perm() != 0o600) {
 		t.Fatalf("rotation.json stat = %v, %v", rotInfo, statErr)
 	}
 	*seenIDs = nil

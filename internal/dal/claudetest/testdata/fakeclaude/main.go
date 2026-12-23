@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"cmp"
+	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -109,7 +111,7 @@ func runAuth(args []string, login func() error) error {
 		emit(`{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"u@example.com","subscriptionType":"max"}`)
 		return nil
 	}
-	return fmt.Errorf("unexpected arguments %q", args)
+	return errors.New("unexpected fake auth command")
 }
 
 type account struct {
@@ -251,22 +253,51 @@ func emitResult() {
 }
 
 func recordedLogin(record string, args []string) error {
-	lines := []string{"ARGV:" + strings.Join(args, " "), "DIR:" + os.Getenv("CLAUDE_CONFIG_DIR")}
+	stage := func(name string) error {
+		if err := os.WriteFile(record+".stage", []byte(name), 0o600); err != nil {
+			return errors.New("fake login stage write failed")
+		}
+		return nil
+	}
+	if err := stage("started"); err != nil {
+		return err
+	}
 	emit("If the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true")
-	browser := exec.Command(os.Getenv("BROWSER"), "https://claude.ai/oauth/authorize?auto=1") //nolint:gosec // G702: the test harness sets BROWSER to the capture helper
+	capture := os.Getenv("BROWSER")
+	if !filepath.IsAbs(capture) {
+		return errors.New("fake login callback helper missing")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	browser := exec.CommandContext(ctx, capture, browserArgument(browserAddress))
 	if err := browser.Run(); err != nil {
+		return errors.New("fake login callback helper failed")
+	}
+	if err := stage("callback"); err != nil {
 		return err
 	}
 	code, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil {
+		return errors.New("fake login code pipe failed")
+	}
+	if err := stage("pipe-complete"); err != nil {
 		return err
 	}
-	lines = append(lines, "CODE:"+strings.TrimRight(code, "\r\n"))
+	lines := []string{"ARGV:" + strings.Join(args, " "), "DIR:" + os.Getenv("CLAUDE_CONFIG_DIR"), "CODE:" + strings.TrimRight(code, "\r\n")}
 	if err := os.WriteFile(record, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		return err
+		return errors.Join(errors.New("fake login fixture write failed"), stage("write-failed"))
 	}
 	emit("Login successful.")
 	return nil
+}
+
+const browserAddress = "https://claude.ai/oauth/authorize?auto=1&state=a^b%20c%2520d&name=유저"
+
+func browserArgument(address string) string {
+	if runtime.GOOS == "windows" {
+		return `"` + address + `"`
+	}
+	return address
 }
 
 func flagValue(args []string, name string) string {
