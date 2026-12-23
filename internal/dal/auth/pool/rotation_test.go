@@ -260,7 +260,13 @@ func TestPoolAskedCallerRefreshesAnUnusableRotation(t *testing.T) {
 		lifetime time.Duration
 		spoil    func(*testing.T, *auth.Store, auth.Credential)
 	}{
-		"the issued token has expired": {lifetime: -time.Second, spoil: func(*testing.T, *auth.Store, auth.Credential) {}},
+		"the issued token has expired": {
+			lifetime: 30 * time.Second,
+			spoil: func(t *testing.T, store *auth.Store, slot auth.Credential) {
+				slot.Expires = "2020-01-01T00:00:00Z"
+				mustAddSlot(t, store, "xai", slot)
+			},
+		},
 		"an older binary dropped the counter": {
 			lifetime: 30 * time.Second,
 			spoil: func(t *testing.T, store *auth.Store, slot auth.Credential) {

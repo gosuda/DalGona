@@ -7,12 +7,15 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
 	json "encoding/json/v2"
 
 	"github.com/gosuda/dalgona/internal/dal/secrets"
+	model "github.com/gosuda/dalgona/llm"
 )
 
 const (
@@ -29,22 +32,47 @@ type tokenSource struct {
 	github   func(context.Context) (string, error)
 	client   *http.Client
 	endpoint string
-	turn     chan struct{}
-	cached   copilotToken
+	sessions *Sessions
+}
+
+type Sessions struct {
+	mu     sync.Mutex
+	logins map[string]*session
+}
+
+type session struct {
+	turn    chan struct{}
+	cached  copilotToken
+	refused string
+	failure error
+}
+
+func NewSessions() *Sessions {
+	return &Sessions{logins: make(map[string]*session)}
+}
+
+func (s *Sessions) of(login string) *session {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, ok := s.logins[login]
+	if !ok {
+		held = &session{turn: make(chan struct{}, 1)}
+		s.logins[login] = held
+	}
+	return held
 }
 
 type copilotToken struct {
 	value   string
-	owner   string
 	expires time.Time
 }
 
-func (t copilotToken) usable(owner string) bool {
-	return t.value != "" && t.owner == owner && time.Until(t.expires) > refreshMargin
+func (t copilotToken) usable() bool {
+	return t.value != "" && time.Until(t.expires) > refreshMargin
 }
 
-func newTokenSource(github func(context.Context) (string, error), client *http.Client, endpoint string) *tokenSource {
-	return &tokenSource{github: github, client: client, endpoint: endpoint, turn: make(chan struct{}, 1)}
+func newTokenSource(github func(context.Context) (string, error), client *http.Client, endpoint string, sessions *Sessions) *tokenSource {
+	return &tokenSource{github: github, client: client, endpoint: endpoint, sessions: sessions}
 }
 
 func (s *tokenSource) githubToken(ctx context.Context) (string, error) {
@@ -61,25 +89,78 @@ func (s *tokenSource) githubToken(ctx context.Context) (string, error) {
 	return value, nil
 }
 
+type servedKey struct{}
+
+type attemptToken struct {
+	value   string
+	refused bool
+}
+
+func (s *tokenSource) reauthorizing(outer model.Authorize) model.Authorize {
+	return func(ctx context.Context) (context.Context, func(context.Context) bool) {
+		var refreshGitHub func(context.Context) bool
+		if outer != nil {
+			ctx, refreshGitHub = outer(ctx)
+		}
+		served := new(atomic.Pointer[attemptToken])
+		return context.WithValue(ctx, servedKey{}, served), func(attempt context.Context) bool {
+			last := served.Load()
+			if last != nil {
+				served.Store(&attemptToken{value: last.value, refused: true})
+			}
+			return refreshGitHub != nil && refreshGitHub(attempt) || last != nil
+		}
+	}
+}
+
 func (s *tokenSource) bearer(ctx context.Context) (string, error) {
+	served, tracked := ctx.Value(servedKey{}).(*atomic.Pointer[attemptToken])
+	var refused string
+	if tracked {
+		if last := served.Load(); last != nil && last.refused {
+			refused = last.value
+		}
+	}
+	value, err := s.cachedOrExchanged(ctx, refused)
+	if tracked && err == nil {
+		served.Store(&attemptToken{value: value})
+	}
+	return value, err
+}
+
+func (s *tokenSource) cachedOrExchanged(ctx context.Context, refused string) (string, error) {
 	github, err := s.githubToken(ctx)
 	if err != nil {
 		return "", err
 	}
+	held := s.sessions.of(github)
 	select {
-	case s.turn <- struct{}{}:
+	case held.turn <- struct{}{}:
 	case <-ctx.Done():
 		return "", fmt.Errorf("copilot: token: %w", ctx.Err())
 	}
-	defer func() { <-s.turn }()
-	if s.cached.usable(github) {
-		return s.cached.value, nil
+	defer func() { <-held.turn }()
+	if refused != "" && refused == held.refused && held.failure != nil {
+		return "", held.failure
 	}
+	if held.cached.value == refused {
+		held.cached = copilotToken{}
+	}
+	if held.cached.usable() {
+		return held.cached.value, nil
+	}
+	return s.renew(ctx, held, github, refused)
+}
+
+func (s *tokenSource) renew(ctx context.Context, held *session, github, refused string) (string, error) {
 	fresh, err := s.exchange(ctx, github)
 	if err != nil {
+		if refused != "" && ctx.Err() == nil {
+			held.refused, held.failure = refused, err
+		}
 		return "", err
 	}
-	s.cached = fresh
+	held.cached, held.failure = fresh, nil
 	return fresh.value, nil
 }
 
@@ -91,7 +172,7 @@ func (s *tokenSource) exchange(ctx context.Context, github string) (copilotToken
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
 		return copilotToken{}, exchangeFailure(status, body, github)
 	}
-	return decodeToken(body, github)
+	return decodeToken(body)
 }
 
 func (s *tokenSource) fetch(ctx context.Context, github string) (int, []byte, error) {
@@ -129,7 +210,7 @@ func exchangeFailure(status int, body []byte, github string) error {
 	return fmt.Errorf("copilot: token exchange failed (HTTP %d)%s", status, detail)
 }
 
-func decodeToken(body []byte, owner string) (copilotToken, error) {
+func decodeToken(body []byte) (copilotToken, error) {
 	var payload struct {
 		Token     string `json:"token"`
 		ExpiresAt int64  `json:"expires_at"`
@@ -140,7 +221,11 @@ func decodeToken(body []byte, owner string) (copilotToken, error) {
 	if payload.Token == "" || payload.ExpiresAt <= 0 {
 		return copilotToken{}, errors.New("copilot: token exchange response has no token or expiry")
 	}
-	return copilotToken{value: payload.Token, owner: owner, expires: time.Unix(payload.ExpiresAt, 0)}, nil
+	expires := time.Unix(payload.ExpiresAt, 0)
+	if !expires.After(time.Now()) {
+		return copilotToken{}, errors.New("copilot: token exchange returned a token that already expired")
+	}
+	return copilotToken{value: payload.Token, expires: expires}, nil
 }
 
 func providerDetail(body []byte, hide ...string) string {

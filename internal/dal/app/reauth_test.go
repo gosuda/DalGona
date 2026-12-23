@@ -24,6 +24,7 @@ type grantServer struct {
 	requests  atomic.Int32
 	rejected  atomic.Value
 	lifetime  string
+	refusal   string
 	onRefresh func()
 }
 
@@ -32,6 +33,11 @@ func (g *grantServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		count := g.refreshes.Add(1)
 		g.onRefresh()
 		w.Header().Set("Content-Type", "application/json")
+		if g.refusal != "" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, g.refusal)
+			return
+		}
 		_, _ = io.WriteString(w, `{"access_token":"fresh-`+strconv.Itoa(int(count))+`","refresh_token":"grant"`+g.lifetime+`}`)
 		return
 	}

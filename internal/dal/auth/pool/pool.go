@@ -23,11 +23,13 @@ const (
 	defaultQuotaWait       = 30 * time.Minute
 	defaultAuthFailureWait = time.Minute
 	refreshLeadMargin      = time.Minute
+	exchangeLimit          = 30 * time.Second
 )
 
 var (
 	ErrPostDeltaNoFallback = errors.New("auth pool: cannot rotate credentials after stream delta")
 	ErrExhausted           = errors.New("auth pool: all credential slots exhausted")
+	ErrLoginRequired       = errors.New("auth pool: the refresh grant was refused; log in again")
 )
 
 type SlotStatus uint8
@@ -154,6 +156,11 @@ type slotState struct {
 	fingerprint string
 }
 
+type refusal struct {
+	fingerprint string
+	err         error
+}
+
 type candidate struct {
 	index      int
 	slotID     string
@@ -169,9 +176,12 @@ type Pool struct {
 	reservePct   int
 	remainingPct func(provider, slotID string) (int, bool)
 
-	mu     sync.Mutex
-	sticky map[sessionKey]string
-	states map[string]slotState
+	exchanges sync.WaitGroup
+	mu        sync.Mutex
+	closed    bool
+	sticky    map[sessionKey]string
+	states    map[string]slotState
+	refused   map[string]refusal
 }
 
 func New(opts Options) *Pool {
@@ -202,7 +212,28 @@ func New(opts Options) *Pool {
 		remainingPct: opts.RemainingPct,
 		sticky:       make(map[sessionKey]string),
 		states:       make(map[string]slotState),
+		refused:      make(map[string]refusal),
 	}
+}
+
+func (p *Pool) Close() {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.closed = true
+	p.mu.Unlock()
+	p.exchanges.Wait()
+}
+
+func (p *Pool) startExchange(run func()) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return errors.New("auth pool: closed")
+	}
+	p.exchanges.Go(run)
+	return nil
 }
 
 func (p *Pool) Asked(ctx context.Context) context.Context {
@@ -217,6 +248,7 @@ func (p *Pool) Resolve(ctx context.Context, req ResolveRequest) (Lease, error) {
 	if err := ctx.Err(); err != nil {
 		return Lease{}, err
 	}
+	mark := p.store.MarkOf(ctx, req.Provider)
 	if err := p.store.AdoptExternalChanges(ctx); err != nil {
 		return Lease{}, fmt.Errorf("adopt external auth changes: %w", err)
 	}
@@ -229,7 +261,7 @@ func (p *Pool) Resolve(ctx context.Context, req ResolveRequest) (Lease, error) {
 	}
 	summaries := make([]SlotSummary, 0, len(candidates))
 	for _, item := range candidates {
-		lease, summary, ok := p.tryCandidate(ctx, req, item)
+		lease, summary, ok := p.tryCandidate(ctx, req, item, mark)
 		if err := ctx.Err(); err != nil {
 			return Lease{}, err
 		}
@@ -246,13 +278,17 @@ func (p *Pool) EnsureFresh(ctx context.Context, provider string, slot int) (auth
 	if p.store == nil {
 		return auth.Credential{}, errors.New("auth pool: nil store")
 	}
-	mark := p.store.MarkOf(ctx)
+	mark := p.store.MarkOf(ctx, provider)
 	if err := ctx.Err(); err != nil {
 		return auth.Credential{}, err
 	}
 	cred, err := p.loadSlot(ctx, provider, slot)
 	if err != nil {
 		return auth.Credential{}, err
+	}
+	slotID := provider + ":" + cred.ID
+	if refused := p.refusalOf(slotID, cred); refused != nil {
+		return auth.Credential{}, refused
 	}
 	if !needsProactiveRefresh(cred, p.now()) {
 		return cred, nil
@@ -262,16 +298,33 @@ func (p *Pool) EnsureFresh(ctx context.Context, provider string, slot int) (auth
 		return auth.Credential{}, ctxErr
 	}
 	if err != nil {
-		p.stampRefreshError(candidate{
-			index:      slot,
-			slotID:     provider + ":" + cred.ID,
-			label:      cred.DisplayLabel(slot),
-			credential: cred,
-		}, err, p.now())
+		p.stampRefreshError(ctx, slotID, cred, err)
 		return auth.Credential{}, err
 	}
-	p.clearState(provider + ":" + cred.ID)
+	p.clearState(slotID)
 	return refreshed, nil
+}
+
+func (p *Pool) refuse(slotID string, cred auth.Credential, cause error) error {
+	err := fmt.Errorf("%w: %w", ErrLoginRequired, cause)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.refused[slotID] = refusal{fingerprint: fingerprint(cred), err: err}
+	return err
+}
+
+func (p *Pool) refusalOf(slotID string, cred auth.Credential) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.refusalLocked(slotID, cred)
+}
+
+func (p *Pool) refusalLocked(slotID string, cred auth.Credential) error {
+	held, ok := p.refused[slotID]
+	if !ok || held.fingerprint != fingerprint(cred) {
+		return nil
+	}
+	return held.err
 }
 
 func (p *Pool) loadSlot(ctx context.Context, provider string, slot int) (auth.Credential, error) {
@@ -407,7 +460,7 @@ func (p *Pool) prioritizeSticky(sessionID, provider string, interactive bool, it
 	return items
 }
 
-func (p *Pool) tryCandidate(ctx context.Context, req ResolveRequest, item candidate) (Lease, SlotSummary, bool) {
+func (p *Pool) tryCandidate(ctx context.Context, req ResolveRequest, item candidate, mark auth.Mark) (Lease, SlotSummary, bool) {
 	now := p.now()
 	if req.Tried[item.slotID] {
 		return Lease{}, p.summaryFor(req.Provider, item, now, "already tried this turn"), false
@@ -420,12 +473,12 @@ func (p *Pool) tryCandidate(ctx context.Context, req ResolveRequest, item candid
 	}
 	cred := item.credential
 	if needsProactiveRefresh(cred, now) && item.index >= 0 {
-		refreshed, err := p.refreshExpiring(ctx, req.Provider, cred, p.store.MarkOf(ctx))
+		refreshed, err := p.refreshExpiring(ctx, req.Provider, cred, mark)
 		if ctx.Err() != nil {
 			return Lease{}, SlotSummary{}, false
 		}
 		if err != nil {
-			p.stampRefreshError(item, err, now)
+			p.stampRefreshError(ctx, item.slotID, item.credential, err)
 			return Lease{}, p.summaryFor(req.Provider, item, now, ""), false
 		}
 		cred = refreshed
@@ -494,12 +547,6 @@ func (p *Pool) tryStepBRefresh(ctx context.Context, req RecoverRequest) (Recover
 		return Recovery{}, false
 	}
 	if err != nil {
-		p.stampRefreshError(candidate{
-			index:      req.Current.SlotIndex,
-			slotID:     req.Current.SlotID,
-			label:      req.Current.Label,
-			credential: req.Current.Credential,
-		}, err, p.now())
 		return Recovery{}, false
 	}
 	bearer := bearerOf(refreshed)
@@ -515,7 +562,7 @@ func (p *Pool) tryStepBRefresh(ctx context.Context, req RecoverRequest) (Recover
 }
 
 func (p *Pool) refreshExpiring(ctx context.Context, provider string, seen auth.Credential, mark auth.Mark) (auth.Credential, error) {
-	return p.refreshUnless(ctx, provider, seen.ID, func(current auth.Credential, now time.Time) bool {
+	return p.refreshUnless(ctx, provider, seen.ID, mark, func(current auth.Credential, now time.Time) bool {
 		if !needsProactiveRefresh(current, now) {
 			return true
 		}
@@ -524,33 +571,102 @@ func (p *Pool) refreshExpiring(ctx context.Context, provider string, seen auth.C
 }
 
 func (p *Pool) RefreshRejected(ctx context.Context, provider string, seen auth.Credential) (auth.Credential, error) {
-	return p.refreshUnless(ctx, provider, seen.ID, func(current auth.Credential, now time.Time) bool {
+	slotID := provider + ":" + seen.ID
+	mark := p.store.FailureMark()
+	refreshed, err := p.refreshUnless(ctx, provider, seen.ID, mark, func(current auth.Credential, now time.Time) bool {
 		return grantReplaced(current, seen) && !expiresWithin(current, now, 0)
 	})
+	if err != nil {
+		p.stampRefreshError(ctx, slotID, seen, err)
+		return auth.Credential{}, err
+	}
+	p.clearState(slotID)
+	return refreshed, nil
 }
 
 func grantReplaced(current, seen auth.Credential) bool {
 	return current.Rotation > seen.Rotation || seen.Access != "" && current.Access != "" && current.Access != seen.Access
 }
 
-func (p *Pool) refreshUnless(ctx context.Context, provider, slotID string, usable func(auth.Credential, time.Time) bool) (auth.Credential, error) {
+type grantLookup struct {
+	def      oauth.Provider
+	provider string
+	slotID   string
+	mark     auth.Mark
+}
+
+type refreshOutcome struct {
+	credential auth.Credential
+	err        error
+}
+
+func (p *Pool) refreshUnless(ctx context.Context, provider, slotID string, mark auth.Mark, usable func(auth.Credential, time.Time) bool) (auth.Credential, error) {
 	def, ok := p.lookup(provider)
 	if !ok {
 		return auth.Credential{}, fmt.Errorf("no OAuth provider definition for %s", provider)
 	}
-	return p.store.RefreshSlotUnderLock(ctx, provider, slotID, func(callCtx context.Context, current auth.Credential) (auth.Credential, bool, error) {
-		if usable(current, p.now()) {
-			return current, false, nil
-		}
-		if current.Refresh == "" {
-			return auth.Credential{}, false, fmt.Errorf("%s token expired and has no refresh token; log in again", provider)
-		}
-		token, err := p.refresh(callCtx, def, current.Refresh)
-		if err != nil {
-			return auth.Credential{}, false, err
-		}
-		return mergeRefreshedCredential(current, token), true, nil
+	if err := ctx.Err(); err != nil {
+		return auth.Credential{}, err
+	}
+	lookup := grantLookup{def: def, provider: provider, slotID: slotID, mark: mark}
+	done := make(chan refreshOutcome, 1)
+	err := p.startExchange(func() {
+		waiting, cancel := context.WithTimeout(context.WithoutCancel(ctx), exchangeLimit)
+		defer cancel()
+		credential, err := p.store.RefreshSlotUnderLock(waiting, provider, slotID, func(callCtx context.Context, current auth.Credential) (auth.Credential, bool, error) {
+			if err := p.refusalOf(provider+":"+slotID, current); err != nil {
+				return auth.Credential{}, false, err
+			}
+			if usable(current, p.now()) {
+				return current, false, nil
+			}
+			return p.renewGrant(context.WithoutCancel(callCtx), lookup, current)
+		})
+		done <- refreshOutcome{credential: credential, err: err}
 	})
+	if err != nil {
+		return auth.Credential{}, err
+	}
+	select {
+	case outcome := <-done:
+		return outcome.credential, outcome.err
+	case <-ctx.Done():
+		return auth.Credential{}, ctx.Err()
+	}
+}
+
+func (p *Pool) renewGrant(ctx context.Context, lookup grantLookup, current auth.Credential) (auth.Credential, bool, error) {
+	slotID := lookup.provider + ":" + lookup.slotID
+	if current.Refresh == "" {
+		return auth.Credential{}, false, p.refuse(slotID, current, fmt.Errorf("%s token expired and has no refresh token; log in again", lookup.provider))
+	}
+	if failed := p.store.RefreshFailureSince(lookup.mark, lookup.provider, lookup.slotID, current.Refresh); failed != nil {
+		return auth.Credential{}, false, failed
+	}
+	ctx, cancel := context.WithTimeout(ctx, exchangeLimit)
+	defer cancel()
+	next, changed, err := p.exchangeGrant(ctx, lookup.def, current)
+	switch {
+	case err == nil:
+	case IsDefinitiveRefreshError(err):
+		err = p.refuse(slotID, current, err)
+	default:
+		p.store.NoteRefreshFailure(lookup.provider, lookup.slotID, cmp.Or(next.Refresh, current.Refresh), err)
+	}
+	return next, changed, err
+}
+
+func (p *Pool) exchangeGrant(ctx context.Context, def oauth.Provider, current auth.Credential) (auth.Credential, bool, error) {
+	token, err := p.refresh(ctx, def, current.Refresh)
+	if err != nil {
+		return auth.Credential{}, false, err
+	}
+	if token.Expires.IsZero() || token.Expires.After(p.now()) {
+		return mergeRefreshedCredential(current, token), true, nil
+	}
+	kept := current
+	kept.Refresh = cmp.Or(token.Refresh, current.Refresh)
+	return kept, kept.Refresh != current.Refresh, fmt.Errorf("%s: refresh returned a token that already expired", def.ID)
 }
 
 func mergeRefreshedCredential(current auth.Credential, token oauth.Token) auth.Credential {
@@ -599,13 +715,11 @@ func (p *Pool) recordFailure(req RecoverRequest, kind FailureKind) {
 	}
 }
 
-func (p *Pool) stampRefreshError(item candidate, err error, now time.Time) {
-	fp := fingerprint(item.credential)
-	if IsDefinitiveRefreshError(err) {
-		p.setState(item.slotID, slotState{status: SlotExpired, reason: "refresh grant expired", fingerprint: fp})
+func (p *Pool) stampRefreshError(ctx context.Context, slotID string, cred auth.Credential, err error) {
+	if ctx.Err() != nil || errors.Is(err, ErrLoginRequired) {
 		return
 	}
-	p.setState(item.slotID, slotState{status: SlotRateLimited, until: now.Add(defaultRateLimitWait), reason: "refresh failed transiently", fingerprint: fp})
+	p.setState(slotID, slotState{status: SlotRateLimited, until: p.now().Add(defaultRateLimitWait), reason: "refresh failed transiently", fingerprint: fingerprint(cred)})
 }
 
 func (p *Pool) summaryFor(provider string, item candidate, now time.Time, fallbackReason string) SlotSummary {
@@ -624,6 +738,9 @@ func (p *Pool) summaryFor(provider string, item candidate, now time.Time, fallba
 }
 
 func (p *Pool) effectiveStateLocked(item candidate, now time.Time) slotState {
+	if p.refusalLocked(item.slotID, item.credential) != nil {
+		return slotState{status: SlotExpired, reason: "refresh grant refused; log in again"}
+	}
 	state, ok := p.states[item.slotID]
 	if !ok {
 		return slotState{status: SlotReady}

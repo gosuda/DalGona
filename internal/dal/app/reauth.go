@@ -2,10 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 
 	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/auth/pool"
+	model "github.com/gosuda/dalgona/llm"
 )
 
 type servedKey struct{}
@@ -32,8 +34,32 @@ func (c *credentials) refreshServed(ctx context.Context, served *servedCredentia
 		return false
 	}
 	if _, err := c.pool.RefreshRejected(ctx, served.provider, served.credential); err != nil {
-		c.log.Warn("app: credential refresh after a rejected request failed", "provider", served.provider, "grantEnded", pool.IsDefinitiveRefreshError(err))
-		return false
+		ended := errors.Is(err, pool.ErrLoginRequired)
+		c.log.Warn("app: credential refresh after a rejected request failed", "provider", served.provider, "grantEnded", ended)
+		return ended
 	}
 	return true
+}
+
+type askable interface {
+	model.Provider
+	model.ImageSender
+	model.WebSearcher
+}
+
+type askedProvider struct {
+	askable
+	creds *credentials
+}
+
+func (p askedProvider) Stream(ctx context.Context, req model.Request) (model.Stream, error) {
+	return p.askable.Stream(p.creds.pool.Asked(ctx), req)
+}
+
+func (p askedProvider) Models(ctx context.Context) ([]model.Model, error) {
+	return p.askable.Models(p.creds.pool.Asked(ctx))
+}
+
+func (p askedProvider) WebSearch(ctx context.Context, id, query string) ([]model.WebHit, error) {
+	return p.askable.WebSearch(p.creds.pool.Asked(ctx), id, query)
 }

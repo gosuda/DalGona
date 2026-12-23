@@ -302,7 +302,7 @@ func reauthorizing(ctx context.Context, authorize Authorize, attempt func(contex
 	authorized, refresh := authorize(ctx)
 	return authorized, func(attemptCtx context.Context) AttemptResult {
 		result := attempt(attemptCtx)
-		if refresh == nil || !rejectedBeforeOutput(result) || !retryWatchFrom(attemptCtx).replaySafe() {
+		if refresh == nil || attemptCtx.Err() != nil || !rejectedBeforeOutput(result) || !retryWatchFrom(attemptCtx).replaySafe() {
 			return result
 		}
 		spend := refresh

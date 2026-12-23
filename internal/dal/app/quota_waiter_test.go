@@ -72,14 +72,14 @@ func newHeldRefresh(t *testing.T, reply string) *heldRefresh {
 	return held
 }
 
-func (h *heldRefresh) fetchQuotaDuringRefresh(t *testing.T) {
+func (h *heldRefresh) fetchQuotaDuringRefresh(t *testing.T, fails bool) {
 	var callers sync.WaitGroup
 	defer callers.Wait()
 	defer h.open()
 	callers.Go(func() {
 		defer h.enter()
-		if _, err := h.creds.ensureFreshPrimary(t.Context(), "chatgpt"); err != nil {
-			t.Error(err)
+		if _, err := h.creds.ensureFreshPrimary(t.Context(), "chatgpt"); (err != nil) != fails {
+			t.Errorf("leader: %v", err)
 		}
 	})
 	<-h.entered
@@ -95,18 +95,18 @@ func (h *heldRefresh) fetchQuotaDuringRefresh(t *testing.T) {
 func TestQuotaFetchAskedDuringARefreshUsesItsIssuedToken(t *testing.T) {
 	expired := "e30." + base64.RawURLEncoding.EncodeToString([]byte(`{"exp":946684800}`)) + ".sig"
 	cases := map[string]struct {
-		reply     string
-		refreshes int32
+		reply string
+		fails bool
 	}{
-		"which lives 30 seconds": {reply: `{"access_token":"fresh","refresh_token":"next","expires_in":30}`, refreshes: 1},
-		"which has expired":      {reply: `{"access_token":"` + expired + `","refresh_token":"next"}`, refreshes: 2},
+		"which lives 30 seconds": {reply: `{"access_token":"fresh","refresh_token":"next","expires_in":30}`},
+		"which has expired":      {reply: `{"access_token":"` + expired + `","refresh_token":"next"}`, fails: true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			held := newHeldRefresh(t, tc.reply)
-			held.fetchQuotaDuringRefresh(t)
-			if got := held.refreshes.Load(); got != tc.refreshes {
-				t.Fatalf("refreshes = %d, want %d", got, tc.refreshes)
+			held.fetchQuotaDuringRefresh(t, tc.fails)
+			if got := held.refreshes.Load(); got != 1 {
+				t.Fatalf("refreshes = %d, want 1", got)
 			}
 		})
 	}

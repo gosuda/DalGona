@@ -47,6 +47,39 @@ func TestOnlyAnEndpointRejectionIsReauthorized(t *testing.T) {
 	}
 }
 
+func TestAnUnrepeatableRejectionSpendsNoRefresh(t *testing.T) {
+	rejected := &model.HTTPError{Status: http.StatusUnauthorized, Err: errors.New("status 401")}
+	cases := map[string]func(context.CancelFunc) model.AttemptResult{
+		"cancelled request": func(cancel context.CancelFunc) model.AttemptResult {
+			cancel()
+			return model.AttemptResult{Status: http.StatusUnauthorized, Err: rejected}
+		},
+		"text output": func(context.CancelFunc) model.AttemptResult {
+			return model.AttemptResult{Status: http.StatusUnauthorized, SawContent: true, Err: rejected}
+		},
+		"tool output": func(context.CancelFunc) model.AttemptResult {
+			return model.AttemptResult{Status: http.StatusUnauthorized, SawTool: true, Err: rejected}
+		},
+	}
+	for name, answer := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var attempts, refreshes int
+			options := model.RetryOptions{Authorize: func(ctx context.Context) (context.Context, func(context.Context) bool) {
+				return ctx, func(context.Context) bool { refreshes++; return true }
+			}}
+			model.RunRetries(ctx, options, func(context.Context) model.AttemptResult {
+				attempts++
+				return answer(cancel)
+			})
+			if attempts != 1 || refreshes != 0 {
+				t.Fatalf("attempts = %d, refreshes = %d, want 1 and 0", attempts, refreshes)
+			}
+		})
+	}
+}
+
 func reauthorizedProvider(server *httptest.Server, lookup error, refreshes *atomic.Int32) *chatcompat.Provider {
 	return chatcompat.New(chatcompat.Config{
 		BaseURL: server.URL,

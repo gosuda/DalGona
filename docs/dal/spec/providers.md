@@ -42,6 +42,18 @@ A credential `id` MUST NOT change when a refresh rotates the token or adds an ac
 
 A pool refresh MUST increase the credential `rotation` counter by one in the write that saves the new token. A caller MUST read that counter when it asks, before it takes any lock. A caller MUST use an unexpired token with a higher counter, even within 60 seconds of expiry. A caller whose read failed MUST NOT treat any token as newer.
 
+Callers that waited for one refresh MUST share its failure. A caller that asks later MUST try again. A started refresh MUST finish and save its reply even when its caller cancels. Its token request MUST end within 30 seconds. A refresh MUST NOT wait more than 30 seconds for `auth.lock`. Shutdown MUST wait for it. A caller MUST read the `rotation` counter before its first credential lookup on every route.
+
+A refresh reply that has already expired MUST count as a failed refresh. The store MUST keep the new refresh token from that reply. An `expires_in` of 0 MUST mean already expired.
+
+A refused refresh grant MUST mark the slot expired until a new login or a newer stored credential. A later failure MUST NOT replace that mark. A route MUST NOT hand out or send the refused token. A later lookup MUST ask the user to log in again, without a token request.
+
+When the save of a refreshed grant fails, the store MUST keep it in memory and report the error. The next change MUST save it.
+
+A provider whose `api_key_env` names an unset variable MUST use the stored credential through the same refresh path.
+
+An API key, a cancelled request and a request with output MUST NOT cause a repeat.
+
 A direct request holds no pool lease. On a direct request, a 401 answer for a refreshable OAuth credential MUST cause one refresh and one repeat. A second 401 MUST reach the caller. A failed token lookup MUST NOT cause a refresh. A pooled request MUST follow the [rotation pool](oauth.md#multi-slot-credentials-and-rotation-pool) rules. On both routes, concurrent rejections of one token MUST share one refresh, even when the reply repeats the access token. A refresh after a rejection MUST NOT accept an expired replacement.
 
 ### Copilot
@@ -51,6 +63,10 @@ It MUST exchange the GitHub credential at `GET https://api.github.com/copilot_in
 The exchange MUST send `Authorization: Token <github>`.
 Concurrent callers MUST share one exchange.
 The cached token expires 60 seconds before `expires_at`.
+A 401 from the API MUST drop the refused cached token, exchange once and repeat the request once.
+Concurrent refusals of one token MUST share one exchange and its result, also when it fails.
+Every route MUST share one cached token for each GitHub credential.
+An exchange reply that has already expired MUST be a failure.
 API requests MUST send `Authorization: Bearer <copilot token>`.
 Both editor headers MUST identify `dalgona/<version>`.
 `Copilot-Integration-Id` MUST be `vscode-chat`.
@@ -63,7 +79,7 @@ It MUST read context limits, output limits, and declared reasoning efforts.
 Copilot MUST report no image support.
 Missing context limits MUST use the configured limit or 128000.
 Exchange refusals MUST NOT trigger login, credential rotation, identity changes, fallback, or restriction retries.
-An exchange 401 MUST ask the user to inspect the account.
+An exchange 401 MUST ask the user to inspect the account. It MUST NOT start another attempt.
 An exchange 403 or 404 MUST ask the user to check access and service availability.
 Errors MAY include a bounded, masked provider message.
 Live sign-in and acceptance of the editor identity remain Not proven.

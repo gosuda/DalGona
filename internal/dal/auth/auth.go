@@ -60,6 +60,8 @@ type (
 		builtin      bool
 		maskErr      error
 		secretsDirty bool
+		failures     failureLog
+		unsaved      map[slotRef]unsavedGrant
 	}
 )
 
@@ -191,6 +193,7 @@ func (s *Store) readAuth(ctx context.Context, persist func(*Store) error) error 
 			return fmt.Errorf("inspect migrated auth.json: %w", err)
 		}
 	}
+	s.overlayUnsaved(entries.slots, entries.raw)
 	s.slots, s.raw, s.authInfo = entries.slots, entries.raw, info
 	s.maskOnly = entries.maskOnly
 	s.slotKeyStamp = entries.keyStamp
@@ -270,6 +273,20 @@ func (e *authEntries) assign(provider string, value jsontext.Value, decoded []Cr
 	e.raw[provider] = migrated
 	e.missing = true
 	return nil
+}
+
+type unsavedGrant struct{ stored, held Credential }
+
+func (s *Store) overlayUnsaved(slots map[string][]Credential, rawEntries map[string]jsontext.Value) {
+	for key, grant := range s.unsaved {
+		index := slices.Index(slots[key.provider], grant.stored)
+		if index < 0 {
+			delete(s.unsaved, key)
+			continue
+		}
+		slots[key.provider][index] = grant.held
+		delete(rawEntries, key.provider)
+	}
 }
 
 func decodeOpaqueCredential(item jsontext.Value) (Credential, error) {
@@ -492,6 +509,7 @@ func (s *Store) rewriteAuthErr(apply func() error) error {
 		return fmt.Errorf("inspect auth.json: %w", err)
 	}
 	s.authInfo = info
+	s.unsaved = nil
 	return nil
 }
 
@@ -980,26 +998,41 @@ func (s *Store) refreshSlotLocked(ctx context.Context, provider, slotID string, 
 	if slotIndex < 0 {
 		return Credential{}, fmt.Errorf("%w for %s slot %q", ErrNoCredential, provider, slotID)
 	}
-	next, changed, err := refresh(ctx, list[slotIndex])
-	if err != nil || !changed {
-		return next, err
+	next, changed, refreshErr := refresh(ctx, list[slotIndex])
+	if !changed {
+		return next, refreshErr
 	}
 	next.ID = list[slotIndex].ID
-	next.Rotation = list[slotIndex].Rotation + 1
+	next.Rotation = list[slotIndex].Rotation
+	if refreshErr == nil {
+		next.Rotation++
+	}
 	updated := slices.Clone(list)
 	updated[slotIndex] = next
 	s.slots[provider] = updated
 	delete(s.raw, provider)
-	if err := WriteSecure(s.authPath(), s.encodeAuth); err != nil {
-		if loadErr := s.loadAuth(ctx); loadErr != nil {
-			s.authInfo = nil
-		}
-		return Credential{}, err
+	if err := s.saveRefreshed(slotRef{provider: provider, slotID: slotID}, list[slotIndex], next); err != nil {
+		return Credential{}, errors.Join(refreshErr, err)
 	}
+	return next, refreshErr
+}
+
+func (s *Store) saveRefreshed(key slotRef, previous, next Credential) error {
+	if err := WriteSecure(s.authPath(), s.encodeAuth); err != nil {
+		if pending, ok := s.unsaved[key]; ok {
+			previous = pending.stored
+		}
+		if s.unsaved == nil {
+			s.unsaved = make(map[slotRef]unsavedGrant)
+		}
+		s.unsaved[key] = unsavedGrant{stored: previous, held: next}
+		return fmt.Errorf("save refreshed %s credential, which stays in memory: %w", key.provider, err)
+	}
+	s.unsaved = nil
 	if info, statErr := os.Lstat(s.authPath()); statErr == nil {
 		s.authInfo = info
 	}
-	return next, nil
+	return nil
 }
 
 func findSlotIndex(list []Credential, slotID string) int {
