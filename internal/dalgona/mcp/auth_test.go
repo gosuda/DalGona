@@ -111,6 +111,10 @@ func newTokenEndpoint(t *testing.T, status int) (*httptest.Server, *tokenEndpoin
 }
 
 func (e *tokenEndpoint) handle(writer http.ResponseWriter, request *http.Request) {
+	if request.Method == http.MethodGet && request.URL.Path == "/" && request.Header.Get("Authorization") == "" && request.UserAgent() == "Go-http-client/1.1" && request.Close {
+		http.NotFound(writer, request)
+		return
+	}
 	e.grants.Add(1)
 	if err := request.ParseForm(); err != nil {
 		e.t.Errorf("parse token form: %v", err)
