@@ -20,6 +20,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/auth/oauth"
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/figure"
 )
 
 type method func(s *server, ctx context.Context, params jsontext.Value) (jsontext.Value, error)
@@ -77,6 +78,7 @@ func init() {
 	maps.Copy(methods, deciderMethods())
 	maps.Copy(methods, flowASTMethods())
 	maps.Copy(methods, ledgerTopologyMethods())
+	maps.Copy(methods, figureMethods())
 	coverMutations(methods)
 }
 
@@ -130,6 +132,7 @@ type ServeOptions struct {
 	BeforeArchive       func(ctx context.Context, threadID string) error
 	Logger              *slog.Logger
 	Advisors            *advisor.Registry
+	Figures             *figure.Service
 	ProviderLookup      func(id string) (oauth.Provider, bool)
 	Terminals           *TerminalHost
 	Auth                *AuthService

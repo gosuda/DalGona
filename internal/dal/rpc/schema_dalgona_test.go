@@ -1,6 +1,8 @@
 package rpc
 
 import (
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -314,4 +316,64 @@ func TestWave2ContractSchemasHoldTheSpecShapes(t *testing.T) {
 	for _, c := range cases {
 		assertSchemaSpecCase(t, c.schema, c.valid, c.rejects)
 	}
+}
+
+func omitSchemaField(raw []byte, field string) string {
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		panic(err)
+	}
+	delete(fields, field)
+	out, err := json.Marshal(fields)
+	if err != nil {
+		panic(err)
+	}
+	return string(out)
+}
+
+func TestFigureReadSchemasHoldGoValues(t *testing.T) {
+	params := FigureReadParams{
+		Generation: 7, DialectRevision: 3, Item: "item-1", Block: "block-1", Kind: "math",
+		Inputs:       FigureRenderingInputs{Scale: 2, Display: true},
+		InputsDigest: strings.Repeat("a", 64), SourceDigest: strings.Repeat("b", 64), Digest: strings.Repeat("c", 64),
+	}
+	rawParams, err := json.Marshal(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = validateDalgona(t, "dalgona.figure.read.params.json", rawParams)
+	if err != nil {
+		t.Fatalf("params schema rejected Go value %s: %v", rawParams, err)
+	}
+	rawResult, err := Marshal(FigureReadResult{
+		Kind: "math", PNG: []byte{0x89, 'P', 'N', 'G'}, Width: 10, Height: 5, Baseline: 4,
+		Nodes: 2, Edges: 1, AccessibleText: "x+1", Source: []byte("x+1"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = validateDalgona(t, "dalgona.figure.read.result.json", rawResult)
+	if err != nil {
+		t.Fatalf("result schema rejected Go value %s: %v", rawResult, err)
+	}
+	assertSchemaSpecCase(t, "dalgona.figure.read.params.json", string(rawParams), []string{
+		omitSchemaField(rawParams, "digest"),
+		omitSchemaField(rawParams, "inputs"),
+		strings.Replace(string(rawParams), `,"display":true`, "", 1),
+		strings.Replace(string(rawParams), `"scale":2`, `"scale":-1`, 1),
+		strings.Replace(string(rawParams), `"maxCols":0`, `"maxCols":-1`, 1),
+		strings.Replace(string(rawParams), `"maxRows":0`, `"maxRows":-1`, 1),
+		strings.Replace(string(rawParams), strings.Repeat("c", 64), strings.Repeat("C", 64), 1),
+		strings.Replace(string(rawParams), strings.Repeat("c", 64), "xyz", 1),
+		strings.Replace(string(rawParams), `"kind":"math"`, `"kind":"bogus"`, 1),
+		strings.Replace(string(rawParams), `"generation":7`, `"generation":"7"`, 1),
+		strings.Replace(string(rawParams), `"scale":2`, `"scale":"2"`, 1),
+		strings.Replace(string(rawParams), `"dark":false`, `"dark":"false"`, 1),
+	})
+	assertSchemaSpecCase(t, "dalgona.figure.read.result.json", string(rawResult), []string{
+		omitSchemaField(rawResult, "detail"),
+		omitSchemaField(rawResult, "png"),
+		strings.Replace(string(rawResult), `"width":10`, `"width":-1`, 1),
+		`{"kind":"math","png":"","width":0,"height":0,"baseline":0,"nodes":0,"edges":0,"accessibleText":"","source":"","reason":"bogus","detail":""}`,
+	})
 }

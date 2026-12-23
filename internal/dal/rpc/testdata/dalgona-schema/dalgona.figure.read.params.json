@@ -1,0 +1,87 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "dalgona.figure.read params",
+  "type": "object",
+  "required": [
+    "generation",
+    "dialectRevision",
+    "item",
+    "block",
+    "kind",
+    "inputs",
+    "inputsDigest",
+    "sourceDigest",
+    "digest"
+  ],
+  "properties": {
+    "generation": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "dialectRevision": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "item": {
+      "type": "string",
+      "minLength": 1
+    },
+    "block": {
+      "type": "string",
+      "minLength": 1
+    },
+    "kind": {
+      "enum": [
+        "math",
+        "mermaid",
+        "d2"
+      ]
+    },
+    "inputs": {
+      "type": "object",
+      "required": [
+        "dark",
+        "palette",
+        "scale",
+        "maxCols",
+        "maxRows",
+        "display"
+      ],
+      "properties": {
+        "dark": {
+          "type": "boolean"
+        },
+        "palette": {
+          "type": "string"
+        },
+        "scale": {
+          "type": "number",
+          "minimum": 0
+        },
+        "maxCols": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxRows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "display": {
+          "type": "boolean"
+        }
+      }
+    },
+    "inputsDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sourceDigest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

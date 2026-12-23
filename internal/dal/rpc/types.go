@@ -1,6 +1,11 @@
 package rpc
 
-import "encoding/json/jsontext"
+import (
+	"encoding/base64"
+	"encoding/json/jsontext"
+)
+
+const MethodFigureRead = "dalgona.figure.read"
 
 type (
 	ThreadCompactStartParams struct {
@@ -111,6 +116,38 @@ type (
 		Offset int64  `json:"offset"`
 		Next   int64  `json:"next"`
 		Total  int64  `json:"total"`
+	}
+	FigureRenderingInputs struct {
+		Dark    bool    `json:"dark"`
+		Palette string  `json:"palette"`
+		Scale   float32 `json:"scale"`
+		MaxCols int     `json:"maxCols"`
+		MaxRows int     `json:"maxRows"`
+		Display bool    `json:"display"`
+	}
+	FigureReadParams struct {
+		Generation      uint64                `json:"generation"`
+		DialectRevision uint64                `json:"dialectRevision"`
+		Item            string                `json:"item"`
+		Block           string                `json:"block"`
+		Kind            string                `json:"kind"`
+		Inputs          FigureRenderingInputs `json:"inputs"`
+		InputsDigest    string                `json:"inputsDigest"`
+		SourceDigest    string                `json:"sourceDigest"`
+		Digest          string                `json:"digest"`
+	}
+	FigureReadResult struct {
+		Kind           string `json:"kind"`
+		PNG            []byte `json:"png"`
+		Width          int    `json:"width"`
+		Height         int    `json:"height"`
+		Baseline       int    `json:"baseline"`
+		Nodes          int    `json:"nodes"`
+		Edges          int    `json:"edges"`
+		AccessibleText string `json:"accessibleText"`
+		Source         []byte `json:"source"`
+		Reason         string `json:"reason"`
+		Detail         string `json:"detail"`
 	}
 	FileChange struct {
 		Path        string          `json:"path"`
@@ -517,3 +554,19 @@ type (
 )
 
 func (e *RPCError) Error() string { return e.Message }
+
+func (r FigureReadResult) Encode(o *Writer) {
+	o.Open()
+	o.Str("kind", r.Kind)
+	o.Str("png", base64.StdEncoding.EncodeToString(r.PNG))
+	o.Int("width", int64(r.Width))
+	o.Int("height", int64(r.Height))
+	o.Int("baseline", int64(r.Baseline))
+	o.Int("nodes", int64(r.Nodes))
+	o.Int("edges", int64(r.Edges))
+	o.Str("accessibleText", r.AccessibleText)
+	o.Str("source", base64.StdEncoding.EncodeToString(r.Source))
+	o.Str("reason", r.Reason)
+	o.Str("detail", r.Detail)
+	o.Close()
+}
