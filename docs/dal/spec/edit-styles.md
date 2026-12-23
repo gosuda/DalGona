@@ -121,7 +121,7 @@ The rewrite tool MUST apply the same refusal.
 
 ## Planning and recovery
 
-`Plan` MUST calculate every pre-image and post-image before any write. It MUST set `PreSHA` and `PostSHA` to SHA-256 hex. An absent file MUST have an empty pre-image. A deleted file MUST have an empty post-image. `Pre` MUST contain exact pre-image bytes.
+`Plan` MUST calculate every pre-image and post-image before any write. It MUST set `PreSHA` and `PostSHA` to SHA-256 hex. An absent file MUST have an empty pre-image. A deleted file MUST have an empty post-image. `Pre` MUST contain exact pre-image bytes. `PreMode` MUST hold the twelve permission bits of each existing file.
 
 All parse, binding, coverage, shape, overlap, and path checks MUST finish before the first write. Valid no-ops MUST return `no_change`. Mixed batches MUST apply only effective edits. A plan that fails after preparation MUST release its pinned directory handles. A second release MUST succeed.
 
@@ -133,7 +133,7 @@ A call MUST contain at least one edit. A call MUST NOT contain more than 64 edit
 
 ## Writer
 
-The writer MUST recheck every source digest and every required absence before publication. It MUST stage complete post-images and pre-image backups in sibling temporary files. Publication MUST use a temporary file and atomic rename for replacement. Creation and rename destinations MUST use no-replace publication where the runner supports it. Other runners MUST return an error whose text contains `no_replace_unavailable` for those operations.
+The writer MUST recheck every source digest and every required absence before publication. Before a delete or rename, the writer MUST refuse the batch when the permission bits of the source changed after planning. An edit in place MUST keep the permission bits that the file has at commit. The writer MUST fail the batch when it cannot keep a set-user-ID, set-group-ID, or sticky bit. It MUST stage complete post-images and pre-image backups in sibling temporary files. Publication MUST use a temporary file and atomic rename for replacement. Creation and rename destinations MUST use no-replace publication where the runner supports it. Other runners MUST return an error whose text contains `no_replace_unavailable` for those operations.
 
 A call MUST NOT stage more than 64 MiB of file content.
 

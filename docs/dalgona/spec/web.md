@@ -981,6 +981,7 @@ The `/btw` drawer MUST open as a scrim-free frosted non-modal dialog and call `d
 The `/undo-files` panel MUST run a dry-run preview with `dalgona/thread/undoFiles` before restoring files on confirmation.
 The preview request MUST send `dryRun: true`.
 Confirmation MUST send the previewed `turnId` from that preview.
+The panel MUST show the `mode` of each file that has one.
 On a stale refusal the panel MUST state that the preview is out of date.
 It MUST offer a refresh that loads a new dry-run preview.
 A failed refresh MUST show the error, keep Restore files disabled, and keep Refresh preview available.

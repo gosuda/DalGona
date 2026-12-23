@@ -6,10 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 )
 
 type member struct {
@@ -346,6 +349,22 @@ func (r *objectReader) u8(name string) uint8 {
 		return 0
 	}
 	return uint8(value)
+}
+
+func (r *objectReader) mode(name string) *fs.FileMode {
+	if _, ok := r.fields[name]; !ok {
+		return nil
+	}
+	value := r.number(name)
+	if r.err != nil {
+		return nil
+	}
+	if value < 0 || value > 0o7777 {
+		r.err = fmt.Errorf("%s must be between 0 and 4095", name)
+		return nil
+	}
+	mode := fsutil.FromUnixMode(uint32(value))
+	return &mode
 }
 
 func (r *objectReader) raw(name string) jsontext.Value {

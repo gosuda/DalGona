@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 	"github.com/gosuda/dalgona/internal/dal/tool/snapshot"
@@ -423,7 +424,7 @@ func readTarget(ctx context.Context, env tool.Env, absolute, display string) ([]
 	if err != nil {
 		return nil, 0, unreadable(display, err)
 	}
-	return data, info.Mode.Perm(), nil
+	return data, info.Mode & fsutil.ModeBits, nil
 }
 
 func unreadable(display string, cause error) error {
@@ -479,15 +480,7 @@ func closeFiles(files []*stagedFile) {
 func (b stagedBatch) changes() []tool.FileChange {
 	var out []tool.FileChange
 	for _, file := range b.files {
-		postPresent := !file.deleted && file.renameTo == ""
-		var post []byte
-		if postPresent {
-			post = bytes.Clone(file.after)
-		}
-		out = append(out, tool.FileChange{
-			Path: file.path, PreSHA: fileSHA(file.before, file.exists),
-			PostSHA: fileSHA(file.after, postPresent), Pre: bytes.Clone(file.before), Post: post,
-		})
+		out = append(out, file.sourceChange())
 		if file.renameTo != "" {
 			out = append(out, tool.FileChange{
 				Path: file.renameTo, PostSHA: snapshot.Digest(file.after), Post: bytes.Clone(file.after),
@@ -495,6 +488,23 @@ func (b stagedBatch) changes() []tool.FileChange {
 		}
 	}
 	return out
+}
+
+func (f *stagedFile) sourceChange() tool.FileChange {
+	postPresent := !f.deleted && f.renameTo == ""
+	var post []byte
+	if postPresent {
+		post = bytes.Clone(f.after)
+	}
+	change := tool.FileChange{
+		Path: f.path, PreSHA: fileSHA(f.before, f.exists),
+		PostSHA: fileSHA(f.after, postPresent), Pre: bytes.Clone(f.before), Post: post,
+	}
+	if f.exists {
+		mode := f.mode
+		change.PreMode = &mode
+	}
+	return change
 }
 
 func fileSHA(data []byte, present bool) string {

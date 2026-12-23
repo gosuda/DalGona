@@ -15,6 +15,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 	"github.com/gosuda/dalgona/internal/dal/tool/snapshot"
 )
@@ -28,11 +29,15 @@ var (
 	ErrUndoStalePreview    = errors.New("undo-files: refused because the previewed turn is no longer the latest completed turn")
 	ErrUndoTurnRequired    = errors.New("undo-files: turnId is required")
 	ErrUndoUncertainEdit   = errors.New("undo-files: refused because an edit of the last turn has no proven outcome")
+	ErrUndoUnknownMode     = errors.New("undo-files: refused because a file mode cannot be verified")
 )
+
+const UndoModeUnknown = "unknown"
 
 type UndoFileEntry struct {
 	Path        string
 	RestoredSHA string
+	Mode        string
 }
 
 type UndoFilesResult struct {
@@ -44,7 +49,9 @@ type undoTarget struct {
 	path         string
 	firstPreSHA  string
 	firstPreBlob *event.BlobRef
+	removalMode  *fs.FileMode
 	lastPostSHA  string
+	removed      bool
 }
 
 type undoPlan struct {
@@ -52,7 +59,7 @@ type undoPlan struct {
 	absPath     string
 	remove      bool
 	data        []byte
-	perm        fs.FileMode
+	perm        *fs.FileMode
 	restoredSHA string
 	liveExisted bool
 	liveData    []byte
@@ -250,18 +257,17 @@ func prependFileChanges(byPath map[string]*undoTarget, files []event.FileChange)
 	for _, fc := range slices.Backward(files) {
 		later, ok := byPath[fc.Path]
 		if !ok {
-			byPath[fc.Path] = &undoTarget{
-				path:         fc.Path,
-				firstPreSHA:  fc.PreSHA,
-				firstPreBlob: fc.PreBlob,
-				lastPostSHA:  fc.PostSHA,
+			later = &undoTarget{path: fc.Path, firstPreSHA: fc.PreSHA, firstPreBlob: fc.PreBlob, lastPostSHA: fc.PostSHA}
+			byPath[fc.Path] = later
+		} else {
+			if fc.PostSHA != later.firstPreSHA {
+				return fmt.Errorf("%w: %s: changed between two edits of the last turn", ErrUndoFileDrift, fc.Path)
 			}
-			continue
+			later.firstPreSHA, later.firstPreBlob = fc.PreSHA, fc.PreBlob
 		}
-		if fc.PostSHA != later.firstPreSHA {
-			return fmt.Errorf("%w: %s: changed between two edits of the last turn", ErrUndoFileDrift, fc.Path)
+		if fc.PostSHA == "" {
+			later.removed, later.removalMode = true, fc.PreMode
 		}
-		later.firstPreSHA, later.firstPreBlob = fc.PreSHA, fc.PreBlob
 	}
 	return nil
 }
@@ -317,7 +323,7 @@ func (t *Thread) verifyUndoTargets(ctx context.Context, v view, targets []undoTa
 			continue
 		}
 		plans = append(plans, plan)
-		entries = append(entries, UndoFileEntry{Path: plan.relPath, RestoredSHA: plan.restoredSHA})
+		entries = append(entries, UndoFileEntry{Path: plan.relPath, RestoredSHA: plan.restoredSHA, Mode: plan.modeLabel()})
 	}
 	if len(plans) == 0 {
 		return nil, nil, ErrUndoNothing
@@ -354,11 +360,15 @@ func (t *Thread) verifySingleUndoTarget(ctx context.Context, target undoTarget) 
 	if err != nil {
 		return undoPlan{}, err
 	}
+	perm := &live.perm
+	if target.removed {
+		perm = target.removalMode
+	}
 	return undoPlan{
 		relPath:     target.path,
 		absPath:     absPath,
 		data:        preBytes,
-		perm:        live.perm,
+		perm:        perm,
 		restoredSHA: target.firstPreSHA,
 		liveExisted: live.existed,
 		liveData:    live.data,
@@ -366,11 +376,23 @@ func (t *Thread) verifySingleUndoTarget(ctx context.Context, target undoTarget) 
 	}, nil
 }
 
+func (p undoPlan) modeLabel() string {
+	switch {
+	case p.remove:
+		return ""
+	case p.perm == nil:
+		return UndoModeUnknown
+	case p.liveExisted && p.livePerm != *p.perm:
+		return fmt.Sprintf("%04o -> %04o", fsutil.UnixMode(p.livePerm), fsutil.UnixMode(*p.perm))
+	}
+	return fmt.Sprintf("%04o", fsutil.UnixMode(*p.perm))
+}
+
 func (t *Thread) verifyLivePostSHA(ctx context.Context, absPath, relPath, wantPostSHA string) (liveUndoState, error) {
 	if wantPostSHA == "" {
 		_, err := t.runner.Stat(ctx, absPath)
 		if errors.Is(err, os.ErrNotExist) {
-			return liveUndoState{perm: 0o644}, nil
+			return liveUndoState{}, nil
 		}
 		return liveUndoState{}, fmt.Errorf("%w: %s", ErrUndoFileDrift, relPath)
 	}
@@ -381,11 +403,11 @@ func (t *Thread) verifyLivePostSHA(ctx context.Context, absPath, relPath, wantPo
 	if snapshot.Digest(live) != wantPostSHA {
 		return liveUndoState{}, fmt.Errorf("%w: %s", ErrUndoFileDrift, relPath)
 	}
-	perm := fs.FileMode(0o644)
-	if info, statErr := t.runner.Stat(ctx, absPath); statErr == nil && info.Mode.Perm() != 0 {
-		perm = info.Mode.Perm()
+	info, err := t.runner.Stat(ctx, absPath)
+	if err != nil {
+		return liveUndoState{}, fmt.Errorf("%w: %s: %w", ErrUndoUnknownMode, relPath, err)
 	}
-	return liveUndoState{data: live, existed: true, perm: perm}, nil
+	return liveUndoState{data: live, existed: true, perm: info.Mode & fsutil.ModeBits}, nil
 }
 
 func (t *Thread) loadVerifiedPreBlob(target undoTarget) ([]byte, error) {
@@ -402,7 +424,19 @@ func (t *Thread) loadVerifiedPreBlob(target undoTarget) ([]byte, error) {
 	return preBytes, nil
 }
 
+func requireUndoModes(plans []undoPlan) error {
+	for _, plan := range plans {
+		if !plan.remove && plan.perm == nil {
+			return fmt.Errorf("%w: %s: the journal holds no mode for it", ErrUndoUnknownMode, plan.relPath)
+		}
+	}
+	return nil
+}
+
 func (t *Thread) applyUndoPlans(ctx context.Context, plans []undoPlan) error {
+	if err := requireUndoModes(plans); err != nil {
+		return err
+	}
 	applied := make([]undoPlan, 0, len(plans))
 	for _, plan := range plans {
 		if err := t.applySingleUndoPlan(ctx, plan); err != nil {
@@ -422,7 +456,7 @@ func (t *Thread) applySingleUndoPlan(ctx context.Context, plan undoPlan) error {
 		}
 		return nil
 	}
-	if err := t.runner.WriteFile(ctx, plan.absPath, plan.data, plan.perm); err != nil {
+	if err := t.runner.WriteFile(ctx, plan.absPath, plan.data, *plan.perm); err != nil {
 		return fmt.Errorf("undo-files: write %s: %w", plan.relPath, err)
 	}
 	return nil

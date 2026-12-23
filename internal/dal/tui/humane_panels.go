@@ -200,23 +200,29 @@ func (m *model) applyUndoFilesDryRun(msg resultMsg) {
 		m.noticef("no file changes from the last turn to undo")
 		return
 	}
-	lines := make([]string, 0, len(result.Files)+1)
+	var lines []string
 	if result.TurnID != "" {
 		lines = append(lines, "Turn "+sanitizeText(result.TurnID))
 	}
+	files := make([]confirmFile, 0, len(result.Files))
 	separator := m.iconSet().separator
 	for _, f := range result.Files {
 		sha := sanitizeText(f.RestoredSHA)
 		if len(sha) > 8 {
 			sha = sha[:8]
 		}
-		lines = append(lines, sanitizeText(f.Path)+separator+sha)
+		tail := separator + sha
+		if f.Mode != "" {
+			tail += separator + "mode " + sanitizeText(f.Mode)
+		}
+		files = append(files, confirmFile{path: sanitizeText(f.Path), tail: tail})
 	}
 	m.openConfirm(confirmation{
 		kind:   confirmUndoFiles,
 		id:     result.TurnID,
 		title:  fmt.Sprintf("Restore %s from last turn?", pluralText(len(result.Files), "file")),
 		lines:  lines,
+		files:  files,
 		action: "Enter restore · Esc keep",
 	})
 }

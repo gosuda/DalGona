@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -246,6 +247,37 @@ func TestUndoFilesRestoresLastTurnEdits(t *testing.T) {
 	}
 	if got := readFileText(t, target); got != "before line\n" {
 		t.Fatalf("restored content = %q, want before line", got)
+	}
+}
+
+func TestUndoFilesResultCarriesTheFileMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("permission bits need a Unix host")
+	}
+	parallelRig(t)
+	r := undoFilesRig(t)
+	target := writeTestFile(t, r.cwd, "run.sh", "before line\n")
+	if err := os.Chmod(target, 0o755); err != nil { //nolint:gosec // G302: executable fixture tests preserved file bits
+		t.Fatal(err)
+	}
+	args := `{"changes":[{"path":"run.sh","old":"before line","new":"after line"}]}`
+	r.llm.push(llmReply{body: sseCall("call-edit-1", "patch", args)}, llmReply{body: sseText("edited")})
+
+	c := r.connect()
+	threadID := startThread(t, r, c, nil)
+	startTurn(t, c, threadID, "edit run.sh")
+	c.await("turn/completed", nil)
+
+	var dry rpc.UndoFilesResult
+	c.ok(rpc.MethodUndoFiles, map[string]any{"threadId": threadID, "dryRun": true}, &dry)
+	if dry.TurnID == "" || len(dry.Files) != 1 || dry.Files[0].Mode != "0755" {
+		t.Fatalf("dry-run undoFiles = %+v, want one file with mode 0755", dry)
+	}
+
+	var applied rpc.UndoFilesResult
+	c.ok(rpc.MethodUndoFiles, map[string]any{"threadId": threadID, "dryRun": false, "turnId": dry.TurnID}, &applied)
+	if len(applied.Files) != 1 || applied.Files[0].Mode != "0755" {
+		t.Fatalf("undoFiles = %+v, want one file with mode 0755", applied)
 	}
 }
 

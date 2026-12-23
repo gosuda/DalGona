@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 	"github.com/gosuda/dalgona/internal/dal/tool/snapshot"
@@ -344,7 +345,30 @@ func verifySource(ctx context.Context, env tool.Env, file *stagedFile) error {
 	if !bytes.Equal(current, file.before) {
 		return reasoned(tool.ReasonTargetChanged, fmt.Errorf("patch: %s changed while you were approving. Nothing was written. Try again", file.path))
 	}
+	return settleSourceMode(ctx, env, file)
+}
+
+func settleSourceMode(ctx context.Context, env tool.Env, file *stagedFile) error {
+	mode, err := modePinned(ctx, env, file.pin, file.absolute)
+	if err != nil {
+		return fmt.Errorf("patch: cannot inspect %s before commit: %w", file.path, err)
+	}
+	if mode != file.mode && (file.deleted || file.renameTo != "") {
+		return reasoned(tool.ReasonTargetChanged, fmt.Errorf("patch: the mode of %s changed while you were approving. Nothing was written. Try again", file.path))
+	}
+	file.mode = mode
 	return nil
+}
+
+func modePinned(ctx context.Context, env tool.Env, pin *dirPin, path string) (fs.FileMode, error) {
+	if pin != nil {
+		return pin.leafMode(filepath.Base(path))
+	}
+	info, err := env.Runner.Stat(ctx, path)
+	if err != nil {
+		return 0, err
+	}
+	return info.Mode & fsutil.ModeBits, nil
 }
 
 func readPinned(ctx context.Context, env tool.Env, pin *dirPin, path string) ([]byte, error) {

@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 )
 
 func TestCodecRoundTripRandomEvents(t *testing.T) {
@@ -37,6 +39,21 @@ func assertRoundTrip(t *testing.T, iteration int, original event.Event) {
 	}
 	if !reflect.DeepEqual(decoded, original) {
 		t.Fatalf("iteration %d %s mismatch\ngot:  %#v\nwant: %#v", iteration, original.Type(), decoded, original)
+	}
+}
+
+func TestDecodeReadsPreModeAsUnixBits(t *testing.T) {
+	t.Parallel()
+	for bits, want := range map[int]fs.FileMode{493: 0o755, 1517: 0o755 | fs.ModeSetgid, 2541: 0o755 | fs.ModeSetuid} {
+		raw := fmt.Sprintf(`{"type":"tool.started","call_id":"c","turn_id":"t","tool":"patch","args":{},"class":"edit","repairs":0,"files":[{"path":"run.sh","pre_sha":"","post_sha":"","pre_mode":%d}]}`, bits)
+		decoded, err := event.Decode([]byte(raw))
+		if err != nil {
+			t.Fatalf("decode pre_mode %d: %v", bits, err)
+		}
+		started, ok := decoded.(event.ToolStarted)
+		if !ok || len(started.Files) != 1 || started.Files[0].PreMode == nil || *started.Files[0].PreMode != want {
+			t.Fatalf("pre_mode %d decoded as %#v, want %v", bits, decoded, want)
+		}
 	}
 }
 
@@ -305,6 +322,10 @@ func randomFiles(r *rand.Rand) []event.FileChange {
 	items := make([]event.FileChange, 1+r.IntN(3))
 	for i := range items {
 		items[i] = event.FileChange{Path: text(r), PreSHA: sha(r), PostSHA: sha(r), PreBlob: optionalBlob(r)}
+		if r.IntN(2) == 0 {
+			mode := fsutil.FromUnixMode(r.Uint32N(0o10000))
+			items[i].PreMode = &mode
+		}
 	}
 	return items
 }

@@ -37,7 +37,7 @@ Recovery MUST walk the tool calls of the last `assistant.message` of the open tu
 |`tool.started`, class `edit`, no `files`|Plan and apply the edit again. Journal `recovered=replayed`.|
 |`tool.started`, class `edit`, every file sha equals `post_sha`|Journal `ok=true`, `recovered=replayed`, output `the edit was applied before the host restarted`.|
 |`tool.started`, class `edit`, every file sha equals `pre_sha`|Plan and apply the edit again. Journal `recovered=replayed`.|
-|`tool.started`, class `edit`, any other mix|First [verify every pre-image](#pre-image-verification). Restore each file whose sha equals `post_sha` from its `pre_blob` with the current file's mode (`0644` when the file is absent). Remove the file when `pre_sha` is empty. Journal `ok=false`, `recovered=interrupted`, output `interrupted: files changed during recovery: <paths>`. `<paths>` lists every file whose sha differed from `pre_sha`, joined with `, `.|
+|`tool.started`, class `edit`, any other mix|First [verify every pre-image](#pre-image-verification). Restore each file whose sha equals `post_sha` from its `pre_blob` with the [restored mode](#file-modes). Remove the file when `pre_sha` is empty. Journal `ok=false`, `recovered=interrupted`, output `interrupted: files changed during recovery: <paths>`. `<paths>` lists every file whose sha differed from `pre_sha`, joined with `, `.|
 |`tool.started`, class `exec`, exit recorded|Complete with the recorded output, projected from the tail, and the exit code. Recovery MUST query the latest `tool.process_bound` identifier when present, or `call_id` otherwise. Journal `recovered=replayed`.|
 |`tool.started`, class `exec`, process alive|Wait through the exec tool using the latest `tool.process_bound` identifier when present, or `call_id` otherwise. `runner.Start` with the same process id MUST be a no-op. Journal `recovered=replayed`.|
 |`tool.started`, class `exec`, process gone without exit|Complete with the output read so far and the line `interrupted: the host restarted while this command ran; it may have partly run`. Journal `ok=false`, `recovered=interrupted`.|
@@ -87,6 +87,18 @@ Recovery MUST start at most one worker per thread. A second resume of a thread t
 Before the first write or removal of a mixed edit, recovery MUST verify every file with a non-empty `pre_sha`. Each such file MUST have a `pre_blob` that loads and unmasks. The unmasked bytes MUST have the digest `pre_sha`. A file with an empty `pre_sha` is a creation and needs no pre-image.
 
 If any file fails, recovery MUST NOT write or remove any file of the call. Recovery MUST NOT journal a successful completion for the call. The turn MUST end with status `failed` and an error that names the file.
+
+## File modes
+
+Each change of an existing file MUST record `pre_mode`, the twelve permission bits before the change.
+A record without `pre_mode` MUST still load.
+
+Undo and recovery MUST restore set-user-ID, set-group-ID, and sticky together with the other permission bits.
+A write that cannot keep one of those three bits MUST fail and MUST leave the target as it was.
+
+Recovery MUST give a present file the permission bits that it has now.
+Recovery MUST give an absent file its `pre_mode`.
+Recovery MUST use `0644` for an absent file whose record has no `pre_mode`.
 
 ## End of a turn
 
@@ -174,6 +186,14 @@ Every other case is unclear, and recovery MUST continue the turn. One example is
 - For one path, the `pre_sha` of each change MUST equal the `post_sha` of the change before it.
 - A break in that chain MUST make `Thread.UndoFiles` refuse the whole turn as drifted.
 - A path that the turn created and then deleted MUST still be absent, and the result MUST NOT list it.
+- A file that the turn deleted or renamed away MUST get the `pre_mode` of the change that first removed it.
+- Every other restored file MUST keep the permission bits that it has now.
+- `Thread.UndoFiles` MUST refuse the whole turn when it cannot read the permission bits of a present file.
+- The result MUST give `mode` for each restored file as four octal digits, `unknown`, or two modes.
+- When undo will change the mode of a present file, `mode` MUST give both, as `0600 -> 0755`.
+- The result MUST omit `mode` for a file that undo removes.
+- `mode` MUST be `unknown` when the file needs its `pre_mode` and the record has none.
+- A dry run MUST list such a file, and an apply MUST refuse the whole turn without writes.
 - Before writing any file, `Thread.UndoFiles` MUST verify every target file's live on-disk SHA-256 equals `post_sha` and every `pre_blob` matches `pre_sha`.
 - On any drift, missing pre-image, or masked pre-image, `Thread.UndoFiles` MUST refuse atomically with zero partial writes.
 - `Thread.UndoFiles` MUST check every target against the thread's current write boundary before reading target files.

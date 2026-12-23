@@ -29,6 +29,7 @@ import type {
 	ThreadSummary,
 	UndoFilesResult,
 } from "#lib/types.ts";
+import { parseUndoFilesResponse } from "#lib/validation.ts";
 
 function fakeSession(): Session {
 	const session = new Session(
@@ -610,6 +611,25 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 			screen.queryByRole("button", { name: "Refresh preview" }),
 		).toBeNull();
 		expect(previewSpy).toHaveBeenCalledTimes(3);
+	});
+
+	test("UndoFilesPanel shows the mode that undo will set beside the current one", async () => {
+		const session = fakeSession();
+		vi.spyOn(session, "previewUndoFiles").mockResolvedValue(
+			parseUndoFilesResponse({
+				turnId: "t3",
+				files: [
+					{
+						path: "run.sh",
+						restoredSha: "1234567890abcdef",
+						mode: "0600 -> 0755",
+					},
+				],
+			}),
+		);
+
+		render(UndoFilesPanel, { props: { session, open: true } });
+		expect(await screen.findByText(/mode 0600 -> 0755/)).toBeTruthy();
 	});
 
 	test("UndoFilesPanel keeps an external edit refusal apart from a stale preview", async () => {

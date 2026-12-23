@@ -108,11 +108,11 @@ func WriteExclusiveRoot(root *os.Root, base string, data []byte, perm fs.FileMod
 }
 
 func writeSyncedFile(file *os.File, data []byte, perm fs.FileMode) error {
-	if err := file.Chmod(perm); err != nil {
+	if _, err := file.Write(data); err != nil {
 		_ = file.Close()
 		return err
 	}
-	if _, err := file.Write(data); err != nil {
+	if err := ChmodKept(file, perm); err != nil {
 		_ = file.Close()
 		return err
 	}

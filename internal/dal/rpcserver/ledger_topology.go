@@ -88,7 +88,7 @@ func (s *server) undoFiles(ctx context.Context, params jsontext.Value) (jsontext
 		if maskErr != nil {
 			path = "[redacted]"
 		}
-		entries = append(entries, rpc.UndoFileEntry{Path: path, RestoredSHA: entry.RestoredSHA})
+		entries = append(entries, rpc.UndoFileEntry{Path: path, RestoredSHA: entry.RestoredSHA, Mode: entry.Mode})
 	}
 	return rpc.Marshal(rpc.UndoFilesResult{TurnID: res.TurnID, Files: entries})
 }
@@ -130,6 +130,7 @@ func undoFilesError(err error, threadID string) error {
 		errors.Is(err, agent.ErrUndoFileDrift),
 		errors.Is(err, agent.ErrUndoUncertainEdit),
 		errors.Is(err, agent.ErrUndoMissingPreImage),
+		errors.Is(err, agent.ErrUndoUnknownMode),
 		errors.Is(err, agent.ErrUndoUnsafePath):
 		return invalidRequest(err.Error())
 	}

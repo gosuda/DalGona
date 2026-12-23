@@ -759,7 +759,7 @@ func appendFileAt(path string, data []byte, offset int64, perm fs.FileMode) erro
 	if err := file.Sync(); err != nil {
 		return fmt.Errorf("runner: sync file %s: %w", path, err)
 	}
-	if err := file.Chmod(perm); err != nil {
+	if err := fsutil.ChmodKept(file, perm); err != nil {
 		return fmt.Errorf("runner: chmod file %s: %w", path, err)
 	}
 	if err := syncDir(filepath.Dir(path)); err != nil {
@@ -893,13 +893,13 @@ func writeAtomic(path string, data []byte, perm fs.FileMode) error {
 	}
 	name := tmp.Name()
 	defer func() { _ = os.Remove(name) }()
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("set temporary mode: %w", err)
-	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write temporary file: %w", err)
+	}
+	if err := fsutil.ChmodKept(tmp, perm); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("set temporary mode: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()

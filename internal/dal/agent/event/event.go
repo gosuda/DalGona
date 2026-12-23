@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -130,6 +131,7 @@ type FileChange struct {
 	PostSHA  string
 	PreBlob  *BlobRef
 	PostBlob *BlobRef
+	PreMode  *fs.FileMode
 }
 
 type Spill struct {

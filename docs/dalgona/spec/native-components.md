@@ -1079,6 +1079,7 @@ Interrupt MUST target that exact turn.
 The requested action MUST require a new explicit invocation after interruption completes.
 
 The undo-files panel MUST send the previewed `turnId` when the user restores files.
+The panel MUST show the `mode` of each file that has one.
 On a stale refusal, the panel MUST state that the preview is out of date and MUST disable Restore files.
 The panel MUST then offer a Refresh preview control that the keyboard can reach.
 Refresh preview MUST load a new dry-run preview in the same panel.

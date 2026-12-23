@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 	"unicode/utf8"
+
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 )
 
 type ToolStarted struct {
@@ -83,6 +85,9 @@ func validateFileChanges(files []FileChange) error {
 		}
 		if err := validateBlob("post_blob", file.PostBlob); err != nil {
 			return fmt.Errorf("files[%d]: %w", i, err)
+		}
+		if file.PreMode != nil && *file.PreMode&^fsutil.ModeBits != 0 {
+			return fmt.Errorf("files[%d]: pre_mode must hold permission bits only", i)
 		}
 	}
 	return nil

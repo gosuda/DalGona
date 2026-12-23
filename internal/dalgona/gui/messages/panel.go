@@ -460,6 +460,14 @@ func PanelFilesRestored(files int) string {
 	return counted(files, "Restored 1 file", "Restored {count} files")
 }
 
+func PanelUndoFileLine(path, sha, mode string) string {
+	message := "{path} · {sha}"
+	if mode != "" {
+		message = "{path} · {sha} · mode {mode}"
+	}
+	return strings.NewReplacer("{path}", path, "{sha}", sha, "{mode}", mode).Replace(message)
+}
+
 func PanelUsageFailed(cause string) string {
 	return strings.Replace("Could not read usage: {cause}", "{cause}", cause, 1)
 }

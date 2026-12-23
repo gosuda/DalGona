@@ -118,6 +118,18 @@ func (s *screenState) fitSuffix(text string, room int) string {
 	return "..." + text
 }
 
+func (s *screenState) fitPath(path string, room int) string {
+	cut := strings.LastIndexByte(path, '/')
+	if cut < 0 || s.cells(path) <= room {
+		return s.fit(path, room)
+	}
+	name := path[cut:]
+	if dirRoom := room - s.cells(name); dirRoom >= 3 {
+		return s.fit(path[:cut], dirRoom) + name
+	}
+	return s.fitSuffix(name[1:], room)
+}
+
 func (s *screenState) truncate(text string, n int, tail string) string {
 	return s.clip(text, n, tail).text
 }

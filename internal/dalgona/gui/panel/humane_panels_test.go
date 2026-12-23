@@ -229,6 +229,21 @@ func TestBtwPanelKeepsAnswersOutOfThreadHistoryAndQuotesAnswer(t *testing.T) {
 	}
 }
 
+func TestUndoFilesPreviewShowsTheModeUndoSets(t *testing.T) {
+	h := newHarness(t)
+	h.snap.Threads = []*state.ThreadView{idleThread(threadA, "Main")}
+	h.thread = threadA
+	h.open(shell.Route{Panel: "undo-files", Thread: threadA})
+	h.answer(h.call(rpc.MethodUndoFiles), rpc.UndoFilesResult{
+		TurnID: "turn-9",
+		Files: []rpc.UndoFileEntry{
+			{Path: "run.sh", RestoredSHA: "abcdef1234567890", Mode: "0600 -> 0755"},
+			{Path: "old.sh", RestoredSHA: "1234567890abcdef", Mode: "unknown"},
+		},
+	})
+	h.want("run.sh · abcdef123456 · mode 0600 -> 0755", "old.sh · 1234567890ab · mode unknown")
+}
+
 func TestUndoFilesPanelPreviewsDryRunThenRestoresExplicitly(t *testing.T) {
 	h := newHarness(t)
 	h.snap.Threads = []*state.ThreadView{idleThread(threadA, "Main")}

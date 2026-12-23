@@ -107,7 +107,9 @@ async function confirmRestore(): Promise<void> {
 						{#each preview.files as entry (entry.path)}
 							<li>
 								<span class="file-path">{entry.path}</span>
-								<code class="sha">{entry.restoredSha.slice(0, 10)}</code>
+								<code class="sha">
+									{entry.restoredSha.slice(0, 10)}{entry.mode ? ` · mode ${entry.mode}` : ""}
+								</code>
 							</li>
 						{/each}
 					</ul>

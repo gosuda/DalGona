@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -490,7 +491,7 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	caller := &humaneCaller{
 		undoDry: rpc.UndoFilesResult{
 			TurnID: "turn-7",
-			Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456"}},
+			Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456", Mode: "unknown"}},
 		},
 		undoRun: rpc.UndoFilesResult{
 			TurnID: "turn-7",
@@ -504,7 +505,7 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	if m.confirm == nil || m.confirm.kind != confirmUndoFiles {
 		t.Fatalf("expected undo-files confirm panel, got %#v", m.confirm)
 	}
-	assertContains(t, dockText(m), "Restore 1 file from last turn?", "main.go · deadbeef")
+	assertContains(t, dockText(m), "Restore 1 file from last turn?", "main.go · deadbeef · mode unknown")
 
 	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
 	if m.confirm == nil || cmd != nil {
@@ -521,6 +522,31 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	}
 	if caller.undoApply.TurnID != "turn-7" {
 		t.Fatalf("restore params = %+v, want the previewed turn id", caller.undoApply)
+	}
+}
+
+func TestUndoFilesConfirmKeepsNameHashAndModeAtEveryWidth(t *testing.T) {
+	t.Parallel()
+	caller := &humaneCaller{undoDry: rpc.UndoFilesResult{TurnID: "turn-7", Files: []rpc.UndoFileEntry{
+		{Path: "web/src/lib/components/panels/UndoFilesPanel.svelte", RestoredSHA: "deadbeef123456", Mode: "unknown"},
+		{Path: "web/src/lib/components/panels/HumanePanels.dom.test.ts", RestoredSHA: "cafebabe123456", Mode: "0600 -> 0755"},
+	}}}
+	for _, width := range []int{60, 80, 100} {
+		t.Run(strconv.Itoa(width), func(t *testing.T) {
+			m := humaneModel(t, caller, "")
+			m, _ = drive(t, m, tea.WindowSizeMsg{Width: width, Height: 30})
+			m, cmd := submitSlash(t, m, "/undo-files")
+			m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
+			view := dockText(m)
+			assertContains(t, view,
+				"UndoFilesPanel.svelte · deadbeef · mode unknown",
+				"HumanePanels.dom.test.ts · cafebabe · mode 0600 -> 0755")
+			for line := range strings.SplitSeq(view, "\n") {
+				if got := m.screen.cells(line); got > width {
+					t.Fatalf("width %d: a row takes %d cells: %q", width, got, line)
+				}
+			}
+		})
 	}
 }
 

@@ -6,6 +6,8 @@ import (
 	"maps"
 	"slices"
 	"time"
+
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 )
 
 func eventMembers(e Event) ([]member, error) {
@@ -415,6 +417,9 @@ func fileChangeValue(e FileChange) jsontext.Value {
 	}
 	if e.PostBlob != nil {
 		fields = append(fields, field("post_blob", blobValue(e.PostBlob)))
+	}
+	if e.PreMode != nil {
+		fields = append(fields, field("pre_mode", intValue(int(fsutil.UnixMode(*e.PreMode)))))
 	}
 	return objectValue(fields...)
 }

@@ -38,6 +38,7 @@ type (
 	UndoFileEntry struct {
 		Path        string `json:"path"`
 		RestoredSHA string `json:"restoredSha"`
+		Mode        string `json:"mode,omitzero"`
 	}
 	UndoFilesResult struct {
 		TurnID string          `json:"turnId"`
@@ -174,6 +175,7 @@ func (e UndoFileEntry) Encode(o *Writer) {
 	o.Open()
 	o.Str("path", e.Path)
 	o.Str("restoredSha", e.RestoredSHA)
+	o.OptStr("mode", e.Mode)
 	o.Close()
 }
 

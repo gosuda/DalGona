@@ -211,6 +211,7 @@ type interceptUndoRunner struct {
 	runner.Runner
 	onWrite  func(path string, data []byte, perm fs.FileMode) error
 	onRemove func(path string) error
+	onStat   func(path string) error
 }
 
 func (r interceptUndoRunner) WriteFile(ctx context.Context, path string, data []byte, perm fs.FileMode) error {
@@ -229,6 +230,15 @@ func (r interceptUndoRunner) Remove(ctx context.Context, path string) error {
 		}
 	}
 	return r.Runner.Remove(ctx, path)
+}
+
+func (r interceptUndoRunner) Stat(ctx context.Context, path string) (runner.FileInfo, error) {
+	if r.onStat != nil {
+		if err := r.onStat(path); err != nil {
+			return runner.FileInfo{}, err
+		}
+	}
+	return r.Runner.Stat(ctx, path)
 }
 
 func (interceptUndoRunner) LinkFile(_ context.Context, oldpath, newpath string) error {
