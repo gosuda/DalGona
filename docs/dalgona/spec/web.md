@@ -502,6 +502,13 @@ The page MUST keep at most five notices. It MUST remove the oldest first.
 A failed request on the active connection MUST show `<action>: <detail>.`. While connected, the notice MUST offer `Try again`, which repeats the request. Otherwise it MUST offer `Reconnect`.
 A failed thread start MUST omit RPC codes and direct users without a configured model to `/model` or `/preset`.
 A queued follow-up whose send fails MUST leave the queue. Its notice's `Try again` MUST send it once.
+A send or steer retry MUST run at most once and MUST remove its notice. Only a new failure MAY offer a new retry.
+A send retry MUST target the thread that produced the failure, even while another thread is open.
+A send retry for a thread that is not open MUST use the model of the failed send.
+A steer retry MUST target the thread and turn that produced the failure.
+The client MUST confirm that this turn is running from a snapshot or notification of the current connection.
+A late reply MUST NOT mark a turn as running after its completion arrived on the same connection.
+Without that confirmation, the retry MUST send nothing. It MUST show `Message not sent. The turn it was steering has ended.`
 A dropped connection MUST show `Disconnected from dalgona.` with `Reconnect` once no attempts remain.
 A failed first or manual connect MUST show `Unable to connect to dalgona: <detail>. Check that dalgona web is still running.` with `Reconnect`.
 A socket error MUST show `Connection error: <message>.` with `Reconnect`.

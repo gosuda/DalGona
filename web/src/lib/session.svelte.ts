@@ -81,7 +81,13 @@ import {
 	newOperationId,
 	nextRetryWaits,
 	pushNoticeList,
+	recordRepliedTurn,
+	recordSeenTurn,
+	runOnce,
 	runShellCommand,
+	type SeenTurns,
+	type SendDraft,
+	type SteerDraft,
 } from "./session/turns";
 import {
 	applyAuthStatus,
@@ -228,6 +234,7 @@ export class Session {
 	private settingsReadSeq = 0;
 	private submittedTurnSeq = 0;
 	private acceptedTurnSeq = 0;
+	private seenTurns: SeenTurns = {};
 	private panelGeneration = 0;
 	private noticeSeq = 0;
 	private insertSeq = 0;
@@ -505,6 +512,7 @@ export class Session {
 				this.pendingResume = null;
 				this.loadingThreads = false;
 				this.retryWaits = {};
+				this.seenTurns = {};
 				this.login = null;
 				this.clearSettingsFailure();
 			},
@@ -1391,6 +1399,7 @@ export class Session {
 		source: "user" | "reconnect" = "user",
 	): Promise<void> {
 		const selection = this.beginSelection("resume");
+		const seenTurn = this.seenTurns[threadId];
 		const resume = { threadId, picks: noEffortPicks };
 		this.resuming = resume;
 		try {
@@ -1412,6 +1421,12 @@ export class Session {
 			this.openCwd = result.cwd;
 			this.installSnapshot(
 				transcriptForThread(result.thread, this.knownChildren),
+			);
+			this.seenTurns = recordRepliedTurn(
+				this.seenTurns,
+				threadId,
+				seenTurn,
+				result.thread.turns.at(-1),
 			);
 			this.syncShownRequest();
 			this.advisor = { kind: "unknown" };
@@ -1507,21 +1522,34 @@ export class Session {
 		}
 	}
 
-	async sendMessage(
+	sendMessage(
 		text: string,
 		attachments: Attachments = NO_ATTACHMENTS,
 	): Promise<boolean> {
 		const threadId = this.activeThreadId;
-		if (threadId === null) return false;
+		if (threadId === null) return Promise.resolve(false);
+		return this.startTurn({
+			threadId,
+			text,
+			attachments,
+			model: this.selectedModel,
+		});
+	}
+
+	private async startTurn(draft: SendDraft): Promise<boolean> {
+		const { threadId, text, attachments } = draft;
+		const model =
+			threadId === this.activeThreadId ? this.selectedModel : draft.model;
 		const generation = this.conn.generation;
 		const selection = this.selectionGeneration;
 		const submission = ++this.submittedTurnSeq;
+		const seenTurn = this.seenTurns[threadId];
 		const isCurrent = () =>
 			threadId === this.activeThreadId &&
 			generation === this.conn.generation &&
 			selection === this.selectionGeneration &&
 			submission >= this.acceptedTurnSeq;
-		const sandboxOverride = this.requestedSandboxMode;
+		const sandboxOverride = this.threadSandboxOverrides[threadId] ?? null;
 		const sandboxPolicy =
 			sandboxOverride === null
 				? undefined
@@ -1532,7 +1560,7 @@ export class Session {
 				{
 					threadId,
 					input: messageInput(text, attachments),
-					model: this.selectedModel || null,
+					model: model || null,
 					...(sandboxPolicy === undefined
 						? {}
 						: { sandboxPolicy: { type: sandboxPolicy.type } }),
@@ -1556,6 +1584,12 @@ export class Session {
 				},
 			);
 			this.transcript = started.transcript;
+			this.seenTurns = recordRepliedTurn(
+				this.seenTurns,
+				threadId,
+				seenTurn,
+				result.turn,
+			);
 			this.threads = withThreadPreview(this.threads, threadId, text);
 			if (sandboxOverride !== null) {
 				const turnId = result.turn.id;
@@ -1576,10 +1610,10 @@ export class Session {
 			return true;
 		} catch (error) {
 			if (generation !== this.conn.generation) return false;
-			this.reportFailure(
+			this.reportTurnFailure(
 				"Unable to send message",
 				error,
-				() => void this.sendMessage(text, attachments),
+				() => void this.startTurn({ ...draft, model }),
 			);
 			return false;
 		}
@@ -1614,6 +1648,11 @@ export class Session {
 		) {
 			return;
 		}
+		await this.steerTurn({ threadId, turnId, text, attachments });
+	}
+
+	private async steerTurn(draft: SteerDraft): Promise<void> {
+		const { threadId, turnId, text, attachments } = draft;
 		const generation = this.conn.generation;
 		try {
 			await this.conn.requireClient().call(
@@ -1631,12 +1670,30 @@ export class Session {
 			}
 		} catch (error) {
 			if (generation !== this.conn.generation) return;
-			this.reportFailure(
-				"Unable to steer turn",
-				error,
-				() => void this.steerMessage(text, attachments),
+			this.reportTurnFailure("Unable to steer turn", error, () =>
+				this.retrySteer(draft),
 			);
 		}
+	}
+
+	private retrySteer(draft: SteerDraft): void {
+		if (this.steerable(draft)) {
+			void this.steerTurn(draft);
+			return;
+		}
+		this.notify(
+			"warning",
+			"Message not sent. The turn it was steering has ended.",
+		);
+	}
+
+	private steerable({ threadId, turnId }: SteerDraft): boolean {
+		const seen = this.seenTurns[threadId];
+		if (seen?.id !== turnId || seen?.status !== "inProgress") return false;
+		return (
+			threadId !== this.activeThreadId ||
+			(this.running && this.transcript.turnId === turnId)
+		);
 	}
 
 	queueFollowup(text: string): boolean {
@@ -2313,6 +2370,21 @@ export class Session {
 		]);
 	}
 
+	private reportTurnFailure(
+		action: string,
+		error: unknown,
+		retry: () => void,
+	): void {
+		const noticeId: number = this.reportFailure(
+			action,
+			error,
+			runOnce(() => {
+				this.dismiss(noticeId);
+				retry();
+			}),
+		);
+	}
+
 	private async loadInitialData(generation: number): Promise<void> {
 		const safeLoad = (
 			title: string,
@@ -2474,6 +2546,7 @@ export class Session {
 	}
 
 	private async readThread(threadId: string, selection: number): Promise<void> {
+		const seenTurn = this.seenTurns[threadId];
 		const thread = await this.conn
 			.requireClient()
 			.call(
@@ -2488,6 +2561,12 @@ export class Session {
 			lastTurnStatus(thread),
 		);
 		this.installSnapshot(transcriptForThread(thread, this.knownChildren));
+		this.seenTurns = recordRepliedTurn(
+			this.seenTurns,
+			threadId,
+			seenTurn,
+			thread.turns.at(-1),
+		);
 		this.syncShownRequest();
 	}
 
@@ -2710,6 +2789,11 @@ export class Session {
 				this.threadTurnOutcomes,
 				notification.threadId,
 				notification.turn.status,
+			);
+			this.seenTurns = recordSeenTurn(
+				this.seenTurns,
+				notification.threadId,
+				notification.turn,
 			);
 		}
 		if (

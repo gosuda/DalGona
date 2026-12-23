@@ -4,7 +4,9 @@ import { tick } from "svelte";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import NoticeStack from "#lib/components/NoticeStack.svelte";
 import Transcript from "#lib/components/Transcript.svelte";
+import { type RpcPort, Session } from "#lib/session.svelte.ts";
 import type {
+	JsonValue,
 	Notice,
 	NoticeTone,
 	TranscriptItem,
@@ -16,6 +18,37 @@ const none: WaitingElsewhere = { count: 0, threadId: null };
 function notice(id: number, tone: NoticeTone, text: string): Notice {
 	return { id, tone, text, actions: [] };
 }
+
+function failingSendPort(sends: JsonValue[]): RpcPort {
+	return {
+		open: () => Promise.resolve(),
+		call: <T>(
+			method: string,
+			params: JsonValue,
+			parse: (value: unknown) => T,
+		): Promise<T> => {
+			if (method === "initialize") {
+				return Promise.resolve(
+					parse({
+						userAgent: "dalgona/0.1.0",
+						codexHome: "/home/dev/.codex",
+						platformFamily: "linux",
+						platformOs: "linux",
+					}),
+				);
+			}
+			if (method !== "turn/start") {
+				return Promise.withResolvers<T>().promise;
+			}
+			sends.push(params);
+			return Promise.reject(new Error("network down"));
+		},
+		notify: () => undefined,
+		respond: () => true,
+		close: () => undefined,
+	};
+}
+
 describe("notice regions", () => {
 	afterEach(() => {
 		cleanup();
@@ -69,6 +102,36 @@ describe("notice regions", () => {
 			});
 		},
 	);
+
+	test("a double click on Try again sends once and a new failure offers a new retry", async () => {
+		const sends: JsonValue[] = [];
+		const session = new Session(() => failingSendPort(sends));
+		session.start({
+			hash: "#token=abc",
+			host: "localhost:7437",
+			pathname: "/",
+			protocol: "http:",
+			search: "",
+		});
+		await vi.waitFor(() => expect(session.connection).toBe("connected"));
+		session.activeThreadId = "t1";
+		expect(await session.sendMessage("hello")).toBe(false);
+		const failed = session.notices;
+		const user = userEvent.setup();
+		const view = render(NoticeStack, {
+			props: { ...stack(""), notices: failed },
+		});
+
+		await user.dblClick(screen.getByRole("button", { name: "Try again" }));
+		expect(sends).toHaveLength(2);
+
+		await vi.waitFor(() => expect(session.notices).toHaveLength(1));
+		expect(session.notices[0]?.id).not.toBe(failed[0]?.id);
+		await view.rerender({ notices: session.notices });
+		await user.click(screen.getByRole("button", { name: "Try again" }));
+		expect(sends).toHaveLength(3);
+		session.stop();
+	});
 
 	test("adding a notice does not announce earlier notices again", async () => {
 		const first = [notice(1, "error", "Failed."), notice(2, "info", "Saved.")];

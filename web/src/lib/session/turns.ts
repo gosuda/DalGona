@@ -1,4 +1,9 @@
-import { type ShellRun, shellOutput, shellText } from "../attachments";
+import {
+	type Attachments,
+	type ShellRun,
+	shellOutput,
+	shellText,
+} from "../attachments";
 import { threadTitle } from "../labels";
 import {
 	type AttentionKind,
@@ -17,6 +22,7 @@ import type {
 	ThreadSummary,
 	TranscriptItem,
 	TranscriptState,
+	TurnStatus,
 } from "../types";
 import { parseCommandExecResponse } from "../validation";
 import { errorMessage, type RpcPort } from "./connection.svelte";
@@ -24,6 +30,57 @@ import { errorMessage, type RpcPort } from "./connection.svelte";
 const MAX_NOTICES = 5;
 const SHELL_TIMEOUT_MS = 120000;
 const SHELL_OUTPUT_BYTES = 65536;
+
+export interface SendDraft {
+	readonly threadId: string;
+	readonly text: string;
+	readonly attachments: Attachments;
+	readonly model: string;
+}
+
+export interface SteerDraft {
+	readonly threadId: string;
+	readonly turnId: string;
+	readonly text: string;
+	readonly attachments: Attachments;
+}
+
+export interface SeenTurn {
+	readonly id: string;
+	readonly status: TurnStatus;
+}
+
+export type SeenTurns = Readonly<Record<string, SeenTurn>>;
+
+export function runOnce(run: () => void): () => void {
+	let consumed = false;
+	return () => {
+		if (consumed) return;
+		consumed = true;
+		run();
+	};
+}
+
+export function recordSeenTurn(
+	seenTurns: SeenTurns,
+	threadId: string,
+	turn: SeenTurn,
+): SeenTurns {
+	const known = seenTurns[threadId];
+	if (known?.id === turn.id && known.status !== "inProgress") return seenTurns;
+	return { ...seenTurns, [threadId]: { id: turn.id, status: turn.status } };
+}
+
+export function recordRepliedTurn(
+	seenTurns: SeenTurns,
+	threadId: string,
+	seenAtRequest: SeenTurn | undefined,
+	turn: SeenTurn | undefined,
+): SeenTurns {
+	return turn === undefined || seenTurns[threadId] !== seenAtRequest
+		? seenTurns
+		: recordSeenTurn(seenTurns, threadId, turn);
+}
 
 export type Effect<K extends AppNotification["type"]> = (
 	notification: Extract<AppNotification, { readonly type: K }>,

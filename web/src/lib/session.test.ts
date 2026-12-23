@@ -8,6 +8,7 @@ import {
 	vi,
 } from "vitest";
 import batch from "../../../internal/dal/tool/ask/testdata/transitions/client-batch.json";
+import type { Attachments } from "./attachments";
 import { RpcError } from "./protocol";
 import { parseQuestionRequest } from "./question";
 import { newOperationId } from "./session/turns";
@@ -2292,9 +2293,13 @@ function completion(threadId: string, turnId: string): AppNotification {
 	return parsed;
 }
 
-function retryAction(session: Session, label: string): () => void {
+function retryAction(
+	session: Session,
+	label: string,
+	failure = "Unable to send message",
+): () => void {
 	const notice = session.notices.find((entry) =>
-		entry.text.startsWith("Unable to send message"),
+		entry.text.startsWith(failure),
 	);
 	const action = notice?.actions.find((entry) => entry.label === label);
 	if (action === undefined) throw new Error(`no ${label} action`);
@@ -2364,6 +2369,377 @@ describe("failed follow-up sends", () => {
 		expect(sent).toEqual(["next"]);
 		session.stop();
 	});
+});
+
+const screenshot: Attachments = {
+	texts: [],
+	images: [
+		{
+			kind: "image",
+			id: 1,
+			name: "shot.png",
+			mime: "image/png",
+			size: 8,
+			dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+		},
+	],
+};
+
+function screenshotInput(text: string): JsonValue {
+	return [
+		{ type: "text", text, text_elements: [] },
+		{
+			type: "image",
+			url: "data:image/png;base64,iVBORw0KGgo=",
+			name: "shot.png",
+		},
+	];
+}
+
+function failingTimes(
+	times: number,
+	calls: JsonValue[],
+	result: JsonValue,
+): Answer {
+	return (params) => {
+		calls.push(params);
+		if (calls.length <= times) throw new Error("network down");
+		return result;
+	};
+}
+
+async function settle(): Promise<void> {
+	await vi.advanceTimersByTimeAsync(0);
+}
+
+function resumeWithTurn(params: JsonValue, status: string): JsonValue {
+	const id = threadIdOf(params);
+	const turns = id === "t1" ? [{ id: "turn-1", status, items: [] }] : [];
+	return { ...resumeAnswer("none")(params), thread: thread(id, turns) };
+}
+
+describe("send and steer retries", () => {
+	const startedTurn = {
+		turn: { id: "turn-2", status: "inProgress", items: [] },
+	};
+	const steerFailure = "Unable to steer turn";
+	const endedTurn = "Message not sent. The turn it was steering has ended.";
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.stubGlobal("history", { replaceState: vi.fn() });
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	test.each(["before", "after"])(
+		"a send retry stays on its thread when the failure settles %s the switch",
+		async (phase) => {
+			const starts: JsonValue[] = [];
+			const { dial, ports } = fakeDial("none", {
+				"thread/resume": effectiveStatusResume,
+				"turn/start": failingTimes(1, starts, startedTurn),
+			});
+			const session = new Session(dial);
+			session.start(location);
+			await openThread(session, "t1");
+			session.setThreadSandboxMode("read-only");
+			const failure = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "turn/start", failure.promise);
+			const sending = session.sendMessage("for t1", screenshot);
+			if (phase === "after") await session.selectThread("t2");
+			failure.resolve();
+			expect(await sending).toBe(false);
+			const retry = retryAction(session, "Try again");
+			if (phase === "before") await session.selectThread("t2");
+			await settle();
+			expect(session.activeThreadId).toBe("t2");
+			expect(starts).toHaveLength(1);
+
+			retry();
+			retry();
+			await vi.waitFor(() => {
+				expect(session.sentTexts).toEqual(["for t1"]);
+			});
+			await settle();
+			expect(starts).toHaveLength(2);
+			expect(starts[0]).toMatchObject({
+				threadId: "t1",
+				input: screenshotInput("for t1"),
+				sandboxPolicy: { type: "readOnly" },
+			});
+			expect(starts[1]).toEqual(starts[0]);
+			expect(session.activeThreadId).toBe("t2");
+			expect(session.running).toBe(false);
+			session.stop();
+		},
+	);
+
+	test("a send retry runs once and only a new failure offers another", async () => {
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("none", {
+			"turn/start": failingTimes(2, starts, startedTurn),
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const failure = "Unable to send message: network down.";
+		expect(await session.sendMessage("once", screenshot)).toBe(false);
+		const consumed = session.notices.find((entry) => entry.text === failure);
+		const first = retryAction(session, "Try again");
+		const attempt = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 0), "turn/start", attempt.promise);
+
+		first();
+		first();
+		expect(noticeTexts(session)).not.toContain(failure);
+		attempt.resolve();
+		await vi.waitFor(() => {
+			expect(noticeTexts(session)).toContain(failure);
+		});
+		await settle();
+		expect(starts).toHaveLength(2);
+		const offered = session.notices.filter((entry) => entry.text === failure);
+		expect(offered).toHaveLength(1);
+		expect(offered[0]?.id).not.toBe(consumed?.id);
+		expect(offered[0]?.actions.map((action) => action.label)).toEqual([
+			"Try again",
+		]);
+		const second = retryAction(session, "Try again");
+		first();
+		await settle();
+		expect(starts).toHaveLength(2);
+		expect(noticeTexts(session)).toContain(failure);
+
+		second();
+		second();
+		await vi.waitFor(() => {
+			expect(session.sentTexts).toEqual(["once"]);
+		});
+		first();
+		second();
+		await settle();
+		expect(starts).toHaveLength(3);
+		for (const start of starts) {
+			expect(start).toMatchObject({
+				threadId: "t1",
+				input: screenshotInput("once"),
+			});
+		}
+		expect(noticeTexts(session)).not.toContain(failure);
+		session.stop();
+	});
+
+	test("a steer retry on its running turn sends once", async () => {
+		const steers: JsonValue[] = [];
+		const { dial } = fakeDial("t1", {
+			"turn/steer": failingTimes(1, steers, { turnId: "turn-1" }),
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		await session.steerMessage("go left", screenshot);
+		const retry = retryAction(session, "Try again", steerFailure);
+		retry();
+		retry();
+		await vi.waitFor(() => {
+			expect(session.sentTexts).toEqual(["go left"]);
+		});
+		const steer = {
+			threadId: "t1",
+			expectedTurnId: "turn-1",
+			input: screenshotInput("go left"),
+		};
+		expect(steers).toEqual([steer, steer]);
+		expect(
+			noticeTexts(session).some((text) => text.startsWith(steerFailure)),
+		).toBe(false);
+		session.stop();
+	});
+
+	test.each(["no turn", "a new turn"])(
+		"a steer retry sends nothing when its turn ended and %s runs",
+		async (next) => {
+			const steers: JsonValue[] = [];
+			const { dial, ports } = fakeDial("t1", {
+				"turn/steer": failingTimes(1, steers, { turnId: "turn-2" }),
+			});
+			const session = new Session(dial);
+			session.start(location);
+			await openThread(session, "t1");
+			await session.steerMessage("go left");
+			const retry = retryAction(session, "Try again", steerFailure);
+			const port = portAt(ports, 0);
+			port.deliver(completion("t1", "turn-1"));
+			if (next === "a new turn") port.deliver(turnStarted("t1", "turn-2"));
+			expect(session.running).toBe(next === "a new turn");
+
+			retry();
+			retry();
+			await settle();
+			expect(steers).toHaveLength(1);
+			expect(noticeTexts(session)).toContain(endedTurn);
+			expect(
+				noticeTexts(session).some((text) => text.startsWith(steerFailure)),
+			).toBe(false);
+			session.stop();
+		},
+	);
+
+	test.each(["running", "ended", "replaced"])(
+		"a steer retry from another thread never reaches the open thread when its turn is %s",
+		async (state) => {
+			const steers: JsonValue[] = [];
+			const { dial, ports } = fakeDial("t1", {
+				"turn/steer": failingTimes(1, steers, { turnId: "turn-1" }),
+			});
+			const session = new Session(dial);
+			session.start(location);
+			await openThread(session, "t1");
+			const port = portAt(ports, 0);
+			const failure = Promise.withResolvers<void>();
+			holdMethod(port, "turn/steer", failure.promise);
+			const steering = session.steerMessage("go left");
+			await session.selectThread("t2");
+			port.deliver(turnStarted("t2", "turn-9"));
+			if (state !== "running") port.deliver(completion("t1", "turn-1"));
+			if (state === "replaced") port.deliver(turnStarted("t1", "turn-2"));
+			failure.resolve();
+			await steering;
+			expect(session.transcript.turnId).toBe("turn-9");
+			expect(session.running).toBe(true);
+
+			const retry = retryAction(session, "Try again", steerFailure);
+			retry();
+			retry();
+			await settle();
+			const steer = { threadId: "t1", expectedTurnId: "turn-1" };
+			expect(steers).toMatchObject(
+				state === "running" ? [steer, steer] : [steer],
+			);
+			expect(noticeTexts(session).includes(endedTurn)).toBe(
+				state !== "running",
+			);
+			session.stop();
+		},
+	);
+
+	test("a steer that fails before the resume shows its turn ended offers no send from another thread", async () => {
+		const steers: JsonValue[] = [];
+		let status = "inProgress";
+		const opening = Promise.withResolvers<void>();
+		const { dial, ports } = fakeDial(
+			"none",
+			{
+				"thread/resume": (params) => resumeWithTurn(params, status),
+				"turn/steer": failingTimes(1, steers, { turnId: "turn-1" }),
+			},
+			(index) => (index === 1 ? opening.promise : "open"),
+		);
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t1");
+		expect(session.running).toBe(true);
+		portAt(ports, 0).drop();
+		status = "completed";
+		await vi.advanceTimersByTimeAsync(1000);
+		const resumed = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 1), "thread/resume", resumed.promise);
+		opening.resolve();
+		await settle();
+		expect(session.connection).toBe("connected");
+		expect(session.running).toBe(true);
+		await session.steerMessage("go left");
+		expect(steers).toHaveLength(1);
+		const retry = retryAction(session, "Try again", steerFailure);
+		resumed.resolve();
+		await settle();
+		expect(session.transcript.turnStatus).toBe("completed");
+
+		await session.selectThread("t2");
+		retry();
+		retry();
+		await settle();
+		expect(steers).toHaveLength(1);
+		expect(noticeTexts(session)).toContain(endedTurn);
+		session.stop();
+	});
+
+	test.each(["completed", "inProgress"])(
+		"a steer retry kept from before a drop follows the resumed turn when it is %s",
+		async (resumedStatus) => {
+			const steers: JsonValue[] = [];
+			let status = "inProgress";
+			const { dial, ports } = fakeDial("none", {
+				"thread/resume": (params) => resumeWithTurn(params, status),
+				"turn/steer": failingTimes(1, steers, { turnId: "turn-1" }),
+			});
+			const session = new Session(dial);
+			await startConnected(session);
+			await session.selectThread("t1");
+			await session.steerMessage("go left");
+			const retry = retryAction(session, "Try again", steerFailure);
+			portAt(ports, 0).drop();
+			status = resumedStatus;
+			await vi.advanceTimersByTimeAsync(1000);
+			await settle();
+			expect(session.connection).toBe("connected");
+			expect(session.transcript.turnStatus).toBe(resumedStatus);
+
+			await session.selectThread("t2");
+			retry();
+			retry();
+			await settle();
+			const steer = { threadId: "t1", expectedTurnId: "turn-1" };
+			const running = resumedStatus === "inProgress";
+			expect(steers).toMatchObject(running ? [steer, steer] : [steer]);
+			expect(noticeTexts(session).includes(endedTurn)).toBe(!running);
+			session.stop();
+		},
+	);
+
+	test.each([
+		["thread/resume", "no turn"],
+		["thread/resume", "a new turn"],
+		["thread/read", "no turn"],
+		["thread/read", "a new turn"],
+	])(
+		"a late %s reply cannot revive a turn that ended before %s started",
+		async (method, next) => {
+			const steers: JsonValue[] = [];
+			const { dial, ports } = fakeDial("none", {
+				[method]: (params: JsonValue) => resumeWithTurn(params, "inProgress"),
+				"turn/steer": failingTimes(1, steers, { turnId: "turn-1" }),
+			});
+			const session = new Session(dial);
+			await startConnected(session);
+			await session.selectThread("t1");
+			expect(session.running).toBe(true);
+			await session.steerMessage("go left");
+			const retry = retryAction(session, "Try again", steerFailure);
+			const port = portAt(ports, 0);
+			const reply = Promise.withResolvers<void>();
+			holdMethod(port, method, reply.promise);
+			const selecting = session.selectThread("t1");
+			await settle();
+			expect(session.loadingTranscript).toBe(true);
+			port.deliver(completion("t1", "turn-1"));
+			if (next === "a new turn") port.deliver(turnStarted("t1", "turn-2"));
+			reply.resolve();
+			await selecting;
+
+			await session.selectThread("t2");
+			retry();
+			retry();
+			await settle();
+			expect(steers).toHaveLength(1);
+			expect(noticeTexts(session)).toContain(endedTurn);
+			session.stop();
+		},
+	);
 });
 
 function turnNotice(
