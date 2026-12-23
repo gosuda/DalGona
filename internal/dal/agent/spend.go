@@ -52,7 +52,6 @@ type spendActiveUsage struct {
 type CachedSessionSpend struct {
 	headSeq uint64
 	forkOf  string
-	allKeys map[spendUsageKey]struct{}
 	active  []spendActiveUsage
 }
 
@@ -105,21 +104,15 @@ func (c *SpendCache) publish(id string, entry *CachedSessionSpend) {
 }
 
 func SummarizeSessionEvents(records []event.Seqd, headSeq uint64) *CachedSessionSpend {
-	entry := &CachedSessionSpend{allKeys: make(map[spendUsageKey]struct{})}
+	entry := &CachedSessionSpend{}
 	for i, rec := range records {
 		if headSeq != 0 && (rec.Seq > headSeq || rec.Seq != entry.headSeq+1) {
 			records = records[:i]
 			break
 		}
 		entry.headSeq = rec.Seq
-		switch e := rec.Event.(type) {
-		case event.SessionCreated:
-			entry.forkOf = e.ForkOf
-		case event.AssistantMessage:
-			key := spendUsageKey{turnID: e.TurnID, itemID: e.ItemID}
-			if e.Usage != (event.Usage{}) && key != (spendUsageKey{}) {
-				entry.allKeys[key] = struct{}{}
-			}
+		if created, ok := rec.Event.(event.SessionCreated); ok {
+			entry.forkOf = created.ForkOf
 		}
 	}
 	entry.active = collectActiveUsage(event.ActivePath(records))
@@ -150,8 +143,40 @@ func collectActiveUsage(path []event.Seqd) []spendActiveUsage {
 	return out
 }
 
+type spendLineages map[string]string
+
+func joinSpendLineages(sessions map[string]*CachedSessionSpend) spendLineages {
+	lineages := spendLineages{}
+	for id, sess := range sessions {
+		if sess == nil || sess.forkOf == "" {
+			continue
+		}
+		if child, parent := lineages.root(id), lineages.root(sess.forkOf); child != parent {
+			lineages[child] = parent
+		}
+	}
+	return lineages
+}
+
+func (l spendLineages) root(id string) string {
+	for next, ok := l[id]; ok; next, ok = l[id] {
+		if above, found := l[next]; found {
+			l[id] = above
+		}
+		id = next
+	}
+	return id
+}
+
+type spendMessageKey struct {
+	lineage string
+	usage   spendUsageKey
+}
+
 type spendAccumulator struct {
 	cfg        config.Config
+	lineages   spendLineages
+	counted    map[spendMessageKey]struct{}
 	byModel    map[spendModelKey]*ModelSpend
 	byProvider map[string]int64
 	byThread   map[string]int64
@@ -161,31 +186,44 @@ type spendAccumulator struct {
 func ReduceSpend(sessions map[string]*CachedSessionSpend, cfg config.Config, threadID string) SpendLedger {
 	acc := &spendAccumulator{
 		cfg:        cfg,
+		lineages:   joinSpendLineages(sessions),
+		counted:    make(map[spendMessageKey]struct{}),
 		byModel:    make(map[spendModelKey]*ModelSpend),
 		byProvider: make(map[string]int64),
 		byThread:   make(map[string]int64),
 	}
 	for _, id := range slices.Sorted(maps.Keys(sessions)) {
-		acc.addSession(id, sessions[id], sessions)
+		acc.addSession(id, sessions[id])
 	}
 	return acc.finish(threadID)
 }
 
-func (a *spendAccumulator) addSession(id string, sess *CachedSessionSpend, sessions map[string]*CachedSessionSpend) {
+func (a *spendAccumulator) addSession(id string, sess *CachedSessionSpend) {
 	if sess == nil {
 		return
 	}
+	lineage := a.lineages.root(id)
 	for _, item := range sess.active {
-		prov, bare := splitSpendModel(item.model)
 		micros, priced := spendItemCost(a.cfg, item.model, item.usage)
 		if priced {
 			a.byThread[id] = addSaturatingMicros(a.byThread[id], micros)
 		}
-		if isInheritedUsage(sessions, sess.forkOf, item.key) {
+		if a.countedInLineage(lineage, item.key) {
 			continue
 		}
+		prov, bare := splitSpendModel(item.model)
 		a.addCrossThreadItem(prov, bare, item.usage, micros, priced)
 	}
+}
+
+func (a *spendAccumulator) countedInLineage(lineage string, usage spendUsageKey) bool {
+	if usage == (spendUsageKey{}) {
+		return false
+	}
+	key := spendMessageKey{lineage: lineage, usage: usage}
+	_, counted := a.counted[key]
+	a.counted[key] = struct{}{}
+	return counted
 }
 
 func (a *spendAccumulator) addCrossThreadItem(prov, bare string, usage event.Usage, micros int64, priced bool) {
@@ -233,25 +271,6 @@ func spendItemCost(cfg config.Config, modelID string, usage event.Usage) (int64,
 		CacheRead: usage.CacheRead, CacheWrite: usage.CacheWrite,
 	}
 	return price.CostMicros(counts), true
-}
-
-func isInheritedUsage(sessions map[string]*CachedSessionSpend, forkOf string, key spendUsageKey) bool {
-	if forkOf == "" || (key.turnID == "" && key.itemID == "") {
-		return false
-	}
-	seen := map[string]bool{}
-	for cur := forkOf; cur != "" && !seen[cur]; {
-		seen[cur] = true
-		parent, ok := sessions[cur]
-		if !ok {
-			return false
-		}
-		if _, found := parent.allKeys[key]; found {
-			return true
-		}
-		cur = parent.forkOf
-	}
-	return false
 }
 
 func splitSpendModel(id string) (string, string) {

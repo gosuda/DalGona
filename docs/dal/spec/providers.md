@@ -273,6 +273,13 @@ Network failures, timeouts, auth refusals, missing credentials, and unexpected s
 The spend ledger in `internal/dal/agent` MUST aggregate journal `assistant.message` token usage by provider, model, and thread.
 Spend pricing MUST use `config.ModelPrice` overrides before built-in model prices.
 USD totals MUST use exact integer micro-USD arithmetic formatted to four decimal places.
+
+A lineage is the set of threads that `fork_of` links connect. A message identity is the `turn_id` and `item_id` of one `assistant.message`.
+
+The thread spend MUST price every message on the active path of that thread, including messages copied by a fork. The total spend MUST price the union of message identities on the active paths of each lineage.
+
+A message on at least one active path of a lineage MUST count once. A message on no active path MUST count zero. Unrelated lineages MUST count separately. A message with no `turn_id` and no `item_id` MUST count on every active path that holds it. Model rows and provider totals MUST follow the same rule as the total spend.
+
 The usage RPC MUST report the selected thread's cost and the total without counting inherited fork usage twice.
 
 For a nonzero thread head, usage MUST include only events through that sequence.
