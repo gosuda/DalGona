@@ -91,6 +91,10 @@ type (
 		Spill      *OutputSpill
 		Keywords   []KeywordMatch
 		Images     []ItemImage
+		Target     string
+		Diagnostic string
+		Questions  int
+		Resolution string
 	}
 	OutputSpill struct {
 		Path   string `json:"path"`

@@ -595,7 +595,7 @@ func (h *Host) maskedBlob(data []byte) (*event.BlobRef, error) {
 }
 
 func (w *worker) maskStartedArgs(p *prepared) (jsontext.Value, error) {
-	if p.call.Name == "ask" {
+	if p.call.Name == asktool.Name {
 		return jsontext.Value("{}"), nil
 	}
 	args, err := w.maskStoredArgs(p.args)
@@ -603,6 +603,17 @@ func (w *worker) maskStartedArgs(p *prepared) (jsontext.Value, error) {
 		return nil, errors.New("post: masking failed")
 	}
 	return args, err
+}
+
+func askedQuestions(p *prepared) int {
+	if p.call.Name != asktool.Name {
+		return 0
+	}
+	questions, err := asktool.Parse(p.args)
+	if err != nil {
+		return 0
+	}
+	return len(questions)
 }
 
 func (w *worker) startedFileChange(file tool.FileChange) (event.FileChange, error) {
@@ -657,6 +668,7 @@ func (w *worker) started(p *prepared, files []tool.FileChange) (event.ToolStarte
 		sum := sha256.Sum256(p.args)
 		started.ArgsSHA = hex.EncodeToString(sum[:])
 	}
+	started.Questions = askedQuestions(p)
 	for _, file := range files {
 		change, err := w.startedFileChange(file)
 		if err != nil {

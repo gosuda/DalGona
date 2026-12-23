@@ -113,6 +113,7 @@ type Result struct {
 	ExitCode            *int
 	Path                string
 	Failure             FailureKind
+	Resolution          string
 	ObservedOutputBytes int64 `json:"-"`
 	OutputTruncated     bool  `json:"-"`
 }

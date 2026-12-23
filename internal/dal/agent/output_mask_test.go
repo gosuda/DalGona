@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
+	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 	"github.com/gosuda/dalgona/internal/dal/tool/exec"
 )
@@ -91,6 +92,36 @@ func TestLiveExecDoesNotRelayAfterUnseenBytes(t *testing.T) {
 	assertLiveDelta(t, w.t, "known\n")
 	readVerifiedPage(t, tee, int64(len("known\nunseen\n")), int64(len("otherwise ordinary\n")))
 	assertLiveDelta(t, w.t, "")
+}
+
+func TestLiveExecMaskingMatchesWholeBufferAtEverySplit(t *testing.T) {
+	const literal = "split-probe-head\nsplit-probe-tail"
+	const key = "-----BEGIN " + "RSA PRIVATE KEY-----\nsplit-probe-body\n-----END " + "RSA PRIVATE KEY-----\n"
+	t.Setenv("DAL_LIVE_SPLIT_PASSWORD", literal)
+	raw := "start\nkey=" + literal + " end\n" + key + "plain 한𝄞 line\n"
+	w, _ := spillTestWorker(t)
+	fresh := func() *auth.Store {
+		store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return store
+	}
+	whole, err := fresh().MaskWithError(raw)
+	if err != nil || strings.Contains(whole, "split-probe") {
+		t.Fatalf("whole-buffer mask = %q, %v", whole, err)
+	}
+	for cut := 0; cut <= len(raw); cut++ {
+		w.t.host.cfg.Auth = fresh()
+		tee := prepareLiveExec(w, raw)
+		readVerifiedPage(t, tee, 0, int64(cut))
+		readVerifiedPage(t, tee, int64(cut), int64(len(raw)-cut))
+		final, err := completeLiveExec(t, w, tee, raw, nil)
+		live := strings.Join(drained(w.t), "")
+		if err != nil || final.Output != whole || live != whole {
+			t.Fatalf("split %d: live %q, final %q, error %v, want %q", cut, live, final.Output, err, whole)
+		}
+	}
 }
 
 func liveExecFixture(t *testing.T, raw string) (*worker, *outputTee) {

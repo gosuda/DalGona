@@ -10,6 +10,8 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/tool/ask"
 )
 
+const privateAskClosed = "Private question closed."
+
 func toolKind(tool, class string) string {
 	switch class {
 	case "exec":
@@ -39,16 +41,24 @@ func toolKindByName(tool string) string {
 
 func projectToolResult(it *rpc.Item, e event.ToolCompleted) {
 	if it.Type == rpc.KindDynamic && it.Tool == ask.Name {
-		switch {
-		case e.Output == "Private question closed.", e.Output == ask.TextRestarted, e.Output == ask.TextInterrupted:
-			it.Output = e.Output
-		case e.Recovered == "interrupted", e.Recovered == "skipped":
-			it.Output = e.Recovered
-		}
+		projectAskResult(it, e)
 		return
 	}
 	it.Output, it.ExitCode = e.Output, e.ExitCode
 	it.Spill = outputSpill(e.Spill)
+}
+
+func projectAskResult(it *rpc.Item, e event.ToolCompleted) {
+	it.Resolution = e.Resolution
+	if e.Recovered == "interrupted" {
+		it.Resolution = ask.ResolutionInterrupted
+	}
+	switch {
+	case e.Output == privateAskClosed, e.Output == ask.TextRestarted, e.Output == ask.TextInterrupted:
+		it.Output = e.Output
+	case e.Recovered == "interrupted", e.Recovered == "skipped":
+		it.Output = e.Recovered
+	}
 }
 
 func splitCommandDelta(text string) (string, string) {

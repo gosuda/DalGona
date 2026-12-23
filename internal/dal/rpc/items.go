@@ -68,6 +68,7 @@ func (it Item) Encode(o *Writer) {
 	case KindDynamic:
 		it.writeDynamic(o)
 	}
+	it.writeRecord(o)
 	o.Close()
 }
 
@@ -209,19 +210,69 @@ func (f *evalFailure) errorMember(name string, d *jsontext.Decoder) error {
 	return err
 }
 
-func (it Item) dynamicOutput() string {
-	if it.Tool != "eval" || it.Status != StatusFailed {
-		return it.Output
-	}
+func readEvalFailure(output string) (evalFailure, bool) {
 	var f evalFailure
-	d := jsontext.NewDecoder(strings.NewReader(it.Output))
+	d := jsontext.NewDecoder(strings.NewReader(output))
 	if ReadMembers(d, f.member) != nil || d.PeekKind() != 0 || f.status != StatusFailed || f.message == "" {
-		return it.Output
+		return evalFailure{}, false
 	}
 	if f.stage != "" && f.stage != "run" {
 		f.message = f.stage + ": " + f.message
 	}
+	return f, true
+}
+
+func (it Item) dynamicOutput() string {
+	if it.Tool != "eval" || it.Status != StatusFailed {
+		return it.Output
+	}
+	f, ok := readEvalFailure(it.Output)
+	if !ok {
+		return it.Output
+	}
 	return strings.Join(append(f.lines, f.message), "\n")
+}
+
+func (it Item) FailureText() (string, bool) {
+	if it.Type != KindDynamic {
+		return it.Output, false
+	}
+	switch it.Tool {
+	case "eval":
+		f, ok := readEvalFailure(it.Output)
+		return it.structuredFailure(f.message, ok)
+	case "task":
+		message := readTaskError(it.Output)
+		return it.structuredFailure(message, message != "")
+	}
+	return it.Output, false
+}
+
+func (it Item) structuredFailure(message string, decoded bool) (string, bool) {
+	switch {
+	case decoded:
+		return message, true
+	case it.Spill != nil:
+		return "", false
+	}
+	return it.Output, false
+}
+
+func readTaskError(output string) string {
+	var message string
+	d := jsontext.NewDecoder(strings.NewReader(output))
+	err := ReadMembers(d, func(name string, d *jsontext.Decoder) error {
+		if name != "error" || d.PeekKind() != '"' {
+			return d.SkipValue()
+		}
+		v, err := ReadString(d)
+		message = v
+		return err
+	})
+	if err != nil {
+		return ""
+	}
+	return message
 }
 
 func (it Item) writeDuration(o *Writer) {
@@ -252,6 +303,15 @@ func (it Item) writeKeywords(o *Writer) {
 		match.Encode(o)
 	}
 	o.CloseArray()
+}
+
+func (it Item) writeRecord(o *Writer) {
+	o.OptStr("target", it.Target)
+	o.OptStr("diagnostic", it.Diagnostic)
+	if it.Questions > 0 {
+		o.Int("questionCount", int64(it.Questions))
+	}
+	o.OptStr("resolution", it.Resolution)
 }
 
 func toolStatus(status string) string {
@@ -332,6 +392,8 @@ func (s *itemDecoder) typed(name string, d *jsontext.Decoder) (bool, error) {
 		return true, s.it.readSpill(d)
 	case "keywords":
 		return true, s.it.readKeywords(d)
+	case "questionCount":
+		return true, s.it.readQuestions(d)
 	}
 	return false, nil
 }
@@ -353,6 +415,9 @@ var itemStringFields = map[string]func(*Item) *string{
 	"aggregatedOutput": func(it *Item) *string { return &it.Output },
 	"server":           func(it *Item) *string { return &it.Server },
 	"tool":             func(it *Item) *string { return &it.Tool },
+	"target":           func(it *Item) *string { return &it.Target },
+	"diagnostic":       func(it *Item) *string { return &it.Diagnostic },
+	"resolution":       func(it *Item) *string { return &it.Resolution },
 }
 
 func (it *Item) stringField(name string) *string {
@@ -380,6 +445,12 @@ func (it *Item) readDuration(d *jsontext.Decoder) error {
 	ms, err := ReadInt(d)
 	value := int64(ms)
 	it.DurationMs = &value
+	return err
+}
+
+func (it *Item) readQuestions(d *jsontext.Decoder) error {
+	n, err := ReadInt(d)
+	it.Questions = n
 	return err
 }
 

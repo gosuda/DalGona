@@ -399,6 +399,9 @@ func toolStartedMembers(e ToolStarted) []member {
 	}
 	fields = optionalString(fields, "command", e.Command)
 	fields = optionalString(fields, "cwd", e.Cwd)
+	if e.Questions > 0 {
+		fields = append(fields, field("questions", intValue(e.Questions)))
+	}
 	return timeField(fields, "started_at", e.StartedAt)
 }
 
@@ -422,6 +425,7 @@ func toolCompletedMembers(e ToolCompleted) []member {
 		field("output", stringValue(e.Output)), field("recovered", stringValue(e.Recovered)),
 	}
 	fields = optionalString(fields, "failure", e.Failure)
+	fields = optionalString(fields, "resolution", e.Resolution)
 	if e.Spill != nil {
 		fields = append(fields, field("spill", spillValue(*e.Spill)))
 	}

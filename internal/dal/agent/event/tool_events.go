@@ -20,6 +20,7 @@ type ToolStarted struct {
 	Files     []FileChange
 	Command   string
 	Cwd       string
+	Questions int
 	StartedAt time.Time
 }
 
@@ -44,6 +45,9 @@ func (e ToolStarted) Validate() error {
 	}
 	if err := e.validateCommandLine(); err != nil {
 		return err
+	}
+	if e.Questions < 0 {
+		return errors.New("questions must not be negative")
 	}
 	return validateFileChanges(e.Files)
 }
@@ -108,6 +112,7 @@ type ToolCompleted struct {
 	ExitCode    *int
 	Recovered   string
 	Failure     string
+	Resolution  string
 	Meta        jsontext.Value
 	CompletedAt time.Time
 }
@@ -124,6 +129,9 @@ func (e ToolCompleted) Validate() error {
 		return err
 	}
 	if err := oneOf("failure", e.Failure, "", "internal"); err != nil {
+		return err
+	}
+	if err := oneOf("resolution", e.Resolution, "", "answered", "skipped", "dismissed", "timedOut", "interrupted", "declined"); err != nil {
 		return err
 	}
 	return optionalRawJSON("meta", e.Meta)

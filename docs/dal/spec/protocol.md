@@ -431,6 +431,37 @@ When a subscription closes because the subscriber was slow, the server MUST subs
 
 A `userMessage` item MUST carry `keywords` when its prompt fired notices. Each entry MUST hold the match that `dalgona/keywords/match` returns for that prompt, with its `byteRange` into the item text. The server MUST match keywords without checking required tools until the thread has resolved its tools.
 
+### Tool records
+
+The server derives the record fields of a tool item once, and a client MUST show them instead of deriving them. Each field is optional, and a client MUST accept an item without it.
+
+| Field | Items | Value |
+|---|---|---|
+| `target` | tool items except `ask` | One line that names the path, command or address of the call. |
+| `diagnostic` | `failed` or `declined` items | The first line that explains the failure. |
+| `questionCount` | `ask` items | The number of offered questions. |
+| `resolution` | `ask` items | `answered`, `skipped`, `dismissed`, `timedOut`, `interrupted` or `declined`. |
+
+The server MUST mask `target` and `diagnostic` as it masks tool output.
+
+For `commandExecution`, `target` is the first non-blank line of `command`. For `fileChange`, it is the first changed path, or the first proposed path when no change exists. For other items, the server MUST read the argument that the table below names. For a search, `pattern` comes before `path`.
+
+| Tools | Argument |
+|---|---|
+| `read`, `read_file`, `write`, `edit`, `ls`, `list`, `list_dir` | `path` |
+| `search`, `grep`, `glob`, `find` | `pattern`, then `path` |
+| `web_fetch` | `url` |
+| `websearch`, `thread_search` | `query` |
+| `task` | `prompt` |
+
+`target` is absent exactly when `command`, `changes`, `arguments.paths` and the inline arguments give these rules no value. Inline arguments are those that the journal does not store as a blob. The server MUST NOT load an argument blob to find `target`. No rule gives a `target` to an `ask` item or to an unlisted `dynamicToolCall` or `mcpToolCall` tool.
+
+The server MUST limit `target` to 1024 bytes and `diagnostic` to 200 bytes. A cut value ends with `[truncated]`.
+
+`diagnostic` is the first non-blank output line that is not a snapshot header. The server MUST remove escape sequences before it picks and cuts that line. For a failed `eval` it comes from the error message, and for `task` from the error text. A spilled `eval` or `task` whose retained output does not parse MUST NOT carry it. A spilled `commandExecution` MUST NOT carry it, because the retained tail does not start at the first line. A private `ask` output MUST NOT supply it.
+
+The server MUST send `item/started` for an `ask` item after its `tool.started` record, so that the item carries `questionCount`.
+
 ## Clients
 
 `dal` and `dalgona` share one command line (`internal/dal/app` `RunCLI`):

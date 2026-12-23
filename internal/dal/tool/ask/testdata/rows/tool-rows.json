@@ -1,0 +1,248 @@
+{
+  "rows": [
+    {
+      "case": "run-ok",
+      "item": {
+        "type": "commandExecution",
+        "id": "run-ok",
+        "command": "echo ready",
+        "commandActions": [],
+        "cwd": "/work/app",
+        "source": "agent",
+        "status": "completed",
+        "aggregatedOutput": "ready\n",
+        "exitCode": 0,
+        "durationMs": 1200,
+        "target": "echo ready"
+      }
+    },
+    {
+      "case": "run-fail",
+      "item": {
+        "type": "commandExecution",
+        "id": "run-fail",
+        "command": "stat {{secret:DAL_FIXTURE_TOKEN}}",
+        "commandActions": [],
+        "cwd": "/work/app",
+        "source": "agent",
+        "status": "failed",
+        "aggregatedOutput": "stat: cannot statx '{{secret:DAL_FIXTURE_TOKEN}}': No such file or directory\n",
+        "exitCode": 1,
+        "durationMs": 1200,
+        "target": "stat {{secret:DAL_FIXTURE_TOKEN}}",
+        "diagnostic": "stat: cannot statx '{{secret:DAL_FIXTURE_TOKEN}}': No such file or directory"
+      }
+    },
+    {
+      "case": "read-ok",
+      "item": {
+        "type": "dynamicToolCall",
+        "id": "read-ok",
+        "tool": "read",
+        "arguments": {
+          "path": "a.txt"
+        },
+        "status": "completed",
+        "durationMs": 1200,
+        "success": true,
+        "contentItems": [
+          {
+            "type": "inputText",
+            "text": "1:one\n2:two\n[a.txt#0B3E8897]\n[a.txt#7F6E]\n[a.txt@rf70d3df147faa41a23dd2119b1be659c.1]\n"
+          }
+        ],
+        "target": "a.txt"
+      }
+    },
+    {
+      "case": "read-missing",
+      "item": {
+        "type": "dynamicToolCall",
+        "id": "read-missing",
+        "tool": "read",
+        "arguments": {
+          "path": "missing.txt"
+        },
+        "status": "failed",
+        "durationMs": 1200,
+        "success": false,
+        "contentItems": [
+          {
+            "type": "inputText",
+            "text": "read: cannot inspect missing.txt: lstat /work/app/missing.txt: no such file or directory"
+          }
+        ],
+        "target": "missing.txt",
+        "diagnostic": "read: cannot inspect missing.txt: lstat /work/app/missing.txt: no such file or directory"
+      }
+    },
+    {
+      "case": "edit-ok",
+      "item": {
+        "type": "fileChange",
+        "id": "edit-ok",
+        "changes": [
+          {
+            "path": "a.txt",
+            "kind": {
+              "type": "update"
+            },
+            "diff": "--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,2 @@\n-one\n+uno\n two\n",
+            "additions": 1,
+            "deletions": 1
+          }
+        ],
+        "status": "completed",
+        "target": "a.txt"
+      }
+    },
+    {
+      "case": "edit-fail",
+      "item": {
+        "type": "fileChange",
+        "id": "edit-fail",
+        "changes": [],
+        "status": "declined",
+        "arguments": {
+          "paths": [
+            "a.txt"
+          ]
+        },
+        "aggregatedOutput": "patch: changes[0]: old is not in a.txt. Copy it again or read the file",
+        "target": "a.txt",
+        "diagnostic": "patch: changes[0]: old is not in a.txt. Copy it again or read the file"
+      }
+    },
+    {
+      "case": "ask-waiting",
+      "item": {
+        "type": "dynamicToolCall",
+        "id": "ask-restart",
+        "tool": "ask",
+        "arguments": {},
+        "status": "inProgress",
+        "questionCount": 2
+      }
+    },
+    {
+      "case": "ask-answered",
+      "item": {
+        "type": "dynamicToolCall",
+        "id": "ask-answered",
+        "tool": "ask",
+        "arguments": {},
+        "status": "completed",
+        "durationMs": 1200,
+        "success": true,
+        "contentItems": [
+          {
+            "type": "inputText",
+            "text": "Private question closed."
+          }
+        ],
+        "questionCount": 2,
+        "resolution": "answered"
+      }
+    },
+    {
+      "case": "ask-skipped",
+      "item": {
+        "type": "dynamicToolCall",
+        "id": "ask-skipped",
+        "tool": "ask",
+        "arguments": {},
+        "status": "completed",
+        "durationMs": 1200,
+        "success": true,
+        "contentItems": [
+          {
+            "type": "inputText",
+            "text": "Private question closed."
+          }
+        ],
+        "questionCount": 2,
+        "resolution": "skipped"
+      }
+    },
+    {
+      "case": "ask-dismissed",
+      "item": {
+        "type": "dynamicToolCall",
+        "id": "ask-dismissed",
+        "tool": "ask",
+        "arguments": {},
+        "status": "completed",
+        "durationMs": 1200,
+        "success": true,
+        "contentItems": [
+          {
+            "type": "inputText",
+            "text": "Private question closed."
+          }
+        ],
+        "questionCount": 1,
+        "resolution": "dismissed"
+      }
+    },
+    {
+      "case": "ask-declined",
+      "item": {
+        "type": "dynamicToolCall",
+        "id": "ask-declined",
+        "tool": "ask",
+        "arguments": {},
+        "status": "failed",
+        "durationMs": 1200,
+        "success": false,
+        "contentItems": [
+          {
+            "type": "inputText",
+            "text": "Private question closed."
+          }
+        ],
+        "questionCount": 1,
+        "resolution": "declined"
+      }
+    },
+    {
+      "case": "ask-timed-out",
+      "item": {
+        "type": "dynamicToolCall",
+        "id": "ask-timed-out",
+        "tool": "ask",
+        "arguments": {},
+        "status": "completed",
+        "durationMs": 1200,
+        "success": true,
+        "contentItems": [
+          {
+            "type": "inputText",
+            "text": "Private question closed."
+          }
+        ],
+        "questionCount": 1,
+        "resolution": "timedOut"
+      }
+    },
+    {
+      "case": "ask-interrupted",
+      "item": {
+        "type": "dynamicToolCall",
+        "id": "ask-interrupted",
+        "tool": "ask",
+        "arguments": {},
+        "status": "failed",
+        "durationMs": 1200,
+        "success": false,
+        "contentItems": [
+          {
+            "type": "inputText",
+            "text": "Private question closed."
+          }
+        ],
+        "questionCount": 1,
+        "resolution": "interrupted"
+      }
+    }
+  ]
+}

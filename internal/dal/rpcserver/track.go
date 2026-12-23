@@ -476,15 +476,18 @@ func (t *tracker) toolItem(call event.ToolCall, class string, files []event.File
 	}
 	if it.Type == rpc.KindFileChange {
 		it.Changes = t.fileChanges(files)
+		it.Target = t.changeTarget(call, it.Changes)
 		return it
 	}
 	if it.Type == rpc.KindCommand {
 		line = t.commandLine(call, line)
 		it.Command = t.commandField(line.command)
 		it.Cwd = t.commandField(cmp.Or(line.cwd, t.created.Cwd))
+		it.Target = firstContentLine(it.Command, targetLimit)
 		return it
 	}
 	it.Arguments = t.itemArgs(call)
+	it.Target = t.argumentTarget(call)
 	if it.Type == rpc.KindMCP {
 		it.Server, it.Tool, _ = strings.Cut(call.Name, "__")
 	}
@@ -564,6 +567,7 @@ func (t *tracker) toolStarted(_ uint64, ev event.Event) {
 	call := event.ToolCall{ID: e.CallID, Name: e.Tool, Args: e.Args, ArgsBlob: e.ArgsBlob}
 	delete(t.blobs, e.CallID)
 	fresh := t.toolItem(call, e.Class, e.Files, commandLine{command: e.Command, cwd: e.Cwd})
+	fresh.Questions = e.Questions
 	t.executions[e.CallID] = toolExecution{started: e.StartedAt}
 	t.calls[e.CallID] = call
 	if it, ok := t.items[e.CallID]; ok {
@@ -587,6 +591,7 @@ func (t *tracker) toolCompleted(_ uint64, ev event.Event) {
 		it.DurationMs = new(e.CompletedAt.Sub(run.started).Milliseconds())
 	}
 	projectToolResult(it, e)
+	it.Diagnostic = t.diagnostic(it)
 	turnID := t.currentTurn()
 	t.complete(turnID, it)
 	if e.OK && it.Type == rpc.KindDynamic && it.Tool == "todo" {
@@ -686,6 +691,7 @@ func (t *tracker) setToolStatus(it *rpc.Item, e event.ToolCompleted, started boo
 		if it.Type == rpc.KindFileChange {
 			it.Changes = nil
 			it.Arguments = t.declinedTargets(t.calls[e.CallID])
+			it.Target = cmp.Or(declinedTarget(it.Arguments), it.Target)
 		}
 	default:
 		it.Status = rpc.StatusFailed
@@ -770,7 +776,9 @@ func (t *tracker) approvalRequested(_ uint64, ev event.Event) {
 	if e.Class != "" {
 		t.classes[e.CallID] = e.Class
 	}
-	t.openCall(e.CallID)
+	if t.calls[e.CallID].Name != ask.Name {
+		t.openCall(e.CallID)
+	}
 	t.setStatus("active", "waitingOnApproval")
 }
 

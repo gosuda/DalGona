@@ -23,6 +23,10 @@ The agent MUST write `command` and `cwd` on each `tool.started` record of class 
 
 Native history MUST show the command and the working directory of a command item from these fields. It MUST NOT load `args_blob` for them. The arguments MUST stay a blob reference. A record without `command` is an older record. Only for an older record, native history MUST read the command and the working directory from the arguments. When the record has no working directory, native history MUST show the `cwd` of `session.created`. A `thread/read` reply MUST read the full command from the arguments.
 
+### Ask fields
+
+The agent MUST write `questions` on each `tool.started` record of an `ask` call with valid arguments. The agent MUST write `resolution` on each `tool.completed` record of an `ask` call that returned a result. Both fields are optional. A record without them is valid, and a reader MUST NOT derive them from output text.
+
 ### Script errors
 
 The `error` field of `script.effect` and `script.completed` MUST hold at most 64 KiB. The producer MUST cut a longer error to 64 KiB on a rune boundary, so that a long error never makes an append fail. The cut error MUST end with `[truncated]`, and the marker counts inside the bound. The decoder MUST cut an older error that exceeds the bound in the same way.
