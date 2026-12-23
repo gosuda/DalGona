@@ -36,6 +36,23 @@ var (
 
 const UndoModeUnknown = "unknown"
 
+type UndoDriftError struct {
+	Restored bool
+	cause    error
+}
+
+func (e *UndoDriftError) Error() string { return e.cause.Error() }
+
+func (e *UndoDriftError) Unwrap() error { return e.cause }
+
+type UndoIncompleteError struct {
+	cause error
+}
+
+func (e *UndoIncompleteError) Error() string { return e.cause.Error() }
+
+func (e *UndoIncompleteError) Unwrap() error { return e.cause }
+
 type UndoFileEntry struct {
 	Path        string
 	RestoredSHA string
@@ -317,7 +334,7 @@ func (t *Thread) verifyUndoTargets(ctx context.Context, v view, targets []undoTa
 	for _, target := range targets {
 		plan, err := t.verifySingleUndoTarget(ctx, target)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, t.describeDrift(ctx, targets, err)
 		}
 		if plan.remove && !plan.before.existed {
 			continue
@@ -331,6 +348,27 @@ func (t *Thread) verifyUndoTargets(ctx context.Context, v view, targets []undoTa
 	return plans, entries, nil
 }
 
+func (t *Thread) describeDrift(ctx context.Context, targets []undoTarget, err error) error {
+	if !errors.Is(err, ErrUndoFileDrift) {
+		return err
+	}
+	return &UndoDriftError{Restored: t.alreadyRestored(ctx, targets), cause: err}
+}
+
+func (t *Thread) alreadyRestored(ctx context.Context, targets []undoTarget) bool {
+	for _, target := range targets {
+		absPath, err := resolveUndoPath(t.created.Cwd, target.path)
+		if err != nil {
+			return false
+		}
+		live, err := t.verifyLiveSHA(ctx, absPath, target.path, target.firstPreSHA)
+		if err != nil || (live.existed && target.removalMode != nil && live.perm != *target.removalMode) {
+			return false
+		}
+	}
+	return true
+}
+
 type liveUndoState struct {
 	data    []byte
 	existed bool
@@ -342,7 +380,7 @@ func (t *Thread) verifySingleUndoTarget(ctx context.Context, target undoTarget) 
 	if err != nil {
 		return undoPlan{}, err
 	}
-	live, err := t.verifyLivePostSHA(ctx, absPath, target.path, target.lastPostSHA)
+	live, err := t.verifyLiveSHA(ctx, absPath, target.path, target.lastPostSHA)
 	if err != nil {
 		return undoPlan{}, err
 	}
@@ -384,8 +422,8 @@ func (p undoPlan) modeLabel() string {
 	return fmt.Sprintf("%04o", fsutil.UnixMode(*p.perm))
 }
 
-func (t *Thread) verifyLivePostSHA(ctx context.Context, absPath, relPath, wantPostSHA string) (liveUndoState, error) {
-	if wantPostSHA == "" {
+func (t *Thread) verifyLiveSHA(ctx context.Context, absPath, relPath, wantSHA string) (liveUndoState, error) {
+	if wantSHA == "" {
 		_, err := t.runner.Stat(ctx, absPath)
 		if errors.Is(err, os.ErrNotExist) {
 			return liveUndoState{}, nil
@@ -396,7 +434,7 @@ func (t *Thread) verifyLivePostSHA(ctx context.Context, absPath, relPath, wantPo
 	if err != nil {
 		return liveUndoState{}, fmt.Errorf("%w: %s: %w", ErrUndoFileDrift, relPath, err)
 	}
-	if snapshot.Digest(live) != wantPostSHA {
+	if snapshot.Digest(live) != wantSHA {
 		return liveUndoState{}, fmt.Errorf("%w: %s", ErrUndoFileDrift, relPath)
 	}
 	info, err := t.runner.Stat(ctx, absPath)
@@ -500,10 +538,15 @@ func (t *Thread) abortUndo(ctx context.Context, cause error, attempted []undoPla
 	ctx = context.WithoutCancel(ctx)
 	errs := []error{cause}
 	for _, plan := range slices.Backward(attempted) {
-		errs = append(errs, t.rollbackUndoPlan(ctx, plan))
+		if err := t.rollbackUndoPlan(ctx, plan); err != nil {
+			errs = append(errs, err)
+		}
 		t.snapshots.Invalidate(plan.relPath)
 	}
-	return errors.Join(errs...)
+	if len(errs) == 1 {
+		return cause
+	}
+	return &UndoIncompleteError{cause: errors.Join(errs...)}
 }
 
 func (t *Thread) rollbackUndoPlan(ctx context.Context, plan undoPlan) error {

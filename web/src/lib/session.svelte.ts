@@ -219,6 +219,11 @@ function roleEdits(model: string, effort: string): Record<string, JsonValue> {
 
 type SelectionSource = "user" | "refresh" | "deferred" | "reconnect";
 
+interface ThreadResult {
+	readonly threadId: string;
+	readonly target: string;
+}
+
 interface ThreadAction {
 	readonly threadId: string;
 	readonly selection: number;
@@ -293,10 +298,7 @@ export class Session {
 	private threadPageNoticeId = 0;
 	private selectionGeneration = 0;
 	private chosenSelection = 0;
-	private deferredResult: {
-		readonly threadId: string;
-		readonly target: string;
-	} | null = null;
+	private deferredResult: ThreadResult | null = null;
 	private unlistedHandoffs: readonly string[] = [];
 	private unlistedNoticeId = 0;
 	private settingsReadSeq = 0;
@@ -1508,10 +1510,26 @@ export class Session {
 			return;
 		}
 		if (!this.canShowResult(action.threadId, target)) return;
-		await this.selectThread(
-			target,
+		await this.openResult(
+			{ threadId: action.threadId, target },
 			target === action.threadId ? "refresh" : "user",
 		);
+	}
+
+	private async openResult(
+		{ threadId, target }: ThreadResult,
+		source: SelectionSource,
+	): Promise<void> {
+		const opening = this.selectThread(target, source);
+		const selection = this.selectionGeneration;
+		await opening;
+		if (
+			target !== threadId &&
+			this.activeThreadId !== target &&
+			selection === this.selectionGeneration
+		) {
+			await this.selectThread(threadId, "deferred");
+		}
 	}
 
 	private openingOtherThan(threadId: string): boolean {
@@ -1540,7 +1558,7 @@ export class Session {
 			return;
 		this.deferredResult = null;
 		if (this.canShowResult(deferred.threadId, deferred.target))
-			await this.selectThread(deferred.target, "deferred");
+			await this.openResult(deferred, "deferred");
 	}
 
 	private async resumePendingThread(): Promise<void> {

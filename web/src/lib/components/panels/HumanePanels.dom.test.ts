@@ -587,7 +587,9 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 		});
 
 		await fireEvent.click(refresh);
-		expect(await screen.findByText("connection lost")).toBeTruthy();
+		expect(
+			await screen.findByText("Unable to preview file edits: connection lost"),
+		).toBeTruthy();
 		expect(screen.queryByText("a.txt")).toBeNull();
 		await waitFor(() => {
 			expect(screen.getByRole("button", { name: "Refresh preview" })).toBe(
@@ -651,7 +653,7 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 			screen.getByRole("button", { name: "Restore files" }),
 		);
 		const refusal =
-			"rpc error -32600: undo-files: refused because file drifted externally: b.txt";
+			"The server refused to restore the files, so nothing was changed. Details: undo-files: refused because file drifted externally: b.txt";
 		expect(await screen.findByText(refusal)).toBeTruthy();
 		expect(screen.queryByText("This preview is out of date.")).toBeNull();
 		expect(

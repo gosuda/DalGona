@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 	"github.com/gosuda/dalgona/internal/dal/tool/patch"
 	model "github.com/gosuda/dalgona/llm"
@@ -201,7 +203,7 @@ func TestUndoFilesReportsAnUnprovenEditAsAnInvalidRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	reply := r.connect().call("dalgona/thread/undoFiles", map[string]any{"threadId": thread.ID(), "dryRun": true})
-	if reply.Error == nil || reply.Error.Code != rpc.CodeInvalidRequest || !strings.Contains(reply.Error.Message, "no proven outcome") {
+	if reply.Error == nil || reply.Error.Code != rpc.CodeInvalidRequest || !strings.Contains(reply.Error.Message, "no proven outcome") || len(reply.Error.Data) != 0 {
 		t.Fatalf("unproven edit refusal: %+v", reply.Error)
 	}
 }
@@ -462,6 +464,85 @@ func requireStaleUndo(t *testing.T, m message) {
 		t.Fatalf("undoFiles succeeded with %s, want stale_revision", m.Result)
 	}
 	refusedWith(t, m.Error, rpc.ErrorStaleRevision)
+}
+
+func (w *undoWindows) dryRun(c *wireClient) message {
+	return c.call(rpc.MethodUndoFiles, map[string]any{"threadId": w.threadID, "dryRun": true})
+}
+
+func requireDriftData(t *testing.T, step string, m message, want string) {
+	t.Helper()
+	requireUndoDriftRefusal(t, m)
+	if got := string(m.Error.Data); got != want {
+		t.Fatalf("%s: drift data = %q, want %q", step, got, want)
+	}
+}
+
+func TestUndoFilesDriftRefusalSaysWhetherTheTurnIsAlreadyUndone(t *testing.T) {
+	w := openUndoWindows(t)
+	if m := w.confirm(w.first, w.preview.TurnID); m.Error != nil {
+		t.Fatalf("first undo refused: %+v", m.Error)
+	}
+	requireDriftData(t, "repeated apply", w.confirm(w.second, w.preview.TurnID), `{"restored":true}`)
+	requireDriftData(t, "preview after the undo", w.dryRun(w.second), `{"restored":true}`)
+	writeTestFile(t, w.r.cwd, "note.txt", "after line\n")
+	requireDriftData(t, "one file back at the turn content", w.dryRun(w.first), `{"restored":false}`)
+	writeTestFile(t, w.r.cwd, "note.txt", "external edit\n")
+	requireDriftData(t, "external edit", w.dryRun(w.first), `{"restored":false}`)
+	requireStaleUndo(t, w.confirm(w.first, "no-such-turn"))
+}
+
+type writeHookRunner struct {
+	runner.Runner
+	wrote func()
+}
+
+func (h writeHookRunner) WriteFile(ctx context.Context, path string, data []byte, perm fs.FileMode) error {
+	err := h.Runner.WriteFile(ctx, path, data, perm)
+	h.wrote()
+	return err
+}
+
+func TestUndoFilesReportsAnIncompleteRollbackAsAnUnknownOutcome(t *testing.T) {
+	parallelRig(t)
+	r := undoFilesRig(t)
+	writeTestFile(t, r.cwd, "note.txt", "before line\n")
+	writeTestFile(t, r.cwd, "other.txt", "other before\n")
+	var armed atomic.Bool
+	replace := func() {
+		if !armed.CompareAndSwap(true, false) {
+			return
+		}
+		for _, name := range []string{"note.txt", "other.txt"} {
+			if err := os.WriteFile(filepath.Join(r.cwd, name), []byte("replaced\n"), 0o600); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	base := r.cfg.Runner
+	r.cfg.Runner = func(ctx context.Context, id, name string) (runner.Runner, error) {
+		local, err := base(ctx, id, name)
+		if err != nil {
+			return nil, err
+		}
+		return writeHookRunner{Runner: local, wrote: replace}, nil
+	}
+	reopen(t, r)
+	c := r.connect()
+	threadID := startThread(t, r, c, nil)
+	r.llm.push(
+		llmReply{body: sseCall("edit-note", "patch", `{"changes":[{"path":"note.txt","old":"before line","new":"after line"}]}`)},
+		llmReply{body: sseCall("edit-other", "patch", `{"changes":[{"path":"other.txt","old":"other before","new":"other after"}]}`)},
+		llmReply{body: sseText("edited")})
+	startTurn(t, c, threadID, "edit both")
+	c.await("turn/completed", nil)
+	var preview rpc.UndoFilesResult
+	c.ok(rpc.MethodUndoFiles, map[string]any{"threadId": threadID, "dryRun": true}, &preview)
+	armed.Store(true)
+	m := c.call(rpc.MethodUndoFiles, map[string]any{"threadId": threadID, "dryRun": false, "turnId": preview.TurnID})
+	if m.Error == nil || m.Error.Code != rpc.CodeInternal || !strings.Contains(m.Error.Message, "rollback skipped a file: note.txt") {
+		t.Fatalf("undo with a skipped rollback: %+v, want an internal error that names note.txt", m.Error)
+	}
 }
 
 func TestTopologyReadMergesDaemonOrchestration(t *testing.T) {

@@ -120,6 +120,9 @@ func decodeUndoFilesParams(params jsontext.Value) (rpc.UndoFilesParams, error) {
 }
 
 func undoFilesError(err error, threadID string) error {
+	if _, incomplete := errors.AsType[*agent.UndoIncompleteError](err); incomplete {
+		return hostError(err, threadID, "")
+	}
 	switch {
 	case errors.Is(err, agent.ErrUndoTurnRequired):
 		return invalidParams("turnId is required")
@@ -132,9 +135,17 @@ func undoFilesError(err error, threadID string) error {
 		errors.Is(err, agent.ErrUndoMissingPreImage),
 		errors.Is(err, agent.ErrUndoUnknownMode),
 		errors.Is(err, agent.ErrUndoUnsafePath):
-		return invalidRequest(err.Error())
+		return undoRefusal(err)
 	}
 	return hostError(err, threadID, "")
+}
+
+func undoRefusal(err error) error {
+	refusal := &rpc.RPCError{Code: rpc.CodeInvalidRequest, Message: err.Error()}
+	if drift, ok := errors.AsType[*agent.UndoDriftError](err); ok {
+		refusal.Data = fmt.Appendf(nil, `{"restored":%t}`, drift.Restored)
+	}
+	return refusal
 }
 
 func (s *server) handoff(ctx context.Context, params jsontext.Value) (jsontext.Value, error) {

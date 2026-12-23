@@ -5551,6 +5551,104 @@ describe("late thread action replies", () => {
 		});
 	});
 
+	test.each([new Error("open failed"), new RpcError(-32602, "open failed")])(
+		"a waiting rewind still refreshes its thread when the fork does not open: %o",
+		async (error) => {
+			const { session, ports, resumed, failOpens } = await openForAction();
+			const starting = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "thread/start", starting.promise);
+			failOpens("t3", error);
+			const creating = session.createThread();
+			await session.rewindTo("turn-1");
+			await session.forkThread("turn-1");
+
+			starting.resolve();
+			await creating;
+			await settle();
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.history).toEqual(["changed prompt"]);
+			expect(resumed).toEqual(["t1", "t3", "t1"]);
+			expect(noticeTexts(session)).toContainEqual(
+				expect.stringContaining("Unable to open thread"),
+			);
+			session.stop();
+		},
+	);
+
+	test("a rewind refresh replaced by a fork that does not open runs again", async () => {
+		const { session, ports, resumed, failOpens } = await openForAction();
+		const opening = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 0), "thread/resume", opening.promise);
+		failOpens("t3");
+		const rewinding = session.rewindTo("turn-1");
+		await settle();
+		const forking = session.forkThread("turn-1");
+		await settle();
+
+		opening.resolve();
+		await Promise.all([rewinding, forking]);
+		expect(session.activeThreadId).toBe("t1");
+		expect(session.history).toEqual(["changed prompt"]);
+		expect(resumed).toEqual(["t1", "t1", "t3", "t1"]);
+		expect(noticeTexts(session)).toEqual([
+			"Unable to open thread: open failed.",
+		]);
+		session.stop();
+	});
+
+	test("a failed refresh of the same thread is not repeated", async () => {
+		const { session, resumed, failOpens } = await openForAction();
+		failOpens("t1", new RpcError(-32602, "unknown thread t1"));
+
+		await session.rewindTo("turn-1");
+		await settle();
+
+		expect(resumed).toEqual(["t1", "t1"]);
+		expect(noticeTexts(session)).toEqual([
+			expect.stringContaining("Unable to open thread"),
+		]);
+		session.stop();
+	});
+
+	test.each([
+		[
+			"a newer selection",
+			(session: Session) => session.selectThread("t2"),
+			["t1", "t2"],
+		],
+		[
+			"a connection drop",
+			async (_session: Session, port: FakePort) => port.drop(),
+			["t1"],
+		],
+	])(
+		"a failed fork open after %s refreshes nothing",
+		async (_name, supersede, opened) => {
+			const { session, ports, resumed } = await openForAction();
+			const port = portAt(ports, 0);
+			const forked = Promise.withResolvers<void>();
+			const call = port.call.bind(port);
+			port.call = <T>(
+				method: string,
+				params: JsonValue,
+				parse: (value: unknown) => T,
+			): Promise<T> =>
+				method === "thread/resume" && threadIdOf(params) === "t3"
+					? forked.promise.then(() => call(method, params, parse))
+					: call(method, params, parse);
+			const forking = session.forkThread("turn-1");
+			await settle();
+
+			await supersede(session, port);
+			forked.reject(new Error("connection closed"));
+			await forking;
+			await settle();
+
+			expect(resumed).toEqual(opened);
+			session.stop();
+		},
+	);
+
 	test("a switch during the handoff list refresh keeps the newer thread", async () => {
 		const { session, ports, resumed } = await openForAction();
 		const port = portAt(ports, 0);

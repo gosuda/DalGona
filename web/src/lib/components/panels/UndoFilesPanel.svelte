@@ -1,9 +1,9 @@
 <script lang="ts">
 import { tick } from "svelte";
 import Panel from "#lib/components/panels/Panel.svelte";
-import { countLabel } from "#lib/labels.ts";
+import { countLabel, threadTitle } from "#lib/labels.ts";
 import { RpcError } from "#lib/protocol.ts";
-import { errorMessage } from "#lib/session/connection.svelte.ts";
+import { errorMessage, errorSentence } from "#lib/session/connection.svelte.ts";
 import type { Session } from "#lib/session.svelte.ts";
 import type { UndoFilesResult } from "#lib/types.ts";
 
@@ -13,98 +13,242 @@ interface Props {
 }
 
 let { session, open }: Props = $props();
-let preview = $state<UndoFilesResult | null>(null);
-let loading = $state(false);
-let applying = $state(false);
-let error = $state("");
-let stale = $state(false);
-let previewRevision = $state(0);
 let refreshButton = $state<HTMLButtonElement | undefined>(undefined);
 let closeButton = $state<HTMLButtonElement | undefined>(undefined);
 
+interface View {
+	readonly threadId: string | null;
+	preview: UndoFilesResult | null;
+	loading: boolean;
+	applying: boolean;
+	restored: boolean;
+	reread: boolean;
+	stale: boolean;
+	failed: boolean;
+	error: string;
+	interrupted: string;
+	revision: number;
+}
+
+const restoredText =
+	"The files already have their content from before the turn.";
+
+let view = $derived.by(() => {
+	if (!open) return null;
+	const opened = $state<View>({
+		threadId: session.activeThreadId,
+		preview: null,
+		loading: false,
+		applying: false,
+		restored: false,
+		reread: false,
+		stale: false,
+		failed: false,
+		error: "",
+		interrupted: "",
+		revision: 0,
+	});
+	return opened;
+});
+
 let canRestore = $derived(
-	!applying &&
-		!loading &&
-		!stale &&
-		preview !== null &&
-		preview.files.length > 0,
+	view !== null &&
+		!view.applying &&
+		!view.loading &&
+		!view.stale &&
+		view.preview !== null &&
+		view.preview.files.length > 0,
 );
 
 $effect(() => {
-	void previewRevision;
-	if (!open) {
-		stale = false;
+	const target = view;
+	if (target === null) return;
+	void target.revision;
+	load(target);
+});
+
+$effect(() => {
+	const target = view;
+	if (target === null || !target.reread || session.connection !== "connected") {
 		return;
 	}
-	let cancelled = false;
-	loading = true;
-	error = "";
-	preview = null;
+	target.reread = false;
+	target.revision += 1;
+});
+
+function load(target: View): void {
+	target.loading = true;
+	target.error = "";
+	target.preview = null;
 	session
 		.previewUndoFiles()
 		.then((result) => {
-			if (cancelled) return;
-			if (document.activeElement === refreshButton) closeButton?.focus();
-			preview = result;
-			stale = false;
+			keepFocus(target);
+			target.preview = result;
+			target.stale = false;
+			target.failed = false;
 		})
 		.catch((failure: unknown) => {
-			if (!cancelled) error = errorMessage(failure);
+			if (restoredState(failure) === true) {
+				showRestored(target);
+				return;
+			}
+			if (target.interrupted !== "" && session.connection !== "connected") {
+				target.reread = true;
+				return;
+			}
+			target.error = previewFailure(failure);
+			target.failed = true;
 		})
 		.finally(() => {
-			if (!cancelled) loading = false;
+			target.loading = false;
 		});
-	return () => {
-		cancelled = true;
-	};
-});
+}
+
+function keepFocus(target: View): void {
+	if (view === target && document.activeElement === refreshButton) {
+		closeButton?.focus();
+	}
+}
+
+function showRestored(target: View): void {
+	if (view === target) closeButton?.focus();
+	target.restored = true;
+	target.preview = null;
+	target.stale = false;
+	target.failed = false;
+	target.error = "";
+	target.interrupted = "";
+}
+
+function restoredState(failure: unknown): boolean | undefined {
+	if (!(failure instanceof RpcError)) return undefined;
+	const data = failure.data;
+	if (typeof data !== "object" || data === null || !("restored" in data)) {
+		return undefined;
+	}
+	return data["restored"] === true;
+}
+
+function isRefusal(failure: unknown): failure is RpcError {
+	return (
+		failure instanceof RpcError &&
+		(failure.code === -32600 || failure.code === -32602)
+	);
+}
+
+function isStale(failure: unknown): boolean {
+	return failure instanceof RpcError && failure.code === -32012;
+}
+
+function refusalText(failure: RpcError, lead: string): string {
+	const plain =
+		restoredState(failure) === false
+			? "A file is not as the last turn left it, or it cannot be read, so nothing can be restored."
+			: lead;
+	return `${plain} Details: ${failure.detail}`;
+}
+
+function previewFailure(failure: unknown): string {
+	return isRefusal(failure)
+		? refusalText(failure, "The server refused to preview the file edits.")
+		: `Unable to preview file edits: ${errorMessage(failure)}`;
+}
+
+function restoreRefusal(failure: RpcError): string {
+	return refusalText(
+		failure,
+		"The server refused to restore the files, so nothing was changed.",
+	);
+}
+
+function threadName(threadId: string | null): string {
+	const thread = session.threads.find((entry) => entry.id === threadId);
+	return thread === undefined ? (threadId ?? "") : threadTitle(thread);
+}
+
+function unfinishedText(failure: unknown): string {
+	return `The restore may not have finished: ${errorSentence(failure)}`;
+}
+
+function unseenOutcome(failure: unknown): string {
+	if (restoredState(failure) === true) return restoredText;
+	if (isStale(failure)) {
+		return "This preview was out of date, so nothing was restored.";
+	}
+	if (isRefusal(failure)) return restoreRefusal(failure);
+	return `${unfinishedText(failure)} Open /undo-files in that thread to check.`;
+}
+
+function reportUnseen(target: View, failure: unknown): void {
+	session.notify(
+		restoredState(failure) === true ? "info" : "warning",
+		`Undo file edits in "${threadName(target.threadId)}": ${unseenOutcome(failure)}`,
+	);
+}
+
+async function showFailure(target: View, failure: unknown): Promise<void> {
+	if (restoredState(failure) === true) {
+		showRestored(target);
+	} else if (isStale(failure)) {
+		target.stale = true;
+		target.error = "This preview is out of date.";
+		await tick();
+		refreshButton?.focus();
+	} else if (isRefusal(failure)) {
+		target.error = restoreRefusal(failure);
+	} else {
+		target.interrupted = unfinishedText(failure);
+		target.reread = true;
+	}
+}
 
 function refreshPreview(): void {
-	if (loading) return;
-	previewRevision += 1;
+	if (view === null || view.loading) return;
+	view.revision += 1;
 }
 
 async function confirmRestore(): Promise<void> {
-	if (!canRestore || preview === null) return;
-	applying = true;
-	error = "";
+	const target = view;
+	if (!canRestore || target === null || target.preview === null) return;
+	target.applying = true;
+	target.error = "";
+	target.interrupted = "";
 	try {
-		const restored = await session.restoreUndoFiles(preview.turnId);
-		session.notify(
-			"info",
-			`Restored ${countLabel(restored.files.length, "file", "files")}`,
-		);
-		session.closePanel();
-	} catch (failure) {
-		if (failure instanceof RpcError && failure.code === -32012) {
-			stale = true;
-			error = "This preview is out of date.";
-			await tick();
-			refreshButton?.focus();
+		const restored = await session.restoreUndoFiles(target.preview.turnId);
+		const done = `Restored ${countLabel(restored.files.length, "file", "files")}`;
+		if (view === target) {
+			session.notify("info", done);
+			session.closePanel();
 		} else {
-			error = errorMessage(failure);
+			session.notify("info", `${done} in "${threadName(target.threadId)}"`);
 		}
+	} catch (failure) {
+		if (view === target) await showFailure(target, failure);
+		else reportUnseen(target, failure);
 	} finally {
-		applying = false;
+		target.applying = false;
 	}
 }
 </script>
 
 <Panel title="Undo file edits" {open} onClose={() => session.closePanel()}>
 	{#snippet children()}
-		{#if open}
-			{#if loading}
+		{#if view !== null}
+			{#if view.loading}
 				<p class="dim">Checking files edited in the last turn…</p>
-			{:else if preview !== null}
-				{#if preview.files.length === 0}
+			{:else if view.reread}
+				<p class="dim">The files will be checked when the connection is back.</p>
+			{:else if view.preview !== null}
+				{#if view.preview.files.length === 0}
 					<p class="dim">No files to restore. The last turn must include file edits.</p>
 				{:else}
 					<p>
-						Preview for turn <code>{preview.turnId}</code>.
+						Preview for turn <code>{view.preview.turnId}</code>.
 						Restoring these files overwrites their current contents on disk:
 					</p>
 					<ul class="undo-list">
-						{#each preview.files as entry (entry.path)}
+						{#each view.preview.files as entry (entry.path)}
 							<li>
 								<span class="file-path">{entry.path}</span>
 								<code class="sha">
@@ -116,10 +260,11 @@ async function confirmRestore(): Promise<void> {
 				{/if}
 			{/if}
 		{/if}
-		<p class="error" role="alert">{open ? error : ""}</p>
+		<p class="done" role="status">{view?.restored ? restoredText : ""}</p>
+		<p class="error" role="alert">{[view?.interrupted, view?.error].filter(Boolean).join(" ")}</p>
 	{/snippet}
 	{#snippet footer()}
-		{#if open}
+		{#if view !== null}
 			<button
 				type="button"
 				class="quiet"
@@ -128,25 +273,31 @@ async function confirmRestore(): Promise<void> {
 			>
 				Close
 			</button>
-			{#if stale}
+			{#if view.stale || view.failed}
 				<button
 					type="button"
 					class="quiet"
 					bind:this={refreshButton}
-					aria-disabled={loading ? "true" : undefined}
+					aria-disabled={view.loading ? "true" : undefined}
 					onclick={refreshPreview}
 				>
-					{loading ? "Refreshing…" : "Refresh preview"}
+					{#if view.stale}
+						{view.loading ? "Refreshing…" : "Refresh preview"}
+					{:else}
+						{view.loading ? "Retrying…" : "Retry preview"}
+					{/if}
 				</button>
 			{/if}
-			<button
-				type="button"
-				class="point"
-				aria-disabled={canRestore ? undefined : "true"}
-				onclick={() => void confirmRestore()}
-			>
-				{applying ? "Restoring…" : "Restore files"}
-			</button>
+			{#if !view.restored}
+				<button
+					type="button"
+					class="point"
+					aria-disabled={canRestore ? undefined : "true"}
+					onclick={() => void confirmRestore()}
+				>
+					{view.applying ? "Restoring…" : "Restore files"}
+				</button>
+			{/if}
 		{/if}
 	{/snippet}
 </Panel>
@@ -191,6 +342,11 @@ async function confirmRestore(): Promise<void> {
 		font-weight: var(--weight-strong);
 	}
 
+	.done {
+		margin: 0;
+	}
+
+	.done:empty,
 	.error:empty {
 		position: absolute;
 	}

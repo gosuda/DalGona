@@ -118,6 +118,9 @@ func (c brokenUndo) requireError(t *testing.T, err error) {
 	if got := strings.Count(report, "undo-files: rollback "); got != len(c.reports) {
 		t.Fatalf("UndoFiles err = %q, has %d rollback reports, want %d", report, got, len(c.reports))
 	}
+	if _, incomplete := errors.AsType[*UndoIncompleteError](err); incomplete != (len(c.reports) > 0) {
+		t.Fatalf("UndoFiles err = %q, incomplete = %t, want %t", report, incomplete, len(c.reports) > 0)
+	}
 }
 
 func (c brokenUndo) run(t *testing.T) {
@@ -196,4 +199,26 @@ func TestUndoFilesReconcilesEveryAttemptedFileAfterAFailure(t *testing.T) {
 			test.run(t)
 		})
 	}
+}
+
+func TestUndoDriftCountsARemovedFileAsRestoredOnlyWithItsFirstMode(t *testing.T) {
+	skipWithoutUnixModes(t)
+	t.Parallel()
+	h := newFaultyUndoHarness(t, faultPoints{})
+	thread, turnID := h.fourFileTurn()
+	if _, err := thread.UndoFiles(t.Context(), turnID); err != nil {
+		t.Fatal(err)
+	}
+	requireRestored := func(step string, want bool) {
+		t.Helper()
+		_, err := thread.PreviewUndoFiles(t.Context())
+		if drift, ok := errors.AsType[*UndoDriftError](err); !ok || drift.Restored != want {
+			t.Fatalf("%s: PreviewUndoFiles err = %v, want drift with restored %t", step, err, want)
+		}
+	}
+	requireRestored("after the undo", true)
+	chmod(t, filepath.Join(h.cwd, "a.txt"), 0o700)
+	requireRestored("a kept file with another mode", true)
+	chmod(t, filepath.Join(h.cwd, "gone.txt"), 0o600)
+	requireRestored("a removed file with another mode", false)
 }

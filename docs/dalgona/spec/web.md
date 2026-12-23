@@ -982,6 +982,22 @@ The `/undo-files` panel MUST run a dry-run preview with `dalgona/thread/undoFile
 The preview request MUST send `dryRun: true`.
 Confirmation MUST send the previewed `turnId` from that preview.
 The panel MUST show the `mode` of each file that has one.
+A failed first preview MUST state that the preview failed and give the error.
+It MUST offer Retry preview to mouse and keyboard.
+Each request MUST belong to one panel opening, one thread, and the previewed turn.
+Each panel opening and each shown thread MUST start without the errors, controls, or progress of an earlier one.
+A reply for an earlier opening or another thread MUST NOT change or close the open panel.
+A late restore success and a late restore failure MUST each post a notice.
+A refused preview or restore MUST say so in plain words and MAY give the server text as a detail.
+A late notice MUST name its thread.
+A refusal with `data.restored` set to `true` MUST state that the files already have their content from before the turn.
+The panel MUST then offer only Close, and it MUST NOT say who restored the files.
+A refusal with `data.restored` set to `false` MUST state that a file differs from the turn result or cannot be read.
+A refusal without `data.restored` MUST NOT claim either cause.
+A restore that fails without a refusal or a stale reply has an unknown outcome.
+After an unknown outcome, the panel MUST say so and MUST run a new dry-run preview.
+While disconnected, it MUST wait and MUST run that preview once when the connection is back.
+The panel MUST NOT show more than one alert.
 On a stale refusal the panel MUST state that the preview is out of date.
 It MUST offer a refresh that loads a new dry-run preview.
 A failed refresh MUST show the error, keep Restore files disabled, and keep Refresh preview available.
@@ -995,6 +1011,8 @@ Rewind, leaf switch, and file undo MUST refresh their thread only when the user 
 A selection that is still loading and a connection change MUST each count as a newer selection.
 A reply that arrives after a newer selection MUST leave the open thread, its draft, and its queued follow-ups unchanged.
 When an older selection is still loading, the result MUST wait and MUST apply only if that selection fails.
+If the automatic opening of a new thread fails, the original thread MUST refresh and the error MUST stay visible.
+A newer selection or a connection change MUST cancel that refresh.
 The thread list MUST show the new thread after a successful fork or handoff, even when that thread does not open.
 A failed list refresh after a handoff MUST show a notice with Try again unless the new thread opens.
 Opening another thread MUST NOT remove that notice.

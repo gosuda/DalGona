@@ -2785,7 +2785,7 @@ describe("page live regions", () => {
 			kind: "undo-files",
 			turnId: null,
 			button: null,
-			shown: "no call in this test",
+			shown: "Unable to preview file edits: no call in this test",
 		},
 		{
 			kind: "bug",
