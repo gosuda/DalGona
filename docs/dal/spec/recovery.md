@@ -195,7 +195,15 @@ Every other case is unclear, and recovery MUST continue the turn. One example is
 - `mode` MUST be `unknown` when the file needs its `pre_mode` and the record has none.
 - A dry run MUST list such a file, and an apply MUST refuse the whole turn without writes.
 - Before writing any file, `Thread.UndoFiles` MUST verify every target file's live on-disk SHA-256 equals `post_sha` and every `pre_blob` matches `pre_sha`.
-- On any drift, missing pre-image, or masked pre-image, `Thread.UndoFiles` MUST refuse atomically with zero partial writes.
+- If that verification finds drift, a missing pre-image, or a masked pre-image, `Thread.UndoFiles` MUST refuse without writes.
+- `Thread.UndoFiles` MUST check each file again immediately before it writes or removes that file.
+- A file that changed since verification MUST fail the apply before that write or removal.
+- A failed apply MUST roll back its writes and removals, including one whose call returned the error.
+- Rollback MUST restore a file only while it holds the bytes and permission bits that undo wrote.
+- Rollback MUST leave any other content in place, and the error MUST name that path.
+- Rollback MUST leave a file that it cannot read in place, and the error MUST name that path.
+- A failed restore MUST NOT stop the other restores.
+- The error of a failed apply MUST keep the first failure.
 - `Thread.UndoFiles` MUST check every target against the thread's current write boundary before reading target files.
 - If any target is forbidden, undo MUST refuse the whole operation without writes and report the path and reason.
 - A dry run MUST run all checks and write no files.

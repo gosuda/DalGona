@@ -209,9 +209,11 @@ func latestUndoTurn(t *testing.T, thread *Thread) string {
 
 type interceptUndoRunner struct {
 	runner.Runner
-	onWrite  func(path string, data []byte, perm fs.FileMode) error
-	onRemove func(path string) error
-	onStat   func(path string) error
+	onWrite     func(path string, data []byte, perm fs.FileMode) error
+	onRemove    func(path string) error
+	onStat      func(path string) error
+	afterWrite  func(path string) error
+	afterRemove func(path string) error
 }
 
 func (r interceptUndoRunner) WriteFile(ctx context.Context, path string, data []byte, perm fs.FileMode) error {
@@ -220,7 +222,13 @@ func (r interceptUndoRunner) WriteFile(ctx context.Context, path string, data []
 			return err
 		}
 	}
-	return r.Runner.WriteFile(ctx, path, data, perm)
+	if err := r.Runner.WriteFile(ctx, path, data, perm); err != nil {
+		return err
+	}
+	if r.afterWrite != nil {
+		return r.afterWrite(path)
+	}
+	return nil
 }
 
 func (r interceptUndoRunner) Remove(ctx context.Context, path string) error {
@@ -229,7 +237,13 @@ func (r interceptUndoRunner) Remove(ctx context.Context, path string) error {
 			return err
 		}
 	}
-	return r.Runner.Remove(ctx, path)
+	if err := r.Runner.Remove(ctx, path); err != nil {
+		return err
+	}
+	if r.afterRemove != nil {
+		return r.afterRemove(path)
+	}
+	return nil
 }
 
 func (r interceptUndoRunner) Stat(ctx context.Context, path string) (runner.FileInfo, error) {
