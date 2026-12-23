@@ -18,6 +18,17 @@ func (a *actor) resumeOpenTurn(ctx context.Context) error {
 	if turnID == "" || a.damage != nil {
 		return nil
 	}
+	ended, ok, err := a.openEnding(turnID)
+	if err != nil {
+		return err
+	}
+	if ok {
+		a.autoContinue = a.autoContinue && ended.status != statusInterrupted
+		if err := a.closeTurn(ctx, turnID, ended); err != nil {
+			return fmt.Errorf("agent: journal turn.completed for %s: %w", turnID, err)
+		}
+		return nil
+	}
 	attempts := a.state.RecoveryAttempts(turnID)
 	if attempts >= maxRecoveryAttempts {
 		return a.abandonTurn(ctx, turnID)
@@ -30,9 +41,7 @@ func (a *actor) resumeOpenTurn(ctx context.Context) error {
 }
 
 func (a *actor) abandonTurn(ctx context.Context, turnID string) error {
-	a.settle(statusFailed)
-	completed := event.TurnCompleted{TurnID: turnID, Status: statusFailed, Error: recoveryGaveUp}
-	if _, err := a.append(ctx, completed); err != nil {
+	if err := a.closeTurn(ctx, turnID, outcome{status: statusFailed, failure: recoveryGaveUp}); err != nil {
 		return fmt.Errorf("agent: journal turn.completed for %s: %w", turnID, err)
 	}
 	a.t.host.log.Warn(recoveryHalted, "thread", a.t.id, "turn", turnID)

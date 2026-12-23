@@ -254,6 +254,19 @@ func (e TurnEffort) Validate() error {
 	return nil
 }
 
+type TurnEnding struct {
+	Pick      TurnEffort
+	Unpicked  bool
+	Status    string
+	Error     string
+	Operation string
+}
+
+func (TurnEnding) Type() string { return TypeTurnEffort }
+func (e TurnEnding) Validate() error {
+	return errors.Join(e.Pick.Validate(), oneOf("ending_status", e.Status, "interrupted", "failed"), validateOperation(e.Operation))
+}
+
 type TurnCompleted struct {
 	TurnID      string
 	Status      string

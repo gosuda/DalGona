@@ -280,6 +280,8 @@ func foldTurnLifecycle(s *State, seq uint64, e Event) (error, bool) {
 		return startTurnChecked(s, value), true
 	case TurnEffort:
 		return requireTurn(s, value.TurnID), true
+	case TurnEnding:
+		return requireTurn(s, value.Pick.TurnID), true
 	case TurnCompleted:
 		return completeTurn(s, seq, value), true
 	}

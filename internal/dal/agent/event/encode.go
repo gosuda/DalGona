@@ -75,6 +75,16 @@ func effortMembers(value TurnEffort) []member {
 	return optionalString(fields, "model", value.Model)
 }
 
+func endingMembers(value TurnEnding) []member {
+	fields := effortMembers(value.Pick)
+	if value.Unpicked {
+		fields = slices.DeleteFunc(fields, func(item member) bool { return item.name == "effort" })
+	}
+	fields = append(fields, field("ending_status", stringValue(value.Status)))
+	fields = optionalString(fields, "ending_error", value.Error)
+	return optionalString(fields, "ending_operation", value.Operation)
+}
+
 func turnEventMembers(e Event) ([]member, error) {
 	switch value := e.(type) {
 	case TurnStarted:
@@ -83,6 +93,8 @@ func turnEventMembers(e Event) ([]member, error) {
 		return optionalUint8Field(fields, "mail_hop", value.MailHop), nil
 	case TurnEffort:
 		return effortMembers(value), nil
+	case TurnEnding:
+		return endingMembers(value), nil
 	case TurnCompleted:
 		fields := []member{field("turn_id", stringValue(value.TurnID)), field("status", stringValue(value.Status))}
 		fields = timeField(optionalString(fields, "error", value.Error), "completed_at", value.CompletedAt)

@@ -88,6 +88,49 @@ Before the first write or removal of a mixed edit, recovery MUST verify every fi
 
 If any file fails, recovery MUST NOT write or remove any file of the call. Recovery MUST NOT journal a successful completion for the call. The turn MUST end with status `failed` and an error that names the file.
 
+## End of a turn
+
+The host MUST journal the decision to end a turn before it settles a call or writes `turn.completed`. This applies to an interrupt, a cancelled approval and a thread close. It also applies to a failed turn and an abandoned turn. A turn that completes has no decision record.
+
+The decision is a `turn.effort` record with these extra fields:
+
+|Field|Value|
+|-|-|
+|`ending_status`|`interrupted` or `failed`|
+|`ending_error`|The error of the turn, when it has one|
+|`ending_operation`|The `turn/interrupt` mutation, when the turn received one|
+
+The record repeats the effort values of the turn. A turn without an effort pick gives a record without `effort`. An older build ignores the extra fields, continues the turn and does not mark the thread as damaged. It reads a missing `effort` as a resolved empty effort.
+
+When the open turn holds a decision, recovery MUST finish the turn with that status and error. It MUST check this before external turn resumption, provider setup and the [attempt limit](#crash-loop). It MUST NOT request a model, run a tool or script, resume an external plan or write a file. A started call without a completion MUST complete as `interrupted`, so its outcome stays unknown.
+
+After the host decides that a turn completes, a later interrupt MUST NOT add a decision record.
+
+A child thread whose first turn is open MUST end as `interrupted` when the parent turn that spawned it holds a decision. A later turn of the child is not covered and continues.
+
+### A decision that cannot be written
+
+When the journal rejects the decision, `Thread.InterruptTurn` MUST return the journal error. The host MUST warn every subscriber with the reason once for the turn and MUST still stop the work of the turn. While the turn cannot be closed, the host MUST refuse a new turn with the journal error. A parent that waits for such a child MUST take that error as the child result.
+
+The host MUST write the end again on a prompt, a steer, an external turn, an interrupt and a thread close. Reads MUST NOT write it, and the host has no timed retry. Other actions that need an idle thread are refused until one of these writes succeeds.
+
+The first of these actions after the journal works again succeeds without a restart. This holds when the failed write stored no bytes. A write that stored part of a record can leave the thread damaged, also after a restart.
+
+A restart before that finds no decision. Recovery then continues the turn under the [rules](#rules), as after a crash. It can run the interrupted call again and request the model.
+
+### Journals without a decision
+
+Earlier builds wrote no decision record. For an open turn without one, recovery looks for a settlement in these records:
+
+- a `tool.completed` with `recovered` of `interrupted` or `skipped`, and output `interrupted: <reason>` or `skipped: <reason>`
+- an `approval.resolved` with decision `cancel` and that reason
+
+Recovery MUST read only the records after the last `assistant.message`, `tool.started` or `turn.recovery` of the turn.
+
+The reasons `the turn was interrupted` and `cancelled by user` end the turn as `interrupted`. The reason `the turn failed` ends it as `failed` with `agent: the turn failed before the host restarted`. That error does not name a file. Recovery MUST journal this decision before it settles the remaining calls.
+
+Every other case is unclear, and recovery MUST continue the turn. One example is a `turn.recovery` after the settlement. Another is a completion with `recovered` of `none`. Recovery can then request the model again for a turn that the user had stopped.
+
 ## Crash loop
 
 - A boot is one open of a thread whose turn is open. `Host.Recover`, `Host.Resume`, `thread/resume`, and a child open each count as a boot.

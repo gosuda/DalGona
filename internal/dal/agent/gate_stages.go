@@ -175,7 +175,7 @@ func (w *worker) gateAskUser(ctx context.Context, gc gateCall, requestID string)
 	}
 	v := decline("mode:ask", declineNoClient)
 	if forwarded || (offered && !linked) {
-		v = awaitReply(ctx, replies)
+		v = w.decideCancel(awaitReply(ctx, replies))
 	}
 	if forwarded {
 		prompt.Resolved = true

@@ -1,0 +1,21 @@
+{"type":"turn.started","turn_id":"t"}
+{"type":"user.message","item_id":"u","turn_id":"t","text":"two","kind":"prompt"}
+{"type":"assistant.message","item_id":"a","turn_id":"t","text":"","reasoning":"","tool_calls":[{"id":"c1","name":"one","freeform":false,"resolved":false,"args":{}},{"id":"c2","name":"one","freeform":false,"resolved":false,"args":{}}],"usage":{"input":0,"output":0,"cache_read":0,"cache_write":0},"stop_reason":"tool_use","model":"openai/gpt-test"}
+{"type":"approval.requested","request_id":"r-c1","call_id":"c1","summary":"run","class":"read"}
+{"type":"approval.resolved","request_id":"r-c1","decision":"accept","by":"mode:auto","reason":"allowed"}
+{"type":"approval.requested","request_id":"r-c2","call_id":"c2","summary":"run","class":"read"}
+{"type":"approval.resolved","request_id":"r-c2","decision":"accept","by":"mode:auto","reason":"allowed"}
+{"type":"tool.started","call_id":"c1","turn_id":"t","tool":"one","class":"read","repairs":0,"args":{}}
+{"type":"tool.started","call_id":"c2","turn_id":"t","tool":"one","class":"read","repairs":0,"args":{}}
+{"type":"turn.recovery","turn_id":"t","attempt":1}
+{"type":"prompt.base","generation":1,"content":"You are a coding agent in this harness. Change the workspace only when the user asks for it. Use the available evidence and state uncertainty plainly.\n\nUse `read` to inspect files and `search` to find paths or text. Use `patch` or `apply_patch` for edits. Use `exec` for commands. Prefer an existing project pattern over a new convention.\n\nEvery tool call is durable. Recovery can finish, replay, or interrupt a call after a restart. Do not repeat a side effect to check whether it happened. Read the recovered result first.\n\nA declined call returns its reason. Change the command or approach instead of retrying the same call. Keep changes scoped to the user's request. Report the checks you ran and any work that remains blocked.\n\n## Environment\n\ncwd: /var/tmp/TestGenInFlight2449282177/002\nos: linux\nshell: sh\n"}
+{"type":"prompt.bound","turn_id":"t","base_generation":1,"memory_generation":0}
+{"type":"tool.completed","call_id":"c1","ok":false,"output":"the turn was interrupted","recovered":"replayed","completed_at":"2026-12-22T11:36:04.848339099Z"}
+{"type":"tool.completed","call_id":"c2","ok":false,"output":"interrupted: the turn was interrupted","recovered":"interrupted","completed_at":"2026-12-22T11:36:04.850561115Z"}
+{"type":"turn.recovery","turn_id":"t","attempt":2}
+{"type":"turn.effort","turn_id":"t","effort":"","model":"openai/gpt-test"}
+{"type":"assistant.message","item_id":"item-y7xv3ir5urq5gcco","turn_id":"t","text":"","reasoning":"","tool_calls":[{"id":"r1","name":"read","freeform":false,"resolved":false,"args":{"path":"a.txt"}}],"usage":{"input":20,"output":7,"cache_read":0,"cache_write":0},"stop_reason":"toolUse","context_seq":16,"context_window":128000}
+{"type":"approval.requested","request_id":"req-iumz5xuitxosndcv","call_id":"r1","summary":"read {\"path\":\"a.txt\"}","class":"read"}
+{"type":"approval.resolved","request_id":"req-iumz5xuitxosndcv","decision":"accept","by":"mode:yolo","reason":"allowed"}
+{"type":"tool.started","call_id":"r1","turn_id":"t","tool":"read","class":"read","repairs":0,"args":{"path":"a.txt"},"started_at":"2026-12-22T11:36:04.992805395Z"}
+{"type":"tool.completed","call_id":"r1","ok":true,"output":"1:a\n[a.txt#522763BF]\n[a.txt#8C52]\n[a.txt@r012fd552cb2d27e777bec9f42d07ff3b.1]\n","recovered":"none","meta":{"ref":"r012fd552cb2d27e777bec9f42d07ff3b.1","path":"a.txt","blob":"87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7","shown":[[1,1]],"revision":1,"epoch":1},"completed_at":"2026-12-22T11:36:05.014481833Z"}

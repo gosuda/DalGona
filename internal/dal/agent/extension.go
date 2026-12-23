@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -217,7 +218,7 @@ func (t *Thread) StopChild(childID string) {
 	defer cancel()
 	for {
 		running, askErr := ask(drainCtx, child, func(a *actor) bool {
-			return a.busy || a.state.TurnID != ""
+			return a.busy || a.state.TurnID != "" && a.unsettled == nil
 		})
 		if askErr != nil || !running {
 			return
@@ -235,8 +236,9 @@ type childEnd struct {
 }
 
 func (a *actor) childEnd() childEnd {
-	if a.damage != nil {
-		return childEnd{err: a.damage}
+	a.writeUnsettled()
+	if broken := cmp.Or(a.damage, a.unsettledError()); broken != nil {
+		return childEnd{err: broken}
 	}
 	if a.busy || a.state.TurnID != "" {
 		return childEnd{running: true}

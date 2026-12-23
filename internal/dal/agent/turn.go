@@ -383,12 +383,18 @@ func (w *worker) boundary(ctx context.Context, kind BoundaryKind, head uint64) {
 
 func (w *worker) end(ctx context.Context, o outcome) bool {
 	decided, err := ask(context.WithoutCancel(ctx), w.t, func(a *actor) endDecision {
-		return endDecision{settle: !a.continues(o), head: a.head()}
+		decidedOutcome := a.decideEnd(w.turnID, o)
+		settle := !a.continues(decidedOutcome)
+		if settle {
+			a.decidedTurn = w.turnID
+		}
+		return endDecision{outcome: decidedOutcome, settle: settle, head: a.head()}
 	})
 	if err != nil {
 		w.t.host.log.Warn("agent: turn ended on a closed thread", "thread", w.t.id, "turn", w.turnID, "error", err)
 		return true
 	}
+	o = decided.outcome
 	if decided.settle {
 		w.notifyTurnEnd(ctx, o.status)
 	}
@@ -409,21 +415,22 @@ func (w *worker) end(ctx context.Context, o outcome) bool {
 }
 
 type endDecision struct {
-	settle bool
-	head   uint64
+	outcome outcome
+	settle  bool
+	head    uint64
 }
 
 func (a *actor) settleTurn(turnID string, o outcome, head uint64) bool {
-	a.settle(o.status)
-	completed := event.TurnCompleted{TurnID: turnID, Status: o.status, Error: o.failure, Operation: a.interruptOperation}
-	a.interruptOperation = ""
-	if _, err := a.append(context.Background(), completed); err != nil {
-		a.t.host.log.Error("agent: journal turn.completed", "thread", a.t.id, "turn", turnID, "error", err)
-	}
+	err := a.closeTurn(context.Background(), turnID, o)
 	a.t.privateDecisions.Clear()
 	clear(a.approvals)
 	a.cancelQuestions()
 	a.idle()
+	if err != nil {
+		a.unsettled = &unsettledTurn{turnID: turnID, outcome: o, err: err}
+		a.warnUnwritten(turnID, err)
+		return true
+	}
 	if !a.closing && o.status == statusCompleted && a.autoContinue && a.newInputSince(head) {
 		next := newID("turn-")
 		if _, err := a.append(context.Background(), event.TurnStarted{TurnID: next, MailHop: a.turnMailHop(turnID)}); err != nil {
@@ -476,10 +483,10 @@ func (a *actor) newInputSince(head uint64) bool {
 	return false
 }
 
-func (a *actor) settle(status string) {
+func (a *actor) settle(status string) error {
 	reason := interruptedReason
 	if status == statusFailed {
-		reason = "the turn failed"
+		reason = failedReason
 	}
 	events := make([]event.Event, 0, len(a.state.Approvals)+len(a.state.InFlight)+len(a.state.PendingCalls))
 	for _, requestID := range slices.Sorted(maps.Keys(a.state.Approvals)) {
@@ -505,8 +512,9 @@ func (a *actor) settle(status string) {
 		events = append(events, event.ScriptCompleted{RunID: run, Error: event.CutText("cancelled: "+reason, event.MaxInlineBytes)})
 	}
 	if _, err := a.append(context.Background(), events...); err != nil {
-		a.t.host.log.Error("agent: settle unfinished calls", "thread", a.t.id, "error", err)
+		return fmt.Errorf("agent: settle unfinished calls: %w", err)
 	}
+	return nil
 }
 
 func (w *worker) notifyTurnEnd(ctx context.Context, status string) {

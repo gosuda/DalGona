@@ -170,6 +170,7 @@ func checkSteerTarget(turnID string, in preparedInput) error {
 }
 
 func (a *actor) submit(ctx context.Context, in preparedInput) error {
+	a.writeUnsettled()
 	if a.closing {
 		return ErrClosed
 	}
@@ -184,8 +185,8 @@ func (a *actor) submit(ctx context.Context, in preparedInput) error {
 		Notices: in.notices, Mentions: in.mentions, Images: in.images, Effort: in.effort, Verbatim: in.verbatim,
 		Model: in.settings.Model, Approval: string(in.settings.Approval), Sandbox: string(in.settings.Sandbox), Operation: operationOf(ctx),
 	}
-	if a.undoing {
-		return runningError(a.t.id)
+	if err := a.blockedError(); err != nil {
+		return err
 	}
 	if a.busy {
 		if in.kind == InputPrompt || a.state.TurnID == "" {
@@ -225,9 +226,8 @@ func (t *Thread) Interrupt() {
 }
 
 func (a *actor) interrupt() {
-	a.autoContinue = false
-	if a.cancel != nil {
-		a.cancel(errInterrupted)
+	if err := a.stopTurn(); err != nil {
+		a.t.host.log.Debug("agent: interrupt", "thread", a.t.id, "error", err)
 	}
 }
 
@@ -240,8 +240,7 @@ func (t *Thread) InterruptTurn(ctx context.Context, turnID string) error {
 			return turnNotRunningError(turnID)
 		}
 		a.interruptOperation = cmp.Or(a.interruptOperation, operationOf(ctx))
-		a.interrupt()
-		return nil
+		return a.stopTurn()
 	})
 }
 

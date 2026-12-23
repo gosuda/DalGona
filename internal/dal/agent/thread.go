@@ -97,6 +97,9 @@ type actor struct {
 	autoContinue       bool
 	hook               BoundaryHook
 	interruptOperation string
+	decidedTurn        string
+	unsettled          *unsettledTurn
+	warnedTurn         string
 }
 
 func (h *Host) load(id string) (loadedSession, error) {
@@ -612,6 +615,10 @@ func (t *Thread) closeClosing() {
 func (t *Thread) beginClose() {
 	t.beginCloseOnce.Do(func() {
 		_, _ = ask(context.Background(), t, func(a *actor) struct{} {
+			a.writeUnsettled()
+			if a.cancel != nil {
+				a.decideEnd(a.state.TurnID, outcome{status: statusInterrupted})
+			}
 			a.beginClose()
 			return struct{}{}
 		})

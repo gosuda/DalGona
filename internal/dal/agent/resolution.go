@@ -2,6 +2,7 @@ package agent
 
 const (
 	interruptedReason = "the turn was interrupted"
+	failedReason      = "the turn failed"
 	cancelledReason   = "cancelled by user"
 )
 
