@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"image/color"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -55,6 +56,8 @@ func requireColourOffLiveRow(t *testing.T, messages ...tea.Msg) {
 		run.send(msg)
 		synctest.Wait()
 	}
+	run.send(tea.BackgroundColorMsg{Color: color.Black})
+	synctest.Wait()
 	run.send(newNotification("turn/started", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}`)))
 	waitModel(t, run, "turn running", func(m model) bool { return m.thread.state == stateRunning })
 	time.Sleep(12*time.Second + 250*time.Millisecond)
@@ -84,6 +87,9 @@ func checkMonochromeDock(t *testing.T, run *emulatedRun) {
 	}
 	if colourSGR(t, raw) {
 		t.Error("emitted colour sequence with colour off")
+	}
+	if colourSGR(t, logical) {
+		t.Error("logical dock holds a colour sequence with colour off")
 	}
 	if !hasLiveElapsedRow(screen) {
 		t.Fatal("emulated dock has no Working row with 12s elapsed")
@@ -127,4 +133,37 @@ func TestColourOffKeepsLiveTagReverseOnDumbTerminal(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestLiveRowColourCheckDetectsEmittedColour(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		run := startEmulated(80, 24, nil)
+		defer run.stop()
+		run.send(commandDone("seq 1"))
+		run.waitFor(t, "first row printed", func(h, s string) bool { return rowCount(h, s, "seq 1") == 1 })
+		run.send(tea.ColorProfileMsg{Profile: colorprofile.TrueColor})
+		synctest.Wait()
+		run.send(tea.EnvMsg([]string{"TERM=xterm-256color"}))
+		run.send(tea.BackgroundColorMsg{Color: color.Black})
+		synctest.Wait()
+		run.send(newNotification("turn/started", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}`)))
+		waitModel(t, run, "turn running", func(m model) bool { return m.thread.state == stateRunning })
+		time.Sleep(12*time.Second + 250*time.Millisecond)
+		synctest.Wait()
+		var logical string
+		waitModel(t, run, "running dock", func(m model) bool {
+			logical = m.View().Content
+			return m.thread.state == stateRunning
+		})
+		if !colourSGR(t, run.raw()) {
+			t.Error("expected emitted colour sequence with colour on")
+		}
+		if !colourSGR(t, logical) {
+			t.Error("expected logical dock to hold a colour sequence with colour on")
+		}
+		if !hasLiveElapsedRow(stripANSI(logical)) {
+			t.Error("logical dock has no Working row with 12s elapsed")
+		}
+	})
 }

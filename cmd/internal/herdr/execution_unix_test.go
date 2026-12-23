@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -158,7 +160,12 @@ func TestFIFOSilentWriterIsNotEOF(t *testing.T) {
 
 func withFIFOWriter(t *testing.T, observe func(*fifoReader, io.Writer)) {
 	t.Helper()
-	result := newFIFOReader(t, filepath.Join(t.TempDir(), "result"))
+	withFIFOWriterIn(t, t.TempDir(), observe)
+}
+
+func withFIFOWriterIn(t *testing.T, dir string, observe func(*fifoReader, io.Writer)) {
+	t.Helper()
+	result := newFIFOReader(t, filepath.Join(dir, "result"))
 	writer, err := os.OpenFile(result.file.Name(), os.O_WRONLY|unix.O_NONBLOCK, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -186,6 +193,9 @@ func withFIFOWriter(t *testing.T, observe func(*fifoReader, io.Writer)) {
 			t.Errorf("expected EOF after writer cleanup: %s", got)
 		}
 	}()
+	if err := os.WriteFile(filepath.Join(dir, "writer.pid"), []byte(strconv.Itoa(cmd.Process.Pid)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -304,4 +314,77 @@ func fdInt32(fd uintptr) int32 {
 		return -1
 	}
 	return int32(fd)
+}
+
+const (
+	fifoCleanupChildEnv = "HERDR_FIFO_CLEANUP_CHILD"
+	fifoCleanupDirEnv   = "HERDR_FIFO_CLEANUP_DIR"
+)
+
+func TestFIFOFailureReleasesWriterChild(t *testing.T) {
+	if os.Getenv(fifoCleanupChildEnv) == "" || os.Getenv(fifoCleanupDirEnv) == "" {
+		t.Skip("only runs as the child of TestFIFOFailurePathReleasesWriter")
+	}
+	dir := os.Getenv(fifoCleanupDirEnv)
+	defer func() {
+		alive := fifoWriterAlive(filepath.Join(dir, "writer.pid"))
+		eof := fifoWriterClosed(filepath.Join(dir, "result"))
+		report := fmt.Sprintf("alive=%v eof=%v", alive, eof)
+		_ = os.WriteFile(filepath.Join(dir, "report.txt"), []byte(report), 0o600)
+	}()
+	withFIFOWriterIn(t, dir, func(*fifoReader, io.Writer) {
+		t.Fatal("deliberate failure inside the FIFO observation")
+	})
+}
+
+func fifoWriterAlive(pidPath string) bool {
+	data, err := os.ReadFile(pidPath)
+	if err != nil {
+		return false
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pid <= 0 {
+		return false
+	}
+	err = unix.Kill(pid, 0)
+	return err == nil || errors.Is(err, unix.EPERM)
+}
+
+func fifoWriterClosed(path string) bool {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = unix.Close(fd) }()
+	var buf [1]byte
+	n, err := unix.Read(fd, buf[:])
+	return err == nil && n == 0
+}
+
+func TestFIFOFailurePathReleasesWriter(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run", "^TestFIFOFailureReleasesWriterChild$", "-test.v")
+	cmd.Env = append(os.Environ(),
+		fifoCleanupChildEnv+"=1",
+		fifoCleanupDirEnv+"="+dir,
+	)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("expected child test to fail, got success: %s", out)
+	}
+	if !strings.Contains(string(out), "deliberate failure inside the FIFO observation") {
+		t.Fatalf("expected child failure %q, got err=%v: %s", "deliberate failure inside the FIFO observation", err, out)
+	}
+	report, err := os.ReadFile(filepath.Join(dir, "report.txt"))
+	if err != nil {
+		t.Fatalf("read child report: %v; child output: %s", err, out)
+	}
+	if string(report) != "alive=false eof=true" {
+		t.Fatalf("expected report %q, got %q; child output: %s", "alive=false eof=true", report, out)
+	}
 }

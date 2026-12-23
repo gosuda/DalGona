@@ -321,12 +321,40 @@ func (w *undoWindows) requireFiles(t *testing.T, step, wantNote, wantOther strin
 	}
 }
 
+func (w *undoWindows) snapshotIdentities(t *testing.T) map[string]snapshotIdentity {
+	t.Helper()
+	return map[string]snapshotIdentity{
+		w.note:    snapshotFileIdentity(t, w.note),
+		w.other:   snapshotFileIdentity(t, w.other),
+		w.created: snapshotFileIdentity(t, w.created),
+	}
+}
+
+func (w *undoWindows) requireIdentitiesUnchanged(t *testing.T, step string, before map[string]snapshotIdentity) {
+	t.Helper()
+	after := w.snapshotIdentities(t)
+	if len(after) != len(before) {
+		t.Fatalf("%s: identity snapshot = %d files, want %d", step, len(after), len(before))
+	}
+	for path, want := range before {
+		got, ok := after[path]
+		if !ok {
+			t.Fatalf("%s: %s missing from identity snapshot", step, path)
+		}
+		if !os.SameFile(want.info, got.info) || got.size != want.size || got.mode != want.mode || !got.modTime.Equal(want.modTime) {
+			t.Fatalf("%s: %s identity changed: before size=%d mode=%v modTime=%v, after size=%d mode=%v modTime=%v", step, path, want.size, want.mode, want.modTime, got.size, got.mode, got.modTime)
+		}
+	}
+}
+
 func TestUndoFilesStalePreviewRefusesFromEveryWindow(t *testing.T) {
 	w := openUndoWindows(t)
 	w.editOther(t)
 	w.requireFiles(t, "second turn", "after line\n", "other after\n")
 	for _, c := range []*wireClient{w.first, w.second} {
+		before := w.snapshotIdentities(t)
 		requireStaleUndo(t, w.confirm(c, w.preview.TurnID))
+		w.requireIdentitiesUnchanged(t, "stale confirm", before)
 	}
 	w.requireFiles(t, "stale confirm", "after line\n", "other after\n")
 }
@@ -646,6 +674,27 @@ func readFileText(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+type snapshotIdentity struct {
+	info    os.FileInfo
+	size    int64
+	mode    os.FileMode
+	modTime time.Time
+}
+
+func snapshotFileIdentity(t *testing.T, path string) snapshotIdentity {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snapshotIdentity{
+		info:    info,
+		size:    info.Size(),
+		mode:    info.Mode(),
+		modTime: info.ModTime(),
+	}
 }
 
 type authorizedWorkspaceFixture struct {

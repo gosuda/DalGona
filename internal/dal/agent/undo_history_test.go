@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 	"github.com/gosuda/dalgona/internal/dal/tool/patch"
 	"github.com/gosuda/dalgona/internal/dal/tool/read"
@@ -335,4 +336,48 @@ func TestUndoFilesIgnoresAnchorCallsRefusedBeforeTheyStarted(t *testing.T) {
 	}
 	editedTurn{h: h, thread: thread}.requireRestored(t,
 		map[string]string{"a.txt": "alpha\n", "b.txt": "b-live\n", "c.txt": "charlie\n"}, "a.txt")
+}
+
+func TestUndoFilesGappedChainRefusesWithoutMutations(t *testing.T) {
+	t.Parallel()
+	var counter undoCounter
+	h := newHarness(t, withApproval(config.ApprovalYolo), func(h *harness) {
+		h.cfg.Tools = func(context.Context, string, string) ([]tool.Tool, error) {
+			return []tool.Tool{hookedEditor{Editor: patch.New("replace"), after: func(callID string, result tool.Result, err error) (tool.Result, error) {
+				if callID != "p2" {
+					return result, err
+				}
+				return result, errors.Join(err, os.WriteFile(filepath.Join(h.cwd, "chain.txt"), []byte("charlie\n"), 0o644))
+			}}}, nil
+		}
+		h.cfg.Runner = func(ctx context.Context, id, name string) (runner.Runner, error) {
+			base, err := h.runner(ctx, id, name)
+			if err != nil {
+				return nil, err
+			}
+			return interceptUndoRunner{Runner: base, onWrite: func(path string, _ []byte, _ fs.FileMode) error { return counter.note(path) }, onRemove: counter.note}, nil
+		}
+	})
+	h.write("chain.txt", "alpha\n")
+	h.write("clean.txt", "before\n")
+	turn := runEditTurn(t, h,
+		call{id: "p1", name: "patch", args: patchArgs("chain.txt", [2]string{"alpha", "bravo"})},
+		call{id: "p2", name: "patch", args: patchArgs("clean.txt", [2]string{"before", "after"})},
+		call{id: "p3", name: "patch", args: patchArgs("chain.txt", [2]string{"charlie", "delta"})})
+
+	counter.active = true
+	if _, err := turn.thread.PreviewUndoFiles(t.Context()); !errors.Is(err, ErrUndoFileDrift) {
+		t.Fatalf("preview err = %v, want %v", err, ErrUndoFileDrift)
+	}
+	if len(counter.mutations) != 0 {
+		t.Fatalf("preview mutations = %d, want 0", len(counter.mutations))
+	}
+	if _, err := turn.thread.UndoFiles(t.Context(), latestUndoTurn(t, turn.thread)); !errors.Is(err, ErrUndoFileDrift) {
+		t.Fatalf("apply err = %v, want %v", err, ErrUndoFileDrift)
+	}
+	if len(counter.mutations) != 0 {
+		t.Fatalf("apply mutations = %d, want 0", len(counter.mutations))
+	}
+	counter.active = false
+	turn.requireDisk(t, map[string]string{"chain.txt": "delta\n", "clean.txt": "after\n"})
 }

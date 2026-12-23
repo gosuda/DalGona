@@ -240,20 +240,26 @@ func (h *harness) requireFiles(want map[string]string) {
 
 func testUnverifiablePreImage(t *testing.T, damage func(*harness, *event.FileChange)) {
 	t.Helper()
-	h := newHarness(t)
+	var counter undoCounter
+	h := newCountingUndoHarness(t, &counter)
 	current := map[string]string{"new.txt": "created\n", "a.txt": "a-new\n", "b.txt": "b-new\n", "c.txt": "c-foreign\n"}
 	for path, content := range current {
 		h.write(path, content)
 	}
 	damaged := h.fileChange("b.txt", "b-old\n", "b-new\n")
 	damage(h, &damaged)
+	counter.active = true
 	events := h.recoverMixedEdit(h.createdChange("new.txt", "created\n"), h.fileChange("a.txt", "a-old\n", "a-new\n"),
 		damaged, h.fileChange("c.txt", "c-old\n", "c-new\n"))
+	counter.active = false
 	turn, got := lastTurn(events), completedOutputs(events)["c1"]
 	if turn.Status != statusFailed || !strings.Contains(turn.Error, "pre-image of b.txt") || got.OK {
 		t.Fatalf("turn = %+v, completion = %+v", turn, got)
 	}
 	h.requireFiles(current)
+	if len(counter.mutations) != 0 {
+		t.Fatalf("undo mutations during recovery = %v, want none", counter.mutations)
+	}
 }
 
 func TestRecoverEditRefusesUnverifiablePreImage(t *testing.T) {
