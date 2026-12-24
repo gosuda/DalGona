@@ -150,9 +150,16 @@ func startHost(ctx context.Context, home string, flags config.Flags) (localHost,
 	}
 	figures, err := figure.NewDefault()
 	if err != nil {
-		return localHost{}, errors.Join(err, closeHost(), closeLog())
+		logger.Warn("figure service unavailable", slog.Any("error", err))
+		figures = nil
 	}
-	closeAll := func() error { return errors.Join(figures.Close(), closeHost(), closeLog()) }
+	closeFigures := func() error {
+		if figures == nil {
+			return nil
+		}
+		return figures.Close()
+	}
+	closeAll := func() error { return errors.Join(closeFigures(), closeHost(), closeLog()) }
 	return localHost{host: host, log: logger, advisors: advisors, figures: figures, close: closeAll}, nil
 }
 

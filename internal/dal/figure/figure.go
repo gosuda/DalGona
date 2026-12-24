@@ -34,7 +34,7 @@ const (
 	DefaultMathTimeout  = 3 * time.Second
 	DefaultDiagTimeout  = 2 * time.Second
 	memorySamplePeriod  = 50 * time.Millisecond
-	workerStartTimeout  = 5 * time.Second
+	workerStartTimeout  = 20 * time.Second
 	maxIssuedBytes      = 32 << 20
 	maxMathScale        = 64.0
 	maxConfigWorkers    = 2
@@ -53,6 +53,7 @@ const (
 	KindMath    Kind = "math"
 	KindMermaid Kind = "mermaid"
 	KindD2      Kind = "d2"
+	KindNomnoml Kind = "nomnoml"
 	KindSVG     Kind = "svg"
 )
 
@@ -553,6 +554,8 @@ func (s *Service) timeoutFor(kind Kind) time.Duration {
 	return s.diagramTimeout
 }
 
-func isDiagramKind(kind Kind) bool { return kind == KindMermaid || kind == KindD2 || kind == KindSVG }
+func isDiagramKind(kind Kind) bool {
+	return kind == KindMermaid || kind == KindD2 || kind == KindNomnoml || kind == KindSVG
+}
 
 func validKind(kind Kind) bool { return kind == KindMath || isDiagramKind(kind) }

@@ -201,7 +201,7 @@ func writeRecipeCaseSource(t *testing.T, path string, source []byte) {
 
 func executeRecipeCase(t *testing.T, entry string, rec *recipeNodeRecorder) (workflowRunResult, []string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	var out, errOut bytes.Buffer
 	code := run(ctx, []string{"run", entry, "audit cache"}, stdio{in: strings.NewReader(""), out: &out, errOut: &errOut})

@@ -342,7 +342,7 @@ func TestFigureReadSchemasHoldGoValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"math", "svg"} {
+	for _, kind := range []string{"math", "svg", "nomnoml"} {
 		rawKindParams := []byte(strings.Replace(string(rawParams), `"kind":"math"`, `"kind":"`+kind+`"`, 1))
 		if verr := validateDalgona(t, "dalgona.figure.read.params.json", rawKindParams); verr != nil {
 			t.Fatalf("params schema rejected %q kind Go value %s: %v", kind, rawKindParams, verr)
@@ -355,7 +355,7 @@ func TestFigureReadSchemasHoldGoValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, kind := range []string{"math", "svg"} {
+	for _, kind := range []string{"math", "svg", "nomnoml"} {
 		rawKindResult := []byte(strings.Replace(string(rawResult), `"kind":"math"`, `"kind":"`+kind+`"`, 1))
 		if verr := validateDalgona(t, "dalgona.figure.read.result.json", rawKindResult); verr != nil {
 			t.Fatalf("result schema rejected %q kind Go value %s: %v", kind, rawKindResult, verr)

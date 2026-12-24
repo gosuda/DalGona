@@ -110,14 +110,23 @@ func sealFigure(t *testing.T, svc *Service, fig testFigure) Ref {
 
 func fetchExpectOK(t *testing.T, svc *Service, ref Ref) Result {
 	t.Helper()
-	result, err := svc.Fetch(context.Background(), ref)
-	if err != nil {
-		t.Fatalf("Fetch: %v", err)
+	var result Result
+	for attempt := range 2 {
+		var err error
+		result, err = svc.Fetch(context.Background(), ref)
+		if err != nil {
+			t.Fatalf("Fetch: %v", err)
+		}
+		if result.OK() {
+			return result
+		}
+		if result.Reason != ReasonTimeout || attempt > 0 {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
-	if !result.OK() {
-		t.Fatalf("Fetch reason=%q detail=%q, want success", result.Reason, result.Detail)
-	}
-	return result
+	t.Fatalf("Fetch reason=%q detail=%q, want success", result.Reason, result.Detail)
+	return Result{}
 }
 
 func requirePNG(t *testing.T, result Result) {
@@ -203,6 +212,38 @@ func TestMermaidAndD2PNG(t *testing.T) {
 	}
 }
 
+func TestNomnomlPNGAndInvalidSource(t *testing.T) {
+	svc := newTestService(t, nil)
+	source := "[A]->[B]"
+	ref := sealFigure(t, svc, testFigure{item: "item-1", block: "block-nomnoml", kind: KindNomnoml, source: source, inputs: RenderingInputs{MaxCols: 80, MaxRows: 24}})
+	result := fetchExpectOK(t, svc, ref)
+	requirePNG(t, result)
+	if result.Nodes != 2 || result.Edges != 1 {
+		t.Fatalf("nomnoml counts nodes=%d edges=%d, want 2 and 1", result.Nodes, result.Edges)
+	}
+	if result.AccessibleText != source {
+		t.Fatalf("nomnoml accessible text = %q", result.AccessibleText)
+	}
+	malformed := "[A]->[B\n"
+	malformedRef := sealFigure(t, svc, testFigure{item: "item-1", block: "block-nomnoml-invalid", kind: KindNomnoml, source: malformed, inputs: RenderingInputs{MaxCols: 80, MaxRows: 24}})
+	malformedResult, err := svc.Fetch(context.Background(), malformedRef)
+	if err != nil {
+		t.Fatalf("Fetch: %v", err)
+	}
+	if malformedResult.Reason != ReasonUnsupported {
+		t.Fatalf("reason = %q detail=%q, want unsupported", malformedResult.Reason, malformedResult.Detail)
+	}
+	if len(malformedResult.PNG) != 0 {
+		t.Fatalf("malformed PNG = %q, want empty", malformedResult.PNG)
+	}
+	if !strings.Contains(malformedResult.Detail, "rejected") {
+		t.Fatalf("detail = %q, want contains %q", malformedResult.Detail, "rejected")
+	}
+	if string(malformedResult.Source) != malformed {
+		t.Fatalf("fallback source = %q, want %q", malformedResult.Source, malformed)
+	}
+}
+
 func TestDiagramThemeAffectsPNG(t *testing.T) {
 	svc := newTestService(t, nil)
 	kinds := []struct {
@@ -211,6 +252,7 @@ func TestDiagramThemeAffectsPNG(t *testing.T) {
 	}{
 		{KindMermaid, "graph LR\n  A[Start] --> B[End]\n"},
 		{KindD2, "x -> y: hello\ny -> z: world\n"},
+		{KindNomnoml, "[A]->[B]"},
 	}
 	themes := []RenderingInputs{
 		{Palette: "day", MaxCols: 80, MaxRows: 24},

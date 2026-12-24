@@ -293,6 +293,17 @@ func figureSealedBlock(t *testing.T, snap document.Snapshot, kind marksani.Block
 	return marksani.Block{}
 }
 
+func figureSealedLanguageBlock(t *testing.T, snap document.Snapshot, language string) marksani.Block {
+	t.Helper()
+	for _, block := range snap.Sealed {
+		if block.Language == language {
+			return block
+		}
+	}
+	t.Fatalf("no sealed block with language %q in %+v", language, snap.Sealed)
+	return marksani.Block{}
+}
+
 func figureBlockSourceText(block marksani.Block) string {
 	var out strings.Builder
 	for _, run := range block.Runs {
@@ -441,7 +452,7 @@ func requireSealedDiagramRead(t *testing.T, kind figure.Kind, language, source s
 	t.Helper()
 	svc := figureTestService(t)
 	s, snap := figureJournalServer(t, svc, source)
-	block := figureSealedBlock(t, snap, marksani.Diagram, language)
+	block := figureSealedLanguageBlock(t, snap, language)
 	wantSource := figureBlockSourceText(block)
 	params := figureParamsFor(snap, block.ID, string(kind), rpc.FigureRenderingInputs{MaxCols: 80, MaxRows: 24}, nil)
 	res := figureReadCall(t, s, figureParamsJSON(t, params))
@@ -463,6 +474,10 @@ func TestFigureReadFetchesSealedDiagram(t *testing.T) {
 
 func TestFigureReadFetchesSealedD2(t *testing.T) {
 	requireSealedDiagramRead(t, figure.KindD2, "d2", "```d2\nx -> y: hello\ny -> z: world\n```\n", [2]int{3, 2})
+}
+
+func TestFigureReadFetchesSealedNomnoml(t *testing.T) {
+	requireSealedDiagramRead(t, figure.KindNomnoml, "nomnoml", "```nomnoml\n[A]->[B]\n```\n", [2]int{2, 1})
 }
 
 func TestFigureReadFetchesSealedSVG(t *testing.T) {

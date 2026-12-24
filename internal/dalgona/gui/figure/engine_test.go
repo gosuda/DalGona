@@ -17,6 +17,7 @@ import (
 
 	"github.com/d2lang/d2/d2layouts/d2dagrelayout"
 	"github.com/d2lang/d2/d2lib"
+	"github.com/gosuda/dalgona/internal/figureassets"
 	"modernc.org/quickjs"
 )
 
@@ -112,8 +113,8 @@ func TestEngineFilesMatchPinnedDigests(t *testing.T) {
 	if err := verifyEngines(); err != nil {
 		t.Fatal(err)
 	}
-	listed := string(engineSums)
-	err := fs.WalkDir(engineFiles, "js", func(path string, d fs.DirEntry, err error) error {
+	listed := string(figureassets.Manifest())
+	err := fs.WalkDir(figureassets.Files, "js", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || path == "js/SHA256SUMS" || path == "js/NOTICE" {
 			return err
 		}
@@ -141,7 +142,7 @@ func noticePins(notice string) map[string]string {
 }
 
 func TestEngineNoticePinsMatchTheWebLockfile(t *testing.T) {
-	notice, err := os.ReadFile(filepath.Join("js", "NOTICE"))
+	notice, err := figureassets.Read("NOTICE")
 	if err != nil {
 		t.Fatal(err)
 	}

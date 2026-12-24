@@ -15,6 +15,7 @@ import (
 	marksanimath "github.com/gosuda/marksani/math"
 
 	"github.com/gosuda/dalgona/internal/dal/svgrender"
+	"github.com/gosuda/dalgona/internal/figurenomnoml"
 )
 
 const (
@@ -80,6 +81,7 @@ type workerState struct {
 	text          marksanimath.TextFace
 	svgFaces      *svgrender.TextFaces
 	svgFacesErr   error
+	nomnoml       *figurenomnoml.Engine
 	diagramLoaded bool
 	loaded        bool
 	loadErr       error
@@ -123,6 +125,7 @@ func serveFrame(state *workerState, stdout io.Writer, render jobFunc, header fra
 		state.body = body
 		_ = state.loadFonts()
 		_, _ = state.diagramTextFaces()
+		_, _ = state.nomnomlEngine()
 		_ = renderMathJob(state, jobRequest{kind: KindMath, source: []byte("x+1")})
 		if err := writeFrame(stdout, frameHeader{Type: frameReady}, nil); err != nil {
 			return 1
@@ -168,7 +171,7 @@ func renderProductionJob(state *workerState, job jobRequest) jobResult {
 	switch job.kind {
 	case KindMath:
 		return renderMathJob(state, job)
-	case KindMermaid, KindD2, KindSVG:
+	case KindMermaid, KindD2, KindSVG, KindNomnoml:
 		return renderDiagramJob(state, job)
 	default:
 		return jobResult{status: statusUnsupported, message: "unsupported figure kind"}

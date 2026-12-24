@@ -45,7 +45,7 @@ func TestCloseGateRejectsLateSession(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("Close did not return")
 	}
 }

@@ -124,9 +124,11 @@ func runDaemon(ctx context.Context, args []string, std stdio) int {
 	terminals := newTerminalHost()
 	figures, err := figure.NewDefault()
 	if err != nil {
-		return fail(std, 1, err)
+		logger.Warn("figure service unavailable", slog.Any("error", err))
+		figures = nil
+	} else {
+		defer func() { _ = figures.Close() }()
 	}
-	defer func() { _ = figures.Close() }()
 	openPairing := sync.OnceValues(func() (*daemon.Pairing, error) { return daemon.OpenPairing(cfg.Home) })
 	serveRPC := func(ctx context.Context, conn io.ReadWriteCloser, host *agent.Host) error {
 		extensions := map[string]rpcserver.Extension{

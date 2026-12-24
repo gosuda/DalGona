@@ -177,6 +177,8 @@ func diagramKind(language string) figure.Kind {
 		return figure.KindD2
 	case "svg":
 		return figure.KindSVG
+	case "nomnoml":
+		return figure.KindNomnoml
 	default:
 		return ""
 	}
@@ -444,7 +446,7 @@ func figureRenderingInputs(in rpc.FigureRenderingInputs) figure.RenderingInputs 
 
 func figureKind(raw string) (figure.Kind, error) {
 	switch figure.Kind(raw) {
-	case figure.KindMath, figure.KindMermaid, figure.KindD2, figure.KindSVG:
+	case figure.KindMath, figure.KindMermaid, figure.KindD2, figure.KindSVG, figure.KindNomnoml:
 		return figure.Kind(raw), nil
 	default:
 		return "", invalidParams("unsupported figure kind " + raw)

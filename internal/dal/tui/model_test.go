@@ -488,7 +488,7 @@ func TestComposerAcceptsShiftedText(t *testing.T) {
 func TestModelSessionOptionsDriveStatusAndThreadStart(t *testing.T) {
 	t.Parallel()
 	caller := new(fakeCaller)
-	m := newTestModel(caller, Options{Model: "openai/gpt-test", Approval: "yolo", Sandbox: "workspace-write", Cwd: "/repo/checkout"})
+	m := freezeClock(newTestModel(caller, Options{Model: "openai/gpt-test", Approval: "yolo", Sandbox: "workspace-write", Cwd: "/repo/checkout"}))
 	assertContains(t, bandRowOf(m), "openai/gpt-test", "! yolo", "⊘ off", "▸ checkout")
 	m.startThread()()
 	params, ok := caller.calls[0].params.(rpc.ThreadStartParams)

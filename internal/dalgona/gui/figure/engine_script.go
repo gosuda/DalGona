@@ -1,12 +1,8 @@
 package figure
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
-	"embed"
-	"encoding/hex"
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
@@ -16,37 +12,16 @@ import (
 	"unicode/utf8"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
+	"github.com/gosuda/dalgona/internal/figureassets"
 
 	"modernc.org/quickjs"
 )
 
-//go:embed js
-var engineFiles embed.FS
-
-//go:embed js/SHA256SUMS
-var engineSums []byte
-
-var EngineManifest = sha256.Sum256(engineSums)
+var EngineManifest = sha256.Sum256(figureassets.Manifest())
 
 var verifyEngines = sync.OnceValue(func() error {
-	sc := bufio.NewScanner(bytes.NewReader(engineSums))
-	listed := 0
-	for sc.Scan() {
-		sum, name, ok := strings.Cut(sc.Text(), "  ")
-		if !ok {
-			return fail(FailureEngine, "engine manifest line %q is malformed", sc.Text())
-		}
-		data, err := engineFiles.ReadFile("js/" + name)
-		if err != nil {
-			return fail(FailureEngine, "engine file %s is missing from the build", name)
-		}
-		if got := sha256.Sum256(data); hex.EncodeToString(got[:]) != sum {
-			return fail(FailureEngine, "engine file %s does not match its pinned SHA-256", name)
-		}
-		listed++
-	}
-	if listed == 0 {
-		return fail(FailureEngine, "engine manifest lists no files")
+	if err := figureassets.Verify(); err != nil {
+		return fail(FailureEngine, "%s", err.Error())
 	}
 	return nil
 })
@@ -94,7 +69,7 @@ func loadModule(_ *quickjs.VM, name string) (string, error) {
 	if name != path.Clean(name) || strings.HasPrefix(name, "..") || !strings.HasSuffix(name, ".js") {
 		return "", fmt.Errorf("module %s is not a vendored figure engine module", name)
 	}
-	data, err := engineFiles.ReadFile("js/" + name)
+	data, err := figureassets.Read(name)
 	if err != nil {
 		return "", fmt.Errorf("module %s is not a vendored figure engine module", name)
 	}
@@ -255,11 +230,11 @@ func newNomnomlVM(faces *TextFaces) (*quickjs.VM, error) {
 	if err != nil {
 		return nil, err
 	}
-	graphre, err := engineFiles.ReadFile("js/graphre/graphre.js")
+	graphre, err := figureassets.Read("graphre/graphre.js")
 	if err != nil {
 		return nil, closeOnFailure(vm, fail(FailureEngine, "nomnoml engine is missing graphre"))
 	}
-	nomnoml, err := engineFiles.ReadFile("js/nomnoml/nomnoml.js")
+	nomnoml, err := figureassets.Read("nomnoml/nomnoml.js")
 	if err != nil {
 		return nil, closeOnFailure(vm, fail(FailureEngine, "nomnoml engine is missing nomnoml"))
 	}

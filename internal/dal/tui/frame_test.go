@@ -65,6 +65,12 @@ func newTestModel(client caller, opts Options) model {
 	return playTerminal(newModel(client, opts, nil))
 }
 
+func freezeClock(m model) model {
+	frozen := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+	m.conn.clock = func() time.Time { return frozen }
+	return m
+}
+
 func lastEntry(t *testing.T, m model) string {
 	t.Helper()
 	if len(m.out.entries) == 0 {
@@ -231,8 +237,7 @@ func TestApprovalCardKeepsTitleAndActionsInSmallWindow(t *testing.T) {
 			t.Parallel()
 			m := newTestModel(nil, Options{})
 			m, _ = drive(t, m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
-			frozen := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
-			m.conn.clock = func() time.Time { return frozen }
+			m = freezeClock(m)
 			long := strings.Repeat("go test ./internal/tui/... -run TestFrame -count=1\n", 100)
 			m, _ = drive(t, m, serverRequestMsg{
 				method: "item/commandExecution/requestApproval",

@@ -21,7 +21,8 @@
         "math",
         "mermaid",
         "d2",
-        "svg"
+        "svg",
+        "nomnoml"
       ]
     },
     "png": {

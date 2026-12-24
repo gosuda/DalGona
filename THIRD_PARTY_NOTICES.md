@@ -2252,7 +2252,7 @@ SOFTWARE.
 
 ## beautiful-mermaid (MIT)
 
-The native desktop client embeds `beautiful-mermaid` 1.1.3 without change in `internal/dalgona/gui/figure/js/beautiful-mermaid` for Mermaid diagram rendering. `internal/dalgona/gui/figure/js/NOTICE` records the source and integrity, and `SHA256SUMS` pins the bytes.
+The native desktop client embeds `beautiful-mermaid` 1.1.3 without change in `internal/figureassets/js/beautiful-mermaid` for Mermaid diagram rendering. `internal/figureassets/js/NOTICE` records the source and integrity, and `SHA256SUMS` pins the bytes.
 
 ```text
 MIT License
@@ -2280,7 +2280,7 @@ SOFTWARE.
 
 ## elkjs (EPL-2.0)
 
-The native desktop client embeds `elkjs` 0.11.1 without change in `internal/dalgona/gui/figure/js/elkjs` for graph layout for diagrams. `internal/dalgona/gui/figure/js/NOTICE` records the source and integrity, and `SHA256SUMS` pins the bytes.
+The native desktop client embeds `elkjs` 0.11.1 without change in `internal/figureassets/js/elkjs` for graph layout for diagrams. `internal/figureassets/js/NOTICE` records the source and integrity, and `SHA256SUMS` pins the bytes.
 
 ```text
 # Eclipse Public License - v 2.0
@@ -2551,7 +2551,7 @@ version(s), and exceptions or additional permissions here}.”
 
 ## entities (BSD-2-Clause)
 
-The native desktop client embeds `entities` 7.0.1 without change in `internal/dalgona/gui/figure/js/entities` for HTML entity decoding for diagram labels. `internal/dalgona/gui/figure/js/NOTICE` records the source and integrity, and `SHA256SUMS` pins the bytes.
+The native desktop client embeds `entities` 7.0.1 without change in `internal/figureassets/js/entities` for HTML entity decoding for diagram labels. `internal/figureassets/js/NOTICE` records the source and integrity, and `SHA256SUMS` pins the bytes.
 
 ```text
 Copyright (c) Felix Böhm
@@ -2569,7 +2569,7 @@ EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ## nomnoml (MIT)
 
-The native desktop client embeds `nomnoml` 1.7.0 without change in `internal/dalgona/gui/figure/js/nomnoml` for nomnoml diagram rendering. `internal/dalgona/gui/figure/js/NOTICE` records the source and integrity, and `SHA256SUMS` pins the bytes.
+The native desktop client embeds `nomnoml` 1.7.0 without change in `internal/figureassets/js/nomnoml` for nomnoml diagram rendering. `internal/figureassets/js/NOTICE` records the source and integrity, and `SHA256SUMS` pins the bytes.
 
 ```text
 Copyright (c) 2020 Daniel Kallin
@@ -2595,7 +2595,7 @@ THE SOFTWARE.
 
 ## graphre (MIT)
 
-The native desktop client embeds `graphre` 0.1.3 without change in `internal/dalgona/gui/figure/js/graphre` for graph layout for nomnoml. `internal/dalgona/gui/figure/js/NOTICE` records the source and integrity, and `SHA256SUMS` pins the bytes.
+The native desktop client embeds `graphre` 0.1.3 without change in `internal/figureassets/js/graphre` for graph layout for nomnoml. `internal/figureassets/js/NOTICE` records the source and integrity, and `SHA256SUMS` pins the bytes.
 
 ```text
 Copyright (c) 2012-2014 Chris Pettitt

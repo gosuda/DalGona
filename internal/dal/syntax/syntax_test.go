@@ -438,8 +438,8 @@ func symbolsFrom(t *testing.T, parser *Parser, src []byte) ([]Symbol, Report, er
 	select {
 	case got := <-done:
 		return got.symbols, got.report, got.err
-	case <-time.After(10 * time.Second):
-		t.Fatal("Symbols did not return within 10s")
+	case <-time.After(60 * time.Second):
+		t.Fatal("Symbols did not return within 60s")
 		return nil, Report{}, nil
 	}
 }

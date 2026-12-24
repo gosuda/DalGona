@@ -1156,14 +1156,17 @@ func (t *Transcript) parkedSelection(p *pane, pc *pendingCopy) (document.Selecti
 }
 
 func (t *Transcript) writeCopy(gtx layout.Context, p *pane, sel document.Selection) {
+	pager := t.pagerFor(p.key)
 	var parked []*document.Document
-	for i := 0; i < p.scope.Len(); i++ {
-		if doc, ok := p.scope.Loaded(i); ok && doc.Format() == document.FormatReplica {
-			parked = append(parked, doc)
-			p.scope.Unload(i)
+	if _, resident := pager.(residentPager); !resident {
+		for i := 0; i < p.scope.Len(); i++ {
+			if doc, ok := p.scope.Loaded(i); ok && doc.Format() == document.FormatReplica {
+				parked = append(parked, doc)
+				p.scope.Unload(i)
+			}
 		}
 	}
-	err := p.scope.CopyText(context.Background(), gtx.Source, sel, t.pagerFor(p.key))
+	err := p.scope.CopyText(context.Background(), gtx.Source, sel, pager)
 	for _, doc := range parked {
 		_, _ = p.scope.Put(doc)
 	}

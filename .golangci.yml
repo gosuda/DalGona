@@ -262,6 +262,7 @@ linters:
             - "github.com/gosuda/dalgona/internal/dal/textinput$"
             - "github.com/gosuda/dalgona/internal/dal/svgrender$"
             - "github.com/gosuda/dalgona/internal/fontfaces$"
+            - "github.com/gosuda/dalgona/internal/figureassets$"
             - "github.com/gosuda/dalgona/internal/uilanguage$"
             - "github.com/gosuda/dalgona/internal/dalgona/gui"
         native-form:

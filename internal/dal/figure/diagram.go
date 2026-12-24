@@ -19,6 +19,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/diagramtheme"
 	"github.com/gosuda/dalgona/internal/dal/svgrender"
+	"github.com/gosuda/dalgona/internal/figurenomnoml"
 )
 
 const (
@@ -55,6 +56,9 @@ func renderDiagramJob(state *workerState, job jobRequest) jobResult {
 	if len(job.source) > SourceLimit {
 		return jobResult{status: statusLimit, message: "figure source exceeds size limit"}
 	}
+	if job.kind == KindNomnoml {
+		return renderNomnomlJob(state, job)
+	}
 	nodes, edges := countDiagramGraph(job.kind, job.source)
 	if nodes > MaxNodes || edges > MaxEdges {
 		return jobResult{status: statusLimit, message: "figure exceeds node or edge limit"}
@@ -77,6 +81,41 @@ func renderDiagramJob(state *workerState, job jobRequest) jobResult {
 	}
 }
 
+func renderNomnomlJob(state *workerState, job jobRequest) jobResult {
+	faces, err := state.diagramTextFaces()
+	if err != nil {
+		return unsupportedResult(err)
+	}
+	_, palette := diagramtheme.Resolve(job.inputs.Palette, job.inputs.Dark)
+	theme := figurenomnoml.Theme{Stroke: palette.Text, Fill: palette.Surface, Tone: palette.Tone}
+	var svg []byte
+	var nodes, edges int
+	if engine, engineErr := state.nomnomlEngine(); engineErr == nil {
+		rendered, renderErr := engine.Render(context.Background(), string(job.source), theme)
+		if renderErr != nil {
+			return diagramErrorResult(renderErr)
+		}
+		svg, nodes, edges = rendered.SVG, rendered.Nodes, rendered.Edges
+	} else {
+		rendered, renderErr := figurenomnoml.Render(context.Background(), faces, string(job.source), theme)
+		if renderErr != nil {
+			return diagramErrorResult(renderErr)
+		}
+		svg, nodes, edges = rendered.SVG, rendered.Nodes, rendered.Edges
+	}
+	if nodes > MaxNodes || edges > MaxEdges {
+		return jobResult{status: statusLimit, message: "figure exceeds node or edge limit"}
+	}
+	result, err := rasterizeDiagramSVG(svg, svgrender.ProfileNomnoml, faces, job.inputs)
+	if err != nil {
+		return diagramErrorResult(err)
+	}
+	return jobResult{
+		status: statusOK, width: result.width, height: result.height, baseline: result.height,
+		nodes: nodes, edges: edges, png: result.png,
+	}
+}
+
 func renderDiagramSVG(job jobRequest) ([]byte, error) {
 	name, palette := diagramtheme.Resolve(job.inputs.Palette, job.inputs.Dark)
 	switch job.kind {
@@ -90,7 +129,7 @@ func renderDiagramSVG(job jobRequest) ([]byte, error) {
 		return (d2.Engine{}).SVG(context.Background(), job.source, d2.Options{ThemeID: &themeID, ThemeOverrides: d2ThemeOverrides(palette)})
 	case KindSVG:
 		return slices.Clone(job.source), nil
-	case KindMath:
+	case KindMath, KindNomnoml:
 		return nil, errUnsupportedKind
 	default:
 		return nil, errUnsupportedKind
@@ -154,6 +193,9 @@ func diagramProfile(kind Kind) svgrender.Profile {
 	if kind == KindD2 {
 		return svgrender.ProfileD2
 	}
+	if kind == KindNomnoml {
+		return svgrender.ProfileNomnoml
+	}
 	return svgrender.ProfileMermaid
 }
 
@@ -182,6 +224,22 @@ func (s *workerState) diagramTextFaces() (*svgrender.TextFaces, error) {
 	s.diagramLoaded = true
 	s.svgFaces, s.svgFacesErr = buildDiagramTextFaces(s.init, s.body)
 	return s.svgFaces, s.svgFacesErr
+}
+
+func (s *workerState) nomnomlEngine() (*figurenomnoml.Engine, error) {
+	if s.nomnoml != nil {
+		return s.nomnoml, nil
+	}
+	faces, err := s.diagramTextFaces()
+	if err != nil {
+		return nil, err
+	}
+	engine, err := figurenomnoml.NewEngine(context.Background(), faces)
+	if err != nil {
+		return nil, err
+	}
+	s.nomnoml = engine
+	return engine, nil
 }
 
 func buildDiagramTextFaces(header frameHeader, body []byte) (*svgrender.TextFaces, error) {
