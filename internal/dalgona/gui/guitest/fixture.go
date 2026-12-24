@@ -167,12 +167,7 @@ func (p *Fixture) Call(ctx context.Context, link client.Link, method string, par
 	return p.CallOperation(ctx, link, rpc.Operation{Method: method}, params, result)
 }
 
-func (p *Fixture) answer(ctx context.Context, method string, raw jsontext.Value) (any, error) {
-	if handler := p.Handlers[method]; handler != nil {
-		return handler(ctx, raw)
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
+func lookupFixture(method string) (any, bool) {
 	for _, lookup := range [...]func(string) (any, bool){
 		catalog,
 		panelReply,
@@ -181,22 +176,47 @@ func (p *Fixture) answer(ctx context.Context, method string, raw jsontext.Value)
 		workspaceReply,
 	} {
 		if answer, ok := lookup(method); ok {
-			return answer, nil
+			return answer, true
 		}
 	}
+	return nil, false
+}
+
+func (p *Fixture) fixtureReply(method string, raw jsontext.Value) (any, bool, error) {
 	switch method {
 	case "thread/list", "thread/read", "dalgona/history/open", "dalgona/thread/search":
-		return p.threadReply(method, raw)
+		value, err := p.threadReply(method, raw)
+		return value, true, err
 	case "dalgona/history/page":
-		return rpc.HistoryPage{Turns: p.Turns, PathRevision: pathRevision}, nil
+		return rpc.HistoryPage{Turns: p.Turns, PathRevision: pathRevision}, true, nil
 	case "dalgona/history/content/read", "dalgona/request/details/read":
-		return p.readChunk(raw)
+		value, err := p.readChunk(raw)
+		return value, true, err
 	case "dalgona/history/close", "thread/unsubscribe":
 		return struct {
 			Status string `json:"status"`
-		}{Status: "closed"}, nil
+		}{Status: "closed"}, true, nil
+	case rpc.MethodDocumentSnapshot, rpc.MethodDocumentSource:
+		value, err := p.documentReply(method, raw)
+		return value, true, err
 	case rpc.MethodWorkspaceOpen:
-		return workspaceGrant(raw)
+		value, err := workspaceGrant(raw)
+		return value, true, err
+	}
+	return nil, false, nil
+}
+
+func (p *Fixture) answer(ctx context.Context, method string, raw jsontext.Value) (any, error) {
+	if handler := p.Handlers[method]; handler != nil {
+		return handler(ctx, raw)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if answer, ok := lookupFixture(method); ok {
+		return answer, nil
+	}
+	if value, handled, err := p.fixtureReply(method, raw); handled {
+		return value, err
 	}
 	err := fmt.Errorf("no fixture for RPC %q", method)
 	p.missing = err

@@ -15,7 +15,7 @@ import (
 func TestAnswerBlockRowsStartAtTheGutter(t *testing.T) {
 	t.Parallel()
 	answer := "# Title\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nthe quick brown fox jumps over the lazy dog again and again until the very end of the line\n\n---\n"
-	words := []string{"Title", "one", "a", "quick", "-"}
+	words := []string{"Title", "one", "a", "quick", "─"}
 	for _, colour := range []bool{false, true} {
 		for _, width := range []int{40, 100} {
 			blocks := answerBlocks(t, answer, colour, width)
@@ -44,9 +44,10 @@ func answerBlocks(t *testing.T, answer string, colour bool, width int) [][]strin
 	m, _ = drive(t, m, newNotification("item/started", []byte(`{"threadId":"t1","turnId":"turn-1","startedAtMs":1,"item":{"type":"agentMessage","id":"a1","text":""}}`)))
 	m, _ = drive(t, m, newNotification("item/agentMessage/delta", []byte(`{"threadId":"t1","turnId":"turn-1","itemId":"a1","delta":`+text+`}`)))
 	m, _ = drive(t, m, newNotification("item/completed", []byte(`{"threadId":"t1","turnId":"turn-1","startedAtMs":1,"item":{"type":"agentMessage","id":"a1","text":`+text+`}}`)))
+	m, _ = drive(t, m, docSnapshotNotification(t, "t1", "a1", answer))
 	var blocks [][]string
 	for _, entry := range m.out.entries {
-		if strings.HasPrefix(entry.key, "block:t1:turn-1:a1:") {
+		if strings.HasPrefix(entry.key, "block:t1:a1:") {
 			blocks = append(blocks, strings.Split(entry.text, "\n"))
 		}
 	}

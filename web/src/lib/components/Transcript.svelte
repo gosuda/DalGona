@@ -31,7 +31,11 @@ import {
 	transcriptRowKeys,
 } from "#lib/transcript.ts";
 import type {
+	DocSpan,
+	DocumentStateView,
 	EditReview,
+	FigureReadParams,
+	FigureReadResult,
 	OutputPage,
 	QuestionFact,
 	ThreadSummary,
@@ -75,6 +79,13 @@ interface Props {
 	panelOpen?: boolean;
 	onInspectFlow?: (symbol?: string, path?: string) => void;
 	onQuote?: (text: string) => void;
+	documentFor?: (threadId: string, itemId: string) => DocumentStateView | null;
+	onReadFigure?: (params: FigureReadParams) => Promise<FigureReadResult>;
+	onCopySpanSource?: (
+		threadId: string,
+		itemId: string,
+		span: DocSpan,
+	) => Promise<string>;
 }
 
 const rowComponents: Record<TranscriptItem["kind"], Component<RowProps>> = {
@@ -118,6 +129,9 @@ let {
 	panelOpen = false,
 	onInspectFlow,
 	onQuote,
+	documentFor,
+	onReadFigure,
+	onCopySpanSource,
 }: Props = $props();
 let viewport = $state<HTMLElement>();
 let inner = $state<HTMLElement>();
@@ -641,6 +655,9 @@ function jumpToLatest(): void {
 								{onFork}
 								{onRewind}
 								{onInspectFlow}
+								document={threadId ? documentFor?.(threadId, entry.id) ?? null : null}
+								{onReadFigure}
+								{onCopySpanSource}
 							/>
 						</li>
 					{/each}
@@ -672,7 +689,7 @@ function jumpToLatest(): void {
 		{/if}
 	</div>
 
-	<ReviewView target={reviewTarget} {ambiguousSpill} {readOutput} {onAnnounce} {onQuote} onClose={() => (reviewKey = null)} />
+	<ReviewView target={reviewTarget} {ambiguousSpill} {readOutput} {onAnnounce} {onQuote} {threadId} document={reviewTarget?.kind === "agentMessage" && threadId ? documentFor?.(threadId, reviewTarget.id) ?? null : null} {onReadFigure} {onCopySpanSource} onClose={() => (reviewKey = null)} />
 </section>
 {#if showJump}
 	<div class="jump-bar">

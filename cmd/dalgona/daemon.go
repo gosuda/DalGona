@@ -21,6 +21,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/app"
 	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/figure"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/rpcserver"
 	"github.com/gosuda/dalgona/internal/dal/runner"
@@ -121,6 +122,11 @@ func runDaemon(ctx context.Context, args []string, std stdio) int {
 	defer retireDaemon()
 	startedAt := time.Now()
 	terminals := newTerminalHost()
+	figures, err := figure.NewDefault()
+	if err != nil {
+		return fail(std, 1, err)
+	}
+	defer func() { _ = figures.Close() }()
 	openPairing := sync.OnceValues(func() (*daemon.Pairing, error) { return daemon.OpenPairing(cfg.Home) })
 	serveRPC := func(ctx context.Context, conn io.ReadWriteCloser, host *agent.Host) error {
 		extensions := map[string]rpcserver.Extension{
@@ -131,7 +137,7 @@ func runDaemon(ctx context.Context, args []string, std stdio) int {
 			extensions[client.MethodRetire] = retireExtension(retireDaemon)
 		}
 		options := rpcserver.ServeOptions{
-			Extensions: extensions, BeforeArchive: batteries.Archive, Advisors: advisors, Terminals: terminals,
+			Extensions: extensions, BeforeArchive: batteries.Archive, Advisors: advisors, Terminals: terminals, Figures: figures,
 		}
 		native.Register(host, &options)
 		return rpcserver.ServeWith(ctx, conn, host, options)

@@ -56,20 +56,15 @@ type entry struct {
 
 type liveItem struct {
 	rpc.Item
-	turnID      string
-	pending     []byte
-	pendingCtl  byte
-	text        []byte
-	output      []byte
-	outputCut   bool
-	split       blockSplitter
-	blocks      int
-	streamTail  string
-	children    []string
-	gapped      bool
-	retryReplay bool
-	retryOff    int
-	retrySealed int
+	turnID     string
+	pending    []byte
+	pendingCtl byte
+	text       []byte
+	output     []byte
+	outputCut  bool
+	streamTail string
+	children   []string
+	gapped     bool
 }
 
 func (l *liveItem) start(item rpc.Item) {
@@ -192,6 +187,24 @@ func (m *model) queueCommit(commit heldCommit) {
 		return
 	}
 	m.appendPending(commit)
+}
+
+func (m *model) flushHeld() {
+	ready := 0
+	for ready < len(m.out.held) && !m.out.held[ready].waiting {
+		m.appendPending(m.out.held[ready])
+		ready++
+	}
+	m.out.held = slices.Delete(m.out.held, 0, ready)
+}
+
+func (m *model) hasWaitingHeld() bool {
+	for _, commit := range m.out.held {
+		if commit.waiting {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *model) appendPending(commit heldCommit) {
@@ -601,83 +614,12 @@ func (m *model) gutterRows(text string, paint func(string) string) []string {
 	return out
 }
 
-func (m *model) codeRows(text string, paint func(string) string) []string {
-	var out []string
-	for _, line := range textLines(text) {
-		for _, part := range m.screen.wrap(line, max(1, terminalWidth(m.screen.width)-rowLeadCells)) {
-			if paint != nil {
-				part = paint(part)
-			}
-			out = append(out, rowGutter+part)
-		}
-	}
-	return out
-}
-
 func (m *model) dimText(text string) string {
 	return m.screen.theme.paint(roleDim, text)
 }
 
 func (m *model) subtleText(text string) string {
 	return m.screen.theme.paintSubtle(text)
-}
-
-func (m *model) fenceInfoText(text string) string {
-	if !m.screen.theme.known {
-		return text
-	}
-	return m.screen.theme.paint(roleDim, text)
-}
-
-func (m *model) openFenceRows(text string) []string {
-	width := max(1, terminalWidth(m.screen.width)-rowLeadCells)
-	var out []string
-	for _, line := range textLines(text) {
-		out = append(out, m.wrapOpenFenceLine(line, width)...)
-	}
-	return out
-}
-
-func (m *model) wrapOpenFenceLine(line string, width int) []string {
-	marker, ok := fenceOpener(line)
-	if !ok {
-		return m.codeRows(line, m.subtleText)
-	}
-	need := len(marker)
-	var out []string
-	for i, part := range m.screen.wrap(line, width) {
-		styled, left := m.paintOpenFencePart(part, marker[0], need, i == 0)
-		need = left
-		out = append(out, rowGutter+styled)
-	}
-	return out
-}
-
-func fencePrefixLen(part string, ch byte, need int, leadSpaces bool) (int, int) {
-	cut := 0
-	if leadSpaces {
-		cut = len(part) - len(strings.TrimLeft(part, " "))
-	}
-	for cut < len(part) && need > 0 && part[cut] == ch {
-		cut++
-		need--
-	}
-	return cut, need
-}
-
-func (m *model) paintOpenFencePart(part string, ch byte, need int, leadSpaces bool) (string, int) {
-	if need == 0 {
-		return m.fenceInfoText(part), 0
-	}
-	cut, left := fencePrefixLen(part, ch, need, leadSpaces)
-	if cut == 0 {
-		return m.fenceInfoText(part), 0
-	}
-	head := m.subtleText(part[:cut])
-	if rest := part[cut:]; rest != "" {
-		return head + m.fenceInfoText(rest), left
-	}
-	return head, left
 }
 
 const (

@@ -136,6 +136,7 @@ func (m *model) clearActiveTimers() {
 
 func (m *model) clearOtherInterrupt() {
 	clear(m.thread.interruptOthers)
+	clear(m.thread.sentInterrupts)
 }
 
 func (m *model) retryRemaining() (time.Duration, bool) {

@@ -8,13 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"hash"
-	"maps"
 	"math"
 	"os"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/gosuda/dalgona/internal/fontfaces"
 )
 
 const WorkerArgument = "--figure-worker"
@@ -52,6 +53,7 @@ const (
 	KindMath    Kind = "math"
 	KindMermaid Kind = "mermaid"
 	KindD2      Kind = "d2"
+	KindSVG     Kind = "svg"
 )
 
 type Reason string
@@ -76,8 +78,8 @@ type RenderingInputs struct {
 }
 
 type Ref struct {
-	Generation      uint64
-	DialectRevision uint64
+	Generation      string
+	DialectRevision int
 	Item            string
 	Block           string
 	Kind            Kind
@@ -88,8 +90,8 @@ type Ref struct {
 }
 
 type SealRequest struct {
-	Generation      uint64
-	DialectRevision uint64
+	Generation      string
+	DialectRevision int
 	Item            string
 	Block           string
 	Kind            Kind
@@ -115,18 +117,16 @@ type Result struct {
 func (r Result) OK() bool { return r.Reason == ReasonNone && len(r.PNG) > 0 }
 
 type Config struct {
-	Executable      string
-	Args            []string
-	Generation      uint64
-	DialectRevision uint64
-	Workers         int
-	WaitingCap      int
-	CacheBytes      int64
-	MathTimeout     time.Duration
-	DiagramTimeout  time.Duration
-	MemoryLimit     int64
-	MathFont        []byte
-	TextFaces       [][]byte
+	Executable     string
+	Args           []string
+	Workers        int
+	WaitingCap     int
+	CacheBytes     int64
+	MathTimeout    time.Duration
+	DiagramTimeout time.Duration
+	MemoryLimit    int64
+	MathFont       []byte
+	TextFaces      [][]byte
 }
 
 type sealedEntry struct {
@@ -164,8 +164,6 @@ type Service struct {
 
 	mu          sync.Mutex
 	closed      bool
-	generation  uint64
-	dialect     uint64
 	alive       int
 	waiting     int
 	running     int
@@ -229,7 +227,6 @@ func New(cfg Config) (*Service, error) {
 		workers: cfg.Workers, waitingCap: cfg.WaitingCap, cacheBytes: cfg.CacheBytes,
 		mathTimeout: cfg.MathTimeout, diagramTimeout: cfg.DiagramTimeout, memoryLimit: cfg.MemoryLimit,
 		idle: make(chan *worker, cfg.Workers), ctx: ctx, cancelCtx: cancel, done: make(chan struct{}),
-		generation: cfg.Generation, dialect: cfg.DialectRevision,
 		issued: make(map[[32]byte]sealedEntry), issuedOrder: list.New(), issuedElems: make(map[[32]byte]*list.Element), cacheItems: make(map[[32]byte]*list.Element), cacheLRU: list.New(),
 	}
 	if err := s.startWorkers(); err != nil {
@@ -237,6 +234,18 @@ func New(cfg Config) (*Service, error) {
 		return nil, err
 	}
 	return s, nil
+}
+
+func NewDefault() (*Service, error) {
+	mathFont, err := fontfaces.MathFontData()
+	if err != nil {
+		return nil, err
+	}
+	textFaces, err := fontfaces.MathTextFaces()
+	if err != nil {
+		return nil, err
+	}
+	return New(Config{MathFont: mathFont, TextFaces: textFaces})
 }
 
 func (s *Service) startWorkers() error {
@@ -353,9 +362,6 @@ func (s *Service) isCurrent(ref Ref) bool {
 }
 
 func (s *Service) currentLocked(ref Ref) bool {
-	if ref.Generation != s.generation || ref.DialectRevision != s.dialect {
-		return false
-	}
 	entry, ok := s.issued[ref.Digest]
 	if !ok || !sameRef(entry.ref, ref) {
 		return false
@@ -403,8 +409,8 @@ func DigestInputs(in RenderingInputs) [32]byte {
 
 func digestRef(ref Ref) [32]byte {
 	h := sha256.New()
-	writeUint64(h, ref.Generation)
-	writeUint64(h, ref.DialectRevision)
+	writeString(h, ref.Generation)
+	writeInt(h, int64(ref.DialectRevision))
 	writeString(h, ref.Item)
 	writeString(h, ref.Block)
 	writeString(h, string(ref.Kind))
@@ -441,36 +447,6 @@ func writeUint64(h hash.Hash, v uint64) {
 
 func writeInt(h hash.Hash, v int64) { h.Write([]byte(strconv.FormatInt(v, 10))) }
 
-func (s *Service) AdvanceGeneration(generation, dialect uint64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.generation = generation
-	s.dialect = dialect
-	maps.DeleteFunc(s.issued, func(_ [32]byte, entry sealedEntry) bool {
-		return entry.ref.Generation != generation || entry.ref.DialectRevision != dialect
-	})
-	if s.issuedOrder != nil {
-		var stale [][32]byte
-		for elem := s.issuedOrder.Front(); elem != nil; elem = elem.Next() {
-			key, ok := elem.Value.([32]byte)
-			if !ok {
-				continue
-			}
-			if _, ok := s.issued[key]; !ok {
-				stale = append(stale, key)
-			}
-		}
-		for _, key := range stale {
-			s.removeIssuedKeyLocked(key)
-		}
-	}
-	s.issuedBytes = 0
-	for _, entry := range s.issued {
-		s.issuedBytes += int64(len(entry.source))
-	}
-	s.clearCacheLocked()
-}
-
 func (s *Service) lookup(ref Ref) (sealedEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -479,9 +455,6 @@ func (s *Service) lookup(ref Ref) (sealedEntry, error) {
 	}
 	entry, ok := s.issued[ref.Digest]
 	if !ok || !sameRef(entry.ref, ref) {
-		return sealedEntry{}, ErrStaleRef
-	}
-	if ref.Generation != s.generation || ref.DialectRevision != s.dialect {
 		return sealedEntry{}, ErrStaleRef
 	}
 	if ref.InputsDigest != DigestInputs(ref.Inputs) {
@@ -561,12 +534,6 @@ func (s *Service) evictCacheLocked() {
 	}
 }
 
-func (s *Service) clearCacheLocked() {
-	s.cacheItems = make(map[[32]byte]*list.Element)
-	s.cacheLRU.Init()
-	s.cacheUsed = 0
-}
-
 func (s *Service) Counts() (waiting, running, alive int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -586,6 +553,6 @@ func (s *Service) timeoutFor(kind Kind) time.Duration {
 	return s.diagramTimeout
 }
 
-func isDiagramKind(kind Kind) bool { return kind == KindMermaid || kind == KindD2 }
+func isDiagramKind(kind Kind) bool { return kind == KindMermaid || kind == KindD2 || kind == KindSVG }
 
 func validKind(kind Kind) bool { return kind == KindMath || isDiagramKind(kind) }

@@ -19,6 +19,10 @@ var (
 	ErrSourceRange    = errors.New("document: source range outside retained bytes")
 )
 
+const SourceChunkLimit = 256 << 10
+
+const streamFeedChunk = 16 << 10
+
 var ServerOptions = marksani.Options{Images: true, D2: true, Mermaid: true}
 
 type MessageKey struct {
@@ -61,6 +65,18 @@ func (s *Service) Close() error {
 	return nil
 }
 
+func (s *Service) feedLocked(sess *session, chunk []byte) error {
+	for len(chunk) > 0 {
+		part := chunk[:min(len(chunk), streamFeedChunk)]
+		sess.source.append(part)
+		if err := sess.stream.Feed(part); err != nil {
+			return err
+		}
+		chunk = chunk[len(part):]
+	}
+	return nil
+}
+
 func (s *Service) Feed(key MessageKey, chunk []byte) error {
 	if !key.valid() {
 		return ErrInvalidKey
@@ -70,8 +86,7 @@ func (s *Service) Feed(key MessageKey, chunk []byte) error {
 		return err
 	}
 	sess.mu.Lock()
-	sess.source.append(chunk)
-	err = sess.stream.Feed(chunk)
+	err = s.feedLocked(sess, chunk)
 	sess.mu.Unlock()
 	if err != nil {
 		s.remove(key, sess)
@@ -86,6 +101,26 @@ func (s *Service) Preview(key MessageKey) error {
 	}
 	sess.mu.Lock()
 	err = sess.stream.Preview()
+	sess.mu.Unlock()
+	if err != nil {
+		s.remove(key, sess)
+	}
+	return err
+}
+
+func (s *Service) FeedPreview(key MessageKey, chunk []byte) error {
+	if !key.valid() {
+		return ErrInvalidKey
+	}
+	sess, err := s.openSession(key)
+	if err != nil {
+		return err
+	}
+	sess.mu.Lock()
+	err = s.feedLocked(sess, chunk)
+	if err == nil {
+		err = sess.stream.Preview()
+	}
 	sess.mu.Unlock()
 	if err != nil {
 		s.remove(key, sess)
@@ -111,8 +146,7 @@ func (s *Service) Finish(key MessageKey, finalSource []byte) error {
 	}
 	extra := finalSource[sess.source.length():]
 	if len(extra) > 0 {
-		sess.source.append(extra)
-		if feedErr := sess.stream.Feed(extra); feedErr != nil {
+		if feedErr := s.feedLocked(sess, extra); feedErr != nil {
 			sess.mu.Unlock()
 			s.remove(key, sess)
 			return feedErr
@@ -148,6 +182,52 @@ func (s *Service) Attach(key MessageKey, callback Subscriber) (Snapshot, func(),
 		sess.mu.Unlock()
 	}
 	return snapshot, stop, nil
+}
+
+func (s *Service) Watch(key MessageKey, onSnapshot func(Snapshot) error, onPatch Subscriber) (func(), error) {
+	if onSnapshot == nil || onPatch == nil {
+		return nil, ErrInvalidSink
+	}
+	sess, err := s.session(key)
+	if err != nil {
+		return nil, err
+	}
+	sess.mu.Lock()
+	snapshot := sess.snapshotLocked()
+	if err := onSnapshot(snapshot); err != nil {
+		sess.mu.Unlock()
+		return nil, err
+	}
+	if snapshot.Final {
+		sess.mu.Unlock()
+		return func() {}, nil
+	}
+	id := sess.nextSubscriber
+	sess.nextSubscriber++
+	sess.subscribers[id] = onPatch
+	sess.mu.Unlock()
+	stop := func() {
+		sess.mu.Lock()
+		delete(sess.subscribers, id)
+		sess.mu.Unlock()
+	}
+	return stop, nil
+}
+
+type SourceView struct {
+	store *sourceStore
+}
+
+func (v SourceView) Bytes() []byte { return v.store.bytes() }
+
+func (v SourceView) ReadAt(p []byte, off int64) (int, error) { return v.store.ReadAt(p, off) }
+
+func (s *Service) SourceView(key MessageKey) (SourceView, error) {
+	sess, err := s.session(key)
+	if err != nil {
+		return SourceView{}, err
+	}
+	return SourceView{store: sess.source}, nil
 }
 
 func (s *Service) Snapshot(key MessageKey) (Snapshot, error) {
@@ -317,6 +397,16 @@ func (s *sourceStore) append(p []byte) {
 	s.size += len(chunk)
 	s.ends = append(s.ends, s.size)
 	s.mu.Unlock()
+}
+
+func (s *sourceStore) bytes() []byte {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]byte, 0, s.size)
+	for _, chunk := range s.chunks {
+		out = append(out, chunk...)
+	}
+	return out
 }
 
 func (s *sourceStore) length() int {

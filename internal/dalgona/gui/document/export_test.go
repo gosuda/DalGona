@@ -29,7 +29,7 @@ func exportScope(t *testing.T) (*Scope, *pages, []string) {
 	for i, item := range []string{"two", "three"} {
 		id := committed(t, item)
 		pager.sources[id] = sources[i+1]
-		scope.entries = append(scope.entries, entry{ref: Ref{Header: Header{Identity: id, Format: FormatMarkdown}, Revision: 1, Length: len(sources[i+1])}})
+		scope.entries = append(scope.entries, entry{ref: Ref{Header: Header{Identity: id, Format: FormatReplica}, Revision: 1, Length: len(sources[i+1])}})
 	}
 	scope.reindex()
 	return scope, pager, sources

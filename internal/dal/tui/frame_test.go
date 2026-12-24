@@ -231,6 +231,8 @@ func TestApprovalCardKeepsTitleAndActionsInSmallWindow(t *testing.T) {
 			t.Parallel()
 			m := newTestModel(nil, Options{})
 			m, _ = drive(t, m, tea.WindowSizeMsg{Width: size.width, Height: size.height})
+			frozen := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
+			m.conn.clock = func() time.Time { return frozen }
 			long := strings.Repeat("go test ./internal/tui/... -run TestFrame -count=1\n", 100)
 			m, _ = drive(t, m, serverRequestMsg{
 				method: "item/commandExecution/requestApproval",
@@ -461,11 +463,13 @@ func TestInvI1PrintedRowsOnlyGrow(t *testing.T) {
 	t.Parallel()
 	m := newTestModel(nil, Options{})
 	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 100, Height: 24})
+	snap := docSnapshotNotification(t, "t1", "a1", "# Plan\n\nA paragraph of the answer.\n\n")
 	steps := []func(model) tea.Msg{
 		invFixed(invNotify("thread/started", invThreadStarted)),
 		invFixed(invNotify("turn/started", invTurnStarted)),
 		invFixed(invNotify("item/started", `{"threadId":"t1","turnId":"turn-1","startedAtMs":1,"item":{"type":"agentMessage","id":"a1","text":""}}`)),
 		invFixed(invNotify("item/agentMessage/delta", `{"threadId":"t1","turnId":"turn-1","itemId":"a1","delta":"# Plan\n\nA paragraph of the answer.\n\n"}`)),
+		invFixed(snap),
 		invFixed(invNotify("item/completed", `{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"agentMessage","id":"a1","text":""}}`)),
 		invFixed(invNotify("item/started", `{"threadId":"t1","turnId":"turn-1","startedAtMs":3,"item":{"type":"commandExecution","id":"c1","command":"seq 3","commandActions":[],"cwd":"/work","status":"inProgress","aggregatedOutput":null}}`)),
 		invFixed(invNotify("item/commandExecution/outputDelta", `{"threadId":"t1","turnId":"turn-1","itemId":"c1","delta":"1\n2\n3\n"}`)),

@@ -13,8 +13,8 @@ func TestCommandSubjectExposesOverrideWithoutChangingClipboard(t *testing.T) {
 		t.Errorf("command subject = %q", got)
 	}
 	m, cmd := submitSlash(t, m, "/copy cmd")
-	_, cmd = drive(t, m, cmd())
-	if got := clipboardText(t, cmd); got != command {
+	_, messages := drainCallResults(t, m, cmd)
+	if got := clipboardText(t, messages); got != command {
 		t.Errorf("copied command = %q", got)
 	}
 	item.Command, item.Target = "printf '<U+202E>'\nnext", "printf '<U+202E>'"

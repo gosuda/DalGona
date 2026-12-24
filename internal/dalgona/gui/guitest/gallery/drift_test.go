@@ -25,7 +25,7 @@ amd64
 go1.27.5
 gioui.org v0.10.3
 github.com/go-text/typesetting v0.3.5
-` + strings.Repeat("a", 64) + "  internal/dalgona/gui/platform/fontfaces/SHA256SUMS\n" +
+` + strings.Repeat("a", 64) + "  internal/fontfaces/fontfaces/SHA256SUMS\n" +
 	strings.Repeat("b", 64) + "  /opt/mesa/libEGL_mesa.so.0\n" +
 	strings.Repeat("c", 64) + "  /opt/mesa/dri/swrast_dri.so\n" +
 	strings.Repeat("d", 64) + "  /opt/mesa/libgallium-26.2.4-1test~1.so\n"

@@ -3,6 +3,7 @@
 package transcript
 
 import (
+	"image"
 	"slices"
 	"strings"
 	"testing"
@@ -50,13 +51,18 @@ func installFigureOutcome(t *testing.T, h *harness) {
 	for i := range doc.Len() {
 		b := doc.Block(i)
 		if b.Kind == document.KindFigure {
-			data := &figure.List{Title: "Work flow", Width: 120, Height: 90, Labels: []string{"Source", "Result"}}
 			s := h.tr.figureState(b)
 			if s.key == "" {
 				t.Fatal("the visible diagram did not establish its render request key")
 			}
 			s.err = nil
-			s.canvas = figure.NewCanvas(data, h.shaper, figure.Faces{Sans: platform.ProseFace, Mono: platform.FigureCodeFace})
+			s.png = image.NewRGBA(image.Rect(0, 0, 120, 90))
+			s.accessible = "Work flow\nSource\nResult"
+			if h.tr.figureResults == nil {
+				h.tr.figureResults = make(map[string]figureReply)
+			}
+			h.tr.figureResults[s.key] = figureReply{img: s.png, width: 120, height: 90, accessible: s.accessible}
+			delete(h.tr.figureFetches, s.key)
 			h.frame()
 			return
 		}

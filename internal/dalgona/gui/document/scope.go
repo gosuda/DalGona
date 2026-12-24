@@ -17,6 +17,7 @@ type Ref struct {
 	Header   Header
 	Revision Revision
 	Length   int
+	replica  *Replica
 }
 
 type Pager interface {
@@ -64,7 +65,12 @@ func (s *Scope) owns(id Identity) bool {
 }
 
 func refOf(d *Document) Ref {
-	return Ref{Header: d.header, Revision: d.revision, Length: len(d.source)}
+	ref := Ref{Header: d.header, Revision: d.revision, Length: d.sourceLen()}
+	if d.replica != nil {
+		replica := *d.replica
+		ref.replica = &replica
+	}
+	return ref
 }
 
 func (s *Scope) Put(d *Document) (int, error) {
@@ -155,6 +161,9 @@ func (s *Scope) Load(ctx context.Context, i int, pager Pager) (*Document, error)
 		return doc, nil
 	}
 	ref := s.entries[i].ref
+	if ref.Header.Format == FormatReplica && ref.replica == nil {
+		return nil, fmt.Errorf("%w: %+v: replica not resident", ErrPage, ref.Header.Identity)
+	}
 	var source strings.Builder
 	source.Grow(ref.Length)
 	if err := s.stream(ctx, i, streamSpan{from: 0, to: ref.Length}, pager, func(page string) error {
@@ -162,6 +171,14 @@ func (s *Scope) Load(ctx context.Context, i int, pager Pager) (*Document, error)
 		return nil
 	}); err != nil {
 		return nil, err
+	}
+	if ref.replica != nil {
+		rebuilt, _, err := NewReplicaSource(ref.Header, nil, *ref.replica, source.String())
+		if err != nil {
+			return nil, fmt.Errorf("%w: %+v: %w", ErrPage, ref.Header.Identity, err)
+		}
+		rebuilt.revision = ref.Revision
+		return rebuilt, nil
 	}
 	doc, err := New(ref.Header, source.String())
 	if err != nil {
@@ -173,7 +190,7 @@ func (s *Scope) Load(ctx context.Context, i int, pager Pager) (*Document, error)
 
 func (s *Scope) stream(ctx context.Context, i int, span streamSpan, pager Pager, write func(string) error) error {
 	ref := s.entries[i].ref
-	if doc := s.entries[i].doc; doc != nil {
+	if doc := s.entries[i].doc; doc != nil && len(doc.source) == ref.Length {
 		return write(doc.source[span.from:span.to])
 	}
 	for offset := span.from; offset < span.to; {

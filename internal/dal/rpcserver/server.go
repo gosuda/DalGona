@@ -79,6 +79,7 @@ func init() {
 	maps.Copy(methods, flowASTMethods())
 	maps.Copy(methods, ledgerTopologyMethods())
 	maps.Copy(methods, figureMethods())
+	maps.Copy(methods, documentMethods())
 	coverMutations(methods)
 }
 
@@ -122,6 +123,8 @@ type watch struct {
 	stopped    bool
 	apply      sync.Mutex
 	live       liveProjection
+	docs       map[string]func()
+	docSeen    map[string]bool
 }
 
 type Extension func(ctx context.Context, params jsontext.Value) (jsontext.Value, error)
@@ -529,6 +532,7 @@ func (s *server) run(ctx context.Context, w *watch) {
 	defer w.closeProjection()
 	sink := liveSink{s: s, thread: w.thread.ID(), w: w}
 	w.tracker.sink = sink
+	w.tracker.onAgentDelta = sink.attachDocument
 	if unsub := s.subscribeTopology(ctx, w.thread.ID(), sink); unsub != nil {
 		defer unsub()
 	}
@@ -558,6 +562,8 @@ func (w *watch) closeProjection() {
 	w.apply.Lock()
 	defer w.apply.Unlock()
 	w.live.close()
+	w.releaseDocuments()
+	clear(w.docSeen)
 }
 
 func (s *server) catchUp(w *watch) error {
@@ -689,6 +695,9 @@ type liveSink struct {
 func (l liveSink) turn(method string, turn rpc.Turn) {
 	if method == methodTurnCompleted && l.s.native.Load() != nil {
 		l.w.live.endTurn(turn.ID)
+	}
+	if method == methodTurnCompleted {
+		l.w.releaseDocuments()
 	}
 	l.s.send(method, rpc.TurnStartedNotification{ThreadID: l.thread, Turn: turn})
 }

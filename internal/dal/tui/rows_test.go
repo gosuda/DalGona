@@ -12,7 +12,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/gosuda/dalgona/internal/dal/document"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/marksani"
 )
 
 var rowSGR = regexp.MustCompile(`\x1b\[([0-9;]*)m`)
@@ -59,7 +61,21 @@ func rowModel(t *testing.T, width int) model {
 func notifyItem(t *testing.T, m model, method, item string) model {
 	t.Helper()
 	params := []byte(`{"threadId":"t1","turnId":"turn-1","startedAtMs":1,"item":` + item + `}`)
-	return rawUpdate(t, m, newNotification(method, params))
+	m = rawUpdate(t, m, newNotification(method, params))
+	if method == "item/completed" {
+		var completedItem struct {
+			Type string `json:"type"`
+			ID   string `json:"id"`
+			Text string `json:"text"`
+		}
+		if err := json.Unmarshal([]byte(item), &completedItem); err != nil {
+			t.Fatalf("unmarshal completed item: %v", err)
+		}
+		if completedItem.Type == "agentMessage" && strings.TrimSpace(completedItem.Text) != "" {
+			m = rawUpdate(t, m, docSnapshotNotification(t, "t1", completedItem.ID, completedItem.Text))
+		}
+	}
+	return m
 }
 
 func fixtureItemKey(id string) string {
@@ -907,4 +923,87 @@ func TestLiveReviewEntryHoldsTheFullRender(t *testing.T) {
 	if !slices.ContainsFunc(strings.Split(text, "\n"), func(line string) bool { return strings.TrimSpace(line) == "-run TestX" }) {
 		t.Fatalf("the live review entry lost the second command line:\n%s", text)
 	}
+}
+
+func testWireSnapshot(snap document.Snapshot) (rpc.DocumentSnapshot, error) {
+	revision := snap.Revision
+	if revision == 0 {
+		revision = 1
+	}
+	patch, err := rpc.DocumentPatchFromMarksani(snap.Key.Thread, snap.Key.Item, marksani.Patch{
+		Generation: snap.Generation,
+		Base:       revision - 1,
+		Revision:   revision,
+		Through:    snap.Through,
+		Final:      snap.Final,
+		Sealed:     snap.Sealed,
+		Tail:       snap.Tail,
+	})
+	if err != nil {
+		return rpc.DocumentSnapshot{}, err
+	}
+	return rpc.DocumentSnapshot{
+		SchemaVersion:   rpc.DocumentSchemaVersion,
+		ThreadID:        patch.ThreadID,
+		ItemID:          patch.ItemID,
+		Generation:      patch.Generation,
+		DialectRevision: patch.DialectRevision,
+		Revision:        snap.Revision,
+		Through:         patch.Through,
+		Final:           patch.Final,
+		Sealed:          patch.Sealed,
+		Tail:            patch.Tail,
+	}, nil
+}
+
+func docBlocksForText(t *testing.T, itemID, text string) []marksani.Block {
+	t.Helper()
+	patches, err := document.ReplayFinal(itemID, []byte(text), document.ServerOptions)
+	if err != nil {
+		t.Fatalf("replay final document patches: %v", err)
+	}
+	var cumulative []marksani.Block
+	for _, patch := range patches {
+		cumulative = append(cumulative, patch.Sealed...)
+	}
+	return document.ProjectBlocks(cumulative, []byte(text))
+}
+
+func seedDocTail(t *testing.T, m *model, itemID, text string) {
+	t.Helper()
+	doc := m.docFor(m.thread.id, itemID)
+	doc.source = text
+	doc.tail = docBlocksForText(t, itemID, text)
+	doc.started = true
+}
+
+func docSnapshotNotification(t *testing.T, threadID, itemID, text string) notificationMsg {
+	t.Helper()
+	cumulative := docBlocksForText(t, itemID, text)
+	patches, err := document.ReplayFinal(itemID, []byte(text), document.ServerOptions)
+	if err != nil {
+		t.Fatalf("replay final document patches: %v", err)
+	}
+	var last marksani.Patch
+	if len(patches) > 0 {
+		last = patches[len(patches)-1]
+	}
+	snapshot := document.Snapshot{
+		Key:             document.MessageKey{Thread: threadID, Item: itemID},
+		Generation:      itemID,
+		DialectRevision: marksani.DialectRevision,
+		Revision:        last.Revision,
+		Through:         last.Through,
+		Final:           true,
+		Sealed:          cumulative,
+	}
+	wire, err := testWireSnapshot(snapshot)
+	if err != nil {
+		t.Fatalf("convert document snapshot: %v", err)
+	}
+	raw, err := json.Marshal(wire)
+	if err != nil {
+		t.Fatalf("marshal document snapshot: %v", err)
+	}
+	return newNotification(rpc.MethodDocumentSnapshot, raw)
 }

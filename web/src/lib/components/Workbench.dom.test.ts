@@ -201,6 +201,82 @@ test("streamed prose, table and diagram retain their distinct content", async ()
 		...session.transcript,
 		items: [{ ...message, text, complete: true }],
 	};
+	const diagramStart = text.indexOf("<svg");
+	const diagramText = text.slice(
+		diagramStart,
+		text.indexOf("\n```", diagramStart),
+	);
+	const spanOf = (value: string) => {
+		const start = text.indexOf(value);
+		return { start, end: start + value.length };
+	};
+	const cell = (value: string) => ({
+		kind: "table_cell",
+		span: spanOf(value),
+		runs: [{ kind: "text", span: spanOf(value), text: value }],
+	});
+	const applied = session.documents.applySnapshot({
+		schemaVersion: 1,
+		threadId: "thread-0",
+		itemId: "reply",
+		generation: "reply",
+		dialectRevision: 1,
+		revision: "1",
+		through: String(text.length),
+		final: true,
+		sealed: [
+			{
+				id: "reply#0",
+				kind: "paragraph",
+				span: spanOf("Measured results"),
+				runs: [
+					{
+						kind: "text",
+						span: spanOf("Measured results"),
+						text: "Measured results",
+					},
+				],
+			},
+			{
+				id: `reply#${text.indexOf("| Trial")}`,
+				kind: "table",
+				span: {
+					start: text.indexOf("| Trial"),
+					end: text.indexOf("\n\n", text.indexOf("| Trial")),
+				},
+				children: [
+					{
+						kind: "table_header",
+						span: spanOf("| Trial | Result |"),
+						children: [cell("Trial"), cell("Result")],
+					},
+					{
+						kind: "table_row",
+						span: spanOf("| North | 47 |"),
+						children: [cell("North"), cell("47")],
+					},
+				],
+			},
+			{
+				id: `reply#${diagramStart}`,
+				kind: "diagram",
+				language: "svg",
+				span: { start: diagramStart, end: diagramStart + diagramText.length },
+				runs: [
+					{
+						kind: "text",
+						span: {
+							start: diagramStart,
+							end: diagramStart + diagramText.length,
+						},
+						text: diagramText,
+					},
+				],
+			},
+		],
+		tail: [],
+	});
+	expect(applied.applied).toBe(true);
 	await tick();
 	expect(container.querySelector(".agent-message .prose p")?.textContent).toBe(
 		"Measured results",
@@ -208,10 +284,10 @@ test("streamed prose, table and diagram retain their distinct content", async ()
 	expect(
 		within(screen.getByRole("table")).getByRole("cell", { name: "47" }),
 	).toBeTruthy();
-	await screen.findByRole("button", { name: "Inspect diagram" });
-	expect(container.querySelector(".agent-message svg text")?.textContent).toBe(
+	expect(container.querySelector(".doc-figure-source")?.textContent).toContain(
 		"North route",
 	);
+	expect(container.querySelector(".agent-message svg")).toBeNull();
 	session.stop();
 });
 

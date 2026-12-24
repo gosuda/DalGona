@@ -110,7 +110,7 @@ func (f *detachedFailedCall) streamSiblingWhileDetached() {
 func (f *detachedFailedCall) startStreamingSibling() {
 	f.h.d.event(f.h.key.Thread, "turn/started", map[string]any{"turn": map[string]any{"id": "live", "status": rpc.StatusInProgress}})
 	f.h.d.mu.Lock()
-	sibling := f.h.d.header("sib", rpc.KindCommand, map[string]any{"status": rpc.StatusInProgress},
+	sibling := f.h.d.headerLocked("sib", rpc.KindCommand, map[string]any{"status": rpc.StatusInProgress},
 		fieldData{name: "command", data: "make sibling"})
 	f.h.d.mu.Unlock()
 	publishLiveTail(f.h, sibling, "sibling progress\n")

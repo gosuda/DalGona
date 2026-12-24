@@ -123,7 +123,7 @@ func TestLowCallsRemainOrderedAcrossFailureAnswerAndThreadSwitch(t *testing.T) {
 	m = notifyItem(t, m, "item/completed", `{"type":"agentMessage","id":"a1","text":"Answer."}`)
 	m, _ = drive(t, m, resultMsg{op: "resumed", value: &resumedThread{Thread: rpc.Thread{ID: "t2", Name: "other"}}})
 	keys := entryKeys(m)
-	want := []string{fixtureItemKey("c1"), fixtureItemKey("c2"), "block:t1:turn-1:a1:0"}
+	want := []string{fixtureItemKey("c1"), fixtureItemKey("c2"), "block:t1:a1:a1#0"}
 	if len(keys) < 4 || !slices.Equal(keys[:3], want) || !strings.HasPrefix(keys[3], "thread:t2:") {
 		t.Fatalf("lost call, answer or thread order: %q", keys)
 	}

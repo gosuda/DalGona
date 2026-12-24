@@ -156,7 +156,16 @@ export class RpcClient {
 			},
 			reject,
 		});
-		this.send({ jsonrpc: "2.0", id, method, params });
+		try {
+			this.send({ jsonrpc: "2.0", id, method, params });
+		} catch (error) {
+			this.pending.delete(id);
+			reject(
+				error instanceof Error
+					? error
+					: new Error("failed to send rpc request"),
+			);
+		}
 		return promise;
 	}
 

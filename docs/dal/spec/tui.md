@@ -1,6 +1,6 @@
 # TUI
 
-The TUI is a protocol client. It MUST import only `internal/dal/rpc`, `internal/dal/textinput`, and `internal/dal/diagram` from this module, as [the input text decision](../decisions/text-input.md) and [the diagram package decision](../decisions/diagram-package.md) record.
+The TUI is a protocol client. It MUST import only `internal/dal/rpc`, `internal/dal/textinput`, `internal/dal/diagram`, `internal/dal/completion`, `internal/dal/document`, and `internal/uilanguage` from this module, as [the input text decision](../decisions/text-input.md) and [the diagram package decision](../decisions/diagram-package.md) record. It MUST import `internal/dal/document` only as [the renderer shared packages decision](../decisions/renderer-shared-packages.md) records. It MUST render agent text from typed document blocks. It MUST NOT parse agent Markdown itself.
 
 Text input MUST follow [input-text.md](input-text.md).
 That contract defines required changes, including text preservation, grapheme editing, limits, and the distinction between input and display.
@@ -35,19 +35,17 @@ The welcome surface MAY show one [trademark logo](#trademark-logo). Image detect
 
 ## Screen
 
-The TUI MUST run inline, except for the review. The review is the only view that MUST use the alternate screen. A completed item MUST print once to scrollback with `tea.Println`. Completed assistant text MUST render as Markdown through Glamour.
+The TUI MUST run inline, except for the review. The review is the only view that MUST use the alternate screen. A completed item MUST print once to scrollback with `tea.Println`. The TUI MUST NOT parse agent Markdown. It MUST render server typed document blocks. Completed, resumed, and live agent messages MUST use the same typed view. Sealed blocks MUST print once in sealed order. The live tail MUST show only provisional typed tail blocks. A legacy `item/agentMessage/delta` MUST feed only the plain live tail. A legacy delta MUST NOT print transcript blocks.
 
-Before invoking Glamour, the terminal MUST limit combined quote and list nesting to 32 levels per line. Each marker MUST count once, plus one level per two preceding indentation spaces. Each tab MUST count as four spaces. The terminal MUST show over-limit blank-line-delimited blocks as sanitized literal text and render neighboring blocks normally.
+The server dialect MUST limit combined quote and list nesting to 32 levels per line. Each marker MUST count once, plus one level per two preceding indentation spaces. Each tab MUST count as four spaces. The terminal MUST show over-limit blocks as sanitized literal text. Neighboring blocks MUST render normally.
 
 Streamed text MUST print each final block once, and the live row MUST show one tail row. The live tail MUST keep the newest 64 KiB of stream text, cut on a UTF-8 boundary. It MUST show the last line of that tail. An incomplete trailing terminal control sequence MUST stay in at most 4 KiB of pending state until its terminator, and MUST NOT reach visible text. Text after the terminator MUST show.
 
-A block MUST stay mutable until sealed. A seal fixes its source and its place in print order. A retry event MUST seal only a live open earlier attempt before the new attempt prints. A seal MUST NOT change the source text it fixes.
-The client MUST NOT dispatch a diagram before its closing fence.
-A pending diagram MUST hold later rows without printing a placeholder.
-On failure the client MUST print the source in the same position.
+A tail block MUST stay mutable until the server seals it. A seal fixes its source and its place in print order. A retry event MUST seal only a live open earlier attempt before the new attempt prints. A seal MUST NOT change the source text it fixes.
+The client MUST NOT request a figure for an unsealed block. A sealed figure MUST hold later rows until its asset arrives or fails. Held rows MUST NOT print before that figure. On failure the client MUST print the figure source in the same position.
 A resize MUST fit unprinted rows to the new width without rewriting scrollback.
 
-When the clients adopt a tagged Marksani release, the live tail MUST follow these rules.
+The live tail MUST follow these rules.
 Closing a line MAY retract tentative text, but MUST preserve the reading anchor and sealed rows.
 Mark only `Medium` and `Unsure` previews as uncertain. Remove this mark at seal.
 A pending status MUST describe unfinished work separately from uncertainty.
@@ -57,7 +55,7 @@ A pending status MUST describe unfinished work separately from uncertainty.
 | Link or image | Show the inert label or alternative text. Only a validated, authored destination MAY activate. |
 | Formula | Show source with pending status. Typesetting MUST wait for real closure. |
 | Open fence | Show live code. Restore a tentative closer as text if later bytes disprove it. |
-| Diagram | Show code without starting a renderer. Graphical clients MUST reserve the figure space through success or fallback. |
+| Diagram | Show the source without requesting a figure. Sealed blocks MUST request the figure asset. |
 | Partial underline | Keep the preceding paragraph provisional and the marker visible until the line closes. |
 | Missing table separator | Show a tentative table only with structural evidence. Withdraw it when a later line disproves it. |
 | Unsure | Show escaped source. Never infer an action. |
@@ -188,7 +186,7 @@ The `auto` entry MUST NOT count as a rank in the glyph index.
 
 Resume MUST take the active turn id and `turnEffort` from the same `thread/resume` response. It MUST NOT read a second snapshot to obtain the turns. A resume result MUST NOT replace newer turn or effort notifications that the client has already applied. A `turn/start` result that changes the tracked turn and a `turn/completed` for any turn of the thread are newer turn information. Each turn that the snapshot does not show in progress MUST count as ended. If no turn is in progress, the client MUST clear the plan field, rate-limit wait, retry notice, and pending interrupt state.
 
-A resume that finds a turn in progress can miss the start of an answer in that turn. When a delta comes for an answer that the client does not hold, the client MUST NOT print blocks from the deltas of that answer. It MUST print the answer from the text of its `item/completed`, and it MUST print each block once.
+A resume that finds a turn in progress can miss the start of an answer in that turn. Legacy deltas for that answer MUST feed only the plain live tail. They MUST NOT print transcript blocks. The client MUST fetch the typed document snapshot for the completed answer. It MUST print each sealed block once from that snapshot. If the snapshot cannot be fetched, the client MUST print the completed plain text once in the same position.
 
 During a resume request for another thread, the client MUST buffer that thread's notifications.
 After it applies the snapshot, the client MUST replay those notifications in receive order.
@@ -548,15 +546,14 @@ In Settings, when no decision card waits, `ctrl+o` MUST show the focused label a
 The review MUST close only on `esc`, `q`, `ctrl+o`, a quit key, or a suspend key. The first Ctrl+C MUST close the review and then act as Ctrl+C at the prompt. Ctrl+Z MUST close the review before it suspends.
 Rows that finish while the review is open MUST wait, and they MUST print after the review closes.
 In a window of three rows or more, the review header MUST show the count of waiting rows. In a window of four rows or more, the footer MUST name the scroll keys and the entry keys. When room permits, the review footer MUST right-align a dim `i/n` line counter without cutting `Esc close`. On a diagram entry, the footer MUST also name `m` for mode cycling.
-Pressing `m` on a diagram entry MUST cycle instantly through available modes in order: box art, inline image when supported, and raw source. Mode cycling MUST NOT change the review header height, body height, or footer height.
+Pressing `m` on a diagram entry MUST cycle instantly through the available modes. The modes MUST be inline image when supported, then raw source. Topology entries MAY also offer box art. Mode cycling MUST NOT change the review header height, body height, or footer height.
 Kitty review diagram uploads MUST emit once per `(kittyID, gen)` through out-of-band `tea.Raw` instead of `View.Content`. Review state and bounded FIFO wrap caches MUST key by stable entry identifier.
 The review MUST have at most the larger of one row and the window height minus one rows. The review MUST keep one body row.
 A window of fewer than four rows MUST drop the review footer. A window of fewer than three rows MUST drop the review header.
 The review MUST keep the newest 1000 entries and MUST drop the oldest first.
 When it drops entries, its first entry MUST be the line `<N> older items dropped from the review; it keeps the newest 999`.
 A resize MUST keep the source line at the top of the review.
-While a Markdown block renders outside the update loop, the review MUST show the source of the block.
-The review of a live answer of more than 2 KiB MUST show the source text of the answer.
+While a figure asset renders outside the update loop, the review MUST show the figure source.
 While tool calls run, `ctrl+o` MUST append one live review entry per running tool call under its scoped item key.
 Command output deltas, file patch updates, and spawned child IDs MUST refresh open live tool entries in place.
 When a running command exceeds the 64 KiB live tail or has a catch-up gap, its live review entry MUST note `Earlier output unavailable`.
@@ -826,7 +823,7 @@ Kitty and iTerm2 MUST receive PNG images with alpha. Kitty MUST delete the image
 | `/mail` | `dalgona/mail/status`. The notice reads `<n> mail pending · <k> automatic mail turns · run-on-mail on`, then ` · <held reason>` when a hold applies. With run-on-mail off, the last part reads `run-on-mail off; run /mail on to answer mail without a prompt` |
 | `/mail on`, `/mail off` | `dalgona/mail/set` with `runOnMail`. The notice shows the returned status as `/mail` does. Any other argument MUST send nothing and MUST show `usage: /mail, /mail on, or /mail off` |
 | `/review` | `review/start`. The list `Review changes` offers `Uncommitted changes`, which starts at once. `Base branch`, `Commit`, and `Custom` take the text of the input line before Enter sends it. The review runs as a turn on the thread |
-| `/copy [code\|cmd]` | `thread/read` with turns included. `/copy` opens the list `Copy to the clipboard`. Enter sends the highlighted text to the clipboard. `/copy code` sends the newest code block and `/copy cmd` sends the newest command, with no list |
+| `/copy [code\|cmd]` | `thread/read` with turns included, then `dalgona/document/source` for the chosen span. `/copy` opens the list `Copy to the clipboard`. Enter copies the fetched source bytes. `/copy code` copies the newest code block source. `/copy cmd` copies the newest command. Copy MUST read source spans, not terminal cells |
 | `/preset [name]` | `dalgona/preset/list` picker for 3-role presets, or `dalgona/preset/set` when a name is given |
 | `/usage [refresh]` | `dalgona/usage/read` panel showing thread and total USD spend plus provider quota bars |
 | `/flow [symbol\|path]` | `dalgona/flow/query` panel listing 1-hop `Untouched` and `Updated` callers |
@@ -1016,7 +1013,7 @@ SSH, `tmux`, `screen`, narrow windows under 80 columns, and terminals without im
 
 Decoding works as follows:
 
-- The three delta notifications are the hot path. They are read with `encoding/json/jsontext` tokens and unquoted into one reused buffer. The text is then appended to per-item byte buffers.
+- The three delta notifications are the hot path. They are read with `encoding/json/jsontext` tokens and unquoted into one reused buffer. The text is then appended to per-item byte buffers. Agent message deltas MUST update only the plain live tail.
 - Other notifications and responses decode through the `internal/dal/rpc` types with `encoding/json/v2`.
 - Unknown fields MUST be ignored.
 
@@ -1108,7 +1105,8 @@ A raw byte from 0x80 to 0x9F MUST NOT pass as a C1 control.
 The presentation layer covers:
 
 - Each delta of reasoning and command output text, as it is appended.
-- The agent message text, sanitized after each delta from all deltas received so far.
+- The plain live tail text from legacy agent message deltas, sanitized as it appends.
+- Each typed document block, sanitized when its rows render.
 - The text, command, working directory, tool, server, status, file change path, and diff of an item, when it starts or completes.
 - The thread name, title, and id.
 - Each plan step.
@@ -1182,14 +1180,14 @@ The client MUST identify an item by its thread, turn, and item ID, encoding sepa
 The turn of a streamed item MUST come from the notifications of that item, not from the tracked turn.
 The same item ID in a later turn MUST print as a new row.
 A replay of a printed turn and item MUST NOT print again.
-An agent message MUST print as Markdown, with no row.
-Each rendered Markdown block MUST start every row after a gutter of two cells, its first row included.
+An agent message MUST print as typed document blocks, with no row label.
+Each sealed typed block MUST start every row after a gutter of two cells, its first row included.
 When the text of an answer starts to stream, the client MUST first print each reasoning row of its turn that is still open.
-The rendered text of a Markdown block MUST NOT begin or end with a blank row.
-A rendered Markdown row MUST NOT end with a space.
-One blank row MUST follow the rendered text of each Markdown block.
-With colour on, Markdown MUST use only the text, dim, faint, and accent-text roles. It MUST NOT paint a background.
-An open fenced code block MUST stay in one mutable streaming block until its closing fence or answer end. Finished code blocks MUST remain immutable and print each row after the gutter as typed. Each code row MUST wrap inside the rest of the row. Opening and closing fence delimiters and info languages MUST be dim.
+The rendered text of a sealed block MUST NOT begin or end with a blank row.
+A rendered document row MUST NOT end with a space.
+One blank row MUST follow the rendered text of each sealed block.
+With colour on, document text MUST use only the text, dim, faint, and accent-text roles. It MUST NOT paint a background.
+A tail code block MUST stay mutable until the server seals it or the answer ends. Sealed code blocks MUST remain immutable. Each sealed code row MUST print after the gutter as typed. Each code row MUST wrap inside the rest of the row. Opening and closing fence delimiters and info languages MUST be dim.
 One blank row MUST follow the closing fence row.
 Every other transcript row MUST also start after the gutter of two cells.
 This applies to item rows, plan rows, advisor cards, review rows, question entries, notice rows, and diagram cards.
@@ -1276,30 +1274,8 @@ A diff with no readable hunk header MUST show no number columns.
 
 ## Diagrams
 
-A fenced code block with info `mermaid`, `d2`, or `svg` MUST print as a diagram card, not as code lines.
-The fence MUST buffer until its closing marker before it prints.
-A `mermaid` or `d2` card MUST default to width-fitted Unicode box art under a `diagram <kind> · <n> rows` header.
-Box art lines MUST NOT exceed the available body width.
-Mermaid box art MUST narrow with `mermaidascii` max width, and D2 box art MUST adapt its ASCII scale to fit.
-An `svg` fence, an over-wide drawing, or a failed render MUST print `diagram <kind>: render failed · source shown` followed by the source.
-Every render MUST run inside a killable `--diagram-worker` subprocess with a 2 second limit.
-When the limit expires, the client MUST kill and reap the worker subprocess so its resources are freed.
-A renderer that panics MUST count as a failed render.
-The client MUST run at most two diagram workers at a time, of every kind together.
-A render that waits for a worker slot MUST count the wait in its 2 second limit.
-The client MUST cache rendered diagrams by content hash in a bounded LRU cache so repeated renders and review mode switches are instant.
-When the terminal supports Kitty graphics or iTerm2 inline images, the worker MUST rasterize PNGs at `20x40` HiDPI cell geometry through `internal/dal/svgrender`. Mermaid and D2 renders MUST map strictly to the four active design palettes (`night`, `soft-night`, `day`, `soft-day`) with no purple or mauve fallback.
-Kitty diagram images MUST use Unicode placeholders (`U=1`) with quiet mode (`q=2`) and atomic upload. Their image IDs MUST be `10000` or greater.
-On exit, the client MUST emit Kitty `d=i` deletion commands for every uploaded diagram image ID.
-A source of more than 16384 bytes MUST NOT reach a worker. It MUST print `diagram <kind>: too large to draw · source shown` followed by the source.
-The client MUST run each render outside the update loop. A key, a tick, or any other message MUST NOT wait for a render.
-A row committed while a diagram renders MUST wait for the diagram card. Waiting rows MUST print once, in the order of their commit.
-A diagram card MUST print once, also when the followed thread changes before the render ends.
-The review header MUST count the rows that wait behind a diagram as waiting rows.
-While a diagram renders, the review MUST show its entry as `diagram <kind> · drawing` followed by the source. The review MUST show the card when the render ends.
-With a window height above 0, quit and suspend MUST wait for a diagram that renders and for the rows that wait behind it. A diagram MUST NOT hold them for longer than the 2 second render limit.
-A fenced block still open when the answer finishes MUST print its buffered lines as code.
-A diagram worker MUST NOT write its logs to the terminal.
+A sealed typed block with kind `diagram` and language `mermaid` or `d2` MUST print as a figure card, not as code lines. A sealed `formula` block MUST print as a formula figure. A diagram block in any other language MUST show its source card. The client MUST request each figure asset through `dalgona.figure.read`. The request MUST name the thread, item, generation, dialect revision, block, and kind. The client MUST NOT run a Mermaid or D2 renderer itself. It MUST NOT parse figure source as Markdown. The server MUST render the figure behind bounded workers. A returned PNG MUST show on Kitty and iTerm2 terminals. A terminal without image graphics MUST show the figure source card. A failed figure result MUST show the figure source in the same position. A result with a reason MUST show the figure source in the same position.
+Kitty figure images MUST use Unicode placeholders (`U=1`) with quiet mode (`q=2`) and atomic upload. Their image IDs MUST be `10000` or greater. On exit, the client MUST emit Kitty `d=i` deletion commands for every uploaded figure image ID. The client MUST run each figure request outside the update loop. A key, a tick, or any other message MUST NOT wait for a figure result. A row committed while a figure renders MUST wait for the figure card. Waiting rows MUST print once, in the order of their commit. A figure card MUST print once, also when the followed thread changes before the render ends. The review header MUST count the rows that wait behind a figure as waiting rows. While a figure renders, the review MUST show a drawing entry followed by the source. The review MUST show the card when the render ends. With a window height above 0, quit and suspend MUST wait for a figure that renders and for the rows that wait behind it. A figure MUST NOT hold them longer than the server render limit. A diagram block still open when the answer finishes MUST print its buffered lines as code. A figure request MUST NOT write its logs to the terminal.
 
 ## Verbosity
 
@@ -1352,9 +1328,7 @@ A frame is one update and the view after it.
 At 100 columns and 36 rows, on a thread of 1000 turns, a frame MUST take 16.7 ms or less.
 The work of a frame MUST NOT grow with the length of the thread or with the length of a review entry.
 The review MUST wrap only the source lines of the rows that it shows.
-A Markdown block of more than 2 KiB MUST render outside the update loop.
-Rows committed after that block MUST wait for it, and they MUST print once, in the order of their commit.
-With a window height above 0, quit and suspend MUST wait for that render and for the rows behind it.
+A figure asset request MUST run outside the update loop. Rows committed after that figure MUST wait for it. They MUST print once, in the order of their commit. With a window height above 0, quit and suspend MUST wait for that request and for the rows behind it.
 The task that reads notifications from the connection MUST decode and sanitize each `item/completed` notification before the update loop gets it.
 The update loop MUST get notifications and server requests in the order that the connection read them.
 While an inline print or frame settle wait stays stalled beyond 1 s, a generation-scoped watchdog MUST clear the stuck flag and resume draining. Recovering a stalled print or settle wait MUST also unblock pending quit or suspend transitions. Stale watchdog checks MUST change nothing, and an idle loop MUST schedule zero watchdog timers. An update cycle taking 2 s or longer MUST record a UI loop stall count without clobbering user notices.

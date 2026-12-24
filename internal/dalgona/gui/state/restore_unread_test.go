@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -23,9 +24,44 @@ func writeSparse(t *testing.T, path string, size int64) {
 
 func fillEntries(t *testing.T, dir, prefix string) {
 	t.Helper()
-	for i := range scanEntryLimit {
-		mustWrite(t, filepath.Join(dir, fmt.Sprintf("%s%05d", prefix, i)), "")
+	mustFillEntries(t, dir, func(i int) string { return fmt.Sprintf("%s%05d", prefix, i) }, "")
+}
+
+const entryWorkers = 8
+
+func mustFillEntries(t *testing.T, dir string, name func(i int) string, body string) {
+	t.Helper()
+	jobs := make(chan int)
+	errs := make(chan error, entryWorkers)
+	var wg sync.WaitGroup
+	for range entryWorkers {
+		wg.Go(func() { entryWorker(dir, name, body, jobs, errs) })
 	}
+	for i := range scanEntryLimit {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	close(errs)
+	if err := <-errs; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func entryWorker(dir string, name func(i int) string, body string, jobs <-chan int, errs chan<- error) {
+	var firstErr error
+	for i := range jobs {
+		if firstErr == nil {
+			firstErr = writeEntryFile(dir, name, body, i)
+		}
+	}
+	if firstErr != nil {
+		errs <- firstErr
+	}
+}
+
+func writeEntryFile(dir string, name func(i int) string, body string, i int) error {
+	return os.WriteFile(filepath.Join(dir, name(i)), []byte(body), 0o600)
 }
 
 func expectPresent(t *testing.T, path string) {

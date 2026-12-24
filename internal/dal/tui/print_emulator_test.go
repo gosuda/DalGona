@@ -679,12 +679,13 @@ func TestDockRejectsRowOneReportAsModifiedF3(t *testing.T) {
 	}
 }
 
-func agentMessageTurn(text string) []tea.Msg {
+func agentMessageTurn(t *testing.T, text string) []tea.Msg {
 	return []tea.Msg{
 		fuzzNote("thread/started", invThreadStarted),
 		fuzzNote("turn/started", invTurnStarted),
 		fuzzNote("item/started", fuzzAgentStarted),
 		fuzzDelta("item/agentMessage/delta", "a1", text),
+		docSnapshotNotification(t, "t1", "a1", text),
 		fuzzNote("item/completed", fuzzAgentDone),
 		fuzzNote("turn/completed", `{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"completed"}}`),
 	}
@@ -724,7 +725,7 @@ func TestTabbedCodeRowsKeepDockOutOfHistory(t *testing.T) {
 		run.send(commandDone("anchor-turn"))
 		bandAtBottom(t, run, em, 12, "startup before any input")
 		run.send(resultMsg{op: "new", value: &rpc.ThreadStartResponse{Thread: rpc.Thread{ID: "t1"}, Model: "local/test"}})
-		for _, msg := range agentMessageTurn(tabbedFence()) {
+		for _, msg := range agentMessageTurn(t, tabbedFence()) {
 			run.send(msg)
 		}
 		run.waitFor(t, "text after the block printed", func(history, screen string) bool {

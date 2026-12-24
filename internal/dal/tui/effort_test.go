@@ -165,7 +165,10 @@ func assertReplayedResume(t *testing.T, m *model, threadID, turnID string) {
 
 func liveItemContains(m model, fragment string) bool {
 	for _, item := range m.live.items {
-		if item.Type == "agentMessage" && strings.Contains(string(item.text), fragment) {
+		if item.Type != "agentMessage" {
+			continue
+		}
+		if doc := m.docByItem(item.ID); doc != nil && strings.Contains(doc.plainText(), fragment) {
 			return true
 		}
 	}

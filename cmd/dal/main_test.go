@@ -19,11 +19,15 @@ import (
 	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/figure"
 )
 
 const asDal = "DAL_TEST_RUN_AS_DAL"
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == figure.WorkerArgument {
+		os.Exit(figure.WorkerMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if os.Getenv(asDal) == "1" {
 		main()
 	}

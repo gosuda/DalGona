@@ -44,3 +44,11 @@ func (d *Document) CopySource(src input.Source, block int) error {
 	}
 	return platform.WriteText(src, source.String())
 }
+
+func (d *Document) CopySourcePaged(ctx context.Context, pager Pager, src input.Source, block int) error {
+	var source strings.Builder
+	if err := d.WriteSourcePaged(ctx, pager, block, &source); err != nil {
+		return err
+	}
+	return platform.WriteText(src, source.String())
+}

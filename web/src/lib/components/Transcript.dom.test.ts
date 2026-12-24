@@ -5,7 +5,6 @@ import {
 	screen,
 	within,
 } from "@testing-library/svelte";
-import { Lexer } from "marked";
 import { tick } from "svelte";
 import { afterEach, describe, expect, type Mock, test, vi } from "vitest";
 import Transcript from "#lib/components/Transcript.svelte";
@@ -130,7 +129,6 @@ async function paintedDeltaWork(length: number, paragraphs: number) {
 	vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
 		frames.push(callback),
 	);
-	const lex = vi.spyOn(Lexer.prototype, "lex");
 	const parse = vi.spyOn(DOMParser.prototype, "parseFromString");
 	try {
 		reads = 0;
@@ -152,11 +150,9 @@ async function paintedDeltaWork(length: number, paragraphs: number) {
 			total + String(input).length;
 		return {
 			reads,
-			lexed: lex.mock.calls.reduce(size, 0),
 			sanitized: parse.mock.calls.reduce(size, 0),
 		};
 	} finally {
-		lex.mockRestore();
 		parse.mockRestore();
 		vi.unstubAllGlobals();
 		view.unmount();
@@ -171,7 +167,8 @@ test("painting one tail delta never copies history or renders the whole reply", 
 	expect(longer).toEqual(shorter);
 	expect(shorter.reads).toBeGreaterThan(0);
 	expect(shorter.reads).toBeLessThan(20);
-	expect(shorter.sanitized).toBeGreaterThan(0);
+	expect(shorter.sanitized).toBe(0);
+	expect(longer.sanitized).toBe(0);
 });
 
 test("stream bursts skip intermediate history scans and paint the newest delta", async () => {

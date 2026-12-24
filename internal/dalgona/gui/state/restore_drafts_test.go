@@ -18,8 +18,8 @@ func imageBytes(size int, seed byte) []byte {
 	raw := make([]byte, size)
 	pattern := []byte("dalgona image ")
 	pattern[0] = seed
-	for i := range raw {
-		raw[i] = pattern[i%len(pattern)]
+	for off := 0; off < len(raw); off += len(pattern) {
+		copy(raw[off:], pattern)
 	}
 	return raw
 }

@@ -3,38 +3,18 @@ package tui
 import (
 	"bytes"
 	"cmp"
+	"encoding/json/jsontext"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
+	tea "charm.land/bubbletea/v2"
+	"github.com/gosuda/marksani"
+
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 )
-
-type fenceMark uint8
-
-const (
-	fenceNone fenceMark = iota
-	fenceOpen
-	fenceClose
-	fenceBlock
-)
-
-type block struct {
-	text    string
-	code    bool
-	fence   fenceMark
-	diagram string
-}
-
-type blockSplitter struct {
-	open       []string
-	rest       []byte
-	kind       string
-	afterBlank bool
-	fence      string
-	fenceLang  string
-	fenceBuf   []string
-}
 
 const streamTailBytes = 64 << 10
 
@@ -47,70 +27,840 @@ const (
 	controlShort  = 3
 )
 
-const (
-	kindPara  = "para"
-	kindList  = "list"
-	kindTable = "table"
-	kindQuote = "quote"
-)
+type docState struct {
+	threadID      string
+	itemID        string
+	dialect       int
+	revision      uint64
+	through       int
+	final         bool
+	finalHandled  bool
+	started       bool
+	fetching      bool
+	fetchFailed   bool
+	retryReset    bool
+	printed       map[string]struct{}
+	blocks        []marksani.Block
+	tail          []marksani.Block
+	fetchAttempts int
+	turnID        string
+	fallback      string
+	source        string
+}
 
-func (s *blockSplitter) Feed(delta string) ([]block, string) {
-	base := len(s.rest)
-	s.rest = append(s.rest, delta...)
-	start, pos := 0, base
-	var final []block
-	for {
-		i := bytes.IndexByte(s.rest[pos:], '\n')
-		if i < 0 {
-			break
+type docJob struct {
+	threadID string
+	itemID   string
+}
+
+type fragState struct {
+	threadID    string
+	itemID      string
+	generation  string
+	transaction string
+	method      string
+	dialect     int
+	count       int
+	total       int
+	next        int
+	payload     []byte
+	viaRequest  bool
+}
+
+type fragOutcome struct {
+	done        bool
+	discard     bool
+	viaRequest  bool
+	method      string
+	payload     []byte
+	threadID    string
+	itemID      string
+	next        int
+	transaction string
+}
+
+func docKey(threadID, itemID string) string {
+	return threadID + "\x00" + itemID
+}
+
+func (m *model) appendDocumentSource(threadID, itemID, text string) {
+	if text == "" {
+		return
+	}
+	doc := m.docFor(threadID, itemID)
+	doc.source += text
+}
+
+func (m *model) docFor(threadID, itemID string) *docState {
+	if m.live.docs == nil {
+		m.live.docs = make(map[string]*docState)
+	}
+	key := docKey(threadID, itemID)
+	if doc, ok := m.live.docs[key]; ok {
+		return doc
+	}
+	doc := &docState{threadID: threadID, itemID: itemID, printed: make(map[string]struct{})}
+	m.live.docs[key] = doc
+	return doc
+}
+
+func (m *model) docByItem(itemID string) *docState {
+	if doc := m.live.docs[docKey(m.thread.id, itemID)]; doc != nil {
+		return doc
+	}
+	for _, doc := range m.live.docs {
+		if doc.itemID == itemID {
+			return doc
 		}
-		nl := pos + i
-		final = append(final, s.line(string(s.rest[start:nl]))...)
-		start, pos = nl+1, nl+1
 	}
-	if start > 0 {
-		s.rest = s.rest[start:]
-	}
-	return final, s.tail()
+	return nil
 }
 
-func (s *blockSplitter) Close() []block {
-	var final []block
-	if len(s.rest) > 0 {
-		final = append(final, s.line(string(s.rest))...)
-		s.rest = nil
+func convertDocumentBlocks(blocks []rpc.DocumentBlock) []marksani.Block {
+	out := make([]marksani.Block, 0, len(blocks))
+	for _, block := range blocks {
+		out = append(out, block.Marksani())
 	}
-	if s.fenceBuf != nil {
-		final = append(final, block{text: strings.Join(s.fenceBuf, "\n"), code: true, fence: fenceOpen})
-		s.fenceBuf = nil
-		s.fence = ""
-		s.fenceLang = ""
-	}
-	return append(final, s.flush()...)
+	return out
 }
 
-func (s *blockSplitter) tail() string {
-	if len(s.rest) > 0 {
-		return capTailBytes(s.rest)
+func (m *model) applyDocumentPatchNotification(params jsontext.Value) (tea.Cmd, error) {
+	patch, err := rpc.DecodeDocumentPatch(params)
+	if err != nil {
+		return nil, err
 	}
-	if len(s.fenceBuf) > 0 && s.fenceLang == "" {
-		return capTailString(s.fenceBuf[len(s.fenceBuf)-1])
-	}
-	if len(s.open) > 0 {
-		return capTailString(s.open[len(s.open)-1])
-	}
-	return ""
+	return m.applyDocumentPatch(patch), nil
 }
 
-func capTailBytes(b []byte) string {
-	if len(b) <= streamTailBytes {
-		return string(b)
+func (m *model) applyDocumentSnapshotNotification(params jsontext.Value) (tea.Cmd, error) {
+	snapshot, err := rpc.DecodeDocumentSnapshot(params)
+	if err != nil {
+		return nil, err
 	}
-	start := len(b) - streamTailBytes
-	for start < len(b) && !utf8.RuneStart(b[start]) {
-		start++
+	return m.applyDocumentSnapshot(snapshot), nil
+}
+
+func (m *model) applyDocumentFragmentNotification(params jsontext.Value) (tea.Cmd, error) {
+	fragment, err := rpc.DecodeDocumentFragment(params)
+	if err != nil {
+		return nil, err
 	}
-	return string(b[start:])
+	outcome := m.receiveFragmentNotification(fragment)
+	return m.applyFragmentOutcome(outcome), nil
+}
+
+func (m *model) applyFragmentOutcome(outcome fragOutcome) tea.Cmd {
+	if outcome.discard {
+		doc := m.docFor(outcome.threadID, outcome.itemID)
+		return m.reserveAndFetch(doc)
+	}
+	if !outcome.done {
+		return nil
+	}
+	payload := jsontext.Value(outcome.payload)
+	switch outcome.method {
+	case rpc.MethodDocumentPatch:
+		patch, err := rpc.DecodeDocumentPatch(payload)
+		if err != nil {
+			return nil
+		}
+		return m.applyDocumentPatch(patch)
+	case rpc.MethodDocumentSnapshot:
+		snapshot, err := rpc.DecodeDocumentSnapshot(payload)
+		if err != nil {
+			return nil
+		}
+		if outcome.viaRequest {
+			return m.applyFetchedSnapshot(snapshot)
+		}
+		return m.applyDocumentSnapshot(snapshot)
+	}
+	return nil
+}
+
+func (d *docState) appendSealed(blocks []marksani.Block) {
+	seen := make(map[string]struct{}, len(d.blocks))
+	for _, block := range d.blocks {
+		seen[block.ID] = struct{}{}
+	}
+	for _, block := range blocks {
+		if block.ID != "" {
+			if _, dup := seen[block.ID]; dup {
+				continue
+			}
+			seen[block.ID] = struct{}{}
+		}
+		d.blocks = append(d.blocks, block)
+	}
+}
+
+func (m *model) applyDocumentPatch(patch rpc.DocumentPatch) tea.Cmd {
+	if patch.Generation != patch.ItemID || patch.DialectRevision != marksani.DialectRevision {
+		return nil
+	}
+	if !m.acceptThread(patch.ThreadID) {
+		return nil
+	}
+	doc := m.docFor(patch.ThreadID, patch.ItemID)
+	if doc.retryReset {
+		return m.reserveAndFetch(doc)
+	}
+	if !m.patchInSequence(doc, patch) {
+		return m.reserveAndFetch(doc)
+	}
+	sealed := convertDocumentBlocks(patch.Sealed)
+	m.printSealed(doc, sealed)
+	doc.appendSealed(sealed)
+	doc.tail = convertDocumentBlocks(patch.Tail)
+	doc.dialect = patch.DialectRevision
+	doc.revision = patch.Revision
+	doc.through = patch.Through
+	doc.final = patch.Final
+	doc.started = true
+	doc.fetchFailed = false
+	if patch.Final {
+		doc.finalHandled = true
+	}
+	m.syncDocTail(doc)
+	return nil
+}
+
+func (m *model) patchInSequence(doc *docState, patch rpc.DocumentPatch) bool {
+	if !doc.started {
+		return patch.Base == 0 && patch.Revision == 1
+	}
+	return patch.Base == doc.revision && patch.Revision == patch.Base+1
+}
+
+func (m *model) applyDocumentSnapshot(snapshot rpc.DocumentSnapshot) tea.Cmd {
+	return m.applyDocumentSnapshotMode(snapshot, false)
+}
+
+func (m *model) applyFetchedSnapshot(snapshot rpc.DocumentSnapshot) tea.Cmd {
+	return m.applyDocumentSnapshotMode(snapshot, true)
+}
+
+func (m *model) applyDocumentSnapshotMode(snapshot rpc.DocumentSnapshot, fromFetch bool) tea.Cmd {
+	if !m.acceptThread(snapshot.ThreadID) {
+		return nil
+	}
+	doc := m.docFor(snapshot.ThreadID, snapshot.ItemID)
+	if cmd, rejected := m.rejectedSnapshot(doc, snapshot, fromFetch); rejected {
+		return cmd
+	}
+	if doc.retryReset {
+		doc.retryReset = false
+		m.consumeRetryForItem(snapshot.ItemID)
+	}
+	if len(doc.source) < snapshot.Through && len(doc.fallback) >= snapshot.Through {
+		doc.source = doc.fallback
+	}
+	sealed := convertDocumentBlocks(snapshot.Sealed)
+	doc.blocks = nil
+	doc.appendSealed(sealed)
+	m.printSealed(doc, sealed)
+	m.resolveDocumentReservation(doc)
+	doc.tail = convertDocumentBlocks(snapshot.Tail)
+	doc.dialect = snapshot.DialectRevision
+	doc.revision = snapshot.Revision
+	doc.through = snapshot.Through
+	doc.final = snapshot.Final
+	doc.started = true
+	doc.fetchFailed = false
+	if snapshot.Final {
+		doc.finalHandled = true
+	}
+	m.syncDocTail(doc)
+	if fromFetch {
+		return m.docFetchSucceeded(doc)
+	}
+	return m.advanceCopyWait(doc)
+}
+
+func (m *model) rejectedSnapshot(doc *docState, snapshot rpc.DocumentSnapshot, fromFetch bool) (tea.Cmd, bool) {
+	if snapshot.Generation != snapshot.ItemID || snapshot.DialectRevision != marksani.DialectRevision {
+		if fromFetch {
+			return m.docFetchFailed(doc), true
+		}
+		return nil, true
+	}
+	if doc.started && snapshot.Revision < doc.revision && !doc.retryReset {
+		if fromFetch {
+			return m.docFetchSucceeded(doc), true
+		}
+		return nil, true
+	}
+	return nil, false
+}
+
+func (m *model) syncDocTail(doc *docState) {
+	if m.live.byID == nil {
+		return
+	}
+	index, ok := m.live.byID[doc.itemID]
+	if !ok {
+		return
+	}
+	m.live.items[index].streamTail = lastPlainLine(doc.tail)
+}
+
+func lastPlainLine(blocks []marksani.Block) string {
+	text := strings.TrimSpace(blocksPlainText(blocks))
+	if text == "" {
+		return ""
+	}
+	_, line, _ := strings.CutLast(text, "\n")
+	return strings.TrimSpace(line)
+}
+
+func blocksPlainText(blocks []marksani.Block) string {
+	parts := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		if text := blockPlainText(block); strings.TrimSpace(text) != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+func blockPlainText(block marksani.Block) string {
+	var out strings.Builder
+	for _, run := range block.Runs {
+		switch run.Kind {
+		case marksani.SoftBreak:
+			out.WriteString(" ")
+		case marksani.HardBreak:
+			out.WriteString("\n")
+		case marksani.InlineFormula:
+			out.WriteString(runFormulaText(run))
+		case marksani.Text, marksani.InlineCode, marksani.Image:
+			out.WriteString(run.Text)
+		default:
+			out.WriteString(run.Text)
+		}
+	}
+	for _, child := range block.Children {
+		appendBlockChildText(&out, child)
+	}
+	return out.String()
+}
+
+func appendBlockChildText(out *strings.Builder, child marksani.Block) {
+	if text := blockPlainText(child); text != "" {
+		if out.Len() > 0 {
+			out.WriteString("\n")
+		}
+		out.WriteString(text)
+	}
+}
+
+func (d *docState) plainText() string {
+	parts := make([]string, 0, 2)
+	if text := blocksPlainText(d.blocks); text != "" {
+		parts = append(parts, text)
+	}
+	if text := blocksPlainText(d.tail); text != "" {
+		parts = append(parts, text)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func docWaitKey(doc *docState) string {
+	return "docwait:" + doc.threadID + ":" + doc.itemID
+}
+
+func (m *model) reservationIndex(doc *docState) int {
+	key := docWaitKey(doc)
+	return slices.IndexFunc(m.out.held, func(held heldCommit) bool { return held.key == key })
+}
+
+func (m *model) reserveDocumentPrint(doc *docState) {
+	if m.reservationIndex(doc) >= 0 {
+		return
+	}
+	m.out.held = append(m.out.held, heldCommit{key: docWaitKey(doc), waiting: true, root: m.linkRoot()})
+}
+
+func docFallbackKey(doc *docState) string {
+	return "block:" + doc.threadID + ":" + doc.itemID + ":fallback"
+}
+
+func docFallbackDone(doc *docState) bool {
+	_, done := doc.printed[docFallbackKey(doc)]
+	return done
+}
+
+func seedDocumentFallback(doc *docState, text string) {
+	if doc.fallback != "" || strings.TrimSpace(text) == "" {
+		return
+	}
+	doc.fallback = text
+	if doc.source == "" {
+		doc.source = text
+	}
+}
+
+func (m *model) resetDocForTurn(doc *docState, turnID string) {
+	if turnID == "" || doc.turnID == "" || doc.turnID == turnID {
+		if doc.turnID == "" {
+			doc.turnID = turnID
+		}
+		return
+	}
+	prefix := "block:" + doc.threadID + ":" + doc.itemID + ":"
+	for key := range m.out.printed {
+		if strings.HasPrefix(key, prefix) {
+			delete(m.out.printed, key)
+		}
+	}
+	doc.turnID = turnID
+	doc.revision = 0
+	doc.through = 0
+	doc.final = false
+	doc.finalHandled = false
+	doc.started = false
+	doc.fetchFailed = false
+	doc.fetchAttempts = 0
+	doc.fallback = ""
+	doc.source = ""
+	doc.blocks = nil
+	doc.tail = nil
+	doc.printed = make(map[string]struct{})
+}
+
+func (m *model) resolveDocumentReservation(doc *docState) {
+	index := m.reservationIndex(doc)
+	if index < 0 {
+		return
+	}
+	m.out.held = slices.Delete(m.out.held, index, index+1)
+	m.flushHeld()
+}
+
+func sealedBlockKey(doc *docState, block marksani.Block) string {
+	id := block.ID
+	if id == "" {
+		id = doc.itemID + "#" + strconv.Itoa(block.Span.Start)
+	}
+	return "block:" + doc.threadID + ":" + doc.itemID + ":" + id
+}
+
+func figureBlockSpec(doc *docState, block marksani.Block) (figureSpec, bool) {
+	switch block.Kind {
+	case marksani.Formula:
+		if block.Fence == marksani.OpenFence {
+			return figureSpec{}, false
+		}
+		return figureSpec{
+			threadID: doc.threadID, itemID: doc.itemID, generation: doc.itemID,
+			blockID: block.ID, kind: "math", lang: "math", display: true,
+			source: runsPlainText(block.Runs),
+		}, block.ID != ""
+	case marksani.Diagram:
+		kind := strings.ToLower(block.Language)
+		if kind != "mermaid" && kind != "d2" {
+			return figureSpec{}, false
+		}
+		return figureSpec{
+			threadID: doc.threadID, itemID: doc.itemID, generation: doc.itemID,
+			blockID: block.ID, kind: kind, lang: kind,
+			source: runsPlainText(block.Runs),
+		}, block.ID != ""
+	case marksani.Paragraph, marksani.Heading, marksani.Rule, marksani.Quote, marksani.UnorderedList, marksani.OrderedList, marksani.ListItem, marksani.CodeBlock, marksani.Table, marksani.TableHeader, marksani.TableRow, marksani.TableCell, marksani.Literal, marksani.Trivia:
+		return figureSpec{}, false
+	}
+	return figureSpec{}, false
+}
+
+func (m *model) printSealed(doc *docState, blocks []marksani.Block) {
+	reserved := m.reservationIndex(doc)
+	insertAt := reserved
+	for _, block := range blocks {
+		key := sealedBlockKey(doc, block)
+		if _, done := doc.printed[key]; done {
+			continue
+		}
+		doc.printed[key] = struct{}{}
+		if block.Kind == marksani.Trivia {
+			continue
+		}
+		if spec, ok := figureBlockSpec(doc, block); ok {
+			insertAt = m.commitFigureBlock(doc, spec, key, reserved, insertAt)
+			continue
+		}
+		rows := append(m.documentBlockRowsSource(block, doc.source), "")
+		if reserved >= 0 {
+			if m.keepEntry(key, rows) {
+				m.out.held = slices.Insert(m.out.held, insertAt, heldCommit{key: key, lines: rows, root: m.linkRoot()})
+				insertAt++
+			}
+			continue
+		}
+		m.commit(key, rows)
+	}
+	if reserved >= 0 {
+		m.resolveDocumentReservation(doc)
+	}
+}
+
+func (m *model) reserveAndFetch(doc *docState) tea.Cmd {
+	m.reserveDocumentPrint(doc)
+	return m.fetchDocument(doc)
+}
+
+func (m *model) fetchDocument(doc *docState) tea.Cmd {
+	if doc.fetching {
+		return nil
+	}
+	doc.fetching = true
+	return m.snapshotCall(doc, rpc.DocumentSnapshotParams{ThreadID: doc.threadID, ItemID: doc.itemID})
+}
+
+func (m *model) snapshotCall(doc *docState, params rpc.DocumentSnapshotParams) tea.Cmd {
+	reply := &docSnapshotReply{threadID: doc.threadID, itemID: doc.itemID}
+	return m.call("docSnapshot", rpc.MethodDocumentSnapshot, params, reply, doc.itemID)
+}
+
+func (m *model) enqueueDocumentJob(job docJob) tea.Cmd {
+	for _, queued := range m.live.docJobs {
+		if queued.threadID == job.threadID && queued.itemID == job.itemID {
+			return m.pumpDocJobs()
+		}
+	}
+	m.live.docJobs = append(m.live.docJobs, job)
+	return m.pumpDocJobs()
+}
+
+func (m *model) pumpDocJobs() tea.Cmd {
+	if m.live.docActive || len(m.live.docJobs) == 0 {
+		return nil
+	}
+	job := m.live.docJobs[0]
+	doc := m.docFor(job.threadID, job.itemID)
+	if doc.finalHandled {
+		m.live.docJobs = m.live.docJobs[1:]
+		m.resolveDocumentReservation(doc)
+		return m.pumpDocJobs()
+	}
+	m.live.docActive = true
+	return m.fetchDocument(doc)
+}
+
+func (m *model) docFetchSucceeded(doc *docState) tea.Cmd {
+	return m.finishDocFetch(doc, true)
+}
+
+func (m *model) docFetchFailed(doc *docState) tea.Cmd {
+	return m.finishDocFetch(doc, false)
+}
+
+func (m *model) finishDocFetch(doc *docState, success bool) tea.Cmd {
+	doc.fetching = false
+	if len(m.live.docJobs) > 0 {
+		head := m.live.docJobs[0]
+		if head.threadID == doc.threadID && head.itemID == doc.itemID {
+			m.live.docJobs = m.live.docJobs[1:]
+			m.live.docActive = false
+		}
+	}
+	var retry tea.Cmd
+	advanced := false
+	switch {
+	case success:
+		doc.fetchAttempts = 0
+		doc.fetchFailed = false
+		advanced = true
+	case doc.fetchAttempts < 3:
+		doc.fetchAttempts++
+		doc.fetching = true
+		retry = m.snapshotCall(doc, rpc.DocumentSnapshotParams{ThreadID: doc.threadID, ItemID: doc.itemID})
+	default:
+		doc.fetchFailed = true
+		m.failDocumentPrint(doc)
+		advanced = true
+	}
+	var advance tea.Cmd
+	if advanced {
+		advance = m.advanceCopyWait(doc)
+	}
+	return tea.Batch(advance, m.pumpDocJobs(), retry)
+}
+
+func (m *model) failDocumentPrint(doc *docState) {
+	index := m.reservationIndex(doc)
+	if index < 0 {
+		return
+	}
+	rows, key := m.documentFallbackRows(doc)
+	if rows == nil {
+		rows = append(m.gutterRows("answer unavailable: document snapshot request failed", m.dimText), "")
+		key = "block:" + doc.threadID + ":" + doc.itemID + ":error"
+	}
+	if m.keepEntry(key, rows) {
+		doc.printed[docFallbackKey(doc)] = struct{}{}
+		m.out.held = slices.Insert(m.out.held, index, heldCommit{key: key, lines: rows, root: m.linkRoot()})
+		m.out.held = slices.Delete(m.out.held, index+1, index+2)
+	} else {
+		m.out.held = slices.Delete(m.out.held, index, index+1)
+	}
+	m.flushHeld()
+}
+
+func (m *model) documentFallbackRows(doc *docState) ([]string, string) {
+	if doc.printed == nil {
+		doc.printed = make(map[string]struct{})
+	}
+	rows := m.unprintedDocRows(doc)
+	if len(rows) == 0 {
+		rows = m.fallbackTextRows(doc)
+	}
+	if len(rows) == 0 {
+		return nil, ""
+	}
+	doc.printed[docFallbackKey(doc)] = struct{}{}
+	return rows, docFallbackKey(doc)
+}
+
+func (m *model) unprintedDocRows(doc *docState) []string {
+	var rows []string
+	for _, blocks := range [][]marksani.Block{doc.blocks, doc.tail} {
+		for _, block := range blocks {
+			blockKey := sealedBlockKey(doc, block)
+			if _, done := doc.printed[blockKey]; done {
+				continue
+			}
+			doc.printed[blockKey] = struct{}{}
+			if block.Kind == marksani.Trivia {
+				continue
+			}
+			rows = append(rows, append(m.documentBlockRowsSource(block, doc.source), "")...)
+		}
+	}
+	return rows
+}
+
+func (m *model) fallbackTextRows(doc *docState) []string {
+	if strings.TrimSpace(doc.fallback) == "" || docFallbackDone(doc) {
+		return nil
+	}
+	var rows []string
+	width := m.contentWidth()
+	for _, line := range strings.Split(strings.TrimRight(doc.fallback, "\n"), "\n") {
+		if strings.TrimSpace(sanitizeText(line)) == "" {
+			rows = append(rows, "")
+			continue
+		}
+		for _, row := range m.screen.wrap(sanitizeText(line), width) {
+			rows = append(rows, rowGutter+trimRowEnd(row))
+		}
+	}
+	if len(rows) > 0 {
+		rows = append(rows, "")
+	}
+	return rows
+}
+
+func (m *model) finishDocumentItem(threadID string, item *liveItem) tea.Cmd {
+	doc := m.docFor(threadID, item.ID)
+	m.resetDocForTurn(doc, cmp.Or(item.turnID, m.thread.turnID))
+	seedDocumentFallback(doc, item.snapshot().Text)
+	if docFallbackDone(doc) {
+		return nil
+	}
+	if doc.finalHandled {
+		return nil
+	}
+	if doc.started && doc.final {
+		doc.finalHandled = true
+		return nil
+	}
+	m.reserveDocumentPrint(doc)
+	if doc.fetching || doc.fetchFailed {
+		return nil
+	}
+	return m.enqueueDocumentJob(docJob{threadID: threadID, itemID: item.ID})
+}
+
+func (m *model) settleAnswer(item rpc.Item) tea.Cmd {
+	key := itemKey(m.thread.id, m.thread.turnID, item.ID)
+	if _, seen := m.out.printed[key]; seen {
+		return nil
+	}
+	doc := m.docFor(m.thread.id, item.ID)
+	m.resetDocForTurn(doc, m.thread.turnID)
+	seedDocumentFallback(doc, item.Text)
+	if docFallbackDone(doc) {
+		m.out.printed[key] = struct{}{}
+		return nil
+	}
+	if doc.finalHandled {
+		m.out.printed[key] = struct{}{}
+		return nil
+	}
+	m.reserveDocumentPrint(doc)
+	return m.enqueueDocumentJob(docJob{threadID: m.thread.id, itemID: item.ID})
+}
+
+func (m *model) applyDocumentResult(msg resultMsg) tea.Cmd {
+	switch msg.op {
+	case "docSnapshot":
+		return m.applySnapshotResult(msg)
+	case "docSource":
+		return m.applySourceResult(msg)
+	}
+	return nil
+}
+
+func (m *model) applySnapshotResult(msg resultMsg) tea.Cmd {
+	reply, ok := msg.value.(*docSnapshotReply)
+	if !ok || reply.threadID != m.thread.id {
+		return nil
+	}
+	doc := m.docFor(reply.threadID, reply.itemID)
+	if msg.err != nil {
+		return m.docFetchFailed(doc)
+	}
+	if reply.snapshot != nil {
+		return m.applyFetchedSnapshot(*reply.snapshot)
+	}
+	if reply.fragment != nil {
+		return m.applyFragmentResult(doc, *reply.fragment)
+	}
+	return m.docFetchFailed(doc)
+}
+
+func (m *model) applyFragmentResult(doc *docState, fragment rpc.DocumentFragment) tea.Cmd {
+	outcome := m.receiveFragmentResult(fragment)
+	if outcome.discard {
+		m.live.frag = nil
+		return m.snapshotCall(doc, rpc.DocumentSnapshotParams{ThreadID: doc.threadID, ItemID: doc.itemID})
+	}
+	if outcome.done {
+		m.live.frag = nil
+		return m.applyFragmentOutcome(outcome)
+	}
+	return m.snapshotCall(doc, rpc.DocumentSnapshotParams{
+		ThreadID: doc.threadID, ItemID: doc.itemID,
+		Transaction: outcome.transaction, Index: outcome.next,
+	})
+}
+
+func (m *model) receiveFragmentNotification(fragment rpc.DocumentFragment) fragOutcome {
+	return m.receiveFragmentMode(fragment, false)
+}
+
+func (m *model) receiveFragmentResult(fragment rpc.DocumentFragment) fragOutcome {
+	return m.receiveFragmentMode(fragment, true)
+}
+
+func (m *model) receiveFragmentMode(fragment rpc.DocumentFragment, viaRequest bool) fragOutcome {
+	if fragment.DialectRevision != marksani.DialectRevision || fragment.Generation != fragment.ItemID {
+		return discardFragOutcome(fragment.ThreadID, fragment.ItemID)
+	}
+	state, outcome, ok := m.fragStateFor(fragment, viaRequest)
+	if !ok {
+		return outcome
+	}
+	if !fragmentMatches(state, fragment) {
+		m.live.frag = nil
+		return discardFragOutcome(fragment.ThreadID, fragment.ItemID)
+	}
+	state.payload = append(state.payload, fragment.Payload...)
+	state.next++
+	if len(state.payload) > state.total {
+		m.live.frag = nil
+		return discardFragOutcome(fragment.ThreadID, fragment.ItemID)
+	}
+	if state.next < state.count {
+		return fragOutcome{viaRequest: state.viaRequest, next: state.next, transaction: state.transaction, threadID: state.threadID, itemID: state.itemID}
+	}
+	if len(state.payload) != state.total {
+		m.live.frag = nil
+		return discardFragOutcome(fragment.ThreadID, fragment.ItemID)
+	}
+	m.live.frag = nil
+	payload := state.payload
+	return fragOutcome{done: true, viaRequest: state.viaRequest, method: state.method, payload: payload}
+}
+
+func (m *model) fragStateFor(fragment rpc.DocumentFragment, viaRequest bool) (*fragState, fragOutcome, bool) {
+	state := m.live.frag
+	if state != nil && state.transaction != fragment.Transaction {
+		oldThread, oldItem := state.threadID, state.itemID
+		m.live.frag = nil
+		return nil, discardFragOutcome(oldThread, oldItem), false
+	}
+	if state == nil {
+		if fragment.Index != 0 {
+			return nil, discardFragOutcome(fragment.ThreadID, fragment.ItemID), false
+		}
+		state = &fragState{
+			threadID: fragment.ThreadID, itemID: fragment.ItemID, generation: fragment.Generation,
+			transaction: fragment.Transaction, method: fragment.Method, dialect: fragment.DialectRevision,
+			count: fragment.Count, total: fragment.Total, viaRequest: viaRequest,
+		}
+		m.live.frag = state
+	}
+	return state, fragOutcome{}, true
+}
+
+func discardFragOutcome(threadID, itemID string) fragOutcome {
+	return fragOutcome{discard: true, threadID: threadID, itemID: itemID}
+}
+
+func fragmentMatches(state *fragState, fragment rpc.DocumentFragment) bool {
+	return fragment.ThreadID == state.threadID &&
+		fragment.ItemID == state.itemID &&
+		fragment.Generation == state.generation &&
+		fragment.Method == state.method &&
+		fragment.DialectRevision == state.dialect &&
+		fragment.Count == state.count &&
+		fragment.Total == state.total &&
+		fragment.Index == state.next
+}
+
+func (m *model) separateRetryAttempt(threadID, turnID, message string) {
+	turnID = cmp.Or(turnID, m.thread.turnID)
+	if m.live.retry.isDuplicate(turnID, message) {
+		return
+	}
+	for i := range m.live.items {
+		item := &m.live.items[i]
+		if !m.separatesRetry(threadID, item, turnID) {
+			continue
+		}
+		m.markRetryBoundary(threadID, item)
+		doc := m.docFor(threadID, item.ID)
+		doc.retryReset = true
+		item.streamTail = ""
+		item.text = item.text[:0]
+	}
+	m.live.retry.remember(turnID, message)
+}
+
+func (m *model) separatesRetry(threadID string, item *liveItem, turnID string) bool {
+	if item.Type != "agentMessage" || item.turnID != turnID {
+		return false
+	}
+	_, settled := m.out.printed[itemKey(threadID, item.turnID, item.ID)]
+	return !settled
+}
+
+func (m *model) markRetryBoundary(threadID string, item *liveItem) {
+	if m.live.retryBoundary == nil {
+		m.live.retryBoundary = map[string]struct{}{}
+	}
+	m.live.retryBoundary[itemKey(threadID, item.turnID, item.ID)] = struct{}{}
+}
+
+func (m *model) hasRetryBoundary(threadID string, item *liveItem) bool {
+	_, ok := m.live.retryBoundary[itemKey(threadID, item.turnID, item.ID)]
+	return ok
+}
+
+func (m *model) consumeRetryForItem(itemID string) {
+	suffix := ":" + itemID
+	maps.DeleteFunc(m.live.retryBoundary, func(key string, _ struct{}) bool { return strings.HasSuffix(key, suffix) })
 }
 
 func capTailString(text string) string {
@@ -122,145 +872,6 @@ func capTailString(text string) string {
 		start++
 	}
 	return text[start:]
-}
-
-func (s *blockSplitter) line(text string) []block {
-	if s.fence != "" {
-		return s.fenceLine(text)
-	}
-	switch {
-	case strings.TrimSpace(text) == "":
-		return s.blank()
-	case isHeading(text), isRule(text):
-		return append(s.flush(), block{text: text})
-	}
-	if marker, ok := fenceOpener(text); ok {
-		s.fence = marker
-		s.fenceBuf = []string{text}
-		lang := strings.Fields(strings.TrimSpace(text[strings.Index(text, marker)+len(marker):]))
-		if len(lang) > 0 && isDiagramLang(lang[0]) {
-			s.fenceLang = strings.ToLower(lang[0])
-		}
-		return s.flush()
-	}
-	return s.join(text)
-}
-
-func (s *blockSplitter) fenceLine(text string) []block {
-	closing := closesFence(text, s.fence)
-	s.fenceBuf = append(s.fenceBuf, text)
-	if !closing {
-		return nil
-	}
-	var out block
-	if s.fenceLang != "" {
-		source := strings.Join(s.fenceBuf[1:len(s.fenceBuf)-1], "\n")
-		out = block{text: source, code: true, diagram: s.fenceLang}
-	} else {
-		out = block{text: strings.Join(s.fenceBuf, "\n"), code: true, fence: fenceBlock}
-	}
-	s.fence = ""
-	s.fenceLang = ""
-	s.fenceBuf = nil
-	return []block{out}
-}
-
-func (s *blockSplitter) blank() []block {
-	switch s.kind {
-	case kindPara:
-		return s.flush()
-	case kindList, kindTable, kindQuote:
-		s.afterBlank = true
-	}
-	return nil
-}
-
-func (s *blockSplitter) join(text string) []block {
-	var final []block
-	if s.afterBlank && !belongs(s.kind, text) {
-		final = s.flush()
-	} else if s.afterBlank {
-		s.open = append(s.open, "")
-	}
-	s.afterBlank = false
-	if len(s.open) == 0 {
-		s.kind = kindOf(text)
-	}
-	s.open = append(s.open, text)
-	return final
-}
-
-func (s *blockSplitter) flush() []block {
-	if len(s.open) == 0 {
-		s.kind = ""
-		s.afterBlank = false
-		return nil
-	}
-	text := strings.Join(s.open, "\n")
-	s.open = nil
-	s.kind = ""
-	s.afterBlank = false
-	return []block{{text: text}}
-}
-
-func isHeading(text string) bool {
-	trimmed := strings.TrimLeft(text, " ")
-	n := len(trimmed) - len(strings.TrimLeft(trimmed, "#"))
-	return n >= 1 && n <= 6 && (len(trimmed) == n || trimmed[n] == ' ' || trimmed[n] == '\t')
-}
-
-func isRule(text string) bool {
-	compact := strings.ReplaceAll(strings.TrimSpace(text), " ", "")
-	return len(compact) >= 3 && strings.ContainsAny(compact[:1], "-*_") && strings.Trim(compact, compact[:1]) == ""
-}
-
-func fenceOpener(text string) (string, bool) {
-	indent := len(text) - len(strings.TrimLeft(text, " "))
-	if indent > 3 {
-		return "", false
-	}
-	body := text[indent:]
-	if len(body) < 3 || (body[0] != '`' && body[0] != '~') {
-		return "", false
-	}
-	n := len(body) - len(strings.TrimLeft(body, body[:1]))
-	if n < 3 {
-		return "", false
-	}
-	return body[:n], true
-}
-
-func kindOf(text string) string {
-	switch {
-	case isListMarker(text):
-		return kindList
-	case strings.HasPrefix(strings.TrimLeft(text, " "), "|"):
-		return kindTable
-	case strings.HasPrefix(strings.TrimLeft(text, " "), ">"):
-		return kindQuote
-	}
-	return kindPara
-}
-
-func belongs(kind, text string) bool {
-	switch kind {
-	case kindList:
-		return isListMarker(text) || strings.HasPrefix(text, "  ")
-	case kindTable:
-		return strings.HasPrefix(strings.TrimLeft(text, " "), "|")
-	case kindQuote:
-		return strings.HasPrefix(strings.TrimLeft(text, " "), ">")
-	}
-	return false
-}
-
-func isListMarker(text string) bool {
-	trimmed := strings.TrimLeft(text, " ")
-	if len(trimmed) >= 2 && strings.ContainsRune("-*+", rune(trimmed[0])) && trimmed[1] == ' ' {
-		return true
-	}
-	digits := len(trimmed) - len(strings.TrimLeft(trimmed, "0123456789"))
-	return digits > 0 && digits+1 < len(trimmed) && (trimmed[digits] == '.' || trimmed[digits] == ')') && trimmed[digits+1] == ' '
 }
 
 func (l *liveItem) appendStream(dst, raw []byte) []byte {
@@ -278,80 +889,6 @@ func (l *liveItem) appendStream(dst, raw []byte) []byte {
 	dst = appendSanitized(dst, raw[:safe])
 	l.setPending(raw[safe:])
 	return dst
-}
-
-func (m *model) streamAnswer(threadID string, item *liveItem, raw []byte) {
-	if item.retryReplay && m.hasRetryBoundary(threadID, item) {
-		m.streamRetryReplay(threadID, item, raw)
-		return
-	}
-	m.flushRetryBoundary(threadID, item)
-	before := len(item.text)
-	item.text = item.appendStream(item.text, raw)
-	if len(item.text) == before {
-		return
-	}
-	m.feedAnswer(threadID, item, string(item.text[before:]))
-}
-
-func (m *model) feedAnswer(threadID string, item *liveItem, segment string) {
-	item.gapped = item.gapped || (m.live.caughtUp != "" && item.turnID == m.live.caughtUp)
-	m.feedStream(threadID, item, segment)
-}
-
-func (m *model) feedStream(threadID string, item *liveItem, segment string) {
-	final, tail := item.split.Feed(segment)
-	item.streamTail = tail
-	if !item.gapped {
-		m.commitBlocks(threadID, item, final)
-	}
-}
-
-func (m *model) streamRetryReplay(threadID string, item *liveItem, raw []byte) {
-	exhausted := item.retryOff >= item.retrySealed
-	before := len(item.text)
-	item.text = item.appendStream(item.text, raw)
-	seg := item.text[before:]
-	if len(seg) == 0 {
-		return
-	}
-	if exhausted {
-		m.feedStream(threadID, item, string(seg))
-		return
-	}
-	rem := item.text[item.retryOff:item.retrySealed]
-	n := commonPrefix(seg, rem)
-	switch {
-	case n == len(seg):
-		item.text = item.text[:before]
-		item.retryOff += n
-	case n == len(rem):
-		rest := string(seg[n:])
-		item.text = append(item.text[:item.retrySealed], rest...)
-		item.retryOff = item.retrySealed
-		m.feedStream(threadID, item, rest)
-	default:
-		fresh := make([]byte, 0, item.retryOff+len(seg))
-		fresh = append(fresh, item.text[:item.retryOff]...)
-		fresh = append(fresh, seg...)
-		m.consumeRetryBoundary(threadID, item)
-		item.retryReplay = false
-		item.retryOff = 0
-		item.retrySealed = 0
-		item.split = blockSplitter{}
-		item.text = fresh
-		item.Text = ""
-		m.feedStream(threadID, item, string(fresh))
-	}
-}
-
-func commonPrefix(a, b []byte) int {
-	n := min(len(a), len(b))
-	i := 0
-	for i < n && a[i] == b[i] {
-		i++
-	}
-	return i
 }
 
 func (l *liveItem) setPending(rest []byte) {
@@ -554,20 +1091,24 @@ func csiEnd(buf []byte, j int) (int, bool) {
 	return j + 1, true
 }
 
-func stringEnd(buf []byte, j int) (int, bool) {
-	for ; j < len(buf); j++ {
-		if buf[j] == 0x07 {
-			return j + 1, true
-		}
-		if j+1 < len(buf) && stringTerminator(buf[j], buf[j+1]) {
-			return j + 2, true
+func (l *liveItem) accumulateAgentDelta(raw []byte) {
+	l.text = l.appendStream(l.text, raw)
+	if len(l.text) > streamTailBytes {
+		l.text = capTailLine(l.text)
+		if cap(l.text) > 2*streamTailBytes {
+			l.text = bytes.Clone(l.text)
 		}
 	}
-	return 0, false
-}
-
-func stringTerminator(first, second byte) bool {
-	return first == 0x1b && second == 0x5c || first == 0xc2 && second == 0x9c
+	end := len(l.text)
+	for end > 0 && l.text[end-1] == '\n' {
+		end--
+	}
+	start := bytes.LastIndexByte(l.text[:end], '\n') + 1
+	line := l.text[start:end]
+	if len(line) > 8192 {
+		line = alignHeadToRune(line[len(line)-8192:])
+	}
+	l.streamTail = string(bytes.TrimSpace(line))
 }
 
 func paramEnd(buf []byte, j int) (int, bool) {
@@ -577,144 +1118,4 @@ func paramEnd(buf []byte, j int) (int, bool) {
 		return 0, false
 	}
 	return j + 1, true
-}
-
-func (l *liveItem) hasConfirmedRetryDivergence(final string) bool {
-	if l.retryOff == 0 || l.retryOff >= l.retrySealed {
-		return false
-	}
-	n := commonPrefix([]byte(final), l.text[:l.retrySealed])
-	return n >= l.retryOff && n < len(final) && n < l.retrySealed
-}
-
-func (m *model) finishAnswer(threadID string, item *liveItem, final string) {
-	var blocks []block
-	diverged := item.retryReplay && m.hasRetryBoundary(threadID, item) && item.hasConfirmedRetryDivergence(final)
-	m.consumeRetryBoundary(threadID, item)
-	item.retryReplay = false
-	item.retryOff = 0
-	item.retrySealed = 0
-	if item.gapped {
-		item.split, item.gapped = blockSplitter{}, false
-		blocks, _ = item.split.Feed(final)
-	} else if streamed := string(item.text); strings.HasPrefix(final, streamed) {
-		blocks, _ = item.split.Feed(final[len(streamed):])
-	} else if diverged {
-		item.split = blockSplitter{}
-		item.text = []byte(final)
-		blocks, _ = item.split.Feed(final)
-	}
-	blocks = append(blocks, item.split.Close()...)
-	m.commitBlocks(threadID, item, blocks)
-	m.out.printed[itemKey(threadID, item.turnID, item.ID)] = struct{}{}
-	item.pending = nil
-	item.pendingCtl = controlNone
-	item.streamTail = ""
-}
-
-func (r *retryState) isDuplicate(turnID, message string) bool {
-	return r.seen && r.turn == turnID && r.msg == message
-}
-
-func (r *retryState) remember(turnID, message string) {
-	*r = retryState{turn: turnID, msg: message, seen: true}
-}
-
-func (m *model) separateRetryAttempt(threadID, turnID, message string) {
-	turnID = cmp.Or(turnID, m.thread.turnID)
-	if m.live.retry.isDuplicate(turnID, message) {
-		return
-	}
-	for i := range m.live.items {
-		item := &m.live.items[i]
-		if !m.separatesRetry(threadID, item, turnID) {
-			continue
-		}
-		m.markRetryBoundary(threadID, item)
-		m.closeAttempt(threadID, item)
-	}
-	m.live.retry.remember(turnID, message)
-}
-
-func (m *model) separatesRetry(threadID string, item *liveItem, turnID string) bool {
-	if item.Type != "agentMessage" || item.turnID != turnID {
-		return false
-	}
-	_, settled := m.out.printed[itemKey(threadID, item.turnID, item.ID)]
-	return !settled
-}
-
-func (m *model) closeAttempt(threadID string, item *liveItem) {
-	if !item.gapped {
-		m.commitBlocks(threadID, item, item.split.Close())
-	}
-	item.split = blockSplitter{}
-	item.pending = nil
-	item.pendingCtl = controlNone
-	item.streamTail = ""
-	item.Text = ""
-	item.retrySealed = len(item.text)
-	item.retryOff = 0
-	item.retryReplay = false
-}
-
-func (m *model) flushRetryBoundary(threadID string, item *liveItem) {
-	if !m.consumeRetryBoundary(threadID, item) {
-		return
-	}
-	item.split = blockSplitter{}
-	item.text = item.text[:0]
-	item.pending = nil
-	item.pendingCtl = controlNone
-	item.streamTail = ""
-	item.Text = ""
-	item.retryReplay = false
-	item.retryOff = 0
-	item.retrySealed = 0
-}
-
-func (m *model) markRetryBoundary(threadID string, item *liveItem) {
-	if m.live.retryBoundary == nil {
-		m.live.retryBoundary = map[string]struct{}{}
-	}
-	m.live.retryBoundary[itemKey(threadID, item.turnID, item.ID)] = struct{}{}
-}
-
-func (m *model) hasRetryBoundary(threadID string, item *liveItem) bool {
-	_, ok := m.live.retryBoundary[itemKey(threadID, item.turnID, item.ID)]
-	return ok
-}
-
-func (m *model) consumeRetryBoundary(threadID string, item *liveItem) bool {
-	if !m.hasRetryBoundary(threadID, item) {
-		return false
-	}
-	delete(m.live.retryBoundary, itemKey(threadID, item.turnID, item.ID))
-	return true
-}
-
-func (m *model) settleAnswer(item rpc.Item) {
-	if _, seen := m.out.printed[itemKey(m.thread.id, m.thread.turnID, item.ID)]; seen {
-		return
-	}
-	settled := liveItem{
-		turnID: m.thread.turnID,
-		ID:     item.ID,
-	}
-	m.finishAnswer(m.thread.id, &settled, sanitizeItem(item).Text)
-}
-
-func (m *model) commitBlocks(threadID string, item *liveItem, blocks []block) {
-	for _, b := range blocks {
-		key := "block:" + threadID + ":" + item.turnID + ":" + item.ID + ":" + strconv.Itoa(item.blocks)
-		switch {
-		case b.diagram != "":
-			m.commitDiagram(key, b)
-		case !b.code && len(b.text) > markdownFrameBytes:
-			m.commitMarkdown(key, b)
-		default:
-			m.commit(key, m.renderBlock(b))
-		}
-		item.blocks++
-	}
 }

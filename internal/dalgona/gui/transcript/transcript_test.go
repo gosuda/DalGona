@@ -3,6 +3,7 @@
 package transcript
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -11,6 +12,8 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"image"
+	"image/png"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +31,7 @@ import (
 	"gioui.org/op"
 	"gioui.org/text"
 	"gioui.org/unit"
+	"github.com/gosuda/marksani"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
@@ -65,6 +69,17 @@ type daemon struct {
 	historyGate map[string]<-chan struct{}
 	ordinal     uint64
 	verbosity   string
+	docLive     map[string]*liveDocument
+	latestText  map[string][]byte
+	snapRev     map[string]uint64
+	snapDigest  map[string]string
+	snapSealed  map[string][]marksani.Block
+}
+
+type liveDocument struct {
+	text     string
+	revision uint64
+	sealed   []marksani.Block
 }
 
 func (d *daemon) Connect(id client.EndpointID) error {
@@ -99,16 +114,8 @@ func (d *daemon) Call(ctx context.Context, _ client.Link, method string, params,
 	if err = json.Unmarshal(raw, &in); err != nil {
 		return err
 	}
-	d.mu.Lock()
-	gate := d.historyGate[method]
-	d.mu.Unlock()
-	if waitErr := awaitTranscriptGate(ctx, gate); waitErr != nil {
+	if waitErr := d.awaitCallGate(ctx, method, in); waitErr != nil {
 		return waitErr
-	}
-	if method == "dalgona/history/content/read" {
-		if waitErr := d.awaitRead(ctx, in); waitErr != nil {
-			return waitErr
-		}
 	}
 	value, err := d.answer(method, in)
 	if err != nil {
@@ -121,6 +128,22 @@ func (d *daemon) Call(ctx context.Context, _ client.Link, method string, params,
 	return json.Unmarshal(out, result)
 }
 
+func (d *daemon) awaitCallGate(ctx context.Context, method string, in map[string]any) error {
+	d.mu.Lock()
+	gate := d.historyGate[method]
+	d.mu.Unlock()
+	if waitErr := awaitTranscriptGate(ctx, gate); waitErr != nil {
+		return waitErr
+	}
+	switch method {
+	case rpc.MethodDocumentSnapshot:
+		return d.awaitSnapshot(ctx, in)
+	case "dalgona/history/content/read":
+		return d.awaitRead(ctx, in)
+	}
+	return nil
+}
+
 func (d *daemon) awaitRead(ctx context.Context, in map[string]any) error {
 	id, _ := in["contentId"].(string)
 	offsetText, _ := in["offset"].(string)
@@ -130,6 +153,37 @@ func (d *daemon) awaitRead(ctx context.Context, in map[string]any) error {
 	}
 	d.mu.Lock()
 	gate := d.readGate[readCall{content: id, offset: offset}]
+	d.mu.Unlock()
+	return awaitTranscriptGate(ctx, gate)
+}
+
+func (d *daemon) textContentID(itemID string) string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, turn := range d.turns {
+		for _, item := range turn.Items {
+			if item.ID != itemID {
+				continue
+			}
+			for _, ref := range item.Contents {
+				if ref.Field == "text" {
+					return ref.ContentID
+				}
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+func (d *daemon) awaitSnapshot(ctx context.Context, in map[string]any) error {
+	itemID, _ := in["itemId"].(string)
+	id := d.textContentID(itemID)
+	if id == "" {
+		return nil
+	}
+	d.mu.Lock()
+	gate := d.readGate[readCall{content: id, offset: inlineLimit}]
 	d.mu.Unlock()
 	return awaitTranscriptGate(ctx, gate)
 }
@@ -149,6 +203,9 @@ func awaitTranscriptGate(ctx context.Context, gate <-chan struct{}) error {
 func (d *daemon) answer(method string, in map[string]any) (any, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if value, handled, err := d.documentAnswer(method, in); handled {
+		return value, err
+	}
 	switch method {
 	case "dalgona/history/open":
 		return rpc.HistorySnapshot{HistoryID: "h1", Thread: rpc.Thread{ID: d.thread, Name: "Demo"}, PathRevision: "p", StreamID: stream, CutOrdinal: "0", PendingRequests: append([]rpc.PendingRequest{}, d.pending...)}, nil
@@ -167,6 +224,188 @@ func (d *daemon) answer(method string, in map[string]any) (any, error) {
 		return map[string]any{"settings": []map[string]any{{"key": "verbosity", "value": d.verbosity}}}, nil
 	}
 	return map[string]string{}, nil
+}
+
+func (d *daemon) documentAnswer(method string, in map[string]any) (any, bool, error) {
+	switch method {
+	case rpc.MethodDocumentSnapshot:
+		value, err := d.documentSnapshot(in)
+		return value, true, err
+	case rpc.MethodDocumentSource:
+		value, err := d.documentSource(in)
+		return value, true, err
+	case rpc.MethodFigureRead:
+		value, err := d.figureRead(in)
+		return value, true, err
+	}
+	return nil, false, nil
+}
+
+func (d *daemon) textContentIDLocked(itemID string) string {
+	for _, turn := range d.turns {
+		for _, item := range turn.Items {
+			if item.ID != itemID {
+				continue
+			}
+			for _, ref := range item.Contents {
+				if ref.Field == "text" {
+					return ref.ContentID
+				}
+			}
+			return ""
+		}
+	}
+	return itemID
+}
+
+func (d *daemon) figureRead(in map[string]any) (any, error) {
+	kind, _ := in["kind"].(string)
+	if kind == "math" {
+		return nil, rpc.NativeKind(rpc.ErrorUnavailable)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, 400, 40))
+	for i := range img.Pix {
+		img.Pix[i] = 0x40
+	}
+	for i := 3; i < len(img.Pix); i += 4 {
+		img.Pix[i] = 0xff
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return nil, err
+	}
+	return figureReadResult{Kind: kind, PNG: buf.Bytes(), Width: 400, Height: 40, AccessibleText: "figure"}, nil
+}
+
+func (d *daemon) documentText(itemID string) ([]byte, bool) {
+	if data, ok := d.latestText[itemID+"\x00text"]; ok {
+		return data, true
+	}
+	for _, turn := range d.turns {
+		for _, item := range turn.Items {
+			if item.ID != itemID {
+				continue
+			}
+			for _, ref := range item.Contents {
+				if ref.Field == "text" {
+					data, ok := d.contents[ref.ContentID]
+					return data, ok
+				}
+			}
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+type collectedDocument struct {
+	sealed []marksani.Block
+	tail   []marksani.Block
+	last   marksani.Patch
+}
+
+func collectPreviewDocument(itemID string, data []byte) (collectedDocument, error) {
+	return collectDocument(itemID, data, false)
+}
+
+func collectFinalDocument(itemID string, data []byte) (collectedDocument, error) {
+	return collectDocument(itemID, data, true)
+}
+
+func collectDocument(itemID string, data []byte, final bool) (collectedDocument, error) {
+	var collected collectedDocument
+	sink := func(p marksani.Patch) error {
+		collected.sealed = append(collected.sealed, p.Sealed...)
+		collected.tail = p.Tail
+		collected.last = p
+		return nil
+	}
+	docStream := marksani.NewStream(itemID, bytes.NewReader(data), sink, marksani.Options{Images: true, D2: true, Mermaid: true})
+	if err := docStream.Feed(data); err != nil {
+		return collected, err
+	}
+	if err := docStream.Preview(); err != nil {
+		return collected, err
+	}
+	if final {
+		if err := docStream.Finish(); err != nil {
+			return collected, err
+		}
+	}
+	return collected, nil
+}
+
+func normalizeDocumentPatch(patch *rpc.DocumentPatch) {
+	if patch.Sealed == nil {
+		patch.Sealed = []rpc.DocumentBlock{}
+	}
+	if patch.Tail == nil {
+		patch.Tail = []rpc.DocumentBlock{}
+	}
+}
+
+func (d *daemon) recordSnapshot(itemID, digest string, sealed []marksani.Block) uint64 {
+	revision := uint64(1)
+	if d.snapDigest == nil {
+		d.snapDigest = map[string]string{}
+		d.snapRev = map[string]uint64{}
+		d.snapSealed = map[string][]marksani.Block{}
+	}
+	if prev, seen := d.snapRev[itemID]; seen {
+		revision = prev
+		if d.snapDigest[itemID] != digest {
+			revision++
+		}
+	}
+	d.snapDigest[itemID] = digest
+	d.snapRev[itemID] = revision
+	d.snapSealed[itemID] = slices.Clone(sealed)
+	return revision
+}
+
+func (d *daemon) documentSnapshot(in map[string]any) (any, error) {
+	threadID, _ := in["threadId"].(string)
+	itemID, _ := in["itemId"].(string)
+	data, ok := d.documentText(itemID)
+	if !ok {
+		return nil, rpc.NativeKind(rpc.ErrorNotFound)
+	}
+	collected, err := collectFinalDocument(itemID, data)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(data)
+	revision := d.recordSnapshot(itemID, hex.EncodeToString(sum[:]), collected.sealed)
+	patch, err := rpc.DocumentPatchFromMarksani(threadID, itemID, marksani.Patch{Generation: itemID, Revision: revision, Through: collected.last.Through, Final: collected.last.Final, Sealed: collected.sealed, Tail: collected.tail})
+	if err != nil {
+		return nil, err
+	}
+	normalizeDocumentPatch(&patch)
+	return rpc.DocumentSnapshot{SchemaVersion: rpc.DocumentSchemaVersion, ThreadID: threadID, ItemID: itemID, Generation: itemID, DialectRevision: marksani.DialectRevision, Revision: patch.Revision, Through: patch.Through, Final: patch.Final, Sealed: patch.Sealed, Tail: patch.Tail}, nil
+}
+
+func (d *daemon) documentSource(in map[string]any) (any, error) {
+	threadID, _ := in["threadId"].(string)
+	itemID, _ := in["itemId"].(string)
+	generation, _ := in["generation"].(string)
+	dialectFloat, _ := in["dialectRevision"].(float64)
+	dialect := int(dialectFloat)
+	spanMap, _ := in["span"].(map[string]any)
+	startFloat, _ := spanMap["start"].(float64)
+	endFloat, _ := spanMap["end"].(float64)
+	start, end := int(startFloat), int(endFloat)
+	if generation != itemID || dialect != marksani.DialectRevision {
+		return nil, rpc.NativeKind(rpc.ErrorInvalidParams)
+	}
+	data, ok := d.documentText(itemID)
+	if !ok {
+		return nil, rpc.NativeKind(rpc.ErrorNotFound)
+	}
+	if start < 0 || end < start || end > len(data) {
+		return nil, rpc.NativeKind(rpc.ErrorInvalidParams)
+	}
+	d.reads = append(d.reads, readCall{content: d.textContentIDLocked(itemID), offset: uint64(start)})
+	return rpc.DocumentSourceResult{ThreadID: threadID, ItemID: itemID, Generation: generation, DialectRevision: dialect, Span: rpc.DocumentSpan{Start: start, End: end}, Source: data[start:end]}, nil
 }
 
 func (d *daemon) image(in map[string]any) (any, error) {
@@ -232,6 +471,12 @@ type fieldData struct {
 }
 
 func (d *daemon) header(id, kind string, meta map[string]any, fields ...fieldData) rpc.ItemHeader {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.headerLocked(id, kind, meta, fields...)
+}
+
+func (d *daemon) headerLocked(id, kind string, meta map[string]any, fields ...fieldData) rpc.ItemHeader {
 	metadata := map[string]jsontext.Value{}
 	for name, value := range meta {
 		raw, err := json.Marshal(value)
@@ -247,6 +492,10 @@ func (d *daemon) header(id, kind string, meta map[string]any, fields ...fieldDat
 			encoding = "json"
 		}
 		h.Contents = append(h.Contents, d.ref(id+"."+f.name+"."+strconv.Itoa(len(d.contents)), f.name, encoding, []byte(f.data)))
+		if d.latestText == nil {
+			d.latestText = map[string][]byte{}
+		}
+		d.latestText[id+"\x00"+f.name] = []byte(f.data)
 	}
 	return h
 }
@@ -270,6 +519,198 @@ func (d *daemon) event(thread, method string, params any) {
 		d.t.Fatal(err)
 	}
 	d.owner.Notified(link, rpc.MethodEvent, envelope)
+	d.documentEvent(thread, method, params)
+}
+
+func (d *daemon) liveOf(itemID string) *liveDocument {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.docLive == nil {
+		d.docLive = map[string]*liveDocument{}
+	}
+	live, ok := d.docLive[itemID]
+	if !ok {
+		live = &liveDocument{}
+		d.docLive[itemID] = live
+	}
+	return live
+}
+
+func documentEventItemID(in map[string]any) string {
+	if itemID, _ := in["itemId"].(string); itemID != "" {
+		return itemID
+	}
+	item, ok := in["item"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	if id, _ := item["id"].(string); id != "" {
+		return id
+	}
+	id, _ := item["itemId"].(string)
+	return id
+}
+
+func (d *daemon) setLiveText(itemID string, live *liveDocument) {
+	d.mu.Lock()
+	if data, ok := d.documentText(itemID); ok {
+		live.text = string(data)
+	}
+	d.mu.Unlock()
+}
+
+func (d *daemon) applyDocumentEvent(thread, itemID, method string, live *liveDocument, in map[string]any) {
+	switch method {
+	case "item/agentMessage/delta":
+		delta, _ := in["delta"].(string)
+		d.mu.Lock()
+		live.text += delta
+		d.mu.Unlock()
+		d.emitPreviewLivePatch(thread, itemID)
+	case "item/completed":
+		d.setLiveText(itemID, live)
+		d.emitFinalLivePatch(thread, itemID)
+	case "item/started":
+		d.setLiveText(itemID, live)
+	}
+}
+
+func (d *daemon) documentEvent(thread, method string, params any) {
+	switch method {
+	case "item/agentMessage/delta", "item/completed", "item/started":
+	default:
+		return
+	}
+	raw, err := json.Marshal(params)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	var in map[string]any
+	if err := json.Unmarshal(raw, &in); err != nil {
+		d.t.Fatal(err)
+	}
+	itemID := documentEventItemID(in)
+	if itemID == "" {
+		return
+	}
+	d.applyDocumentEvent(thread, itemID, method, d.liveOf(itemID), in)
+}
+
+type livePatchBegin struct {
+	live           *liveDocument
+	text           string
+	revision       uint64
+	previousSealed []marksani.Block
+}
+
+func (d *daemon) beginLivePatch(itemID string) livePatchBegin {
+	live := d.liveOf(itemID)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	text := live.text
+	if live.sealed == nil {
+		if rev, ok := d.snapRev[itemID]; ok {
+			live.sealed = d.snapSealed[itemID]
+			if rev > live.revision {
+				live.revision = rev
+			}
+		}
+	}
+	live.revision++
+	return livePatchBegin{live: live, text: text, revision: live.revision, previousSealed: live.sealed}
+}
+
+type livePatchStore struct {
+	itemID   string
+	live     *liveDocument
+	revision uint64
+	sealed   []marksani.Block
+	data     []byte
+}
+
+func (d *daemon) storeLivePatch(store livePatchStore) client.Link {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	store.live.sealed = slices.Clone(store.sealed)
+	if d.snapSealed == nil {
+		d.snapSealed = map[string][]marksani.Block{}
+	}
+	if d.snapRev == nil {
+		d.snapRev = map[string]uint64{}
+	}
+	if d.snapDigest == nil {
+		d.snapDigest = map[string]string{}
+	}
+	d.snapSealed[store.itemID] = slices.Clone(store.sealed)
+	d.snapRev[store.itemID] = store.revision
+	sum := sha256.Sum256(store.data)
+	d.snapDigest[store.itemID] = hex.EncodeToString(sum[:])
+	return client.Link{Endpoint: "local", Generation: d.gen}
+}
+
+func livePatchNeedsSnapshot(previousSealed, sealed []marksani.Block, patch rpc.DocumentPatch) bool {
+	return len(sealed) < len(previousSealed) || len(patch.Sealed) < len(previousSealed) || !slices.EqualFunc(previousSealed, sealed[:len(previousSealed)], func(a, b marksani.Block) bool { return reflect.DeepEqual(a, b) })
+}
+
+type livePatchEmission struct {
+	threadID       string
+	itemID         string
+	link           client.Link
+	patch          rpc.DocumentPatch
+	previousSealed []marksani.Block
+	sealed         []marksani.Block
+}
+
+func (d *daemon) emitLivePatchResult(emission livePatchEmission) {
+	patch := emission.patch
+	if livePatchNeedsSnapshot(emission.previousSealed, emission.sealed, patch) {
+		snapshot := rpc.DocumentSnapshot{SchemaVersion: rpc.DocumentSchemaVersion, ThreadID: emission.threadID, ItemID: emission.itemID, Generation: emission.itemID, DialectRevision: marksani.DialectRevision, Revision: patch.Revision, Through: patch.Through, Final: patch.Final, Sealed: patch.Sealed, Tail: patch.Tail}
+		payload, marshalErr := rpc.Marshal(snapshot)
+		if marshalErr != nil {
+			d.t.Fatal(marshalErr)
+		}
+		d.owner.Notified(emission.link, rpc.MethodDocumentSnapshot, payload)
+		return
+	}
+	patch.Sealed = patch.Sealed[len(emission.previousSealed):]
+	if patch.Sealed == nil {
+		patch.Sealed = []rpc.DocumentBlock{}
+	}
+	payload, marshalErr := rpc.Marshal(patch)
+	if marshalErr != nil {
+		d.t.Fatal(marshalErr)
+	}
+	d.owner.Notified(emission.link, rpc.MethodDocumentPatch, payload)
+}
+
+func (d *daemon) emitPreviewLivePatch(threadID, itemID string) {
+	d.emitLivePatch(threadID, itemID, false)
+}
+
+func (d *daemon) emitFinalLivePatch(threadID, itemID string) {
+	d.emitLivePatch(threadID, itemID, true)
+}
+
+func (d *daemon) emitLivePatch(threadID, itemID string, final bool) {
+	begin := d.beginLivePatch(itemID)
+	data := []byte(begin.text)
+	var collected collectedDocument
+	var err error
+	if final {
+		collected, err = collectFinalDocument(itemID, data)
+	} else {
+		collected, err = collectPreviewDocument(itemID, data)
+	}
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	patch, err := rpc.DocumentPatchFromMarksani(threadID, itemID, marksani.Patch{Generation: itemID, Base: begin.revision - 1, Revision: begin.revision, Through: collected.last.Through, Final: final, Sealed: collected.sealed, Tail: collected.tail})
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	normalizeDocumentPatch(&patch)
+	link := d.storeLivePatch(livePatchStore{itemID: itemID, live: begin.live, revision: begin.revision, sealed: collected.sealed, data: data})
+	d.emitLivePatchResult(livePatchEmission{threadID: threadID, itemID: itemID, link: link, patch: patch, previousSealed: begin.previousSealed, sealed: collected.sealed})
 }
 
 func (d *daemon) readsOf(content string) []uint64 {
@@ -337,6 +778,9 @@ func runTranscript(t *testing.T, s setup, turns func(d *daemon) []rpc.HistoryTur
 		t.Fatal(err)
 	}
 	d := &daemon{t: t, thread: "t1", contents: map[string][]byte{}, images: map[string][]byte{}, failing: map[readCall]bool{}, verbosity: s.verbosity}
+	if s.deps.Call == nil {
+		s.deps.Call = d.Call
+	}
 	d.owner = state.New(func() {}, t.TempDir())
 	d.turns = turns(d)
 	ctx, cancel := context.WithCancel(t.Context())

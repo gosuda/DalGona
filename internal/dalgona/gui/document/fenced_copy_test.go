@@ -36,10 +36,7 @@ func TestClosedContainerFigureGetsFinalKey(t *testing.T) {
 		"- ```mermaid\n  graph LR\n  A-->B\n  ```\n",
 		"> ```mermaid\n> graph LR\n> A-->B\n> ```\n",
 	} {
-		d, err := New(Header{Identity: committed(t, "container-figure"), Format: FormatMarkdown, Open: true}, source)
-		if err != nil {
-			t.Fatal(err)
-		}
+		d := markdown(t, "container-figure", source)
 		if d.Len() != 1 || d.Block(0).Kind != KindFigure || d.Block(0).Key.Provisional {
 			t.Errorf("expected one final figure for %q", source)
 		}

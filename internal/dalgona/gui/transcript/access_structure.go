@@ -15,29 +15,41 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
-	gmath "github.com/gosuda/dalgona/internal/figuremath"
+	gmath "github.com/gosuda/marksani/math"
 )
 
-func (t *Transcript) registerSpecial(gtx layout.Context, b document.Block, n platform.SemanticNode, a access.Actions) {
-	if n.Role == platform.RoleMath {
-		t.registerFormula(gtx, b, n, a)
-		return
-	}
-	s := t.figures[b.Key]
-	n.Name = messages.ReaderFigure(b.Language)
+func figureCaption(b document.Block) string {
 	caption := strings.TrimSpace(b.Projection.Text[:b.Body.Start])
-	if s != nil && s.canvas != nil {
-		n.Name = cmp.Or(s.canvas.List.Title, n.Name)
+	if caption == "" {
+		caption = strings.TrimSpace(b.Language)
 	}
-	access.Offscreen(gtx, n, a)
-	registerSemanticText(gtx, n.ID+"/caption", n.ID, "Caption", caption)
-	if s == nil || s.canvas == nil {
-		return
+	return caption
+}
+
+func applyFigureAccessibleName(n *platform.SemanticNode, s *figureState) {
+	if s != nil && s.accessible != "" {
+		n.Description = boundedName(s.accessible)
+		if title, _, _ := strings.Cut(s.accessible, "\n"); strings.TrimSpace(title) != "" {
+			n.Name = boundedName(title)
+		}
 	}
-	for i, label := range s.canvas.List.Labels {
+}
+
+func registerFigureLabels(gtx layout.Context, n platform.SemanticNode, s *figureState) {
+	accessibleLines := strings.Split(strings.TrimSpace(s.accessible), "\n")
+	if len(accessibleLines) > 0 {
+		accessibleLines = accessibleLines[1:]
+	}
+	for i, label := range accessibleLines {
+		if label == "" {
+			continue
+		}
 		id := n.ID + "/label/" + platform.NodeID(strconv.Itoa(i))
 		registerSemanticText(gtx, id, n.ID, "", label)
 	}
+}
+
+func registerFigureSourceToggle(gtx layout.Context, n platform.SemanticNode, s *figureState, a access.Actions) {
 	name := "Show source"
 	if s.source {
 		name = "Show figure"
@@ -46,8 +58,31 @@ func (t *Transcript) registerSpecial(gtx layout.Context, b document.Block, n pla
 	access.Offscreen(gtx, button, access.Within(n.ID, access.Actions{Tag: s.toggle.Tag(), Scroll: a.Scroll, Activate: func() { s.source = !s.source }}))
 }
 
+func (t *Transcript) registerSpecial(gtx layout.Context, b document.Block, n platform.SemanticNode, a access.Actions) {
+	if n.Role == platform.RoleMath {
+		t.registerFormula(gtx, b, n, a)
+		return
+	}
+	s := t.figures[b.Key]
+	n.Name = messages.ReaderFigure(b.Language)
+	caption := figureCaption(b)
+	applyFigureAccessibleName(&n, s)
+	access.Offscreen(gtx, n, a)
+	registerSemanticText(gtx, n.ID+"/caption", n.ID, "Caption", caption)
+	if s == nil || s.png == nil {
+		return
+	}
+	registerFigureLabels(gtx, n, s)
+	registerFigureSourceToggle(gtx, n, s, a)
+}
+
 func (t *Transcript) registerFormula(gtx layout.Context, b document.Block, n platform.SemanticNode, a access.Actions) {
 	n.Name = "Formula"
+	if s := t.figures[b.Key]; s != nil && s.png != nil && s.accessible != "" {
+		n.Description = boundedName(s.accessible)
+		access.Offscreen(gtx, n, a)
+		return
+	}
 	if !t.mathReady() {
 		access.Offscreen(gtx, n, a)
 		return

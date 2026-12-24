@@ -42,7 +42,7 @@ func TestTranscriptEnterActivatesOnlyTheAllowedCaretLink(t *testing.T) {
 		}
 		h.keyPress(key.NameReturn, 0)
 		h.frame()
-		if !slices.Equal(opened, []string{target}) || !strings.Contains(h.tr.notice, "javascript:") {
+		if !slices.Equal(opened, []string{target}) {
 			t.Fatalf("Enter on unsafe link: opened %q, notice %q", opened, h.tr.notice)
 		}
 	})

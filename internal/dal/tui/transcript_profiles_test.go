@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -74,7 +73,9 @@ func TestTranscriptProfileChangesLeaveHistoryIntact(t *testing.T) {
 			t.Fatalf("changing %s to ASCII replaced or reprinted a completed row: %q", setting, after)
 		}
 		m.settleItem("new", prompt, nil)
-		m.settleItem("answer", rpc.Item{Type: "agentMessage", Text: "`" + source + "`"}, nil)
+		answerItem := rpc.Item{ID: "a1", Type: "agentMessage", Text: "`" + source + "`"}
+		seedDocTail(t, &m, answerItem.ID, answerItem.Text)
+		m.settleItem("answer", answerItem, nil)
 		assertContains(t, entryText(t, m, "old"), "› "+source)
 		assertContains(t, entryText(t, m, "new"), "> "+source)
 		assertContains(t, entryText(t, m, "answer"), source)
@@ -149,7 +150,7 @@ func TestTranscriptASCIICopyKeepsCommandBytes(t *testing.T) {
 	m = runCommand(t, m, cmd, "copy picker did not read the thread")
 	assertContains(t, dockText(m), "Command : printf 'Ready · ↑/↓ … 文'")
 	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
-	if got := clipboardText(t, cmd); got != command {
+	if got := clipboardText(t, flatten(cmd)); got != command {
 		t.Fatalf("ASCII picker changed command bytes: %q", got)
 	}
 	assertContains(t, m.notice, "clipboard : 2 lines")
@@ -199,23 +200,4 @@ func TestTranscriptASCIIPanelsKeepNamesAndErrors(t *testing.T) {
 		assertContains(t, view, tc.body, tc.hint)
 		requireTranscriptASCII(t, view, source)
 	}
-}
-
-func TestTranscriptASCIIDiagramCapturesProfile(t *testing.T) {
-	t.Parallel()
-	const source = "文 · ↑ -> …"
-	m := rowModel(t, 80)
-	m.screen.iconsSetting = "ascii"
-	m.out.draw = func(context.Context, string, string) (string, error) { return "art · ↑", nil }
-	m.commitDiagram("diagram", block{text: source, diagram: "d2"})
-	assertContains(t, entryText(t, m, "diagram"), "diagram d2 : drawing", source)
-	cmd := m.takeRenderCommands()
-	m.applySetting(settingValue{Key: "icons", Value: "unicode"})
-	msg, ok := cmd().(renderedMsg)
-	if !ok || msg.diagram == nil {
-		t.Fatal("diagram did not return a rendered entry")
-	}
-	m.applyRendered(msg)
-	assertContains(t, entryText(t, m, "diagram"), "diagram d2 : 1 rows", "art · ↑")
-	assertContains(t, strings.Join(msg.diagram.sourceLines, "\n"), "diagram d2 : source", source)
 }

@@ -63,7 +63,7 @@ func TestBugTwoTierPreviewAndOptInSubmit(t *testing.T) {
 	assertContains(t, strings.Join(m.info.body, "\n"), "  dock drift", "sent unchanged", "Tier 2 · GitHub issue (opt-in)")
 
 	m, cmd := drive(t, m, press('c', 0, "c"))
-	if got := clipboardText(t, cmd); got != "/tmp/dal-bug-1.tar.gz" {
+	if got := clipboardText(t, flatten(cmd)); got != "/tmp/dal-bug-1.tar.gz" {
 		t.Fatalf("c copied %q, want bundle path", got)
 	}
 	m, cmd = armedBugEnter(t, m, now)

@@ -241,7 +241,7 @@ async function walk(tab, helpers, backwards, seen, failures) {
 		if (!(await visit(tab, helpers, seen, failures))) return;
 		const radio = await helpers.evaluate(
 			tab,
-			'document.activeElement.type === "radio" ? document.querySelectorAll(`[name="${document.activeElement.name}"]`).length : 0',
+			'document.activeElement.type === "radio" ? document.querySelectorAll("[name=\'" + document.activeElement.name + "\']").length : 0',
 		);
 		for (let i = 0; i < radio; i += 1) {
 			await press(tab, "ArrowDown");

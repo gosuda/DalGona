@@ -107,8 +107,10 @@ func pagedScope(t *testing.T) pagedFixture {
 	if err := scope.Prepend(); err != nil {
 		t.Fatal(err)
 	}
-	scope.entries = append(scope.entries, entry{ref: Ref{Header: Header{Identity: middleID, Format: FormatMarkdown}, Revision: 3, Length: len(middleSource)}})
-	scope.reindex()
+	if _, err := scope.Put(markdown(t, "b", middleSource)); err != nil {
+		t.Fatal(err)
+	}
+	scope.Unload(1)
 	if _, err := scope.Put(last); err != nil {
 		t.Fatal(err)
 	}
@@ -203,8 +205,10 @@ func TestFindSearchesEveryDocumentInScope(t *testing.T) {
 	if _, err := scope.Put(loaded); err != nil {
 		t.Fatal(err)
 	}
-	scope.entries = append(scope.entries, entry{ref: Ref{Header: Header{Identity: id, Format: FormatMarkdown}, Revision: 1, Length: len(unloaded)}})
-	scope.reindex()
+	if _, err := scope.Put(markdown(t, "b", unloaded)); err != nil {
+		t.Fatal(err)
+	}
+	scope.Unload(1)
 	matches, err := scope.Find(context.Background(), "needle", &pages{sources: map[Identity]string{id: unloaded}, size: 4})
 	if err != nil {
 		t.Fatal(err)

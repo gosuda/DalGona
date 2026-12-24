@@ -295,28 +295,64 @@ func fieldActions(add func(*form.Control, string, bool, func()), f *viewField) {
 	}
 }
 
+func (t *Transcript) markdownDocument(r *row, pager document.Pager) (*document.Document, bool) {
+	doc := r.doc
+	if _, typed := doc.Typed(); typed {
+		refScope := document.NewScope(r.id.Endpoint, r.id.Thread)
+		if _, err := refScope.Put(doc); err != nil {
+			t.notice = messages.ReaderMarkdownExportFailed(err.Error())
+			return nil, false
+		}
+		loadScope := document.NewScope(r.id.Endpoint, r.id.Thread)
+		if err := loadScope.Prepend(refScope.Ref(0)); err != nil {
+			t.notice = messages.ReaderMarkdownExportFailed(err.Error())
+			return nil, false
+		}
+		loaded, err := loadScope.Load(context.Background(), 0, pager)
+		if err != nil {
+			t.notice = messages.ReaderMarkdownExportFailed(err.Error())
+			return nil, false
+		}
+		doc = loaded
+	}
+	return doc, true
+}
+
+func (t *Transcript) markdownScope(r *row, doc *document.Document) (*document.Scope, document.Selection, bool) {
+	scope := document.NewScope(r.id.Endpoint, r.id.Thread)
+	if _, err := scope.Put(doc); err != nil {
+		t.notice = messages.ReaderMarkdownExportFailed(err.Error())
+		return nil, document.Selection{}, false
+	}
+	sel, err := scope.All()
+	if err != nil {
+		t.notice = messages.ReaderMarkdownExportFailed(err.Error())
+		return nil, document.Selection{}, false
+	}
+	return scope, sel, true
+}
+
 func (t *Transcript) exportMarkdown(gtx layout.Context, r *row, save func(func(io.Writer) error)) bool {
 	if !sourceReady(r) || r.doc.Open() {
 		t.notice = "Markdown is incomplete; wait for the document to finish loading."
 		return false
 	}
-	scope := document.NewScope(r.id.Endpoint, r.id.Thread)
-	if _, err := scope.Put(r.doc); err != nil {
-		t.notice = messages.ReaderMarkdownExportFailed(err.Error())
+	pager := t.pagerFor(r.entry.Thread)
+	doc, ok := t.markdownDocument(r, pager)
+	if !ok {
 		return false
 	}
-	sel, err := scope.All()
-	if err != nil {
-		t.notice = messages.ReaderMarkdownExportFailed(err.Error())
+	scope, sel, ok := t.markdownScope(r, doc)
+	if !ok {
 		return false
 	}
 	if save != nil {
 		save(func(w io.Writer) error {
-			return scope.WriteMarkdown(context.Background(), sel, residentPager{}, w)
+			return scope.WriteMarkdown(context.Background(), sel, pager, w)
 		})
 		return true
 	}
-	if err := scope.CopyMarkdown(context.Background(), gtx.Source, sel, residentPager{}); err != nil {
+	if err := scope.CopyMarkdown(context.Background(), gtx.Source, sel, pager); err != nil {
 		t.notice = messages.ReaderCopyFailed(err.Error())
 		return false
 	}
@@ -370,7 +406,7 @@ func (t *Transcript) codeSource(r *row, block int, b document.Block, action stri
 		}
 		return text, ok
 	}
-	text, ok, err := loadedCode(r, block, b)
+	text, ok, err := t.loadedCode(r, block, b)
 	switch {
 	case err != nil:
 		t.notice = messages.ReaderActionFailed(action, err.Error())
@@ -392,7 +428,7 @@ func (t *Transcript) outputSource(r *row) (string, bool) {
 	return ft.text, completeField(ft) && !r.entry.Live()
 }
 
-func loadedCode(r *row, block int, b document.Block) (string, bool, error) {
+func (t *Transcript) loadedCode(r *row, block int, b document.Block) (string, bool, error) {
 	if r.field != nil && r.doc.Format() == document.FormatCode {
 		text, ok := reviewSource(r.field)
 		return text, ok, nil
@@ -401,7 +437,7 @@ func loadedCode(r *row, block int, b document.Block) (string, bool, error) {
 		return "", false, nil
 	}
 	var source strings.Builder
-	err := r.doc.WriteSource(block, &source)
+	err := t.writeBlockSource(context.Background(), r, block, &source)
 	return source.String(), true, err
 }
 

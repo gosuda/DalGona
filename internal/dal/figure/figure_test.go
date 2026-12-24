@@ -9,26 +9,19 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gosuda/dalgona/internal/fontfaces"
+	"github.com/gosuda/marksani"
 )
 
 const (
 	testHangSource  = "__figure_hang__"
 	testCrashSource = "__figure_crash__"
-	testGeneration  = 7
-	testDialect     = 3
 )
-
-func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == WorkerArgument {
-		os.Exit(serveWorker(os.Stdin, os.Stdout, testRenderJob))
-	}
-	os.Exit(m.Run())
-}
 
 func testRenderJob(state *workerState, job jobRequest) jobResult {
 	source := string(job.source)
@@ -46,48 +39,71 @@ func testRenderJob(state *workerState, job jobRequest) jobResult {
 
 func testFontBytes(t *testing.T, name string) []byte {
 	t.Helper()
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("locate test file")
-	}
-	path := filepath.Join(filepath.Dir(file), "..", "..", "dalgona", "gui", "platform", "fontfaces", name)
-	data, err := os.ReadFile(path)
+	data, err := fontfaces.Face(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return data
 }
 
+func startTestService(t *testing.T, cfg Config) *Service {
+	t.Helper()
+	var lastErr error
+	for attempt := range 3 {
+		if attempt > 0 {
+			time.Sleep(time.Duration(attempt) * 250 * time.Millisecond)
+		}
+		svc, err := New(cfg)
+		if err == nil {
+			t.Cleanup(func() { _ = svc.Close() })
+			return svc
+		}
+		lastErr = err
+		if !errors.Is(err, context.DeadlineExceeded) {
+			break
+		}
+	}
+	t.Fatalf("New: %v", lastErr)
+	return nil
+}
+
 func newTestService(t *testing.T, mutate func(*Config)) *Service {
 	t.Helper()
 	cfg := Config{
-		Generation: testGeneration, DialectRevision: testDialect,
 		MathFont:  testFontBytes(t, "STIXTwoMath-Regular.otf"),
 		TextFaces: [][]byte{testFontBytes(t, "HankenGrotesk-400.ttf")},
+		Args:      []string{testWorkerArgument},
 	}
 	if mutate != nil {
 		mutate(&cfg)
 	}
-	svc, err := New(cfg)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+	svc := startTestService(t, cfg)
 	t.Cleanup(func() { _ = svc.Close() })
 	return svc
 }
 
 type testFigure struct {
-	item   string
-	block  string
-	kind   Kind
-	source string
-	inputs RenderingInputs
+	generation string
+	dialect    int
+	item       string
+	block      string
+	kind       Kind
+	source     string
+	inputs     RenderingInputs
 }
 
 func sealFigure(t *testing.T, svc *Service, fig testFigure) Ref {
 	t.Helper()
+	generation := fig.generation
+	if generation == "" {
+		generation = fig.item
+	}
+	dialect := fig.dialect
+	if dialect == 0 {
+		dialect = marksani.DialectRevision
+	}
 	return svc.Seal(SealRequest{
-		Generation: testGeneration, DialectRevision: testDialect,
+		Generation: generation, DialectRevision: dialect,
 		Item: fig.item, Block: fig.block, Kind: fig.kind, Inputs: fig.inputs, Source: []byte(fig.source),
 	})
 }
@@ -136,7 +152,7 @@ func TestMathPNGWithMetadataAndOwnedCopies(t *testing.T) {
 	if first.Baseline <= 0 || first.Baseline > first.Height {
 		t.Fatalf("baseline %d outside height %d", first.Baseline, first.Height)
 	}
-	if ref.Generation != testGeneration || ref.Item != "item-1" || ref.Block != "block-1" {
+	if ref.Generation != "item-1" || ref.Item != "item-1" || ref.Block != "block-1" {
 		t.Fatalf("ref scope = %+v", ref)
 	}
 	requireOwnedCopies(t, svc, ref, first, source)
@@ -174,6 +190,46 @@ func TestMermaidAndD2PNG(t *testing.T) {
 	requirePNG(t, dResult)
 	if dResult.Nodes != 3 || dResult.Edges != 2 {
 		t.Fatalf("d2 counts nodes=%d edges=%d, want 3 and 2", dResult.Nodes, dResult.Edges)
+	}
+	svgSource := `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="40"><rect class="emd-s-node" x="4" y="4" width="112" height="32" fill="#e6f4fe" stroke="#80838d"/><text x="12" y="26" fill="#1c2024">svg fence</text></svg>`
+	svgRef := sealFigure(t, svc, testFigure{item: "item-1", block: "block-s", kind: KindSVG, source: svgSource, inputs: RenderingInputs{MaxCols: 80, MaxRows: 24}})
+	result := fetchExpectOK(t, svc, svgRef)
+	requirePNG(t, result)
+	if result.Nodes != 0 || result.Edges != 0 {
+		t.Fatalf("svg counts nodes=%d edges=%d, want 0 and 0", result.Nodes, result.Edges)
+	}
+	if result.AccessibleText != svgSource {
+		t.Fatalf("svg accessible text = %q", result.AccessibleText)
+	}
+}
+
+func TestDiagramThemeAffectsPNG(t *testing.T) {
+	svc := newTestService(t, nil)
+	kinds := []struct {
+		kind   Kind
+		source string
+	}{
+		{KindMermaid, "graph LR\n  A[Start] --> B[End]\n"},
+		{KindD2, "x -> y: hello\ny -> z: world\n"},
+	}
+	themes := []RenderingInputs{
+		{Palette: "day", MaxCols: 80, MaxRows: 24},
+		{Palette: "night", Dark: true, MaxCols: 80, MaxRows: 24},
+		{Palette: "soft-night", Dark: true, MaxCols: 80, MaxRows: 24},
+	}
+	for kindIndex, tc := range kinds {
+		warm := sealFigure(t, svc, testFigure{item: "item-1", block: fmt.Sprintf("block-warm-%d", kindIndex), kind: tc.kind, source: tc.source, inputs: RenderingInputs{Palette: "day", MaxCols: 80, MaxRows: 24}})
+		fetchExpectOK(t, svc, warm)
+		var previous []byte
+		for inputIndex, inputs := range themes {
+			ref := sealFigure(t, svc, testFigure{item: "item-1", block: fmt.Sprintf("block-theme-%d-%d", kindIndex, inputIndex), kind: tc.kind, source: tc.source, inputs: inputs})
+			result := fetchExpectOK(t, svc, ref)
+			requirePNG(t, result)
+			if previous != nil && bytes.Equal(previous, result.PNG) {
+				t.Fatalf("kind %s palette %v: PNG unchanged from previous theme", tc.kind, inputs.Palette)
+			}
+			previous = bytes.Clone(result.PNG)
+		}
 	}
 }
 
@@ -252,7 +308,7 @@ func waitForCounts(t *testing.T, svc *Service, wantWaiting, wantRunning int) {
 }
 
 func TestTimeoutKillsAndRestartsWorker(t *testing.T) {
-	svc := newTestService(t, func(cfg *Config) { cfg.MathTimeout = 150 * time.Millisecond })
+	svc := newTestService(t, func(cfg *Config) { cfg.MathTimeout = time.Second })
 	source := testHangSource + "-timeout"
 	ref := sealFigure(t, svc, testFigure{item: "item-1", block: "block-hang", kind: KindMath, source: source, inputs: RenderingInputs{Scale: 2}})
 	start := time.Now()
@@ -314,7 +370,7 @@ func TestStaleRefRejections(t *testing.T) {
 		name   string
 		mutate func(*Ref)
 	}{
-		{"generation", func(ref *Ref) { ref.Generation-- }},
+		{"generation", func(ref *Ref) { ref.Generation = "item-2" }},
 		{"dialect", func(ref *Ref) { ref.DialectRevision-- }},
 		{"item", func(ref *Ref) { ref.Item = "item-2" }},
 		{"block", func(ref *Ref) { ref.Block = "block-2" }},
@@ -332,9 +388,34 @@ func TestStaleRefRejections(t *testing.T) {
 			}
 		})
 	}
-	svc.AdvanceGeneration(testGeneration+1, testDialect)
-	if _, err := svc.Fetch(context.Background(), good); !errors.Is(err, ErrStaleRef) {
-		t.Fatalf("after AdvanceGeneration err = %v, want ErrStaleRef", err)
+}
+
+func TestTwoGenerationsCoexist(t *testing.T) {
+	svc := newTestService(t, nil)
+	firstRef := sealFigure(t, svc, testFigure{item: "item-1", block: "block-1", kind: KindMath, source: "x+1", inputs: RenderingInputs{Scale: 2}})
+	secondRef := sealFigure(t, svc, testFigure{item: "item-2", block: "block-1", kind: KindMath, source: "y+1", inputs: RenderingInputs{Scale: 2}})
+
+	first := fetchExpectOK(t, svc, firstRef)
+	requirePNG(t, first)
+	if string(first.Source) != "x+1" {
+		t.Fatalf("first source = %q, want %q", first.Source, "x+1")
+	}
+	second := fetchExpectOK(t, svc, secondRef)
+	requirePNG(t, second)
+	if string(second.Source) != "y+1" {
+		t.Fatalf("second source = %q, want %q", second.Source, "y+1")
+	}
+	again := fetchExpectOK(t, svc, firstRef)
+	requirePNG(t, again)
+	if string(again.Source) != "x+1" {
+		t.Fatalf("first refetch source = %q, want %q", again.Source, "x+1")
+	}
+
+	thirdRef := sealFigure(t, svc, testFigure{item: "item-3", block: "block-1", kind: KindMath, source: "z+1", dialect: marksani.DialectRevision + 1, inputs: RenderingInputs{Scale: 2}})
+	third := fetchExpectOK(t, svc, thirdRef)
+	requirePNG(t, third)
+	if string(third.Source) != "z+1" {
+		t.Fatalf("third source = %q, want %q", third.Source, "z+1")
 	}
 }
 
@@ -371,7 +452,7 @@ func requireLimitFetch(t *testing.T, svc *Service, ref Ref) {
 
 func TestUnsupportedKindFallback(t *testing.T) {
 	svc := newTestService(t, nil)
-	ref := sealFigure(t, svc, testFigure{item: "item-1", block: "block-svg", kind: Kind("svg"), source: "<svg/>"})
+	ref := sealFigure(t, svc, testFigure{item: "item-1", block: "block-graphviz", kind: Kind("graphviz"), source: "<svg/>"})
 	result, err := svc.Fetch(context.Background(), ref)
 	if err != nil {
 		t.Fatalf("Fetch: %v", err)
@@ -553,7 +634,7 @@ func TestAcquireWorkerDeadIdleCountsRestored(t *testing.T) {
 	waitSpawnWGDone(t, svc)
 }
 
-func TestStaleGenerationWhileHangRuns(t *testing.T) {
+func TestStaleRefWhileHangRuns(t *testing.T) {
 	svc := newTestService(t, func(cfg *Config) { cfg.MathTimeout = 800 * time.Millisecond })
 	source := testHangSource + "-stale"
 	ref := sealFigure(t, svc, testFigure{item: "item-1", block: "block-stale-hang", kind: KindMath, source: source, inputs: RenderingInputs{Scale: 2}})
@@ -569,14 +650,16 @@ func TestStaleGenerationWhileHangRuns(t *testing.T) {
 		}{result: result, err: err}
 	}()
 	waitForCounts(t, svc, 0, 1)
-	svc.AdvanceGeneration(testGeneration+1, testDialect)
+	svc.mu.Lock()
+	svc.removeIssuedKeyLocked(ref.Digest)
+	svc.mu.Unlock()
 	select {
 	case got := <-results:
 		if !errors.Is(got.err, ErrStaleRef) {
 			t.Fatalf("Fetch err = %v result=%+v, want ErrStaleRef", got.err, got.result)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("Fetch did not return ErrStaleRef after AdvanceGeneration")
+		t.Fatal("Fetch did not return ErrStaleRef after ref invalidation")
 	}
 	svc.mu.Lock()
 	cached := len(svc.cacheItems)
@@ -586,7 +669,7 @@ func TestStaleGenerationWhileHangRuns(t *testing.T) {
 	}
 }
 
-func TestStaleGenerationWhileWaitingForWorker(t *testing.T) {
+func TestStaleRefWhileWaitingForWorker(t *testing.T) {
 	svc := newTestService(t, nil)
 	hangResults := make(chan struct {
 		result Result
@@ -617,7 +700,9 @@ func TestStaleGenerationWhileWaitingForWorker(t *testing.T) {
 		}{result: result, err: err}
 	}()
 	waitForCounts(t, svc, 1, DefaultWorkers)
-	svc.AdvanceGeneration(testGeneration+1, testDialect)
+	svc.mu.Lock()
+	svc.removeIssuedKeyLocked(targetRef.Digest)
+	svc.mu.Unlock()
 	if err := svc.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
@@ -627,7 +712,7 @@ func TestStaleGenerationWhileWaitingForWorker(t *testing.T) {
 			t.Fatalf("Fetch err = %v result=%+v, want ErrStaleRef", got.err, got.result)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("waiting Fetch did not return ErrStaleRef after AdvanceGeneration and Close")
+		t.Fatal("waiting Fetch did not return ErrStaleRef after ref invalidation and Close")
 	}
 	for range DefaultWorkers {
 		select {
@@ -653,11 +738,11 @@ func TestStaleCachedRefReturnsErrStaleRef(t *testing.T) {
 		t.Fatalf("cachedResultIfCurrent before stale = %+v ok=%v err=%v, want ok result", cachedResult, ok, err)
 	}
 	svc.mu.Lock()
-	svc.generation++
+	svc.removeIssuedKeyLocked(ref.Digest)
 	svc.mu.Unlock()
 	_, ok, err = svc.cachedResultIfCurrent(ref)
 	if ok || !errors.Is(err, ErrStaleRef) {
-		t.Fatalf("cachedResultIfCurrent after stale generation ok=%v err=%v, want !ok and ErrStaleRef", ok, err)
+		t.Fatalf("cachedResultIfCurrent after ref invalidation ok=%v err=%v, want !ok and ErrStaleRef", ok, err)
 	}
 	if _, err := svc.Fetch(context.Background(), ref); !errors.Is(err, ErrStaleRef) {
 		t.Fatalf("Fetch with stale generation and cached result err = %v, want ErrStaleRef", err)

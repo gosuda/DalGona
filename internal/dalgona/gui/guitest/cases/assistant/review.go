@@ -3,8 +3,8 @@
 package assistant
 
 import (
-	"image"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -91,7 +91,6 @@ func followReview(start, failed string) cases.Case {
 			must(t, r.Until("review thread with rendered answer", func() bool {
 				return r.Shell.Open() == target && !r.HasLabel(start) && reviewTranscriptReady(r, target)
 			}))
-			r.Access.Find(t, "Offscreen chrome verification", platform.RoleHeading)
 		},
 	}
 }
@@ -115,7 +114,7 @@ func reviewTranscriptReady(r *guitest.Rig, target state.ThreadKey) bool {
 		return false
 	}
 	return slices.ContainsFunc(r.Access.Nodes, func(n platform.SemanticNode) bool {
-		return n.Role == platform.RoleCode && n.Bounds.Overlaps(image.Rectangle{Max: r.Size})
+		return strings.Contains(n.Value, "captureHeadless(")
 	})
 }
 

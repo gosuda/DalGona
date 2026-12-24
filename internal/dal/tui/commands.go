@@ -281,6 +281,9 @@ func (m *model) interruptTurn(threadID, turnID string) tea.Cmd {
 	if threadID == "" || turnID == "" {
 		return nil
 	}
+	if _, sent := m.thread.sentInterrupts[rpc.TurnInterruptParams{ThreadID: threadID, TurnID: turnID}]; sent {
+		return nil
+	}
 	if threadID == m.thread.id && m.turnEnded(turnID) {
 		return nil
 	}
@@ -294,6 +297,7 @@ func (m *model) interruptTurn(threadID, turnID string) tea.Cmd {
 		m.thread.interruptOthers = make(map[string]interruptReceipt)
 	}
 	m.thread.interruptOthers[threadID] = interruptReceipt{turnID: turnID}
+	m.recordSentInterrupt(rpc.TurnInterruptParams{ThreadID: threadID, TurnID: turnID})
 	return m.callInterrupt(threadID, turnID)
 }
 
@@ -308,12 +312,29 @@ func (m *model) interruptCurrentTurn(threadID, turnID string) (tea.Cmd, bool) {
 	m.thread.interruptPending = true
 	m.thread.interruptSent = params
 	m.thread.interruptAcked = false
+	m.recordSentInterrupt(params)
 	return m.callInterrupt(threadID, turnID), true
 }
 
 func (m *model) callInterrupt(threadID, turnID string) tea.Cmd {
 	params := rpc.TurnInterruptParams{ThreadID: threadID, TurnID: turnID}
 	return m.callRPC("turn/interrupt", params, resultMsg{op: "interrupt", text: threadID, turnID: turnID})
+}
+
+func (m *model) recordSentInterrupt(params rpc.TurnInterruptParams) {
+	if m.thread.sentInterrupts == nil {
+		m.thread.sentInterrupts = make(map[rpc.TurnInterruptParams]bool)
+	}
+	if _, ok := m.thread.sentInterrupts[params]; !ok {
+		m.thread.sentInterrupts[params] = false
+	}
+}
+
+func (m *model) expireSentInterrupt(threadID, turnID string) {
+	if turnID == "" {
+		return
+	}
+	delete(m.thread.sentInterrupts, rpc.TurnInterruptParams{ThreadID: threadID, TurnID: turnID})
 }
 
 func (m *model) clearPendingInterrupt() {
@@ -329,6 +350,7 @@ func (m *model) clearOtherInterruptFailure(msg resultMsg) bool {
 	}
 	if !receipt.acked {
 		delete(m.thread.interruptOthers, msg.text)
+		m.expireSentInterrupt(msg.text, msg.turnID)
 	}
 	return true
 }
@@ -383,28 +405,40 @@ func (m *model) applyResultDispatch(msg resultMsg) tea.Cmd {
 }
 
 func (m *model) applyPreludeResult(msg resultMsg) (tea.Cmd, bool) {
-	switch {
-	case msg.op == "levels":
+	switch msg.op {
+	case "levels":
 		m.applyLevels(msg)
 		return nil, true
-	case msg.op == "capabilities":
+	case "capabilities":
 		m.applyCapabilities(msg)
 		return nil, true
-	case msg.op == "sandboxInspect":
+	case "sandboxInspect":
 		m.applyCapabilities(msg)
 		m.commitSandboxInspect()
 		return nil, true
-	case msg.op == "parentMeta":
+	case "parentMeta":
 		m.applyParentMeta(msg)
 		return nil, true
+	}
+	if cmd, handled := m.applyPreludePrefixed(msg); handled {
+		return cmd, true
+	}
+	if m.stalePreludeThread(msg) {
+		return nil, true
+	}
+	return m.failPreludeInitialize(msg)
+}
+
+func (m *model) applyPreludePrefixed(msg resultMsg) (tea.Cmd, bool) {
+	switch {
 	case strings.HasPrefix(msg.op, "advisor"):
 		return m.applyAdvisorResult(msg), true
 	case msg.op == "mailStatus" || msg.op == "mailSet":
 		return m.applyMailResult(msg), true
-	case m.stalePreludeThread(msg):
-		return nil, true
+	case strings.HasPrefix(msg.op, "doc"):
+		return m.applyDocumentResult(msg), true
 	}
-	return m.failPreludeInitialize(msg)
+	return nil, false
 }
 
 func (m *model) stalePreludeThread(msg resultMsg) bool {
@@ -816,6 +850,9 @@ func (m *model) acknowledgeInterrupt(msg resultMsg) {
 	if params.TurnID == "" {
 		return
 	}
+	if _, ok := m.thread.sentInterrupts[params]; ok {
+		m.thread.sentInterrupts[params] = true
+	}
 	if params == m.thread.interruptSent {
 		m.thread.interruptAcked = true
 		return
@@ -830,6 +867,11 @@ func (m *model) applyInterruptFailure(msg resultMsg) {
 	if m.clearOtherInterruptFailure(msg) || m.thread.interruptAcked {
 		return
 	}
+	params := rpc.TurnInterruptParams{ThreadID: cmp.Or(msg.text, m.thread.id), TurnID: msg.turnID}
+	if m.thread.sentInterrupts[params] {
+		return
+	}
+	m.expireSentInterrupt(params.ThreadID, params.TurnID)
 	if msg.turnID == "" || msg.turnID != m.thread.turnID || !m.turnActiveState() {
 		return
 	}

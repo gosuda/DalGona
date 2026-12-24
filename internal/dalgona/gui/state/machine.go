@@ -72,6 +72,7 @@ type endpointState struct {
 	attach     attachment
 	lane       laneState
 	shared     sharedState
+	documents  map[string]*replicaState
 	version    uint64
 }
 
@@ -145,7 +146,7 @@ func (m *machine) endpoint(id client.EndpointID) *endpointState {
 	if ep, ok := m.endpoints[id]; ok {
 		return ep
 	}
-	ep := &endpointState{id: id, threads: map[string]*threadState{}, responders: map[string]*responder{}}
+	ep := &endpointState{id: id, threads: map[string]*threadState{}, responders: map[string]*responder{}, documents: map[string]*replicaState{}}
 	m.endpoints[id] = ep
 	return ep
 }
@@ -228,6 +229,7 @@ func (m *machine) retire(ep *endpointState) {
 	}
 	ep.backlog = nil
 	ep.lane.ticket, ep.shared.pending = 0, 0
+	ep.documents = nil
 	m.expireWorkspaces(ep)
 	for _, ts := range ep.threads {
 		ts.cut, ts.opening, ts.refresh, ts.paging, ts.queue, ts.fetching = threadCut{}, 0, false, 0, nil, 0
@@ -273,6 +275,10 @@ func (m *machine) notified(msg notifyMsg) {
 	}
 	if msg.method == rpc.MethodTopologyUpdated {
 		m.applyDirectTopology(ep, msg.params)
+		return
+	}
+	if msg.method == rpc.MethodDocumentPatch || msg.method == rpc.MethodDocumentSnapshot || msg.method == rpc.MethodDocumentFragment {
+		m.documentNotified(ep, msg)
 		return
 	}
 	if msg.method != rpc.MethodEvent {

@@ -5,6 +5,7 @@ package transcript
 import (
 	"cmp"
 	"image"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -310,8 +311,9 @@ func (t *Transcript) registerRows(gtx layout.Context, p *pane) {
 	visible := p.placed
 	for i, row := range p.accessible {
 		info := placed{}
-		if len(visible) > 0 && visible[0].index == i {
-			info, visible = visible[0], visible[1:]
+		if j := slices.IndexFunc(visible, func(v placed) bool { return v.index == i }); j >= 0 {
+			info = visible[j]
+			visible = visible[j+1:]
 		}
 		t.registerEntryRow(gtx, p, i, row, info)
 	}

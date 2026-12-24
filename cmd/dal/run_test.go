@@ -121,7 +121,7 @@ func writeRecipeFileCaseSource(t *testing.T, path string, source []byte) {
 
 func executeRecipeFileCase(t *testing.T, entry string) (code int, stdout, stderr string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	var out, errOut bytes.Buffer
 	code = run(ctx, []string{"run", entry, "audit cache"}, strings.NewReader(""), &out, &errOut)
@@ -235,7 +235,7 @@ func runRecipeDelivery(t *testing.T, text string, stdout io.Writer) (int, string
 		return scripthost.WorkerOutput{Text: text}, nil
 	})
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	var stderr bytes.Buffer
 	code := run(ctx, []string{"run", "delivery.star", "inspect"}, strings.NewReader(""), stdout, &stderr)

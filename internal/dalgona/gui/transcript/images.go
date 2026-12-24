@@ -455,22 +455,20 @@ func (t *Transcript) startImageCopy(r *row, meta attachment, img *userImage) {
 }
 
 func (t *Transcript) startFigureCopy(s *figureState, scale float32) {
-	faces := t.deps.FigureText
-	if faces == nil {
+	if s.pngData == nil {
 		t.notice = messages.ReaderImageCopyFailed(errNoFaces.Error())
 		return
 	}
-	list, wake := s.canvas.List, t.deps.Wake
+	wake := t.deps.Wake
 	raster := make(chan figureRaster, 1)
+	data := s.pngData
 	go func() {
-		var out figureCopyWriter
-		err := figure.WritePNG(&out, list, faces, max(scale, 1))
-		raster <- figureRaster{png: out.png, err: err}
+		raster <- figureRaster{png: data}
 		if wake != nil {
 			wake()
 		}
 	}()
-	t.pendingImageCopy = &pendingImageCopy{figure: s, list: list, raster: raster}
+	t.pendingImageCopy = &pendingImageCopy{figure: s, raster: raster}
 	t.notice = preparingImageCopy
 }
 
@@ -552,7 +550,7 @@ func (c *pendingImageCopy) name() string {
 
 func (c *pendingImageCopy) matches(p *pane) bool {
 	if c.figure != nil {
-		return c.figure.canvas != nil && c.figure.canvas.List == c.list
+		return c.figure.png != nil
 	}
 	r, i := c.row, c.image.index
 	return p.rows[r.id] == r && i < len(r.sheet.images) && r.sheet.images[i] == c.meta && i < len(r.images) && r.images[i] == c.image && c.image.loaded

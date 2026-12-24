@@ -180,8 +180,8 @@ func runPTYDiagramKittyScenario(t *testing.T, bin ptyBinaries) {
 	})
 	s.waitSettled(t, ptySettleQuiet)
 
-	stepToDiagramAndCycleKitty(t, s, "diagram mermaid", []string{"alpha", "beta"}, []string{"graph LR", "alpha --> beta"})
-	stepToDiagramAndCycleKitty(t, s, "diagram d2", []string{"client", "server"}, []string{"client -> server: request"})
+	stepToDiagramAndCycleKitty(t, s, "diagram mermaid", []string{"graph LR", "alpha --> beta"})
+	stepToDiagramAndCycleKitty(t, s, "diagram d2", []string{"client -> server: request"})
 
 	s.sendInput(t, "q")
 	s.waitUntil(t, "review closed back to primary dock", ptyWaitTimeout, func(_, screen, _ string) bool {
@@ -213,22 +213,12 @@ func assertDiagramsRenderedNotFailed(t *testing.T, s *ptySession) {
 	}
 }
 
-func stepToDiagramAndCycleKitty(t *testing.T, s *ptySession, headerWant string, boxTokens, sourceTokens []string) {
+func stepToDiagramAndCycleKitty(t *testing.T, s *ptySession, headerWant string, sourceTokens []string) {
 	t.Helper()
 	s.sendInput(t, "[")
-	s.waitUntil(t, headerWant+" box mode", ptyWaitTimeout, func(_, _, _ string) bool {
-		head := s.physicalRow(0)
-		return strings.Contains(head, headerWant) && strings.Contains(head, "· box")
-	})
-	s.waitSettled(t, ptySettleQuiet)
-	assertReviewFrameBounded(t, s, headerWant, "· box")
-	assertScreenHasAll(t, s, headerWant+" box art", boxTokens...)
-
-	beforeUploads := len(kittyUploadIDs(s.rawString()))
-	s.sendInput(t, "m")
 	s.waitUntil(t, headerWant+" image mode", ptyWaitTimeout, func(_, _, raw string) bool {
-		return strings.Contains(s.physicalRow(0), "· image") &&
-			len(kittyUploadIDs(raw)) > beforeUploads &&
+		head := s.physicalRow(0)
+		return strings.Contains(head, headerWant) && strings.HasSuffix(strings.TrimSpace(head), "· image") &&
 			strings.ContainsRune(raw, kitty.Placeholder)
 	})
 	s.waitSettled(t, ptySettleQuiet)
@@ -236,16 +226,17 @@ func stepToDiagramAndCycleKitty(t *testing.T, s *ptySession, headerWant string, 
 
 	s.sendInput(t, "m")
 	s.waitUntil(t, headerWant+" source mode", ptyWaitTimeout, func(_, screen, _ string) bool {
-		return strings.Contains(s.physicalRow(0), "· source") && containsAll(screen, sourceTokens...)
+		return strings.HasSuffix(strings.TrimSpace(s.physicalRow(0)), "· source") && containsAll(screen, sourceTokens...)
 	})
 	s.waitSettled(t, ptySettleQuiet)
 	assertReviewFrameBounded(t, s, headerWant, "· source")
 
 	s.sendInput(t, "m")
-	s.waitUntil(t, headerWant+" cycled back to box mode", ptyWaitTimeout, func(_, _, _ string) bool {
-		return strings.Contains(s.physicalRow(0), "· box")
+	s.waitUntil(t, headerWant+" cycled back to image mode", ptyWaitTimeout, func(_, _, _ string) bool {
+		return strings.HasSuffix(strings.TrimSpace(s.physicalRow(0)), "· image")
 	})
 	s.waitSettled(t, ptySettleQuiet)
+	assertReviewFrameBounded(t, s, headerWant, "· image")
 }
 
 func runPTYDiagramItermScenario(t *testing.T, bin ptyBinaries) {
@@ -276,18 +267,14 @@ func runPTYDiagramItermScenario(t *testing.T, bin ptyBinaries) {
 		return s.isAltScreen() && strings.HasPrefix(s.physicalRow(0), "Review · ")
 	})
 	s.sendInput(t, "[")
-	s.waitUntil(t, "iterm mermaid box mode", ptyWaitTimeout, func(_, _, _ string) bool {
+	s.waitUntil(t, "iterm mermaid image mode", ptyWaitTimeout, func(_, _, raw string) bool {
 		head := s.physicalRow(0)
-		return strings.Contains(head, "diagram mermaid") && strings.Contains(head, "· box")
-	})
-	s.sendInput(t, "m")
-	s.waitUntil(t, "iterm OSC 1337 image emitted", ptyWaitTimeout, func(_, _, raw string) bool {
-		return strings.Contains(s.physicalRow(0), "· image") && strings.Contains(raw, "\x1b]1337;File=")
+		return strings.Contains(head, "diagram mermaid") && strings.HasSuffix(strings.TrimSpace(head), "· image") && strings.Contains(raw, "\x1b]1337;File=")
 	})
 	assertReviewFrameBounded(t, s, "diagram mermaid", "· image")
 	s.sendInput(t, "m")
 	s.waitUntil(t, "iterm mermaid source mode", ptyWaitTimeout, func(_, screen, _ string) bool {
-		return strings.Contains(s.physicalRow(0), "· source") && strings.Contains(screen, "alpha --> beta")
+		return strings.HasSuffix(strings.TrimSpace(s.physicalRow(0)), "· source") && strings.Contains(screen, "alpha --> beta")
 	})
 	assertReviewFrameBounded(t, s, "diagram mermaid", "· source")
 	s.sendInput(t, "\x1b")
@@ -700,16 +687,6 @@ func assertPanelHairlineExact(t *testing.T, s *ptySession, cols, rows int) {
 		t.Fatalf("panel hairline at %dx%d is not exactly %d cells:\n%s", cols, rows, want, screen)
 	}
 	assertHairlineStyledFaintNoBg(t, s, y, want)
-}
-
-func assertScreenHasAll(t *testing.T, s *ptySession, label string, wants ...string) {
-	t.Helper()
-	_, screen, _ := s.snapshot()
-	for _, want := range wants {
-		if !strings.Contains(screen, want) {
-			t.Fatalf("%s missing %q:\n%s", label, want, screen)
-		}
-	}
 }
 
 func containsAll(text string, wants ...string) bool {

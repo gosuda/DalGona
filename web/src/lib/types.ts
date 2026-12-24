@@ -244,6 +244,145 @@ export type ReviewTarget =
 	| { readonly type: "commit"; readonly sha: string }
 	| { readonly type: "custom"; readonly instructions: string };
 
+export interface DocSpan {
+	readonly start: number;
+	readonly end: number;
+}
+
+export interface DocDiagnostic {
+	readonly span: DocSpan;
+	readonly reason: string;
+}
+
+export interface DocRun {
+	readonly kind: string;
+	readonly span: DocSpan;
+	readonly text: string;
+	readonly style?: number;
+	readonly link?: string;
+	readonly title?: string;
+	readonly imageUrl?: string;
+	readonly linkStart?: number;
+	readonly display?: boolean;
+	readonly body?: readonly DocSpan[];
+	readonly grade?: string;
+	readonly reason?: string;
+}
+
+export interface DocBlock {
+	readonly id?: string;
+	readonly kind: string;
+	readonly span: DocSpan;
+	readonly children?: readonly DocBlock[];
+	readonly runs?: readonly DocRun[];
+	readonly level?: number;
+	readonly startNumber?: number;
+	readonly tight?: boolean;
+	readonly task?: string;
+	readonly language?: string;
+	readonly fence?: string;
+	readonly align?: "left" | "center" | "right";
+	readonly diagnostics?: readonly DocDiagnostic[];
+}
+
+export interface DocPatch {
+	readonly schemaVersion: number;
+	readonly threadId: string;
+	readonly itemId: string;
+	readonly generation: string;
+	readonly dialectRevision: number;
+	readonly base: string;
+	readonly revision: string;
+	readonly through: string;
+	readonly final: boolean;
+	readonly sealed: readonly DocBlock[];
+	readonly tail: readonly DocBlock[];
+}
+
+export interface DocSnapshot {
+	readonly schemaVersion: number;
+	readonly threadId: string;
+	readonly itemId: string;
+	readonly generation: string;
+	readonly dialectRevision: number;
+	readonly revision: string;
+	readonly through: string;
+	readonly final: boolean;
+	readonly sealed: readonly DocBlock[];
+	readonly tail: readonly DocBlock[];
+}
+
+export interface DocFragment {
+	readonly schemaVersion: number;
+	readonly threadId: string;
+	readonly itemId: string;
+	readonly generation: string;
+	readonly dialectRevision: number;
+	readonly transaction: string;
+	readonly method: "dalgona/document/patch" | "dalgona/document/snapshot";
+	readonly index: number;
+	readonly count: number;
+	readonly total: number;
+	readonly payload: string;
+}
+
+export type DocumentSnapshotResult = DocSnapshot | DocFragment;
+
+export interface DocSourceResult {
+	readonly threadId: string;
+	readonly itemId: string;
+	readonly generation: string;
+	readonly dialectRevision: number;
+	readonly span: DocSpan;
+	readonly source: string;
+}
+
+export interface DocumentStateView {
+	readonly generation: string;
+	readonly dialectRevision: number;
+	readonly revision: string;
+	readonly through: string;
+	readonly final: boolean;
+	readonly sealed: readonly DocBlock[];
+	readonly tail: readonly DocBlock[];
+}
+
+export type FigureKind = "math" | "mermaid" | "d2";
+
+export interface FigureInputs {
+	readonly dark: boolean;
+	readonly palette: string;
+	readonly scale: number;
+	readonly maxCols: number;
+	readonly maxRows: number;
+	readonly display: boolean;
+}
+
+export interface FigureReadParams {
+	readonly threadId: string;
+	readonly itemId: string;
+	readonly generation: string;
+	readonly dialectRevision: number;
+	readonly block: string;
+	readonly runStart?: number;
+	readonly kind: FigureKind;
+	readonly inputs: FigureInputs;
+}
+
+export interface FigureReadResult {
+	readonly kind: string;
+	readonly png: string;
+	readonly width: number;
+	readonly height: number;
+	readonly baseline: number;
+	readonly nodes: number;
+	readonly edges: number;
+	readonly accessibleText: string;
+	readonly source: string;
+	readonly reason: string;
+	readonly detail: string;
+}
+
 export type AppNotification =
 	| { readonly type: "threadStarted"; readonly thread: ThreadDetail }
 	| {
@@ -367,6 +506,18 @@ export type AppNotification =
 			readonly type: "topologyUpdated";
 			readonly threadId: string;
 			readonly topology: TopologyReadResult;
+	  }
+	| {
+			readonly type: "documentPatch";
+			readonly patch: DocPatch;
+	  }
+	| {
+			readonly type: "documentSnapshot";
+			readonly snapshot: DocSnapshot;
+	  }
+	| {
+			readonly type: "documentFragment";
+			readonly fragment: DocFragment;
 	  };
 
 export type AuthTargetKind = "provider" | "mcp" | "reporter";

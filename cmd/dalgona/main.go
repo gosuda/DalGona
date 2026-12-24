@@ -40,6 +40,9 @@ func main() {
 	if handled, code := claudesub.ServeBrowserCapture(os.Args[1:]); handled {
 		os.Exit(code)
 	}
+	if len(os.Args) > 1 && (os.Args[1] == figure.WorkerArgument || os.Args[1] == diagram.WorkerArgument) {
+		os.Exit(run(context.Background(), os.Args[1:], stdio{in: os.Stdin, out: os.Stdout, errOut: os.Stderr}))
+	}
 	if err := config.AnchorHome(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", binary, err)
 		os.Exit(1)

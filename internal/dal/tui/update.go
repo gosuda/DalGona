@@ -704,6 +704,7 @@ func (m *model) loseConnection(cause error) {
 	m.conn.lost = r.detail
 	m.clearActiveTimers()
 	m.clearHint()
+	m.clearOtherInterrupt()
 	m.abandonApprovals(fmt.Errorf("connection lost: %w", cause))
 	m.showRecovery(r)
 }
@@ -992,6 +993,13 @@ func (m *model) errorf(format string, args ...any) {
 }
 
 func (m *model) commitOverflowNotice() {
+	if m.deferredNote.key != "" && len(m.out.held) == 0 {
+		key, text, failed := m.deferredNote.key, m.deferredNote.text, m.deferredNote.failed
+		m.deferredNote.key, m.deferredNote.text, m.deferredNote.failed = "", "", false
+		m.commitNotice(key, text, failed)
+		m.noticePrinted = true
+		return
+	}
 	if m.notice == "" || !m.noticeShown() {
 		return
 	}
@@ -999,6 +1007,9 @@ func (m *model) commitOverflowNotice() {
 }
 
 func (m *model) commitOverflow(text, line string, failed bool) bool {
+	if len(m.out.held) > 0 {
+		return false
+	}
 	live := m.decideLive(terminalWidth(m.screen.width))
 	if live.plain != line || (live.kind != liveKindNotice && live.kind != liveKindSettings) {
 		return false

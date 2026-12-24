@@ -19,17 +19,17 @@ import (
 )
 
 func TestGeometryKeyCarriesTheDigestOfTheBundledFaces(t *testing.T) {
-	sums, err := os.ReadFile(filepath.Join("..", "platform", "fontfaces", "SHA256SUMS"))
+	sums, err := os.ReadFile(filepath.Join("..", "..", "..", "fontfaces", "fontfaces", "SHA256SUMS"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(sums)
-	d, err := document.New(document.Header{Identity: document.Identity{Endpoint: "local", Thread: "t1", Turn: "u1", Item: "a1"}, Format: document.FormatMarkdown}, "plain text\n")
+	d, err := document.New(document.Header{Identity: document.Identity{Endpoint: "local", Thread: "t1", Turn: "u1", Item: "a1"}, Format: document.FormatReplica}, "plain text\n")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, want := geometryKey(d, 0, 0).Fonts, hex.EncodeToString(sum[:]); got != want {
-		t.Fatalf("geometry key font digest = %q, want the SHA-256 of fontfaces/SHA256SUMS %q", got, want)
+		t.Fatalf("geometry key font digest = %q, want the SHA-256 of internal/fontfaces/fontfaces/SHA256SUMS %q", got, want)
 	}
 }
 
@@ -195,8 +195,8 @@ func segmentedAssistantFixture(d *daemon) []rpc.HistoryTurn {
 			d.header("i2", rpc.KindAgent, nil, fieldData{name: "text", data: strings.Join(paras, "\n\n")}),
 		),
 		frozenTurn("u2", rpc.StatusCompleted,
-			d.header("i1", rpc.KindUser, nil, fieldData{name: "text", data: "next ask"}),
-			d.header("i2", rpc.KindAgent, nil, fieldData{name: "text", data: "next reply"}),
+			d.header("i3", rpc.KindUser, nil, fieldData{name: "text", data: "next ask"}),
+			d.header("i4", rpc.KindAgent, nil, fieldData{name: "text", data: "next reply"}),
 		),
 	}
 }
@@ -205,7 +205,7 @@ func TestSegmentEndsStayLogicalThroughPartialLayout(t *testing.T) {
 	withTranscript(t, segmentedAssistantFixture, func(t *testing.T, h *harness) {
 		h.size = image.Pt(1280, 900)
 		h.settle()
-		tall := headerOffsetAt(t, h, "u2", "i2", "dalgona")
+		tall := headerOffsetAt(t, h, "u2", "i4", "dalgona")
 		rows := entryPlaced(t, h, "u1", "i2")
 		tail := logicalTailRow(rows[0].row.doc)
 		checkPlacedSegmentEnds(t, rows, tail, 1)
@@ -225,7 +225,7 @@ func TestSegmentEndsStayLogicalThroughPartialLayout(t *testing.T) {
 		rows = entryPlaced(t, h, "u1", "i2")
 		requirePlacedRow(t, rows, tail)
 		checkPlacedSegmentEnds(t, rows, tail, 1)
-		if got := headerOffsetAt(t, h, "u2", "i2", "dalgona"); got != tall {
+		if got := headerOffsetAt(t, h, "u2", "i4", "dalgona"); got != tall {
 			t.Fatalf("turn-head header offset changed through partial layout: tall %dpx, partial %dpx", tall, got)
 		}
 	})
@@ -283,8 +283,12 @@ func TestSegmentLastFollowsFoldedTailBeforeRowlessSourceTail(t *testing.T) {
 		if folds[0].Blocks.End != doc.Len() {
 			t.Fatalf("fold blocks end = %d, want %d (fold is the last block)", folds[0].Blocks.End, doc.Len())
 		}
-		if folds[0].Source.End >= len(doc.Source()) {
-			t.Fatalf("fold source end = %d, want it before the rowless definition source trailing it at source length %d", folds[0].Source.End, len(doc.Source()))
+		sourceLen := len(doc.Source())
+		if typed, ok := doc.Typed(); ok {
+			sourceLen = typed.Through
+		}
+		if folds[0].Source.End >= sourceLen {
+			t.Fatalf("fold source end = %d, want it before the rowless definition source trailing it at source length %d", folds[0].Source.End, sourceLen)
 		}
 		openTail := document.RowRef{Block: folds[0].Blocks.Start, Row: folds[0].Rows - 1}
 		checkPlacedSegmentEnds(t, rows, openTail, 1)

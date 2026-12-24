@@ -4,7 +4,6 @@ package transcript
 
 import (
 	"context"
-	"errors"
 	"image"
 	"image/color"
 	"io"
@@ -16,8 +15,10 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 
+	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/clipboardimage"
@@ -28,7 +29,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
-	gmath "github.com/gosuda/dalgona/internal/figuremath"
+	gmath "github.com/gosuda/marksani/math"
 )
 
 const formulaCacheLimit = 1024
@@ -48,21 +49,25 @@ type Deps struct {
 	CopyImage  func() (clipboardimage.Offer, error)
 	OpenLink   func(string) error
 	Wake       func()
+	Call       func(ctx context.Context, link client.Link, method string, params, result any) error
 }
 
 type figureState struct {
 	key            string
-	job            uint64
 	err            error
-	canvas         *figure.Canvas
 	source         bool
 	waiting        bool
 	seen           uint64
 	reservedHeight int
+	png            image.Image
+	pngData        []byte
+	baseline       int
+	accessible     string
+	params         figureReadParams
 	toggle         form.Control
 	copy           form.Control
 	svg            form.Control
-	png            form.Control
+	pngSave        form.Control
 	save           form.Control
 	retry          form.Control
 	resume         form.Control
@@ -89,11 +94,11 @@ type formulaKey struct {
 
 func (t *Transcript) special(f *frame, b document.Block) (layout.Dimensions, bool) {
 	switch b.Kind {
-	case document.KindFigure:
+	case document.KindFigure, document.KindCode:
 		return t.figure(f, b)
 	case document.KindMath:
 		return t.formula(f, b)
-	case document.KindParagraph, document.KindHeading, document.KindCode, document.KindTable, document.KindRule, document.KindHTML, document.KindNotice, document.KindDiff:
+	case document.KindParagraph, document.KindHeading, document.KindTable, document.KindRule, document.KindHTML, document.KindNotice, document.KindDiff:
 	}
 	return layout.Dimensions{}, false
 }
@@ -110,36 +115,65 @@ func (t *Transcript) figureState(b document.Block) *figureState {
 	return s
 }
 
-func figureTheme(p theme.Palette) figure.Theme {
-	c := func(n color.NRGBA) figure.Color { return figure.Color{R: n.R, G: n.G, B: n.B, A: n.A} }
-	return figure.Theme{Canvas: c(p.Canvas), Surface: c(p.Surface), Tone: c(p.Tone), Line: c(p.Line), Strong: c(p.Strong), Text: c(p.Text), Dim: c(p.Dim), Accent: c(p.AccentText)}
-}
-
 func (s *figureState) showSource() bool {
 	return s.source || s.err != nil || s.waiting
 }
 
+func knownFigureBlock(kind figure.Kind, b document.Block) bool {
+	return kind != 0 && !b.Key.Provisional && b.Key.BlockID != ""
+}
+
+func applyPendingFigureReply(s *figureState) { s.err = nil }
+
+func applySettledFigureReply(s *figureState, reply figureReply) {
+	if reply.err == nil && reply.img != nil {
+		s.png, s.pngData, s.baseline, s.accessible, s.err = reply.img, reply.data, reply.baseline, reply.accessible, nil
+	} else if reply.err != nil {
+		s.err = reply.err
+	}
+}
+
 func (t *Transcript) figure(f *frame, b document.Block) (layout.Dimensions, bool) {
-	kind, known := figure.ParseKind(strings.ToLower(b.Language))
-	if !known || b.Key.Provisional || t.deps.Figures == nil {
+	kind, _ := figure.ParseKind(strings.ToLower(b.Language))
+	if !knownFigureBlock(kind, b) {
 		return layout.Dimensions{}, false
 	}
 	s := t.figureState(b)
+	s.seen = t.figureClock
 	source := b.Projection.Text[b.Body.Start:b.Body.End]
 	if f.ref.Row > 0 {
-		return layout.Dimensions{}, !s.showSource()
+		return layout.Dimensions{}, s.png != nil && !s.showSource()
 	}
-	t.renderFigure(f, s, kind, source, false)
-	if s.canvas != nil && !s.source {
-		dims := t.drawFigure(f, s, kind, source)
-		s.reservedHeight = dims.Size.Y
+	key, reply, settled := t.figureAsset(f, b, kind.String(), nil, false)
+	_, s.params = t.figureFetchKey(f, b, kind.String(), nil, false)
+	s.key = key
+	s.waiting = !settled
+	if settled {
+		applySettledFigureReply(s, reply)
+	} else {
+		applyPendingFigureReply(s)
+	}
+	if dims, drawn := t.settledFigureDims(f, s, kind, source); drawn {
 		return dims, true
 	}
-	if s.showSource() {
+	if settled && s.showSource() {
+		t.figureStatus(f, s, kind, source)
+		return layout.Dimensions{}, false
+	}
+	if s.err != nil {
 		t.figureStatus(f, s, kind, source)
 		return layout.Dimensions{}, false
 	}
 	return t.drawFigurePlaceholder(f, s, kind, source), true
+}
+
+func (t *Transcript) settledFigureDims(f *frame, s *figureState, kind figure.Kind, source string) (layout.Dimensions, bool) {
+	if s.png == nil || s.source {
+		return layout.Dimensions{}, false
+	}
+	dims := t.drawFigure(f, s, kind, source)
+	s.reservedHeight = dims.Size.Y
+	return dims, true
 }
 
 func (t *Transcript) drawFigurePlaceholder(f *frame, s *figureState, kind figure.Kind, source string) layout.Dimensions {
@@ -261,107 +295,34 @@ func parsePositivePair(ws, hs string) (float32, float32, bool) {
 	return float32(w), float32(h), true
 }
 
-func (t *Transcript) renderFigure(f *frame, s *figureState, kind figure.Kind, source string, retry bool) {
-	hub := t.deps.Figures
-	s.seen = t.figureClock
-	width := float64(f.column) / float64(f.gtx.Metric.PxPerDp)
-	req := figure.Request{
-		Document: f.row.id.Item, Revision: uint64(f.row.doc.Revision()), Kind: kind, Source: []byte(source),
-		Theme: figureTheme(t.palette), Scale: float64(f.gtx.Metric.PxPerDp), Viewport: [2]float64{width, width}, Visible: f.visible(), Retry: retry,
-	}
-	t.rekeyFigure(s, req)
-	if s.canvas != nil || s.err != nil {
-		return
-	}
-	if !retry && t.loadFigureOutcome(f, s) {
-		return
-	}
-	if retry && s.job != 0 {
-		hub.Supervisor.Cancel(s.job)
-		s.job = 0
-	}
-	id, _, err := hub.Supervisor.Render(req)
-	if s.waiting = errors.Is(err, figure.ErrWaiting); s.waiting {
-		return
-	}
-	s.job, s.err = id, err
-}
-
-func (t *Transcript) rekeyFigure(s *figureState, req figure.Request) {
-	hub := t.deps.Figures
-	if key := hub.Supervisor.ContentKey(req); key != s.key {
-		hub.Supervisor.Cancel(s.job)
-		s.key, s.job, s.canvas, s.err, s.waiting = key, 0, nil, nil, false
-	}
-	if s.textureBytes() > 0 && !hub.Holds(s.key) {
-		s.drop()
-	}
-}
-
-func (t *Transcript) loadFigureOutcome(f *frame, s *figureState) bool {
-	if o, ok := t.deps.Figures.Result(s.key); ok && s.adopts(o) {
-		s.accept(o, f)
-	}
-	return s.canvas != nil || s.err != nil || s.job != 0
-}
-
-func (s *figureState) adopts(o figure.Outcome) bool {
-	return s.job == 0 || o.Job == s.job
-}
-
-func (s *figureState) accept(o figure.Outcome, f *frame) {
-	if o.Err != nil {
-		s.err = o.Err
-		return
-	}
-	if o.List != nil {
-		s.canvas = figure.NewCanvas(o.List, f.env.Shaper, figure.Faces{Sans: platform.ProseFace, Mono: platform.FigureCodeFace})
-	}
-}
-
 func (t *Transcript) sweepFigures() {
-	if t.deps.Figures == nil {
-		return
-	}
+	t.pollFigures()
 	for _, s := range t.figures {
-		t.sweepFigure(s)
+		if s.seen != t.figureClock && s.png != nil {
+			if _, held := t.figureResults[s.key]; !held {
+				s.drop()
+			}
+		}
 	}
 	if p := t.panes[t.bound]; p != nil {
 		t.sweepHighlights(p)
 	}
 	t.trimTextures(figureTextureLimit)
 	for len(t.figures) > figureStateLimit {
-		oldest, s := t.oldestFigure()
-		if s.job != 0 {
-			t.deps.Figures.Supervisor.Cancel(s.job)
-		}
+		oldest, _ := t.oldestFigure()
 		delete(t.figures, oldest)
 	}
 }
 
-func (t *Transcript) sweepFigure(s *figureState) {
-	if s.seen == t.figureClock {
-		return
-	}
-	if s.job != 0 && s.canvas == nil && s.err == nil {
-		t.deps.Figures.Supervisor.Cancel(s.job)
-		s.job = 0
-	}
-	if s.textureBytes() > 0 {
-		if _, held := t.deps.Figures.Result(s.key); !held {
-			s.drop()
-		}
-	}
-}
-
 func (s *figureState) textureBytes() int {
-	if s.canvas == nil {
+	if s.png == nil {
 		return 0
 	}
-	return s.canvas.List.TileBytes()
+	b := s.png.Bounds()
+	return b.Dx() * b.Dy() * 4
 }
 
-func (s *figureState) drop() { s.canvas, s.job = nil, 0 }
+func (s *figureState) drop() { s.png, s.pngData = nil, nil }
 
 func (t *Transcript) trimTextures(limit int) {
 	total := 0
@@ -397,7 +358,7 @@ func (t *Transcript) figureStatus(f *frame, s *figureState, kind figure.Kind, so
 	switch {
 	case failed:
 		text = messages.ReaderFigureFailed(kind.String(), s.err.Error())
-	case s.waiting && s.canvas == nil:
+	case s.waiting && s.png == nil:
 		text = "Waiting to render"
 	}
 	t.figureStatusClicks(f, s, kind, source)
@@ -409,16 +370,13 @@ func (t *Transcript) figureStatus(f *frame, s *figureState, kind figure.Kind, so
 			}
 			return chrome.DrawText(gtx, f.env.Shaper, caption(c), text)
 		})}
-		if s.canvas != nil {
+		if s.png != nil {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return t.figureToggle(gtx, s, "Show figure", func() { s.source = false })
 			}))
 		}
 		if failed {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if t.deps.Figures.Supervisor.Paused() {
-					return t.ctrl.formButton(gtx, &s.resume, "Resume rendering", false)
-				}
 				return t.ctrl.formButton(gtx, &s.retry, "Retry", false)
 			}))
 		}
@@ -428,13 +386,8 @@ func (t *Transcript) figureStatus(f *frame, s *figureState, kind figure.Kind, so
 
 func (t *Transcript) figureStatusClicks(f *frame, s *figureState, kind figure.Kind, source string) {
 	if s.retry.Clicked(f.gtx) {
-		s.err, s.canvas = nil, nil
-		t.renderFigure(f, s, kind, source, true)
-	}
-	if s.resume.Clicked(f.gtx) {
-		t.deps.Figures.Supervisor.Resume()
-		s.err = nil
-		t.renderFigure(f, s, kind, source, true)
+		s.err, s.png, s.pngData, s.waiting = nil, nil, nil, false
+		t.retryFigure(s.key)
 	}
 }
 
@@ -460,17 +413,28 @@ func (t *Transcript) figureToggle(gtx layout.Context, s *figureState, name strin
 
 func (t *Transcript) drawFigure(f *frame, s *figureState, kind figure.Kind, source string) layout.Dimensions {
 	gtx := f.gtx
-	natural := s.canvas.List.Width * gtx.Metric.PxPerDp
+	bounds := s.png.Bounds()
+	wPx, hPx := float32(bounds.Dx()), float32(bounds.Dy())
 	fit := float32(1)
-	if natural > float32(f.column) && natural > 0 {
-		fit = float32(f.column) / natural
+	if wPx > float32(f.column) && wPx > 0 {
+		fit = float32(f.column) / wPx
 	}
-	s.canvas.Zoom = fit * float32(s.zoom.factor())
+	scale := fit * float32(s.zoom.factor())
+	size := image.Pt(int(wPx*scale+0.5), int(hPx*scale+0.5))
 	stack := op.Offset(image.Pt(0, f.y)).Push(gtx.Ops)
 	dims := s.zoom.clipped(gtx, f.column, func(gtx layout.Context) layout.Dimensions {
 		semantic.LabelOp(messages.ReaderFigure(kind.String())).Add(gtx.Ops)
-		semantic.DescriptionOp(firstLine(source)).Add(gtx.Ops)
-		return s.canvas.Layout(gtx)
+		if s.accessible != "" {
+			semantic.DescriptionOp(s.accessible).Add(gtx.Ops)
+		} else {
+			semantic.DescriptionOp(firstLine(source)).Add(gtx.Ops)
+		}
+		defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
+		tr := op.Affine(f32.AffineId().Scale(f32.Point{}, f32.Pt(scale, scale))).Push(gtx.Ops)
+		paint.NewImageOp(s.png).Add(gtx.Ops)
+		paint.PaintOp{}.Add(gtx.Ops)
+		tr.Pop()
+		return layout.Dimensions{Size: size}
 	})
 	stack.Pop()
 	actions := f.stackAt(dims.Size.Y, func(gtx layout.Context) layout.Dimensions {
@@ -490,7 +454,7 @@ func (t *Transcript) drawFigure(f *frame, s *figureState, kind figure.Kind, sour
 				})
 			}),
 		}
-		if t.deps.CopyImage != nil {
+		if t.deps.CopyImage != nil && s.pngData != nil {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				if s.image.Clicked(gtx) && t.pendingImageCopy == nil {
 					t.startFigureCopy(s, gtx.Metric.PxPerDp)
@@ -502,10 +466,10 @@ func (t *Transcript) drawFigure(f *frame, s *figureState, kind figure.Kind, sour
 		}
 		children = append(children,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return t.figureButton(gtx, &s.svg, "Save SVG", func() { t.saveDiagram(s.canvas.List, ".svg", 0) })
-			}),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return t.figureButton(gtx, &s.png, "Save PNG", func() { t.saveDiagram(s.canvas.List, ".png", gtx.Metric.PxPerDp) })
+				return t.figureButton(gtx, &s.pngSave, "Save PNG", func() {
+					link := t.linkFor(f.row.entry.Thread)
+					t.startPNGSave(messages.ReaderFigureExport("png"), "figure.png", gtx.Metric.PxPerDp, figureRasterAt(t.deps.Call, link, s.params))
+				})
 			}),
 		)
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -571,7 +535,14 @@ func (t *Transcript) zoomButton(click *form.Control, name string, disabled bool,
 }
 
 func (t *Transcript) copySource(gtx layout.Context, f *frame, what string) {
-	if err := f.row.doc.CopySource(gtx.Source, f.ref.Block); err != nil {
+	doc := f.row.doc
+	var err error
+	if _, typed := doc.Typed(); typed {
+		err = doc.CopySourcePaged(context.Background(), t.pagerFor(f.row.entry.Thread), gtx.Source, f.ref.Block)
+	} else {
+		err = doc.CopySource(gtx.Source, f.ref.Block)
+	}
+	if err != nil {
 		t.notice = messages.ReaderCopyFailed(err.Error())
 		return
 	}
@@ -580,7 +551,7 @@ func (t *Transcript) copySource(gtx layout.Context, f *frame, what string) {
 
 func (t *Transcript) saveSource(f *frame, what, name string) {
 	var source strings.Builder
-	if err := f.row.doc.WriteSource(f.ref.Block, &source); err != nil {
+	if err := t.writeBlockSource(context.Background(), f.row, f.ref.Block, &source); err != nil {
 		t.notice = messages.ReaderExportFailed(err.Error())
 		return
 	}
@@ -621,23 +592,58 @@ func firstLine(s string) string {
 }
 
 func (t *Transcript) formula(f *frame, b document.Block) (layout.Dimensions, bool) {
-	if !t.mathReady() || b.Key.Provisional {
+	if b.Key.Provisional {
 		return layout.Dimensions{}, false
 	}
 	s := t.figureState(b)
+	s.seen = t.figureClock
 	if f.ref.Row > 0 {
-		return layout.Dimensions{}, s.formula != nil
+		return layout.Dimensions{}, s.png != nil || s.formula != nil
 	}
 	source := b.Projection.Text
-	if s.formula == nil && s.err == nil {
-		s.formula, s.err = t.mathLayout(source, displaySize(f.gtx), true)
+	if dims, handled := t.formulaFigureAsset(f, b, s, source); handled {
+		return dims, true
 	}
-	if s.err != nil {
-		f.stack(func(gtx layout.Context) layout.Dimensions {
-			return chrome.DrawText(gtx, f.env.Shaper, caption(t.palette.FailedText), messages.ReaderFormulaFailed(s.err.Error()))
-		})
+	if !t.mathReady() || !t.formulaLayout(f, s, source) {
 		return layout.Dimensions{}, false
 	}
+	return t.drawFormulaVector(f, s, source), true
+}
+
+func (t *Transcript) formulaFigureAsset(f *frame, b document.Block, s *figureState, source string) (layout.Dimensions, bool) {
+	if b.Key.BlockID == "" {
+		return layout.Dimensions{}, false
+	}
+	key, reply, settled := t.figureAsset(f, b, "math", nil, true)
+	_, s.params = t.figureFetchKey(f, b, "math", nil, true)
+	s.key = key
+	s.waiting = !settled
+	if settled && reply.err == nil && reply.img != nil {
+		s.png, s.pngData, s.baseline, s.accessible, s.err = reply.img, reply.data, reply.baseline, reply.accessible, nil
+		return t.drawFormulaPNG(f, s, source), true
+	}
+	if !settled {
+		dims := f.stack(func(gtx layout.Context) layout.Dimensions {
+			return chrome.DrawText(gtx, f.env.Shaper, caption(t.palette.Dim), messages.ReaderRendering("math"))
+		})
+		return layout.Dimensions{Size: image.Pt(f.column, dims.Size.Y)}, true
+	}
+	s.err = nil
+	return layout.Dimensions{}, false
+}
+
+func (t *Transcript) formulaLayout(f *frame, s *figureState, source string) bool {
+	if s.formula == nil {
+		lay, err := t.mathLayout(source, displaySize(f.gtx), true)
+		if err != nil {
+			return false
+		}
+		s.formula = lay
+	}
+	return true
+}
+
+func (t *Transcript) drawFormulaVector(f *frame, s *figureState, source string) layout.Dimensions {
 	gtx := f.gtx
 	size := image.Pt(int(s.formula.Width+0.5), int(s.formula.Ascent+s.formula.Descent+0.5))
 	stack := op.Offset(image.Pt(0, f.y)).Push(gtx.Ops)
@@ -659,7 +665,7 @@ func (t *Transcript) formula(f *frame, b document.Block) (layout.Dimensions, boo
 				return t.figureButton(gtx, &s.svg, "Save SVG", func() { t.saveFormula(source, ".svg", 0) })
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return t.figureButton(gtx, &s.png, "Save PNG", func() { t.saveFormula(source, ".png", gtx.Metric.PxPerDp) })
+				return t.figureButton(gtx, &s.pngSave, "Save PNG", func() { t.saveFormula(source, ".png", gtx.Metric.PxPerDp) })
 			}),
 		}
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -669,7 +675,56 @@ func (t *Transcript) formula(f *frame, b document.Block) (layout.Dimensions, boo
 			}),
 		)
 	})
-	return layout.Dimensions{Size: image.Pt(f.column, size.Y+actions)}, true
+	return layout.Dimensions{Size: image.Pt(f.column, size.Y+actions)}
+}
+
+func (t *Transcript) drawFormulaPNG(f *frame, s *figureState, source string) layout.Dimensions {
+	gtx := f.gtx
+	bounds := s.png.Bounds()
+	wPx, hPx := float32(bounds.Dx()), float32(bounds.Dy())
+	fit := float32(1)
+	if wPx > float32(f.column) && wPx > 0 {
+		fit = float32(f.column) / wPx
+	}
+	scale := fit * float32(s.zoom.factor())
+	size := image.Pt(int(wPx*scale+0.5), int(hPx*scale+0.5))
+	stack := op.Offset(image.Pt(0, f.y)).Push(gtx.Ops)
+	s.zoom.clipped(gtx, f.column, func(gtx layout.Context) layout.Dimensions {
+		semantic.LabelOp(messages.ReaderFormula(source)).Add(gtx.Ops)
+		if s.accessible != "" {
+			semantic.DescriptionOp(s.accessible).Add(gtx.Ops)
+		}
+		defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
+		tr := op.Affine(f32.AffineId().Scale(f32.Point{}, f32.Pt(scale, scale))).Push(gtx.Ops)
+		paint.NewImageOp(s.png).Add(gtx.Ops)
+		paint.PaintOp{}.Add(gtx.Ops)
+		tr.Pop()
+		return layout.Dimensions{Size: size}
+	})
+	stack.Pop()
+	actions := f.stackAt(size.Y, func(gtx layout.Context) layout.Dimensions {
+		children := []layout.FlexChild{
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return t.figureButton(gtx, &s.copy, "Copy TeX", func() { t.copySource(gtx, f, "TeX source") })
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return t.figureButton(gtx, &s.save, "Save source", func() { t.saveSource(f, "TeX source", "formula.tex") })
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return t.figureButton(gtx, &s.pngSave, "Save PNG", func() {
+					link := t.linkFor(f.row.entry.Thread)
+					t.startPNGSave(messages.ReaderFormulaExport("png"), "formula.png", gtx.Metric.PxPerDp, figureRasterAt(t.deps.Call, link, s.params))
+				})
+			}),
+		}
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return layout.Flex{}.Layout(gtx, children...) }),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Flex{}.Layout(gtx, t.panButtons(gtx, &s.zoom, " formula")...)
+			}),
+		)
+	})
+	return layout.Dimensions{Size: image.Pt(f.column, size.Y+actions)}
 }
 
 func (t *Transcript) mathReady() bool {

@@ -205,6 +205,7 @@ linters:
             - "github.com/gosuda/dalgona/internal/dal/completion$"
             - "github.com/gosuda/dalgona/internal/dal/textinput$"
             - "github.com/gosuda/dalgona/internal/dal/diagram$"
+            - "github.com/gosuda/dalgona/internal/dal/document$"
             - "github.com/gosuda/dalgona/internal/uilanguage$"
         diagram-boundary:
           list-mode: lax
@@ -212,17 +213,18 @@ linters:
             - "**/internal/dal/diagram/**"
           deny:
             - pkg: "github.com/gosuda/dalgona/internal/"
-              desc: internal/dal/diagram may import only internal/dal/svgrender among module-internal packages
+              desc: internal/dal/diagram may import only internal/dal/svgrender and internal/dal/diagramtheme among module-internal packages
             - pkg: "github.com/gosuda/dalgona/llm$"
-              desc: internal/dal/diagram may import only internal/dal/svgrender among module-internal packages
+              desc: internal/dal/diagram may import only internal/dal/svgrender and internal/dal/diagramtheme among module-internal packages
             - pkg: "github.com/gosuda/dalgona/llm/"
-              desc: internal/dal/diagram may import only internal/dal/svgrender among module-internal packages
+              desc: internal/dal/diagram may import only internal/dal/svgrender and internal/dal/diagramtheme among module-internal packages
             - pkg: "github.com/gosuda/dalgona/llmstub$"
-              desc: internal/dal/diagram may import only internal/dal/svgrender among module-internal packages
+              desc: internal/dal/diagram may import only internal/dal/svgrender and internal/dal/diagramtheme among module-internal packages
             - pkg: "github.com/zkrebbekx/go-mermaid/raster"
               desc: rasterize go-mermaid SVG through internal/dal/svgrender, never go-mermaid/raster
           allow:
             - "github.com/gosuda/dalgona/internal/dal/svgrender$"
+            - "github.com/gosuda/dalgona/internal/dal/diagramtheme$"
         svgrender-leaf:
           list-mode: lax
           files:
@@ -259,9 +261,9 @@ linters:
             - "github.com/gosuda/dalgona/internal/dalgona/client$"
             - "github.com/gosuda/dalgona/internal/dal/textinput$"
             - "github.com/gosuda/dalgona/internal/dal/svgrender$"
+            - "github.com/gosuda/dalgona/internal/fontfaces$"
             - "github.com/gosuda/dalgona/internal/uilanguage$"
             - "github.com/gosuda/dalgona/internal/dalgona/gui"
-            - "github.com/gosuda/dalgona/internal/figuremath$"
         native-form:
           files:
             - "**/internal/dalgona/gui/form/**"
@@ -335,7 +337,7 @@ linters:
             - "github.com/gosuda/dalgona/internal/dalgona/gui"
             - "github.com/gosuda/dalgona/internal/dal/config$"
             - "github.com/gosuda/dalgona/internal/dalgona/doctor$"
-            - "github.com/gosuda/dalgona/internal/figuremath$"
+            - "github.com/gosuda/dalgona/internal/fontfaces$"
         gui-root-test-imports:
           list-mode: lax
           files:
@@ -358,7 +360,6 @@ linters:
             - "github.com/gosuda/dalgona/internal/dalgona/doctor$"
             - "github.com/gosuda/dalgona/internal/dal/app$"
             - "github.com/gosuda/dalgona/internal/dal/rpcserver$"
-            - "github.com/gosuda/dalgona/internal/figuremath$"
         vtstate-leaf:
           files:
             - "**/internal/dalgona/vtstate/**"

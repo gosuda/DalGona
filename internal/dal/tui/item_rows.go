@@ -298,13 +298,10 @@ func (m *model) renderItem(item rpc.Item, level string) []string {
 	case "userMessage":
 		return m.renderPrompt(markKeywords(item.Text, sanitizedSpans(raw, item.Text, spansOf(item.Keywords)), m.screen.theme))
 	case "agentMessage":
-		if strings.TrimSpace(item.Text) == "" {
-			return nil
+		if doc := m.docByItem(item.ID); doc != nil {
+			return m.documentTailRowsSource(doc.tail, doc.source)
 		}
-		if len(item.Text) > markdownFrameBytes {
-			return append(strings.Split(item.Text, "\n"), "")
-		}
-		return append(textLines(m.renderMarkdown(item.Text)), "")
+		return nil
 	case "commandExecution":
 		return m.renderRow(m.commandRow(item, level))
 	case "fileChange":

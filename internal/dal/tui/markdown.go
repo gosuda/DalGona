@@ -1,264 +1,720 @@
 package tui
 
 import (
-	"bytes"
-	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
-	"sync"
 
-	tea "charm.land/bubbletea/v2"
-	"charm.land/glamour/v2/ansi"
-	"charm.land/glamour/v2/styles"
-	xansi "github.com/charmbracelet/x/ansi"
-	"github.com/yuin/goldmark"
+	"github.com/gosuda/marksani"
+	marksanimath "github.com/gosuda/marksani/math"
+	"github.com/gosuda/marksani/termmath"
 )
 
-const markdownFrameBytes = 2 << 10
-
-var markdownRenderers sync.Map
-
-type mdKey struct {
-	width int
-	theme theme
+func (m *model) contentWidth() int {
+	return max(1, terminalWidth(m.screen.width)-len(rowGutter))
 }
 
-func paletteHex(t theme, r role) string {
-	return fmt.Sprintf("#%06X", palettes[t.name][r])
+func (m *model) documentBlockRows(block marksani.Block) []string {
+	return m.documentBlockRowsSource(block, "")
 }
 
-func markdownStyle(t theme) ansi.StyleConfig {
-	if !t.hasTextColour() {
-		cfg := styles.NoTTYStyleConfig
-		cfg.Strong, cfg.Emph = styles.DarkStyleConfig.Strong, styles.DarkStyleConfig.Strong
-		return cfg
-	}
-	cfg := styles.DarkStyleConfig
-	text := t.markdownColour(roleText)
-	dim := t.markdownColour(roleDim)
-	faint := t.markdownColour(roleFaint)
-	accent := t.markdownColour(roleAccentText)
-	bold := true
-	for _, heading := range []*ansi.StyleBlock{&cfg.H1, &cfg.H2, &cfg.H3, &cfg.H4, &cfg.H5, &cfg.H6} {
-		heading.Color = &text
-		heading.BackgroundColor = nil
-	}
-	cfg.H1.Prefix = ""
-	cfg.H1.Suffix = ""
-	cfg.Document.Color = &text
-	cfg.Heading.Color = &text
-	cfg.Heading.Bold = &bold
-	cfg.Link.Color = &accent
-	cfg.LinkText.Color = &accent
-	cfg.Image.Color = &accent
-	cfg.ImageText.Color = &dim
-	cfg.HorizontalRule.Color = &faint
-	cfg.BlockQuote.Color = &dim
-	cfg.HTMLBlock.Color = &dim
-	cfg.HTMLSpan.Color = &dim
-	cfg.Code = ansi.StyleBlock{Color: &text, Bold: &bold}
-	cfg.CodeBlock = ansi.StyleCodeBlock{Color: &text, Margin: cfg.CodeBlock.Margin}
-	return cfg
-}
-
-func (m *model) markdownKey() mdKey {
-	return mdKey{width: terminalWidth(m.screen.width), theme: m.screen.theme}
-}
-
-func (k mdKey) rendererPool() *sync.Pool {
-	pool, ok := markdownRenderers.Load(k)
-	if !ok {
-		pool, _ = markdownRenderers.LoadOrStore(k, new(sync.Pool))
-	}
-	return pool.(*sync.Pool)
-}
-
-func (k mdKey) render(text string) string {
-	pool := k.rendererPool()
-	renderer, _ := pool.Get().(goldmark.Markdown)
-	if renderer == nil {
-		renderer = k.renderer()
-	}
-	defer pool.Put(renderer)
-	return k.theme.legibleMarkdown(renderWith(renderer, text))
-}
-
-func (m *model) renderMarkdown(text string) string {
-	key := m.markdownKey()
-	renderer, ok := m.out.markdown[key]
-	if !ok {
-		renderer = key.renderer()
-		m.out.markdown[key] = renderer
-	}
-	return key.theme.legibleMarkdown(renderWith(renderer, text))
-}
-
-const maxMarkdownNesting = 32
-
-var (
-	markdownMarker = regexp.MustCompile(`^(?:>|(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$))`)
-	fenceBullet    = regexp.MustCompile(`[-+*]|[0-9]{1,9}[.)]`)
-)
-
-type markdownContext struct {
-	listIndent    int
-	fence, prefix string
-}
-
-func (c *markdownContext) insideFence(line string) bool {
-	if c.fence == "" {
-		return false
-	}
-	body, ok := strings.CutPrefix(line, c.prefix)
-	if !ok {
-		if strings.Trim(line, " \t") == "" && !strings.Contains(c.prefix, ">") {
-			return true
-		}
-		c.fence = ""
-		return false
-	}
-	if len(body)-len(strings.TrimLeft(body, " ")) <= 3 && closesFence(body, c.fence) {
-		c.fence = ""
-	}
-	return true
-}
-
-func (c *markdownContext) openFence(prefix, body string) {
-	mark, ok := fenceOpener(body)
-	if !ok || mark[0] == '`' && strings.Contains(body[len(mark):], "`") {
-		return
-	}
-	c.fence = mark
-	c.prefix = fenceBullet.ReplaceAllStringFunc(prefix, func(bullet string) string {
-		return strings.Repeat(" ", len(bullet))
-	})
-	if !strings.HasSuffix(prefix, ">") && len(c.prefix) < c.listIndent {
-		c.prefix += strings.Repeat(" ", c.listIndent-len(c.prefix))
-	}
-}
-
-func markdownIndent(line string) (string, int) {
-	body := strings.TrimLeft(line, " \t")
-	gap := line[:len(line)-len(body)]
-	return body, len(gap) + 3*strings.Count(gap, "\t")
-}
-
-func (c *markdownContext) listPadding(marker, rest string, indent int) {
-	if marker == "" || marker == ">" {
-		if indent < c.listIndent {
-			c.listIndent = 0
-		}
-		return
-	}
-	_, gap := markdownIndent(rest)
-	if gap == 0 || gap > 4 {
-		gap = 1
-	}
-	c.listIndent = indent + len(marker) + gap
-}
-
-func (c *markdownContext) excessive(line string) bool {
-	depth, padding := 0, c.listIndent
-	for rest := line; ; padding = 1 {
-		body, indent := markdownIndent(rest)
-		if indent >= padding+4 {
-			return false
-		}
-		marker := strings.TrimRight(markdownMarker.FindString(body), " \t")
-		if depth == 0 {
-			c.listPadding(marker, body[len(marker):], indent)
-		}
-		if marker == "" {
-			c.openFence(line[:len(line)-len(rest)], body)
-			return false
-		}
-		depth += 1 + indent/2
-		if depth > maxMarkdownNesting {
-			return true
-		}
-		rest = body[len(marker):]
-	}
-}
-
-func renderWith(renderer goldmark.Markdown, text string) string {
-	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
-	var context markdownContext
-	var parts []string
-	start, cursor, pos := 0, 0, 0
-	excessive := false
-	for raw := range strings.Lines(text) {
-		line := strings.TrimSuffix(raw, "\n")
-		end := pos
-		pos += len(raw)
-		if context.insideFence(line) {
+func (m *model) documentBlockRowsSource(block marksani.Block, source string) []string {
+	rows := m.blockContentRows(block, m.contentWidth())
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row == "" {
+			out = append(out, "")
 			continue
 		}
-		if strings.Trim(line, " \t") != "" {
-			excessive = context.excessive(line) || excessive
+		out = append(out, rowGutter+row)
+	}
+	return out
+}
+
+func (m *model) documentTailRows(blocks []marksani.Block) []string {
+	return m.documentTailRowsSource(blocks, "")
+}
+
+func (m *model) documentTailRowsSource(blocks []marksani.Block, source string) []string {
+	width := m.contentWidth()
+	var rows []string
+	for _, block := range blocks {
+		content := m.blockContentRows(block, width)
+		if len(content) == 0 {
 			continue
 		}
-		if excessive {
-			parts = appendMarkdown(parts, renderer, text[cursor:start])
-			parts = append(parts, sanitizeText(text[start:end-1]))
-			cursor = pos
+		if len(rows) > 0 {
+			rows = append(rows, "")
 		}
-		start, excessive = pos, false
+		rows = append(rows, content...)
 	}
-	switch {
-	case excessive:
-		parts = appendMarkdown(parts, renderer, text[cursor:start])
-		parts = append(parts, sanitizeText(text[start:]))
-	case parts == nil:
-		return renderGlamour(renderer, text)
-	default:
-		parts = appendMarkdown(parts, renderer, text[cursor:])
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row == "" {
+			out = append(out, "")
+			continue
+		}
+		out = append(out, rowGutter+row)
 	}
-	return strings.Join(parts, "\n\n")
+	return out
 }
 
-func appendMarkdown(parts []string, renderer goldmark.Markdown, source string) []string {
-	if strings.Trim(source, " \t\n") != "" {
-		parts = append(parts, renderGlamour(renderer, strings.Trim(source, "\n")))
+func (m *model) blockContentRows(block marksani.Block, width int) []string {
+	width = max(1, width)
+	if rows, handled := m.leafBlockRows(block, width); handled {
+		return rows
 	}
-	return parts
+	return m.compositeBlockRows(block, width)
 }
 
-func renderGlamour(renderer goldmark.Markdown, text string) string {
-	var rendered bytes.Buffer
-	if err := renderer.Convert([]byte(text), &rendered); err != nil {
-		return markdownUnavailable(err, text)
+func (m *model) leafBlockRows(block marksani.Block, width int) ([]string, bool) {
+	switch block.Kind {
+	case marksani.Paragraph, marksani.Literal:
+		return m.inlineLines(block.Runs, width), true
+	case marksani.Heading:
+		return m.headingLines(block.Runs, width), true
+	case marksani.Rule:
+		return []string{m.ruleRow(width)}, true
+	case marksani.CodeBlock:
+		return m.codeBlockRows(block, width), true
+	case marksani.Formula:
+		return m.formulaBlockRows(block, width), true
+	case marksani.Diagram:
+		return m.diagramBlockRows(block, width), true
+	case marksani.Trivia:
+		return nil, true
+	case marksani.Quote, marksani.UnorderedList, marksani.OrderedList, marksani.ListItem, marksani.Table, marksani.TableHeader, marksani.TableRow, marksani.TableCell:
+		return nil, false
 	}
-	rows := markdownRows(rendered.String())
-	if len(rows) == 1 && strings.HasPrefix(text, "\t") {
-		if body, ok := strings.CutPrefix(rows[0], "    "); ok && body == text[1:] {
-			return text
+	return nil, false
+}
+
+func (m *model) compositeBlockRows(block marksani.Block, width int) []string {
+	switch block.Kind {
+	case marksani.Quote:
+		return m.quoteRows(block, width)
+	case marksani.UnorderedList, marksani.OrderedList:
+		return m.listRowsMode(block, width, block.Kind == marksani.OrderedList)
+	case marksani.ListItem:
+		return m.tightListItemRows(block, "", width)
+	case marksani.Table:
+		return m.tableRows(block, width)
+	case marksani.TableHeader, marksani.TableRow, marksani.TableCell:
+		return m.unknownBlockRows(block, width)
+	case marksani.Paragraph, marksani.Heading, marksani.Rule, marksani.CodeBlock, marksani.Formula, marksani.Diagram, marksani.Literal, marksani.Trivia:
+		return m.unknownBlockRows(block, width)
+	}
+	return m.unknownBlockRows(block, width)
+}
+
+func (m *model) ruleRow(width int) string {
+	ch := "─"
+	if m.iconSet().ascii {
+		ch = "-"
+	}
+	return m.subtleText(strings.Repeat(ch, min(width, 48)))
+}
+
+func (m *model) quoteRows(block marksani.Block, width int) []string {
+	bar := "│ "
+	if m.iconSet().ascii {
+		bar = "| "
+	}
+	inner := max(1, width-m.screen.cells(bar))
+	var out []string
+	for _, child := range block.Children {
+		rows := m.blockContentRows(child, inner)
+		if len(rows) == 0 {
+			continue
+		}
+		if len(out) > 0 {
+			out = append(out, m.subtleText(strings.TrimRight(bar, " ")))
+		}
+		for _, row := range rows {
+			if row == "" {
+				out = append(out, m.subtleText(strings.TrimRight(bar, " ")))
+				continue
+			}
+			out = append(out, m.subtleText(bar)+row)
 		}
 	}
-	return strings.Join(rows, "\n")
+	if len(out) == 0 {
+		return m.inlineLines(block.Runs, width)
+	}
+	return out
 }
 
-func markdownRows(rendered string) []string {
-	rows := strings.Split(rendered, "\n")
+func (m *model) listRowsMode(block marksani.Block, width int, ordered bool) []string {
+	var out []string
+	for i, item := range block.Children {
+		marker := m.listMarker(block, item, i, ordered)
+		var rows []string
+		if block.Tight {
+			rows = m.tightListItemRows(item, marker, width)
+		} else {
+			rows = m.looseListItemRows(item, marker, width)
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		if len(out) > 0 && !block.Tight {
+			out = append(out, "")
+		}
+		out = append(out, rows...)
+	}
+	if len(out) == 0 {
+		return m.inlineLines(block.Runs, width)
+	}
+	return out
+}
+
+func (m *model) listMarker(block marksani.Block, item marksani.Block, index int, ordered bool) string {
+	if item.Task != "" {
+		if m.iconSet().ascii {
+			if item.Task == marksani.TaskDone {
+				return "[x] "
+			}
+			return "[ ] "
+		}
+		if item.Task == marksani.TaskDone {
+			return "☑ "
+		}
+		return "☐ "
+	}
+	if !ordered {
+		if m.iconSet().ascii {
+			return "- "
+		}
+		return "• "
+	}
+	start := block.StartNumber
+	if start < 1 {
+		start = 1
+	}
+	return strconv.Itoa(start+index) + ". "
+}
+
+func (m *model) tightListItemRows(item marksani.Block, marker string, width int) []string {
+	return m.listItemRowsMode(item, marker, width, true)
+}
+
+func (m *model) looseListItemRows(item marksani.Block, marker string, width int) []string {
+	return m.listItemRowsMode(item, marker, width, false)
+}
+
+func (m *model) listItemRowsMode(item marksani.Block, marker string, width int, tight bool) []string {
+	markerCells := m.screen.cells(marker)
+	inner := max(1, width-markerCells)
+	padding := strings.Repeat(" ", markerCells)
+	var out []string
+	if len(item.Children) == 0 {
+		out = appendListItemRows(out, m.inlineLines(item.Runs, inner), marker, padding)
+		return out
+	}
+	for _, child := range item.Children {
+		rows := m.blockContentRows(child, inner)
+		if len(out) > 0 && !tight && len(rows) > 0 {
+			out = append(out, "")
+		}
+		out = appendListItemRows(out, rows, marker, padding)
+	}
+	return out
+}
+
+func appendListItemRows(out []string, rows []string, marker, padding string) []string {
 	for i, row := range rows {
-		rows[i] = trimPadding(row)
+		prefix := padding
+		if i == 0 && len(out) == 0 {
+			prefix = marker
+		}
+		if row == "" {
+			out = append(out, "")
+			continue
+		}
+		out = append(out, prefix+row)
 	}
-	for len(rows) > 0 && strings.TrimSpace(xansi.Strip(rows[0])) == "" {
-		rows = rows[1:]
-	}
-	for len(rows) > 0 && strings.TrimSpace(xansi.Strip(rows[len(rows)-1])) == "" {
-		rows = rows[:len(rows)-1]
-	}
-	return rows
+	return out
 }
 
-func markdownUnavailable(err error, text string) string {
-	return "markdown unavailable: " + err.Error() + "\n" + text
+func runsPlainText(runs []marksani.Run) string {
+	var out strings.Builder
+	for _, run := range runs {
+		switch run.Kind {
+		case marksani.SoftBreak:
+			out.WriteString(" ")
+		case marksani.HardBreak:
+			out.WriteString("\n")
+		case marksani.Text, marksani.InlineCode, marksani.Image, marksani.InlineFormula:
+			out.WriteString(run.Text)
+		default:
+			out.WriteString(run.Text)
+		}
+	}
+	return out.String()
 }
 
-var rowPadding = regexp.MustCompile(`(?:[ \t]|\x1b\[[0-9;]*m)+$`)
+func (m *model) codeBlockRows(block marksani.Block, width int) []string {
+	var out []string
+	fenced := block.Fence != ""
+	if fenced {
+		for _, row := range m.screen.wrap(m.subtleText("```"+sanitizeText(block.Language)), width) {
+			out = append(out, trimRowEnd(row))
+		}
+	}
+	if text := runsPlainText(block.Runs); text != "" {
+		for line := range strings.SplitSeq(text, "\n") {
+			styled := m.highlightCodeLine(sanitizeText(line))
+			out = append(out, m.screen.wrap(styled, width)...)
+		}
+	}
+	if block.Fence == marksani.ClosedFence {
+		out = append(out, m.subtleText("```"))
+	}
+	return out
+}
 
-func trimPadding(row string) string {
-	pad := rowPadding.FindStringIndex(row)
+var codeKeywords = map[string]bool{
+	"as": true, "async": true, "await": true, "break": true, "case": true,
+	"chan": true, "class": true, "const": true, "continue": true, "defer": true,
+	"def": true, "default": true, "delete": true, "do": true, "else": true,
+	"end": true, "except": true, "false": true, "fallthrough": true, "fn": true,
+	"for": true, "from": true, "func": true, "go": true, "goto": true, "if": true,
+	"import": true, "in": true, "instanceof": true, "interface": true, "let": true,
+	"map": true, "mut": true, "new": true, "nil": true, "None": true, "null": true,
+	"of": true, "package": true, "pub": true, "range": true, "return": true,
+	"select": true, "self": true, "struct": true, "switch": true, "then": true,
+	"this": true, "true": true, "type": true, "typeof": true, "var": true,
+	"while": true, "with": true, "yield": true, "False": true, "True": true,
+}
+
+func (m *model) highlightCodeLine(line string) string {
+	if line == "" {
+		return ""
+	}
+	th := m.screen.theme
+	var out strings.Builder
+	for i := 0; i < len(line); {
+		rest := line[i:]
+		if codeCommentStart(line, i) {
+			out.WriteString(th.paintSubtle(codeCommentText(rest)))
+			break
+		}
+		rendered, next := m.highlightCodeToken(line, i)
+		out.WriteString(rendered)
+		i = next
+	}
+	return out.String()
+}
+
+func codeCommentStart(line string, i int) bool {
+	rest := line[i:]
+	return strings.HasPrefix(rest, "//") || strings.HasPrefix(rest, "/*") || line[i] == '#' && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t')
+}
+
+func (m *model) highlightCodeToken(line string, i int) (string, int) {
+	th := m.screen.theme
+	switch c := line[i]; {
+	case codeQuoteByte(c):
+		end := codeStringEnd(line, i)
+		return th.paint(roleText, line[i:end]), end
+	case codeDigitByte(c):
+		end := codeNumberEnd(line, i)
+		return th.paint(roleDim, line[i:end]), end
+	case codeIdentStartByte(c):
+		return m.highlightIdentToken(line, i)
+	default:
+		return string([]byte{c}), i + 1
+	}
+}
+
+func codeNumberEnd(line string, start int) int {
+	end := start + 1
+	for end < len(line) && codeNumberByte(line[end]) {
+		end++
+	}
+	return end
+}
+
+func (m *model) highlightIdentToken(line string, i int) (string, int) {
+	th := m.screen.theme
+	end := i + 1
+	for end < len(line) && codeIdentByte(line[end]) {
+		end++
+	}
+	word := line[i:end]
+	if codeKeywords[word] {
+		return th.paintBold(roleAccentText, word), end
+	}
+	return m.screen.theme.paint(roleText, word), end
+}
+
+func codeCommentText(rest string) string {
+	if strings.HasPrefix(rest, "/*") {
+		if end := strings.Index(rest[2:], "*/"); end >= 0 {
+			return rest[:end+4]
+		}
+	}
+	return rest
+}
+
+func codeStringEnd(line string, start int) int {
+	quote := line[start]
+	for j := start + 1; j < len(line); j++ {
+		if line[j] == '\\' && quote != '`' {
+			j++
+			continue
+		}
+		if line[j] == quote {
+			return j + 1
+		}
+	}
+	return len(line)
+}
+
+func codeQuoteByte(c byte) bool {
+	return c == '"' || c == '\'' || c == '`'
+}
+
+func codeDigitByte(c byte) bool {
+	return c >= '0' && c <= '9'
+}
+
+func codeIdentStartByte(c byte) bool {
+	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+func codeNumberByte(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '.' || c == '_'
+}
+
+func codeIdentByte(c byte) bool {
+	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+func formulaText(source string) string {
+	if source == "" {
+		return ""
+	}
+	parsed, err := marksanimath.Parse(source)
+	if err != nil {
+		return source
+	}
+	if text := termmath.Linearize(parsed).Text; text != "" {
+		return text
+	}
+	return source
+}
+
+func runFormulaText(run marksani.Run) string {
+	if run.Reason == marksani.ReasonUnclosedFormula {
+		return run.Text
+	}
+	return formulaText(run.Text)
+}
+
+func (m *model) formulaBlockRows(block marksani.Block, width int) []string {
+	source := runsPlainText(block.Runs)
+	if block.Fence == marksani.OpenFence {
+		return m.wrapPlainLines(source, width)
+	}
+	return m.wrapPlainLines(formulaText(source), width)
+}
+
+func (m *model) diagramBlockRows(block marksani.Block, width int) []string {
+	source := runsPlainText(block.Runs)
+	head := "diagram " + sanitizeText(block.Language) + m.iconSet().separator + "source"
+	rows := []string{m.subtleText(head)}
+	return append(rows, m.wrapPlainLines(source, width)...)
+}
+
+func (m *model) wrapPlainLines(text string, width int) []string {
+	var out []string
+	for line := range strings.SplitSeq(sanitizeText(text), "\n") {
+		line = strings.TrimRight(line, " \t")
+		for _, row := range m.screen.wrap(line, width) {
+			out = append(out, trimRowEnd(row))
+		}
+	}
+	return out
+}
+
+func (m *model) unknownBlockRows(block marksani.Block, width int) []string {
+	text := blockPlainText(block)
+	if strings.TrimSpace(text) == "" {
+		text = "[" + string(block.Kind) + "]"
+	}
+	return m.wrapPlainLines(text, width)
+}
+
+type tableCell struct {
+	text  string
+	align marksani.Alignment
+}
+
+func (m *model) tableRows(block marksani.Block, width int) []string {
+	var grid [][]tableCell
+	for _, rowBlock := range block.Children {
+		var row []tableCell
+		for _, cell := range rowBlock.Children {
+			row = append(row, tableCell{text: cellPlainText(cell), align: cell.Align})
+		}
+		if len(row) == 0 && len(rowBlock.Runs) > 0 {
+			row = append(row, tableCell{text: cellPlainText(rowBlock)})
+		}
+		if len(row) > 0 {
+			grid = append(grid, row)
+		}
+	}
+	if len(grid) == 0 {
+		return m.unknownBlockRows(block, width)
+	}
+	widths := m.tableWidths(grid, width)
+	out := make([]string, 0, len(grid))
+	for i, row := range grid {
+		out = append(out, m.tableRowText(row, widths, i == 0))
+	}
+	return out
+}
+
+func cellPlainText(block marksani.Block) string {
+	text := runsPlainText(block.Runs)
+	if text == "" && len(block.Children) > 0 {
+		text = blocksPlainText(block.Children)
+	}
+	return strings.Join(strings.Fields(sanitizeText(text)), " ")
+}
+
+func (m *model) tableWidths(grid [][]tableCell, width int) []int {
+	cols := 0
+	for _, row := range grid {
+		cols = max(cols, len(row))
+	}
+	widths := make([]int, cols)
+	for _, row := range grid {
+		for i, cell := range row {
+			widths[i] = max(widths[i], m.screen.cells(cell.text))
+		}
+	}
+	available := max(cols, width-(cols-1)*3)
+	for total(widths) > available {
+		widest := widestColumn(widths)
+		if widest < 0 {
+			break
+		}
+		widths[widest]--
+	}
+	return widths
+}
+
+func widestColumn(widths []int) int {
+	widest := -1
+	for i, w := range widths {
+		if w > 3 && (widest < 0 || w > widths[widest]) {
+			widest = i
+		}
+	}
+	return widest
+}
+
+func total(values []int) int {
+	sum := 0
+	for _, value := range values {
+		sum += value
+	}
+	return sum
+}
+
+func (m *model) tableRowText(row []tableCell, widths []int, header bool) string {
+	parts := make([]string, 0, len(widths))
+	for i, w := range widths {
+		text := ""
+		var align marksani.Alignment
+		if i < len(row) {
+			text = m.screen.clip(row[i].text, w, "").text
+			align = row[i].align
+		}
+		styled := m.padTableText(text, w, align)
+		if header {
+			styled = m.screen.theme.paintBold(roleText, styled)
+		} else {
+			styled = m.screen.theme.paint(roleText, styled)
+		}
+		parts = append(parts, styled)
+	}
+	return trimRowEnd(strings.Join(parts, m.subtleText(" | ")))
+}
+
+func (m *model) padTableText(text string, width int, align marksani.Alignment) string {
+	gap := width - m.screen.cells(text)
+	if gap <= 0 {
+		return text
+	}
+	switch align {
+	case marksani.AlignRight:
+		return strings.Repeat(" ", gap) + text
+	case marksani.AlignCenter:
+		left := gap / 2
+		return strings.Repeat(" ", left) + text + strings.Repeat(" ", gap-left)
+	case marksani.AlignLeft:
+		return text + strings.Repeat(" ", gap)
+	default:
+		return text + strings.Repeat(" ", gap)
+	}
+}
+
+type inlineSegment struct {
+	text string
+	run  marksani.Run
+}
+
+func (m *model) inlineLines(runs []marksani.Run, width int) []string {
+	return m.inlineLinesMode(runs, width, false)
+}
+
+func (m *model) headingLines(runs []marksani.Run, width int) []string {
+	return m.inlineLinesMode(runs, width, true)
+}
+
+func (m *model) inlineLinesMode(runs []marksani.Run, width int, forceBold bool) []string {
+	var out []string
+	for _, line := range inlineLogicalLines(runs) {
+		out = append(out, m.renderInlineLineMode(line, width, forceBold)...)
+	}
+	return out
+}
+
+func inlineLogicalLines(runs []marksani.Run) [][]inlineSegment {
+	lines := [][]inlineSegment{{}}
+	for _, run := range runs {
+		switch run.Kind {
+		case marksani.SoftBreak:
+			lines[len(lines)-1] = append(lines[len(lines)-1], inlineSegment{text: " ", run: run})
+		case marksani.HardBreak:
+			lines = append(lines, nil)
+		case marksani.Text, marksani.InlineCode, marksani.Image, marksani.InlineFormula:
+			lines = appendInlineLogicalLines(lines, run)
+		default:
+			lines = appendInlineLogicalLines(lines, run)
+		}
+	}
+	return lines
+}
+
+func appendInlineLogicalLines(lines [][]inlineSegment, run marksani.Run) [][]inlineSegment {
+	parts := strings.Split(runDisplayText(run), "\n")
+	for i, part := range parts {
+		if i > 0 {
+			lines = append(lines, nil)
+		}
+		lines[len(lines)-1] = append(lines[len(lines)-1], inlineSegment{text: part, run: run})
+	}
+	return lines
+}
+
+func runDisplayText(run marksani.Run) string {
+	switch run.Kind {
+	case marksani.InlineFormula:
+		return runFormulaText(run)
+	case marksani.Image:
+		if label := sanitizeText(run.Text); label != "" {
+			return label
+		}
+		return "image"
+	case marksani.Text, marksani.InlineCode, marksani.SoftBreak, marksani.HardBreak:
+		return run.Text
+	}
+	return run.Text
+}
+
+func (m *model) renderInlineLineMode(line []inlineSegment, width int, forceBold bool) []string {
+	line = trimInlineLineEnd(line)
+	if len(line) == 0 {
+		return []string{""}
+	}
+	var styled strings.Builder
+	for _, segment := range line {
+		styled.WriteString(m.styledSegmentMode(segment, forceBold))
+	}
+	if styled.Len() == 0 {
+		return []string{""}
+	}
+	var out []string
+	for _, row := range m.screen.wrap(styled.String(), width) {
+		out = append(out, trimRowEnd(row))
+	}
+	return out
+}
+
+func trimInlineLineEnd(line []inlineSegment) []inlineSegment {
+	for len(line) > 0 {
+		last := &line[len(line)-1]
+		last.text = strings.TrimRight(last.text, " \t")
+		if last.text != "" {
+			return line
+		}
+		line = line[:len(line)-1]
+	}
+	return line
+}
+
+func (m *model) styledSegmentMode(segment inlineSegment, forceBold bool) string {
+	text := sanitizeText(segment.text)
+	if text == "" {
+		return ""
+	}
+	switch segment.run.Kind {
+	case marksani.InlineCode:
+		return m.screen.theme.paintBold(roleText, text)
+	case marksani.InlineFormula:
+		return m.screen.theme.paint(roleText, text)
+	case marksani.Image:
+		return m.screen.theme.paintSubtle(text)
+	case marksani.Text, marksani.SoftBreak, marksani.HardBreak:
+		return m.stylePaintMode(text, segment.run, forceBold)
+	}
+	return m.stylePaintMode(text, segment.run, forceBold)
+}
+
+func (m *model) stylePaintMode(text string, run marksani.Run, forceBold bool) string {
+	th := m.screen.theme
+	paintRole := roleText
+	if run.Link != "" {
+		paintRole = roleAccentText
+	}
+	ink := th.codes(paintRole)
+	codes := paintStyleCodes(run, forceBold, th, paintRole, ink)
+	if len(codes) == 0 {
+		return text
+	}
+	return sgr(codes) + text + reset
+}
+
+func paintStyleCodes(run marksani.Run, forceBold bool, th theme, paintRole role, ink []string) []string {
+	var codes []string
+	if wantsBoldPaint(run, forceBold, th, paintRole, len(ink) == 0) {
+		codes = append(codes, "1")
+	}
+	if run.Style&marksani.Emphasis != 0 && th.hasTextColour() {
+		codes = append(codes, "3")
+	}
+	if run.Style&marksani.Strike != 0 && th.hasTextColour() {
+		codes = append(codes, "9")
+	}
+	if (run.Link != "" || run.Style&marksani.Linked != 0) && th.hasTextColour() {
+		codes = append(codes, "4")
+	}
+	codes = append(codes, ink...)
+	return codes
+}
+
+func wantsBoldPaint(run marksani.Run, forceBold bool, th theme, paintRole role, noInk bool) bool {
+	return run.Style&marksani.Strong != 0 || forceBold || (run.Style&marksani.Emphasis != 0 && !th.hasTextColour()) || noInk && (th.fallback[paintRole] || paintRole == roleAccentText || !th.known && paintRole == roleFailedText)
+}
+
+var rowEndPadding = regexp.MustCompile(`(?:[ \t]|\x1b\[[0-9;]*m)+$`)
+
+func trimRowEnd(row string) string {
+	pad := rowEndPadding.FindStringIndex(row)
 	if pad == nil {
 		return row
 	}
@@ -267,58 +723,4 @@ func trimPadding(row string) string {
 		return kept + reset
 	}
 	return kept
-}
-
-func (m *model) renderBlock(b block) []string {
-	if !b.code {
-		return append(textLines(m.renderMarkdown(b.text)), "")
-	}
-	switch b.fence {
-	case fenceBlock:
-		return m.renderFencedBlock(b.text, true)
-	case fenceOpen:
-		if strings.ContainsRune(b.text, '\n') {
-			return m.renderFencedBlock(b.text, false)
-		}
-		return m.openFenceRows(b.text)
-	case fenceClose:
-		return append(m.codeRows(b.text, m.subtleText), "")
-	case fenceNone:
-		if b.text == "" {
-			return []string{""}
-		}
-		return m.codeRows(b.text, nil)
-	}
-	return nil
-}
-
-func (m *model) renderFencedBlock(text string, closed bool) []string {
-	lines := strings.Split(text, "\n")
-	out := m.openFenceRows(lines[0])
-	bodyEnd := len(lines)
-	if closed && len(lines) > 1 {
-		bodyEnd--
-	}
-	for _, line := range lines[1:bodyEnd] {
-		if line == "" {
-			out = append(out, "")
-		} else {
-			out = append(out, m.codeRows(line, nil)...)
-		}
-	}
-	if closed && len(lines) > 1 {
-		out = append(out, m.codeRows(lines[len(lines)-1], m.subtleText)...)
-	}
-	return append(out, "")
-}
-
-func (m *model) commitMarkdown(key string, b block) {
-	if !m.keepEntry(key, append(strings.Split(b.text, "\n"), "")) {
-		return
-	}
-	m.out.held = append(m.out.held, heldCommit{key: key, waiting: true, root: m.linkRoot()})
-	style := m.markdownKey()
-	m.out.launch = append(m.out.launch, m.conn.link.scope(func() tea.Msg {
-		return renderedMsg{key: key, lines: append(textLines(style.render(b.text)), "")}
-	}))
 }

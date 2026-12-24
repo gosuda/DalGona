@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { renderMarkdown } from "#lib/markdown.ts";
 import {
 	activeConcreteTheme,
 	clampDiagramScale,
@@ -188,8 +187,7 @@ describe("renderDiagram svg sanitization", () => {
 		}
 	});
 
-	test("isolates markdown DOMPurify attribute hooks from SVG sanitization", async () => {
-		renderMarkdown("[site](https://example.com)");
+	test("preserves d2 layout classes in SVG sanitization", async () => {
 		const svg = await renderDiagram(
 			"svg",
 			`<svg viewBox="0 0 10 10"><rect class="d2-svg fill-N7" width="10" height="10"/></svg>`,

@@ -3,38 +3,45 @@
   "title": "dalgona.figure.read params",
   "type": "object",
   "required": [
+    "threadId",
+    "itemId",
     "generation",
     "dialectRevision",
-    "item",
     "block",
     "kind",
-    "inputs",
-    "inputsDigest",
-    "sourceDigest",
-    "digest"
+    "inputs"
   ],
   "properties": {
+    "threadId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "itemId": {
+      "type": "string",
+      "minLength": 1
+    },
     "generation": {
-      "type": "integer",
-      "minimum": 0
+      "type": "string",
+      "minLength": 1
     },
     "dialectRevision": {
       "type": "integer",
-      "minimum": 0
-    },
-    "item": {
-      "type": "string",
-      "minLength": 1
+      "minimum": 1
     },
     "block": {
       "type": "string",
       "minLength": 1
     },
+    "runStart": {
+      "type": "integer",
+      "minimum": 0
+    },
     "kind": {
       "enum": [
         "math",
         "mermaid",
-        "d2"
+        "d2",
+        "svg"
       ]
     },
     "inputs": {
@@ -70,18 +77,6 @@
           "type": "boolean"
         }
       }
-    },
-    "inputsDigest": {
-      "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
-    },
-    "sourceDigest": {
-      "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
-    },
-    "digest": {
-      "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
     }
   }
 }

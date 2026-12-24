@@ -210,9 +210,7 @@ func TestCodeScrollSurvivesReplacingAnotherLine(t *testing.T) {
 		if right <= left {
 			t.Fatalf("horizontal scroll did not advance from %d", left)
 		}
-		h.d.mu.Lock()
 		replacement := assistantTurn(strings.Replace(source, "before()", "after()", 1))(h.d)[0]
-		h.d.mu.Unlock()
 		item := replacement.Items[0]
 		item.ItemRevision += "-revised"
 		h.d.event(h.key.Thread, "item/completed", map[string]any{"turnId": replacement.TurnID, "item": item})
@@ -272,9 +270,7 @@ func TestCodeScrollSurvivesOffscreenWideLineAndClampsOnResize(t *testing.T) {
 		}
 
 		h.size.X = 480
-		h.d.mu.Lock()
 		replacement := assistantTurn(strings.Replace(source, wide, "result := 1", 1))(h.d)[0]
-		h.d.mu.Unlock()
 		item := replacement.Items[0]
 		item.ItemRevision += "-short"
 		h.d.event(h.key.Thread, "item/completed", map[string]any{"turnId": replacement.TurnID, "item": item})

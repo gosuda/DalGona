@@ -3,7 +3,6 @@ package rpcserver
 import (
 	"bytes"
 	"context"
-	"encoding/hex"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
@@ -18,14 +17,19 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gosuda/dalgona/internal/dal/agent"
+	"github.com/gosuda/dalgona/internal/dal/agent/event"
+	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/document"
 	"github.com/gosuda/dalgona/internal/dal/figure"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/marksani"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 const (
-	figureTestGeneration = 7
-	figureTestDialect    = 3
+	figureTestThread = "thread-figure"
+	figureTestItem   = "item-1"
 )
 
 var (
@@ -111,7 +115,7 @@ func figureFontBytes(name string) ([]byte, error) {
 	if !ok {
 		return nil, errors.New("locate test file")
 	}
-	path := filepath.Join(filepath.Dir(file), "..", "..", "dalgona", "gui", "platform", "fontfaces", name)
+	path := filepath.Join(filepath.Dir(file), "..", "..", "fontfaces", "fontfaces", name)
 	return os.ReadFile(path)
 }
 
@@ -181,11 +185,9 @@ func figureTestService(t *testing.T) *figure.Service {
 		t.Fatal(err)
 	}
 	return newFigureService(t, figure.Config{
-		Executable:      figureExePath(t),
-		Generation:      figureTestGeneration,
-		DialectRevision: figureTestDialect,
-		MathFont:        mathFont,
-		TextFaces:       [][]byte{textFace},
+		Executable: figureExePath(t),
+		MathFont:   mathFont,
+		TextFaces:  [][]byte{textFace},
 	})
 }
 
@@ -209,11 +211,9 @@ func figureFakeWorkerExe(t *testing.T) string {
 func figureFakeService(t *testing.T, mutate func(*figure.Config)) *figure.Service {
 	t.Helper()
 	cfg := figure.Config{
-		Executable:      figureFakeWorkerExe(t),
-		Generation:      figureTestGeneration,
-		DialectRevision: figureTestDialect,
-		Workers:         1,
-		WaitingCap:      1,
+		Executable: figureFakeWorkerExe(t),
+		Workers:    1,
+		WaitingCap: 1,
 	}
 	if mutate != nil {
 		mutate(&cfg)
@@ -221,25 +221,107 @@ func figureFakeService(t *testing.T, mutate func(*figure.Config)) *figure.Servic
 	return newFigureService(t, cfg)
 }
 
-func sealForFigureRead(svc *figure.Service, req figure.SealRequest) figure.Ref {
-	req.Generation = figureTestGeneration
-	req.DialectRevision = figureTestDialect
-	req.Item = "item-1"
-	return svc.Seal(req)
+func figureBaseParams() rpc.FigureReadParams {
+	return rpc.FigureReadParams{
+		ThreadID: figureTestThread, ItemID: figureTestItem, Generation: figureTestItem,
+		DialectRevision: marksani.DialectRevision, Block: figureTestItem + "#0", Kind: "math",
+		Inputs: rpc.FigureRenderingInputs{Scale: 2},
+	}
 }
 
-func figureParamsFromRef(ref figure.Ref) rpc.FigureReadParams {
+func figureParamsFor(snap document.Snapshot, blockID, kind string, inputs rpc.FigureRenderingInputs, runStart *int) rpc.FigureReadParams {
 	return rpc.FigureReadParams{
-		Generation: ref.Generation, DialectRevision: ref.DialectRevision,
-		Item: ref.Item, Block: ref.Block, Kind: string(ref.Kind),
-		Inputs: rpc.FigureRenderingInputs{
-			Dark: ref.Inputs.Dark, Palette: ref.Inputs.Palette, Scale: ref.Inputs.Scale,
-			MaxCols: ref.Inputs.MaxCols, MaxRows: ref.Inputs.MaxRows, Display: ref.Inputs.Display,
-		},
-		InputsDigest: hex.EncodeToString(ref.InputsDigest[:]),
-		SourceDigest: hex.EncodeToString(ref.SourceDigest[:]),
-		Digest:       hex.EncodeToString(ref.Digest[:]),
+		ThreadID: snap.Key.Thread, ItemID: snap.Key.Item, Generation: snap.Generation,
+		DialectRevision: snap.DialectRevision, Block: blockID, RunStart: runStart,
+		Kind: kind, Inputs: inputs,
 	}
+}
+
+func figureJournalServer(t *testing.T, svc *figure.Service, source string) (*server, document.Snapshot) {
+	t.Helper()
+	r := newRig(t, config.ApprovalYolo)
+	thread, err := r.host.Start(t.Context(), agent.ThreadSpec{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = thread.Append(t.Context(),
+		event.TurnStarted{TurnID: "turn-1"},
+		event.AssistantMessage{ItemID: figureTestItem, TurnID: "turn-1", Text: source, StopReason: "stop"},
+		event.TurnCompleted{TurnID: "turn-1", Status: "completed"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{host: r.host, opts: ServeOptions{Figures: svc}}
+	snap, err := s.figureDocumentSnapshot(context.Background(), thread.ID(), figureTestItem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, snap
+}
+
+func figureLiveServer(t *testing.T, svc *figure.Service, source string) (*server, document.Snapshot) {
+	t.Helper()
+	r := newRig(t, config.ApprovalYolo)
+	docs := r.host.Documents()
+	if docs == nil {
+		t.Fatal("host documents is nil")
+	}
+	key := document.MessageKey{Thread: figureTestThread, Item: figureTestItem}
+	if err := docs.Feed(key, []byte(source)); err != nil {
+		t.Fatal(err)
+	}
+	if err := docs.Preview(key); err != nil {
+		t.Fatal(err)
+	}
+	s := &server{host: r.host, opts: ServeOptions{Figures: svc}}
+	snap, err := docs.Snapshot(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, snap
+}
+
+func figureSealedBlock(t *testing.T, snap document.Snapshot, kind marksani.BlockKind, language string) marksani.Block {
+	t.Helper()
+	for _, block := range snap.Sealed {
+		if block.Kind == kind && (language == "" || block.Language == language) {
+			return block
+		}
+	}
+	t.Fatalf("no sealed %s block with language %q in %+v", kind, language, snap.Sealed)
+	return marksani.Block{}
+}
+
+func figureBlockSourceText(block marksani.Block) string {
+	var out strings.Builder
+	for _, run := range block.Runs {
+		out.WriteString(run.Text)
+	}
+	return out.String()
+}
+
+func figureInlineRun(t *testing.T, block marksani.Block) marksani.Run {
+	t.Helper()
+	if run, ok := findFigureFormulaRun(block); ok {
+		return run
+	}
+	t.Fatalf("no inline formula run in block %+v", block)
+	return marksani.Run{}
+}
+
+func findFigureFormulaRun(block marksani.Block) (marksani.Run, bool) {
+	for _, run := range block.Runs {
+		if run.Kind == marksani.InlineFormula {
+			return run, true
+		}
+	}
+	for _, child := range block.Children {
+		if run, ok := findFigureFormulaRun(child); ok {
+			return run, true
+		}
+	}
+	return marksani.Run{}, false
 }
 
 func figureParamsJSON(t *testing.T, p rpc.FigureReadParams) jsontext.Value {
@@ -265,9 +347,9 @@ func decodeFigureResult(t *testing.T, out jsontext.Value) rpc.FigureReadResult {
 	return res
 }
 
-func figureReadCall(t *testing.T, svc *figure.Service, params jsontext.Value) rpc.FigureReadResult {
+func figureReadCall(t *testing.T, s *server, params jsontext.Value) rpc.FigureReadResult {
 	t.Helper()
-	out, err := figureServer(svc).figureRead(context.Background(), params)
+	out, err := s.figureRead(context.Background(), params)
 	if err != nil {
 		t.Fatalf("figureRead: %v", err)
 	}
@@ -305,26 +387,64 @@ func requireFigurePNG(t *testing.T, res rpc.FigureReadResult) {
 
 func TestFigureReadFetchesSealedMath(t *testing.T) {
 	svc := figureTestService(t)
-	mathSource := `\frac{1}{2}+x`
-	mathRef := sealForFigureRead(svc, figure.SealRequest{Block: "block-math", Kind: figure.KindMath, Inputs: figure.RenderingInputs{Scale: 2, Display: true}, Source: []byte(mathSource)})
-	mathRes := figureReadCall(t, svc, figureParamsJSON(t, figureParamsFromRef(mathRef)))
+	s, snap := figureJournalServer(t, svc, "$$\\frac{1}{2}+x$$\n")
+	block := figureSealedBlock(t, snap, marksani.Formula, "")
+	wantSource := figureBlockSourceText(block)
+	params := figureParamsFor(snap, block.ID, "math", rpc.FigureRenderingInputs{Scale: 2, Display: true}, nil)
+	mathRes := figureReadCall(t, s, figureParamsJSON(t, params))
 	requireFigurePNG(t, mathRes)
 	if mathRes.Kind != "math" || mathRes.Reason != "" {
 		t.Fatalf("math result kind=%q reason=%q detail=%q", mathRes.Kind, mathRes.Reason, mathRes.Detail)
 	}
-	if string(mathRes.Source) != mathSource || mathRes.AccessibleText != mathSource {
-		t.Fatalf("math source=%q accessible=%q, want %q", mathRes.Source, mathRes.AccessibleText, mathSource)
+	if string(mathRes.Source) != wantSource || mathRes.AccessibleText != wantSource {
+		t.Fatalf("math source=%q accessible=%q, want %q", mathRes.Source, mathRes.AccessibleText, wantSource)
 	}
 	if mathRes.Baseline <= 0 || mathRes.Baseline > mathRes.Height {
 		t.Fatalf("math baseline %d outside height %d", mathRes.Baseline, mathRes.Height)
 	}
 }
 
-func requireSealedDiagramRead(t *testing.T, kind figure.Kind, block, source string, want [2]int) {
+func TestFigureReadFetchesInlineMath(t *testing.T) {
+	svc := figureTestService(t)
+	s, snap := figureJournalServer(t, svc, "value $x+1$ end\n")
+	block := figureSealedBlock(t, snap, marksani.Paragraph, "")
+	run := figureInlineRun(t, block)
+	params := figureParamsFor(snap, block.ID, "math", rpc.FigureRenderingInputs{Scale: 2}, &run.Span.Start)
+	res := figureReadCall(t, s, figureParamsJSON(t, params))
+	requireFigurePNG(t, res)
+	if res.Kind != "math" || res.Reason != "" || string(res.Source) != "x+1" || res.AccessibleText != "x+1" {
+		t.Fatalf("inline math kind=%q reason=%q source=%q accessible=%q, want math x+1", res.Kind, res.Reason, res.Source, res.AccessibleText)
+	}
+}
+
+func TestFigureReadRejectsWrongRunStart(t *testing.T) {
+	svc := figureTestService(t)
+	s, snap := figureJournalServer(t, svc, "value $x+1$ end\n")
+	block := figureSealedBlock(t, snap, marksani.Paragraph, "")
+	run := figureInlineRun(t, block)
+	wrong := run.Span.Start + 1
+	params := figureParamsFor(snap, block.ID, "math", rpc.FigureRenderingInputs{Scale: 2}, &wrong)
+	_, err := s.figureRead(context.Background(), figureParamsJSON(t, params))
+	if err == nil {
+		t.Fatalf("wrong runStart accepted")
+	}
+	requireFigureRPCError(t, err, -32012)
+	absent := figureParamsFor(snap, block.ID, "math", rpc.FigureRenderingInputs{Scale: 2}, nil)
+	_, err = s.figureRead(context.Background(), figureParamsJSON(t, absent))
+	if err == nil {
+		t.Fatalf("absent runStart for inline formula accepted")
+	}
+	requireFigureRPCError(t, err, -32012)
+}
+
+func requireSealedDiagramRead(t *testing.T, kind figure.Kind, language, source string, want [2]int) {
 	t.Helper()
 	svc := figureTestService(t)
-	ref := sealForFigureRead(svc, figure.SealRequest{Block: block, Kind: kind, Inputs: figure.RenderingInputs{MaxCols: 80, MaxRows: 24}, Source: []byte(source)})
-	res := figureReadCall(t, svc, figureParamsJSON(t, figureParamsFromRef(ref)))
+	s, snap := figureJournalServer(t, svc, source)
+	block := figureSealedBlock(t, snap, marksani.Diagram, language)
+	wantSource := figureBlockSourceText(block)
+	params := figureParamsFor(snap, block.ID, string(kind), rpc.FigureRenderingInputs{MaxCols: 80, MaxRows: 24}, nil)
+	res := figureReadCall(t, s, figureParamsJSON(t, params))
 	requireFigurePNG(t, res)
 	if res.Kind != string(kind) || res.Reason != "" {
 		t.Fatalf("diagram result kind=%q reason=%q detail=%q, want kind %q", res.Kind, res.Reason, res.Detail, string(kind))
@@ -332,23 +452,44 @@ func requireSealedDiagramRead(t *testing.T, kind figure.Kind, block, source stri
 	if res.Nodes != want[0] || res.Edges != want[1] {
 		t.Fatalf("diagram counts nodes=%d edges=%d, want %d and %d", res.Nodes, res.Edges, want[0], want[1])
 	}
-	if string(res.Source) != source || res.AccessibleText != source {
-		t.Fatalf("diagram source=%q accessible=%q, want %q", res.Source, res.AccessibleText, source)
+	if string(res.Source) != wantSource || res.AccessibleText != wantSource {
+		t.Fatalf("diagram source=%q accessible=%q, want %q", res.Source, res.AccessibleText, wantSource)
 	}
 }
 
 func TestFigureReadFetchesSealedDiagram(t *testing.T) {
-	requireSealedDiagramRead(t, figure.KindMermaid, "block-diagram", "graph LR\n  A[Start] --> B[End]\n", [2]int{2, 1})
+	requireSealedDiagramRead(t, figure.KindMermaid, "mermaid", "```mermaid\ngraph LR\n  A[Start] --> B[End]\n```\n", [2]int{2, 1})
 }
 
 func TestFigureReadFetchesSealedD2(t *testing.T) {
-	requireSealedDiagramRead(t, figure.KindD2, "block-d2", "x -> y: hello\ny -> z: world\n", [2]int{3, 2})
+	requireSealedDiagramRead(t, figure.KindD2, "d2", "```d2\nx -> y: hello\ny -> z: world\n```\n", [2]int{3, 2})
+}
+
+func TestFigureReadFetchesSealedSVG(t *testing.T) {
+	svc := figureTestService(t)
+	s, snap := figureJournalServer(t, svc, "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"40\"><rect x=\"4\" y=\"4\" width=\"112\" height=\"32\" fill=\"#e6f4fe\" stroke=\"#80838d\"/><text x=\"12\" y=\"26\" fill=\"#1c2024\">svg fence</text></svg>\n```\n")
+	block := figureSealedBlock(t, snap, marksani.CodeBlock, "svg")
+	wantSource := figureBlockSourceText(block)
+	params := figureParamsFor(snap, block.ID, "svg", rpc.FigureRenderingInputs{MaxCols: 80, MaxRows: 24}, nil)
+	res := figureReadCall(t, s, figureParamsJSON(t, params))
+	requireFigurePNG(t, res)
+	if res.Kind != "svg" || res.Reason != "" {
+		t.Fatalf("svg result kind=%q reason=%q detail=%q, want kind \"svg\" with no reason", res.Kind, res.Reason, res.Detail)
+	}
+	if res.Nodes != 0 || res.Edges != 0 {
+		t.Fatalf("svg result nodes=%d edges=%d, want 0 and 0", res.Nodes, res.Edges)
+	}
+	if string(res.Source) != wantSource || res.AccessibleText != wantSource {
+		t.Fatalf("svg source=%q accessible=%q, want %q", res.Source, res.AccessibleText, wantSource)
+	}
 }
 
 func TestFigureReadDispatchThroughHandle(t *testing.T) {
 	svc := figureTestService(t)
-	ref := sealForFigureRead(svc, figure.SealRequest{Block: "block-dispatch", Kind: figure.KindMath, Inputs: figure.RenderingInputs{Scale: 2}, Source: []byte("x+1")})
-	out, err := figureServer(svc).handle(context.Background(), rpc.MethodFigureRead, figureParamsJSON(t, figureParamsFromRef(ref)))
+	s, snap := figureJournalServer(t, svc, "$$x+1$$\n")
+	block := figureSealedBlock(t, snap, marksani.Formula, "")
+	params := figureParamsFor(snap, block.ID, "math", rpc.FigureRenderingInputs{Scale: 2}, nil)
+	out, err := s.handle(context.Background(), rpc.MethodFigureRead, figureParamsJSON(t, params))
 	if err != nil {
 		t.Fatalf("handle %s: %v", rpc.MethodFigureRead, err)
 	}
@@ -372,34 +513,31 @@ func requireFigureRPCError(t *testing.T, err error, code int) {
 
 func TestFigureReadRejectsStaleAndMalformedRefs(t *testing.T) {
 	svc := figureTestService(t)
-	ref := sealForFigureRead(svc, figure.SealRequest{Block: "block-stale", Kind: figure.KindMath, Inputs: figure.RenderingInputs{Scale: 2}, Source: []byte("x+1")})
-	base := figureParamsFromRef(ref)
+	s, snap := figureJournalServer(t, svc, "$$x+1$$\n")
+	block := figureSealedBlock(t, snap, marksani.Formula, "")
+	base := figureParamsFor(snap, block.ID, "math", rpc.FigureRenderingInputs{Scale: 2}, nil)
 	staleCode := -32012
 	cases := []struct {
 		name   string
 		mutate func(p *rpc.FigureReadParams)
 		code   int
 	}{
-		{"generation", func(p *rpc.FigureReadParams) { p.Generation++ }, staleCode},
+		{"generation", func(p *rpc.FigureReadParams) { p.Generation = "other-item" }, staleCode},
 		{"dialect", func(p *rpc.FigureReadParams) { p.DialectRevision++ }, staleCode},
-		{"item", func(p *rpc.FigureReadParams) { p.Item = "other-item" }, staleCode},
+		{"item", func(p *rpc.FigureReadParams) { p.ItemID = "other-item" }, staleCode},
 		{"block", func(p *rpc.FigureReadParams) { p.Block = "other-block" }, staleCode},
 		{"kind", func(p *rpc.FigureReadParams) { p.Kind = "d2" }, staleCode},
-		{"inputs", func(p *rpc.FigureReadParams) { p.Inputs.Scale = 3 }, staleCode},
-		{"inputsDigest", func(p *rpc.FigureReadParams) { p.InputsDigest = strings.Repeat("d", 64) }, staleCode},
-		{"sourceDigest", func(p *rpc.FigureReadParams) { p.SourceDigest = strings.Repeat("d", 64) }, staleCode},
-		{"digest mismatch", func(p *rpc.FigureReadParams) { p.Digest = strings.Repeat("e", 64) }, staleCode},
-		{"malformed digest", func(p *rpc.FigureReadParams) { p.Digest = strings.Repeat("z", 64) }, rpc.CodeInvalidParams},
-		{"short digest", func(p *rpc.FigureReadParams) { p.SourceDigest = "abc" }, rpc.CodeInvalidParams},
-		{"uppercase digest", func(p *rpc.FigureReadParams) { p.Digest = strings.ToUpper(p.Digest) }, rpc.CodeInvalidParams},
-		{"empty item", func(p *rpc.FigureReadParams) { p.Item = "" }, rpc.CodeInvalidParams},
+		{"runStart on block", func(p *rpc.FigureReadParams) { start := 0; p.RunStart = &start }, staleCode},
+		{"empty thread", func(p *rpc.FigureReadParams) { p.ThreadID = "" }, rpc.CodeInvalidParams},
+		{"empty item", func(p *rpc.FigureReadParams) { p.ItemID = "" }, rpc.CodeInvalidParams},
+		{"empty generation", func(p *rpc.FigureReadParams) { p.Generation = "" }, rpc.CodeInvalidParams},
 		{"empty block", func(p *rpc.FigureReadParams) { p.Block = "" }, rpc.CodeInvalidParams},
+		{"negative runStart", func(p *rpc.FigureReadParams) { start := -1; p.RunStart = &start }, rpc.CodeInvalidParams},
 		{"negative scale", func(p *rpc.FigureReadParams) { p.Inputs.Scale = -1 }, rpc.CodeInvalidParams},
 		{"negative maxCols", func(p *rpc.FigureReadParams) { p.Inputs.MaxCols = -1 }, rpc.CodeInvalidParams},
 		{"negative maxRows", func(p *rpc.FigureReadParams) { p.Inputs.MaxRows = -1 }, rpc.CodeInvalidParams},
 		{"unknown kind", func(p *rpc.FigureReadParams) { p.Kind = "bogus" }, rpc.CodeInvalidParams},
 	}
-	s := figureServer(svc)
 	for _, c := range cases {
 		p := base
 		c.mutate(&p)
@@ -411,10 +549,33 @@ func TestFigureReadRejectsStaleAndMalformedRefs(t *testing.T) {
 	}
 }
 
+func TestFigureReadRejectsTailBlock(t *testing.T) {
+	svc := figureTestService(t)
+	s, snap := figureLiveServer(t, svc, "value $x+1$ tail")
+	var tail marksani.Block
+	found := false
+	for _, block := range snap.Tail {
+		if _, ok := findFigureFormulaRun(block); ok {
+			tail = block
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("no tail block with inline formula in %+v", snap.Tail)
+	}
+	run := figureInlineRun(t, tail)
+	params := figureParamsFor(snap, tail.ID, "math", rpc.FigureRenderingInputs{Scale: 2}, &run.Span.Start)
+	_, err := s.figureRead(context.Background(), figureParamsJSON(t, params))
+	if err == nil {
+		t.Fatalf("tail block read accepted")
+	}
+	requireFigureRPCError(t, err, -32012)
+}
+
 func TestFigureReadRejectsUnknownAndDuplicateFields(t *testing.T) {
 	svc := figureTestService(t)
-	ref := sealForFigureRead(svc, figure.SealRequest{Block: "block-strict", Kind: figure.KindMath, Inputs: figure.RenderingInputs{Scale: 2}, Source: []byte("x+1")})
-	raw := string(figureParamsJSON(t, figureParamsFromRef(ref)))
+	raw := string(figureParamsJSON(t, figureBaseParams()))
 	s := figureServer(svc)
 	unknown := strings.Replace(raw, "{", `{"bogus":1,`, 1)
 	if _, err := s.figureRead(context.Background(), jsontext.Value(unknown)); err == nil {
@@ -422,7 +583,7 @@ func TestFigureReadRejectsUnknownAndDuplicateFields(t *testing.T) {
 	} else {
 		requireFigureRPCError(t, err, rpc.CodeInvalidParams)
 	}
-	duplicate := strings.Replace(raw, "{", `{"item":"dup",`, 1)
+	duplicate := strings.Replace(raw, "{", `{"threadId":"dup",`, 1)
 	if _, err := s.figureRead(context.Background(), jsontext.Value(duplicate)); err == nil {
 		t.Fatalf("duplicate field accepted: %s", duplicate)
 	} else {
@@ -521,13 +682,12 @@ func requireFigureInvalidParams(t *testing.T, s *server, params jsontext.Value) 
 
 func TestFigureReadRejectsOmittedAndNullFields(t *testing.T) {
 	svc := figureTestService(t)
-	ref := sealForFigureRead(svc, figure.SealRequest{Block: "block-omission", Kind: figure.KindMath, Inputs: figure.RenderingInputs{Scale: 2, Display: true}, Source: []byte("x+1")})
-	raw, err := json.Marshal(figureParamsFromRef(ref))
+	raw, err := json.Marshal(figureBaseParams())
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := figureServer(svc)
-	topFields := []string{"generation", "dialectRevision", "item", "block", "kind", "inputs", "inputsDigest", "sourceDigest", "digest"}
+	topFields := []string{"threadId", "itemId", "generation", "dialectRevision", "block", "kind", "inputs"}
 	for _, field := range topFields {
 		requireFigureInvalidParams(t, s, omitFigureRawField(t, raw, field))
 		requireFigureInvalidParams(t, s, nullFigureRawField(t, raw, field))
@@ -537,23 +697,22 @@ func TestFigureReadRejectsOmittedAndNullFields(t *testing.T) {
 		requireFigureInvalidParams(t, s, omitFigureInputField(t, raw, field))
 		requireFigureInvalidParams(t, s, nullFigureInputField(t, raw, field))
 	}
+	requireFigureInvalidParams(t, s, nullFigureRawField(t, raw, "runStart"))
 	requireFigureInvalidParams(t, s, jsontext.Value("null"))
 	requireFigureInvalidParams(t, s, jsontext.Value("{}"))
 	requireFigureInvalidParams(t, s, jsontext.Value(""))
 }
 
 func TestFigureReadRejectsMissingService(t *testing.T) {
-	svc := figureTestService(t)
-	ref := sealForFigureRead(svc, figure.SealRequest{Block: "block-noservice", Kind: figure.KindMath, Inputs: figure.RenderingInputs{Scale: 2}, Source: []byte("x+1")})
 	s := &server{}
-	_, err := s.figureRead(context.Background(), figureParamsJSON(t, figureParamsFromRef(ref)))
+	_, err := s.figureRead(context.Background(), figureParamsJSON(t, figureBaseParams()))
 	if err == nil {
 		t.Fatal("figureRead without service succeeded")
 	}
 	requireFigureRPCError(t, err, rpc.CodeNotAvailable)
-	badRef := figureParamsFromRef(ref)
-	badRef.Block = ""
-	_, err = s.figureRead(context.Background(), figureParamsJSON(t, badRef))
+	bad := figureBaseParams()
+	bad.Block = ""
+	_, err = s.figureRead(context.Background(), figureParamsJSON(t, bad))
 	if err == nil {
 		t.Fatal("figureRead without service and invalid ref succeeded")
 	}
@@ -562,11 +721,13 @@ func TestFigureReadRejectsMissingService(t *testing.T) {
 
 func TestFigureReadClosedServiceReturnsNotAvailable(t *testing.T) {
 	svc := figureTestService(t)
-	ref := sealForFigureRead(svc, figure.SealRequest{Block: "block-closed", Kind: figure.KindMath, Inputs: figure.RenderingInputs{Scale: 2}, Source: []byte("x+1")})
+	s, snap := figureJournalServer(t, svc, "$$x+1$$\n")
+	block := figureSealedBlock(t, snap, marksani.Formula, "")
+	params := figureParamsFor(snap, block.ID, "math", rpc.FigureRenderingInputs{Scale: 2}, nil)
 	if err := svc.Close(); err != nil {
 		t.Fatal(err)
 	}
-	_, err := figureServer(svc).figureRead(context.Background(), figureParamsJSON(t, figureParamsFromRef(ref)))
+	_, err := s.figureRead(context.Background(), figureParamsJSON(t, params))
 	if err == nil {
 		t.Fatal("figureRead on closed service succeeded")
 	}
@@ -575,10 +736,13 @@ func TestFigureReadClosedServiceReturnsNotAvailable(t *testing.T) {
 
 func TestFigureReadContextCancelledFetch(t *testing.T) {
 	svc := figureFakeService(t, nil)
-	ref := sealForFigureRead(svc, figure.SealRequest{Block: "block-cancelled", Kind: figure.KindMath, Inputs: figure.RenderingInputs{Scale: 2}, Source: []byte("x+1")})
+	s, snap := figureLiveServer(t, svc, "value $x+1$ end\n\nopen tail")
+	block := figureSealedBlock(t, snap, marksani.Paragraph, "")
+	run := figureInlineRun(t, block)
+	params := figureParamsFor(snap, block.ID, "math", rpc.FigureRenderingInputs{Scale: 2}, &run.Span.Start)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	out, err := figureServer(svc).figureRead(ctx, figureParamsJSON(t, figureParamsFromRef(ref)))
+	out, err := s.figureRead(ctx, figureParamsJSON(t, params))
 	if err != nil {
 		t.Fatalf("figureRead with cancelled context: %v", err)
 	}
@@ -590,8 +754,10 @@ func TestFigureReadContextCancelledFetch(t *testing.T) {
 
 func TestFigureReadTimeoutFallbackPassthrough(t *testing.T) {
 	svc := figureFakeService(t, func(cfg *figure.Config) { cfg.MathTimeout = 100 * time.Millisecond })
-	ref := sealForFigureRead(svc, figure.SealRequest{Block: "block-timeout", Kind: figure.KindMath, Inputs: figure.RenderingInputs{Scale: 2}, Source: []byte("x+1")})
-	res := figureReadCall(t, svc, figureParamsJSON(t, figureParamsFromRef(ref)))
+	s, snap := figureJournalServer(t, svc, "$$x+1$$\n")
+	block := figureSealedBlock(t, snap, marksani.Formula, "")
+	params := figureParamsFor(snap, block.ID, "math", rpc.FigureRenderingInputs{Scale: 2}, nil)
+	res := figureReadCall(t, s, figureParamsJSON(t, params))
 	if res.Reason != "timeout" || len(res.PNG) != 0 {
 		t.Fatalf("timeout result reason=%q png=%d detail=%q, want timeout fallback", res.Reason, len(res.PNG), res.Detail)
 	}
@@ -617,7 +783,7 @@ func waitFigureCounts(t *testing.T, svc *figure.Service, wantWaiting, wantRunnin
 func launchHangingFigureFetches(t *testing.T, svc *figure.Service, results chan<- figure.Result) {
 	t.Helper()
 	for i := range 2 {
-		ref := sealForFigureRead(svc, figure.SealRequest{Block: "block-hang-" + strconv.Itoa(i), Kind: figure.KindMath, Inputs: figure.RenderingInputs{Scale: 2}, Source: []byte("x+1")})
+		ref := svc.Seal(figure.SealRequest{Generation: figureTestItem, DialectRevision: marksani.DialectRevision, Item: figureTestItem, Block: "block-hang-" + strconv.Itoa(i), Kind: figure.KindMath, Inputs: figure.RenderingInputs{Scale: 2}, Source: []byte("x+1")})
 		go func(ref figure.Ref) {
 			result, err := svc.Fetch(context.Background(), ref)
 			if err != nil {
@@ -633,8 +799,10 @@ func TestFigureReadSaturationFallbackPassthrough(t *testing.T) {
 	results := make(chan figure.Result, 2)
 	launchHangingFigureFetches(t, svc, results)
 	waitFigureCounts(t, svc, 1, 1)
-	ref := sealForFigureRead(svc, figure.SealRequest{Block: "block-saturated", Kind: figure.KindMath, Inputs: figure.RenderingInputs{Scale: 2}, Source: []byte("x+1")})
-	res := figureReadCall(t, svc, figureParamsJSON(t, figureParamsFromRef(ref)))
+	s, snap := figureJournalServer(t, svc, "$$x+1$$\n")
+	block := figureSealedBlock(t, snap, marksani.Formula, "")
+	params := figureParamsFor(snap, block.ID, "math", rpc.FigureRenderingInputs{Scale: 2}, nil)
+	res := figureReadCall(t, s, figureParamsJSON(t, params))
 	if res.Reason != "saturation" || len(res.PNG) != 0 {
 		t.Fatalf("saturated result reason=%q png=%d detail=%q, want saturation fallback", res.Reason, len(res.PNG), res.Detail)
 	}

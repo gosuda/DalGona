@@ -565,7 +565,13 @@ func (w *worker) feedDocument(result *reply, text string) error {
 	if docs == nil {
 		return nil
 	}
-	return docs.Feed(document.MessageKey{Thread: w.t.id, Item: result.itemID}, []byte(text))
+	key := document.MessageKey{Thread: w.t.id, Item: result.itemID}
+	if err := docs.FeedPreview(key, []byte(text)); err != nil {
+		w.t.host.log.Warn("agent: feed document failed", "thread", w.t.id, "item", result.itemID, "error", err)
+		w.discardDocument(result)
+		return nil
+	}
+	return nil
 }
 
 func (w *worker) finishDocument(result *reply) error {
@@ -573,7 +579,12 @@ func (w *worker) finishDocument(result *reply) error {
 	if docs == nil {
 		return nil
 	}
-	return docs.Finish(document.MessageKey{Thread: w.t.id, Item: result.itemID}, []byte(result.text.String()))
+	if err := docs.Finish(document.MessageKey{Thread: w.t.id, Item: result.itemID}, []byte(result.text.String())); err != nil {
+		w.t.host.log.Warn("agent: finish document failed", "thread", w.t.id, "item", result.itemID, "error", err)
+		w.discardDocument(result)
+		return nil
+	}
+	return nil
 }
 
 func (w *worker) discardDocument(result *reply) {

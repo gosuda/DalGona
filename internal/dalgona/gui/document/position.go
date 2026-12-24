@@ -16,8 +16,9 @@ func (d *Document) Position(offset int, affinity Affinity) (Position, error) {
 }
 
 func (d *Document) checkOffset(offset int, affinity Affinity) error {
-	if offset < 0 || offset > len(d.source) || (offset < len(d.source) && !utf8.RuneStart(d.source[offset])) {
-		return fmt.Errorf("%w: byte %d is not a character boundary of %d source bytes", textinput.InvalidOffset, offset, len(d.source))
+	limit := d.sourceLen()
+	if offset < 0 || offset > limit || (offset < limit && d.replica == nil && !utf8.RuneStart(d.source[offset])) {
+		return fmt.Errorf("%w: byte %d is not a character boundary of %d source bytes", textinput.InvalidOffset, offset, limit)
 	}
 	if affinity != Before && affinity != After {
 		return fmt.Errorf("%w: affinity %d is neither before nor after", textinput.InvalidOffset, affinity)
@@ -89,7 +90,7 @@ func snap(p Projection, t int, affinity Affinity) int {
 		return run.Text.Start
 	}
 	cluster, err := textinput.PaintRange(p.Text, textinput.Range{Start: t, End: t})
-	if err != nil || cluster.Start == cluster.End {
+	if err != nil || cluster.Start == cluster.End || t == cluster.Start || t == cluster.End {
 		return t
 	}
 	if affinity == Before {
@@ -132,7 +133,7 @@ func (d *Document) Start() (Position, error) {
 }
 
 func (d *Document) End() (Position, error) {
-	return d.Position(len(d.source), Before)
+	return d.Position(d.sourceLen(), Before)
 }
 
 func (d *Document) TextOffset(p Position, unit textinput.Unit) (Key, int, error) {

@@ -38,7 +38,7 @@ interface Props {
 		path: string;
 		hunk: number;
 		occurrence?: symbol;
-	}) => boolean | void;
+	}) => boolean | undefined;
 }
 
 let {

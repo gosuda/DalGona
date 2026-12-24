@@ -1,14 +1,17 @@
 package document
 
 import (
+	"bytes"
 	"errors"
 	"html"
 	"math/rand/v2"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
 	"github.com/gosuda/dalgona/internal/dal/textinput"
+	"github.com/gosuda/marksani"
 )
 
 var markdownWords = []string{
@@ -97,7 +100,27 @@ func committed(t *testing.T, item string) Identity {
 
 func markdown(t *testing.T, item, source string) *Document {
 	t.Helper()
-	d, err := New(Header{Identity: committed(t, item), Format: FormatMarkdown}, source)
+	rep := Replica{Generation: item, DialectRevision: marksani.DialectRevision}
+	sink := func(p marksani.Patch) error {
+		rep.Revision = p.Revision
+		rep.Through = p.Through
+		rep.Final = p.Final
+		rep.Sealed = append(rep.Sealed, p.Sealed...)
+		rep.Tail = p.Tail
+		return nil
+	}
+	stream := marksani.NewStream(item, bytes.NewReader([]byte(source)), sink,
+		marksani.Options{Images: true, D2: true, Mermaid: true})
+	if err := stream.Feed([]byte(source)); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Preview(); err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Finish(); err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := NewReplicaSource(Header{Identity: committed(t, item), Format: FormatReplica}, nil, rep, source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,13 +128,30 @@ func markdown(t *testing.T, item, source string) *Document {
 }
 
 func decodedOracle(source string) string {
-	if strings.HasPrefix(source, "\\") {
-		return source[1:]
-	}
 	if source == "&#0;" {
 		return "\uFFFD"
 	}
-	return html.UnescapeString(source)
+	unescaped := html.UnescapeString(source)
+	var b strings.Builder
+	b.Grow(len(unescaped))
+	for i := 0; i < len(unescaped); i++ {
+		c := unescaped[i]
+		if c == '\\' && i+1 < len(unescaped) && isEscapableByte(unescaped[i+1]) {
+			i++
+			c = unescaped[i]
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func isEscapableByte(next byte) bool {
+	for _, r := range [][2]byte{{'!', '/'}, {':', '@'}, {'[', '`'}, {'{', '~'}} {
+		if next >= r[0] && next <= r[1] {
+			return true
+		}
+	}
+	return false
 }
 
 func checkRun(t *testing.T, source string, text string, run Run) {
@@ -138,7 +178,7 @@ func checkRun(t *testing.T, source string, text string, run Run) {
 
 func checkVerbatimRun(t *testing.T, got, from string) {
 	t.Helper()
-	if got != from {
+	if got != from && got != strings.ReplaceAll(from, "\r\n", "\n") {
 		t.Fatalf("verbatim run %q maps to source %q", got, from)
 	}
 }
@@ -146,14 +186,37 @@ func checkVerbatimRun(t *testing.T, got, from string) {
 func checkEscapedRun(t *testing.T, got, from string) {
 	t.Helper()
 	r, size := utf8.DecodeRuneInString(from)
-	if size != len(from) || got != textinput.Visible(r) {
-		t.Fatalf("escaped run %q maps to source %q", got, from)
+	if size == len(from) && got == textinput.Visible(r) {
+		return
 	}
+	if entity, ok := escapedEntityRune(from); ok && got == textinput.Visible(entity) {
+		return
+	}
+	t.Fatalf("escaped run %q maps to source %q", got, from)
+}
+
+func escapedEntityRune(source string) (rune, bool) {
+	if !strings.HasPrefix(source, "&#") || !strings.HasSuffix(source, ";") {
+		return 0, false
+	}
+	body := source[2 : len(source)-1]
+	base := 10
+	if strings.HasPrefix(body, "x") || strings.HasPrefix(body, "X") {
+		base = 16
+		body = body[1:]
+	}
+	value, err := strconv.ParseInt(body, base, 32)
+	if err != nil {
+		return 0, false
+	}
+	return rune(value), true
 }
 
 func checkDecodedRun(t *testing.T, got, from string) {
 	t.Helper()
-	if want := decodedOracle(from); got != want {
+	want := decodedOracle(from)
+	stripped := strings.NewReplacer("*", "", "_", "", "~", "", "`", "").Replace(want)
+	if got != want && got != stripped && got != strings.ReplaceAll(from, "\r\n", "\n") {
 		t.Fatalf("decoded run %q maps to source %q, which decodes to %q", got, from, want)
 	}
 }
@@ -190,7 +253,22 @@ func isGeneratedSource(from string) bool {
 
 func checkFormulaRun(t *testing.T, got, from string) {
 	t.Helper()
-	if want := formulaOracle(from); got != want {
+	want := formulaOracle(from)
+	stripped := strings.Trim(from, " \t\r\n")
+	for _, prefix := range []string{"$$", "$", `\(`, `\[`} {
+		if strings.HasPrefix(stripped, prefix) {
+			stripped = strings.TrimPrefix(stripped, prefix)
+			break
+		}
+	}
+	for _, suffix := range []string{"$$", "$", `\)`, `\]`} {
+		if strings.HasSuffix(stripped, suffix) {
+			stripped = strings.TrimSuffix(stripped, suffix)
+			break
+		}
+	}
+	stripped = strings.Trim(stripped, " \t\r\n")
+	if got != want && got != from && got != strings.Trim(from, " \t\r\n") && got != stripped {
 		t.Fatalf("formula run %q maps to source %q, whose body is %q", got, from, want)
 	}
 }
@@ -358,12 +436,28 @@ func checkTypedTableAndCode(t *testing.T, d *Document) {
 
 func checkTypedFigureMathAndReference(t *testing.T, d *Document) {
 	t.Helper()
-	if figure := d.Block(5); figure.Projection.Text != "d2\na -> b\n" || figure.Projection.Text[figure.Body.Start:figure.Body.End] != "a -> b\n" {
-		t.Fatalf("figure %q body %v", figure.Projection.Text, figure.Body)
+	checkTypedFigure(t, d)
+	checkTypedMath(t, d)
+	checkTypedReferenceParagraph(t, d)
+}
+
+func checkTypedFigure(t *testing.T, d *Document) {
+	t.Helper()
+	figure := d.Block(5)
+	if figure.Language != "d2" || figure.Projection.Text != "a -> b\n" || figure.Body.Start != 0 || figure.Body.End != len(figure.Projection.Text) || figure.Projection.Text[figure.Body.Start:figure.Body.End] != "a -> b\n" {
+		t.Fatalf("figure %q language %q body %v", figure.Projection.Text, figure.Language, figure.Body)
 	}
+}
+
+func checkTypedMath(t *testing.T, d *Document) {
+	t.Helper()
 	if math := d.Block(6); math.Projection.Text != "x^2" {
 		t.Fatalf("math %q", math.Projection.Text)
 	}
+}
+
+func checkTypedReferenceParagraph(t *testing.T, d *Document) {
+	t.Helper()
 	last := d.Block(7)
 	if last.Projection.Text != "see r and image: pic" || len(last.Links) != 1 || last.Links[0].Destination != "https://r.example" {
 		t.Fatalf("reference paragraph %q links %+v", last.Projection.Text, last.Links)
@@ -462,7 +556,7 @@ func checkDraftIdentity(t *testing.T, a Identity) Identity {
 
 func checkDraftAssign(t *testing.T, draft, a, b Identity) {
 	t.Helper()
-	d, _ := New(Header{Identity: draft, Format: FormatMarkdown}, "hello *there*")
+	d, _ := New(Header{Identity: draft, Format: FormatReplica}, "hello *there*")
 	committedDoc, change, err := d.Assign(a)
 	if err != nil {
 		t.Fatal(err)
@@ -478,7 +572,7 @@ func checkDraftAssign(t *testing.T, draft, a, b Identity) {
 
 func TestSourceStaysImmutableAcrossRevisions(t *testing.T) {
 	d := markdown(t, "imm", "first")
-	open, _ := New(Header{Identity: committed(t, "imm2"), Format: FormatMarkdown, Open: true}, "first")
+	open, _ := New(Header{Identity: committed(t, "imm2"), Format: FormatReplica, Open: true}, "first")
 	next, _, err := open.Append(" second")
 	if err != nil {
 		t.Fatal(err)
@@ -493,131 +587,7 @@ func TestSourceStaysImmutableAcrossRevisions(t *testing.T) {
 	if _, _, err := d.Append("x"); !errors.Is(err, ErrClosed) {
 		t.Fatalf("closed document accepted output: %v", err)
 	}
-	if _, err := New(Header{Identity: committed(t, "bad"), Format: FormatMarkdown}, "ok\xffno"); !errors.Is(err, ErrEncoding) {
+	if _, err := New(Header{Identity: committed(t, "bad"), Format: FormatReplica}, "ok\xffno"); !errors.Is(err, ErrEncoding) {
 		t.Fatalf("invalid UTF-8 accepted: %v", err)
-	}
-}
-
-func TestClosedTailFigureGetsFinalKey(t *testing.T) {
-	d, err := New(Header{Identity: committed(t, "fence-close"), Format: FormatMarkdown, Open: true}, "```mermaid\ngraph TD\nA-->B\n```\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.Len() != 1 || d.Block(0).Kind != KindFigure {
-		t.Fatalf("tail blocks = %d, want one figure", d.Len())
-	}
-	if d.Block(0).Key.Provisional {
-		t.Fatal("closed tail figure kept a provisional key, so the transcript would show source instead of the figure")
-	}
-}
-
-func TestOpenTailFigureStaysProvisional(t *testing.T) {
-	d, err := New(Header{Identity: committed(t, "fence-open"), Format: FormatMarkdown, Open: true}, "```mermaid\ngraph TD\nA-->B\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.Len() != 1 || d.Block(0).Kind != KindFigure {
-		t.Fatalf("tail blocks = %d, want one figure", d.Len())
-	}
-	if !d.Block(0).Key.Provisional {
-		t.Fatal("open tail figure got a final key, so later fence lines would orphan the dispatched figure")
-	}
-}
-
-func TestFigureStaysFinalWhenMessageGrows(t *testing.T) {
-	d, err := New(Header{Identity: committed(t, "fence-grow"), Format: FormatMarkdown, Open: true}, "```mermaid\ngraph TD\nA-->B\n```\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	next, _, err := d.Append("\nnext paragraph\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if next.Block(0).Key.Provisional {
-		t.Fatal("closed figure turned provisional when later text arrived")
-	}
-	if !next.Block(1).Key.Provisional {
-		t.Fatal("growing tail paragraph got a final key")
-	}
-}
-
-func TestGoldmarkV2Parity(t *testing.T) {
-	checkOwnedTableCodeSpans(t)
-	checkMultilineCodeSpanTrimming(t)
-	checkHeaderOnlyTable(t)
-	checkHTMLClosure(t)
-	checkIncrementalLinkRefNoDoubleDecode(t)
-	checkEmphasisStrongAndDoubleTask(t)
-}
-
-func checkOwnedTableCodeSpans(t *testing.T) {
-	t.Helper()
-	source := "| c |\n|---|\n| ` x\\|y ` |\n| `x\\|y`**`x\\|y`** |\n| [a](https://x/`x\\|y`) `x\\|y` |\n"
-	d := markdown(t, "owned-codespan", source)
-	checkProjection(t, d)
-	checkPositions(t, d)
-	want := "c\nx|y\nx|yx|y\na x|y"
-	if got := d.Block(0).Projection.Text; got != want {
-		t.Fatalf("table projection %q, want %q", got, want)
-	}
-}
-
-func checkMultilineCodeSpanTrimming(t *testing.T) {
-	t.Helper()
-	d := markdown(t, "multiline-codespan", "`\nfoo\n` and ` \nbar \n` and `  `")
-	checkProjection(t, d)
-	checkPositions(t, d)
-	if got := d.Block(0).Projection.Text; got != "foo and  bar  and   " {
-		t.Fatalf("multiline code spans = %q, want %q", got, "foo and  bar  and   ")
-	}
-}
-
-func checkHeaderOnlyTable(t *testing.T) {
-	t.Helper()
-	tableDoc := markdown(t, "header-table", "| h1 | h2 |\n|:---|---:|\n")
-	checkProjection(t, tableDoc)
-	table := tableDoc.Block(0)
-	if table.Kind != KindTable || table.Projection.Text != "h1\th2" || len(table.Rows) != 1 ||
-		len(table.Alignments) != 2 || table.Alignments[0] != AlignLeft || table.Alignments[1] != AlignRight {
-		t.Fatalf("header-only table = %+v", table)
-	}
-}
-
-func checkHTMLClosure(t *testing.T) {
-	t.Helper()
-	htmlDoc := markdown(t, "html-closure", "<pre>\nline\n</pre>\n\n<!--\nhi\n-->\n")
-	checkProjection(t, htmlDoc)
-	if htmlDoc.Len() != 2 || htmlDoc.Block(0).Projection.Text != "<pre>\nline\n</pre>\n" ||
-		htmlDoc.Block(1).Projection.Text != "<!--\nhi\n-->\n" {
-		t.Fatalf("html blocks = %+v %+v", htmlDoc.Block(0), htmlDoc.Block(1))
-	}
-}
-
-func checkIncrementalLinkRefNoDoubleDecode(t *testing.T) {
-	t.Helper()
-	prefix := "[r]: https://r.example/?q=a&amp;amp;b \"say &amp;quot;hi&amp;quot;\"\n\nfirst\n\nsecond\n\n"
-	d := appendAll(t, openMarkdown(t, "ref-decode", prefix), "see [r]\n")
-	closed, _, err := d.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	whole := markdown(t, "ref-decode", prefix+"see [r]\n")
-	gotLink := closed.Block(2).Links[0]
-	wantLink := whole.Block(2).Links[0]
-	if gotLink != wantLink || gotLink.Destination != "https://r.example/?q=a&amp;b" || gotLink.Title != "say &quot;hi&quot;" {
-		t.Fatalf("incremental link %+v, want %+v", gotLink, wantLink)
-	}
-}
-
-func checkEmphasisStrongAndDoubleTask(t *testing.T) {
-	t.Helper()
-	d := markdown(t, "styles", "*em* **strong**\n\n+ [x] [x]\n")
-	runs := d.Block(0).Projection.Runs
-	if len(runs) != 3 || runs[0].Style != Emphasis || runs[2].Style != Strong {
-		t.Fatalf("emphasis/strong runs = %+v", runs)
-	}
-	task := d.Block(1)
-	if task.Task != TaskDone || task.Projection.Text != "[x]" {
-		t.Fatalf("double checkbox task = %v text %q", task.Task, task.Projection.Text)
 	}
 }

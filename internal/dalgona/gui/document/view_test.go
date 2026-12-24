@@ -5,6 +5,8 @@ import (
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/gosuda/marksani"
 )
 
 const rowHeight = 20
@@ -15,7 +17,10 @@ func transcript(t *testing.T, count int) *Scope {
 	t.Helper()
 	scope := NewScope("local", "thread-1")
 	for i := range count {
-		d := markdown(t, fmt.Sprintf("item-%d", i), fmt.Sprintf("message %d first\n\nmessage %d second\n\n```\nline a\nline b\n```\n", i, i))
+		d, err := New(Header{Identity: committed(t, fmt.Sprintf("item-%d", i)), Format: FormatCode}, fmt.Sprintf("message %d first\n\nmessage %d second\n\nline a\nline b\n", i, i))
+		if err != nil {
+			t.Fatal(err)
+		}
 		if _, err := scope.Put(d); err != nil {
 			t.Fatal(err)
 		}
@@ -48,8 +53,8 @@ func TestAnchorKeepsItsSourcePositionWhenContentArrivesAbove(t *testing.T) {
 	anchoredDoc := scope.Ref(anchored.Entry).Header.Identity
 
 	older := []Ref{
-		{Header: Header{Identity: committed(t, "older-1"), Format: FormatMarkdown}, Revision: 1, Length: 900},
-		{Header: Header{Identity: committed(t, "older-2"), Format: FormatMarkdown}, Revision: 1, Length: 400},
+		{Header: Header{Identity: committed(t, "older-1"), Format: FormatReplica}, Revision: 1, Length: 900},
+		{Header: Header{Identity: committed(t, "older-2"), Format: FormatReplica}, Revision: 1, Length: 400},
 	}
 	if err := scope.Prepend(older...); err != nil {
 		t.Fatal(err)
@@ -164,7 +169,7 @@ func checkJumpToLatest(t *testing.T, v *Viewport) {
 func checkFollowAfterGrowth(t *testing.T, v *Viewport, scope *Scope) {
 	t.Helper()
 	before := v.Total()
-	more, _ := New(Header{Identity: committed(t, "more"), Format: FormatMarkdown}, strings.Repeat("line\n\n", 20))
+	more, _ := New(Header{Identity: committed(t, "more"), Format: FormatReplica}, strings.Repeat("line\n\n", 20))
 	if _, err := scope.Put(more); err != nil {
 		t.Fatal(err)
 	}
@@ -210,8 +215,20 @@ func TestDragScrollIsBounded(t *testing.T) {
 }
 
 func TestGeometryCacheReusesClosedBlocksAndRespectsBudget(t *testing.T) {
-	d := openMarkdown(t, "cache", "closed paragraph\n\ntail")
-	next := appendAll(t, d, " grows")
+	header := Header{Identity: committed(t, "cache"), Format: FormatReplica}
+	sealed := paraBlock("cache#0", marksani.Span{Start: 0, End: 17}, textRun(0, 16, "closed paragraph"))
+	tail := paraBlock("cache#1", marksani.Span{Start: 18, End: 22}, textRun(18, 22, "tail"))
+	rep := Replica{Generation: "cache", DialectRevision: marksani.DialectRevision, Revision: 1, Through: 22, Sealed: []marksani.Block{sealed}, Tail: []marksani.Block{tail}}
+	d, _, err := NewReplica(header, nil, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail = paraBlock("cache#1", marksani.Span{Start: 18, End: 28}, textRun(18, 28, "tail grows"))
+	rep = Replica{Generation: "cache", DialectRevision: marksani.DialectRevision, Revision: 2, Through: 28, Sealed: []marksani.Block{sealed}, Tail: []marksani.Block{tail}}
+	next, _, err := NewReplica(header, d, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
 	checkClosedBlockKeyStable(t, d, next)
 	checkCacheEvictionAndBudget(t)
 }

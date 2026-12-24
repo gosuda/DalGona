@@ -11,7 +11,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/gosuda/dalgona/internal/dal/document"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/marksani"
 )
 
 type treeCaller struct {
@@ -31,8 +33,81 @@ func (f *treeCaller) Call(ctx context.Context, method string, params, result any
 		f.calls = append(f.calls, callRecord{method: method, params: params})
 		out.Thread = rpc.Thread{ID: "t1", Turns: f.turns}
 		return f.readErr
+	case *docSnapshotReply:
+		return f.fillSnapshotReply(method, params, out)
+	case *docSourceReply:
+		return f.fillSourceReply(method, params, out)
 	}
 	return f.fakeCaller.Call(ctx, method, params, result)
+}
+
+func (f *treeCaller) fillSnapshotReply(method string, params any, out *docSnapshotReply) error {
+	f.calls = append(f.calls, callRecord{method: method, params: params})
+	itemID := params.(rpc.DocumentSnapshotParams).ItemID
+	item, ok := f.itemText(itemID)
+	if !ok {
+		return errors.New("treeCaller: item not found: " + itemID)
+	}
+	patches, err := document.ReplayFinal(itemID, []byte(item.Text), document.ServerOptions)
+	if err != nil {
+		return err
+	}
+	var cumulative []marksani.Block
+	for _, patch := range patches {
+		cumulative = append(cumulative, patch.Sealed...)
+	}
+	var last marksani.Patch
+	if len(patches) > 0 {
+		last = patches[len(patches)-1]
+	}
+	snapshot := document.Snapshot{
+		Key:             document.MessageKey{Thread: "t1", Item: itemID},
+		Generation:      itemID,
+		DialectRevision: marksani.DialectRevision,
+		Revision:        last.Revision,
+		Through:         last.Through,
+		Final:           true,
+		Sealed:          cumulative,
+	}
+	converted, err := testWireSnapshot(snapshot)
+	if err != nil {
+		return err
+	}
+	out.snapshot = &converted
+	return nil
+}
+
+func (f *treeCaller) fillSourceReply(method string, params any, out *docSourceReply) error {
+	f.calls = append(f.calls, callRecord{method: method, params: params})
+	sourceParams := params.(rpc.DocumentSourceParams)
+	item, ok := f.itemText(sourceParams.ItemID)
+	if !ok {
+		return errors.New("treeCaller: item not found: " + sourceParams.ItemID)
+	}
+	text := []byte(item.Text)
+	if sourceParams.Span.Start < 0 || sourceParams.Span.End < sourceParams.Span.Start || sourceParams.Span.End > len(text) {
+		return errors.New("treeCaller: source span outside text")
+	}
+	out.result = rpc.DocumentSourceResult{
+		ThreadID:        sourceParams.ThreadID,
+		ItemID:          sourceParams.ItemID,
+		Generation:      sourceParams.Generation,
+		DialectRevision: sourceParams.DialectRevision,
+		Span:            sourceParams.Span,
+		Source:          text[sourceParams.Span.Start:sourceParams.Span.End],
+	}
+	return nil
+}
+
+func (f *treeCaller) itemText(itemID string) (rpc.Item, bool) {
+	for _, turn := range f.turns {
+		for _, item := range turn.Items {
+			if item.ID == itemID {
+				return item, true
+			}
+		}
+	}
+	return rpc.Item{}, false
 }
 
 func promptTurn(id string, texts ...string) rpc.Turn {

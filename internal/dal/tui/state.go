@@ -12,7 +12,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/yuin/goldmark"
 
 	"github.com/gosuda/dalgona/internal/dal/diagram"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -70,6 +69,7 @@ type model struct {
 	noticeRetry    bool
 	noticePrinted  bool
 	noticeN        int
+	deferredNote   deferredFailureNote
 	hint           hintState
 	queue          []followup
 	leaving        bool
@@ -93,6 +93,12 @@ type model struct {
 	prefs          map[string]string
 	prefsSeq       uint64
 	pending        *pendingResume
+}
+
+type deferredFailureNote struct {
+	key    string
+	text   string
+	failed bool
 }
 
 type parkedHelp struct {
@@ -160,6 +166,7 @@ type threadInfo struct {
 	interruptSent    rpc.TurnInterruptParams
 	interruptAcked   bool
 	interruptOthers  map[string]interruptReceipt
+	sentInterrupts   map[rpc.TurnInterruptParams]bool
 	steerAccepted    bool
 	steers           []pendingSteer
 	lastTurnStatus   string
@@ -190,6 +197,14 @@ type retryState struct {
 	seen bool
 }
 
+func (r *retryState) isDuplicate(turnID, message string) bool {
+	return r.seen && r.turn == turnID && r.msg == message
+}
+
+func (r *retryState) remember(turnID, message string) {
+	*r = retryState{turn: turnID, msg: message, seen: true}
+}
+
 type liveState struct {
 	items         []liveItem
 	byID          map[string]int
@@ -206,6 +221,12 @@ type liveState struct {
 	topology      *rpc.TopologyReadResult
 	resolved      map[requestKey]struct{}
 	caughtUp      string
+	docs          map[string]*docState
+	frag          *fragState
+	docJobs       []docJob
+	docActive     bool
+	copyWait      *copyWait
+	copyFetch     *copyFetch
 }
 
 type suspendedDraft struct {
@@ -275,7 +296,6 @@ type screenState struct {
 }
 
 type outState struct {
-	markdown      map[mdKey]goldmark.Markdown
 	printed       map[string]struct{}
 	entries       []entry
 	dropped       int
@@ -293,6 +313,7 @@ type outState struct {
 	diagrams      *diagram.Renderer
 	kittyIDs      []uint32
 	kittyGen      uint64
+	kittySeq      uint32
 	kittyUploaded map[kittyUploadKey]struct{}
 	welcomeMark   image.Image
 	held          []heldCommit
@@ -379,8 +400,8 @@ func newModel(client caller, opts Options, done <-chan struct{}) model {
 		input:   inputState{composer: newEditor(), draftRemover: os.Remove},
 		prefs:   map[string]string{"approval": "auto"},
 		screen:  screenState{width: 80, focused: true, color: true, profile: colorprofile.ASCII, motion: true, spin: newSpinner(motionTick, unicodeIcons.solid), notifications: true, keys: opts.bindings},
-		out:     outState{markdown: make(map[mdKey]goldmark.Markdown), printed: make(map[string]struct{})},
-		live:    liveState{deltas: new(deltaDecoder)},
+		out:     outState{printed: make(map[string]struct{})},
+		live:    liveState{deltas: new(deltaDecoder), docs: make(map[string]*docState)},
 		thread:  threadInfo{state: stateIdle, title: "new thread", modelName: opts.Model, approvalMode: opts.Approval, sandbox: cmp.Or(opts.Sandbox, "workspace-write")},
 		pending: &pendingResume{},
 	}

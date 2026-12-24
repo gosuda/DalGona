@@ -90,7 +90,7 @@ func BenchmarkScrollTranscript(b *testing.B) {
 	scope := NewScope("local", "thread-1")
 	blocks := 0
 	for i := range 25_000 {
-		d := benchDocument(b, fmt.Sprintf("item-%d", i), FormatMarkdown, benchMessage(i))
+		d := benchDocument(b, fmt.Sprintf("item-%d", i), FormatReplica, benchMessage(i))
 		if _, err := scope.Put(d); err != nil {
 			b.Fatal(err)
 		}
@@ -127,14 +127,14 @@ func BenchmarkMarkdownFrameAtBound(b *testing.B) {
 	b.Run("parse", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			d, err := New(Header{Identity: id, Format: FormatMarkdown}, source)
+			d, err := New(Header{Identity: id, Format: FormatReplica}, source)
 			if err != nil || len(d.Diagnostics()) != 0 {
 				b.Fatalf("parse at the bound: %v, diagnostics %+v", err, d.Diagnostics())
 			}
 		}
 	})
 	b.Run("append", func(b *testing.B) {
-		open, err := New(Header{Identity: id, Format: FormatMarkdown, Open: true}, source)
+		open, err := New(Header{Identity: id, Format: FormatReplica, Open: true}, source)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -165,7 +165,7 @@ func BenchmarkMarkdownFrameWithWorker(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	header := Header{Identity: id, Format: FormatMarkdown, Open: true}
+	header := Header{Identity: id, Format: FormatReplica, Open: true}
 	open, err := New(header, source)
 	if err != nil {
 		b.Fatal(err)

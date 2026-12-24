@@ -50,8 +50,8 @@ func TestToolDetailsSurviveCompletionWithoutFollowingAReusedID(t *testing.T) {
 	}, func(t *testing.T, h *harness) {
 		h.d.event("t1", "turn/started", map[string]any{"turn": map[string]any{"id": "live", "status": rpc.StatusInProgress}})
 		h.d.mu.Lock()
-		live := h.d.header("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusInProgress}, fieldData{name: "command", data: "make"})
-		done := h.d.header("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusCompleted}, fieldData{name: "aggregatedOutput", data: "finished"})
+		live := h.d.headerLocked("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusInProgress}, fieldData{name: "command", data: "make"})
+		done := h.d.headerLocked("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusCompleted}, fieldData{name: "aggregatedOutput", data: "finished"})
 		h.d.mu.Unlock()
 		done.ItemRevision += "-done"
 		publishLiveTail(h, live, "progress")
@@ -194,8 +194,8 @@ func TestToolCompletionPreservesDetachedReaderAboveTheCall(t *testing.T) {
 	}, func(t *testing.T, h *harness) {
 		h.d.event("t1", "turn/started", map[string]any{"turn": map[string]any{"id": "live", "status": rpc.StatusInProgress}})
 		h.d.mu.Lock()
-		live := h.d.header("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusInProgress})
-		done := h.d.header("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusFailed, "exitCode": 1},
+		live := h.d.headerLocked("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusInProgress})
+		done := h.d.headerLocked("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusFailed, "exitCode": 1},
 			fieldData{name: "aggregatedOutput", data: "first fault\n" + strings.Repeat("line\n", 1000)})
 		h.d.mu.Unlock()
 		done.ItemRevision += "-failed"
@@ -251,11 +251,11 @@ func startExpandedCall(t *testing.T, h *harness) liveCall {
 	t.Helper()
 	h.d.event("t1", "turn/started", map[string]any{"turn": map[string]any{"id": "live", "status": rpc.StatusInProgress}})
 	h.d.mu.Lock()
-	live := h.d.header("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusInProgress}, fieldData{name: "command", data: "make"})
+	live := h.d.headerLocked("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusInProgress}, fieldData{name: "command", data: "make"})
 	call := liveCall{
-		done: h.d.header("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusFailed, "exitCode": 1},
+		done: h.d.headerLocked("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusFailed, "exitCode": 1},
 			fieldData{name: "command", data: "make"}, fieldData{name: "aggregatedOutput", data: "first fault\n" + numberedText("output", "\n", 1000)}),
-		later: h.d.header("later", rpc.KindAgent, nil, fieldData{name: "text", data: numberedText("later", "\n\n", 60)}),
+		later: h.d.headerLocked("later", rpc.KindAgent, nil, fieldData{name: "text", data: numberedText("later", "\n\n", 60)}),
 	}
 	h.d.mu.Unlock()
 	call.done.ItemRevision += "-failed"
@@ -317,7 +317,7 @@ func TestDetachedReaderInsideExpandedLiveOutputHoldsItsLineThroughCompletion(t *
 		h.scroll(-1e6)
 		text, y := h.detachAtFirstLine(t, 200, "output")
 		h.d.mu.Lock()
-		done := h.d.header("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusCompleted, "exitCode": 0},
+		done := h.d.headerLocked("cmd", rpc.KindCommand, map[string]any{"status": rpc.StatusCompleted, "exitCode": 0},
 			fieldData{name: "command", data: "make"}, fieldData{name: "aggregatedOutput", data: output})
 		h.d.mu.Unlock()
 		done.ItemRevision += "-completed"

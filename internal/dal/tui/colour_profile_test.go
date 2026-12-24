@@ -136,7 +136,7 @@ func checkRoleInks(t *testing.T, m *model, ref referenceInks) {
 		}
 		checkCellInk(t, em, string("TD-AF+W"[x]), want)
 	}
-	md := colourCells(t, m.screen.emit(m.renderMarkdown("# Heading\n\nBody `inline` [source](https://example.test).")))
+	md := colourCells(t, m.screen.emit(strings.Join(m.documentTailRows(docBlocksForText(t, "a1", "# Heading\n\nBody `inline` [source](https://example.test).")), "\n")))
 	for word, column := range map[string]int{"Heading": 0, "inline": 0, "Body": 0, "source": 3} {
 		checkCellInk(t, md, word, em.CellAt(column, 0).Style.Fg)
 	}

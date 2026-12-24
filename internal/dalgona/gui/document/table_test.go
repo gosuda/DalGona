@@ -15,8 +15,6 @@ import (
 	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/text"
-
-	"github.com/gosuda/dalgona/internal/dalgona/gui/guitest/record"
 )
 
 var (
@@ -162,7 +160,8 @@ func TestTablePaintsOnlyTheCellsInsideItsWindow(t *testing.T) {
 }
 
 func TestTableWindowPaintsWhatTheWholeTablePaints(t *testing.T) {
-	record.ConfigureHeadlessEnv()
+	t.Setenv("EGL_PLATFORM", "surfaceless")
+	t.Setenv("LIBGL_ALWAYS_SOFTWARE", "1")
 	shaper := testShaper()
 	gtx := testContext(320, system.LTR)
 	b := markdown(t, "wide", tableSource(12, shortCell)).Block(0)

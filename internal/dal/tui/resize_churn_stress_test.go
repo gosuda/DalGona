@@ -213,8 +213,12 @@ func TestDeltaChurnStaysLinear(t *testing.T) {
 	if len(m.live.items) != 1 {
 		t.Fatalf("live items = %d, want 1", len(m.live.items))
 	}
-	if got := len(m.live.items[0].text); got != deltas*len(chunk) {
-		t.Fatalf("streamed text = %d bytes, want %d", got, deltas*len(chunk))
+	text := m.live.items[0].text
+	if len(text) != streamTailBytes {
+		t.Fatalf("streamed text = %d bytes, want tail cap %d", len(text), streamTailBytes)
+	}
+	if strings.Trim(string(text), "x") != "" {
+		t.Fatalf("streamed text tail not all 'x': %.80q", text)
 	}
 	assertStormFrame(t, m, 100, 24)
 	content := m.View().Content

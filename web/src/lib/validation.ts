@@ -26,8 +26,18 @@ import type {
 	BugBundleResult,
 	CapabilitiesReadResult,
 	CommandExecResult,
+	DocBlock,
+	DocDiagnostic,
+	DocFragment,
+	DocPatch,
+	DocRun,
+	DocSnapshot,
+	DocSourceResult,
+	DocSpan,
+	DocumentSnapshotResult,
 	EditReview,
 	EffortPick,
+	FigureReadResult,
 	FileChange,
 	FileMatch,
 	FlowCaller,
@@ -1900,6 +1910,838 @@ export function parseAuthLogoutResponse(value: unknown): boolean {
 	return signedIn;
 }
 
+export const DOCUMENT_SCHEMA_VERSION = 1;
+export const DOCUMENT_MAX_PATCH_BLOCK_NODES = 16384;
+export const DOCUMENT_MAX_BLOCK_NODES = 524288;
+export const DOCUMENT_MAX_BLOCK_DEPTH = 32;
+export const DOCUMENT_MAX_DIAGNOSTICS = 256;
+export const DOCUMENT_MAX_RUNS = 524288;
+export const DOCUMENT_TRANSACTION_LIMIT: number = 32 << 20;
+export const DOCUMENT_FRAGMENT_BYTES: number = 512 << 10;
+export const DOCUMENT_SOURCE_CHUNK_LIMIT: number = 256 << 10;
+
+const DOCUMENT_DECIMAL_PATTERN = /^(0|[1-9][0-9]*)$/;
+const DOCUMENT_KIND_PATTERN = /^[a-z][a-z0-9_]*$/;
+const DOCUMENT_BASE64_PATTERN =
+	/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const DOCUMENT_BASE64_ALPHABET =
+	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const DOCUMENT_BASE64_LOOKUP: ReadonlyMap<string, number> = new Map(
+	[...DOCUMENT_BASE64_ALPHABET].map((char, index) => [char, index]),
+);
+const DOCUMENT_BLOCK_KEYS: ReadonlySet<string> = new Set([
+	"id",
+	"kind",
+	"span",
+	"children",
+	"runs",
+	"level",
+	"startNumber",
+	"tight",
+	"task",
+	"language",
+	"fence",
+	"align",
+	"diagnostics",
+]);
+const DOCUMENT_RUN_KEYS: ReadonlySet<string> = new Set([
+	"kind",
+	"span",
+	"text",
+	"style",
+	"link",
+	"title",
+	"imageUrl",
+	"linkStart",
+	"display",
+	"body",
+	"grade",
+	"reason",
+]);
+const DOCUMENT_PATCH_KEYS: ReadonlySet<string> = new Set([
+	"schemaVersion",
+	"threadId",
+	"itemId",
+	"generation",
+	"dialectRevision",
+	"base",
+	"revision",
+	"through",
+	"final",
+	"sealed",
+	"tail",
+]);
+const DOCUMENT_SNAPSHOT_KEYS: ReadonlySet<string> = new Set([
+	"schemaVersion",
+	"threadId",
+	"itemId",
+	"generation",
+	"dialectRevision",
+	"revision",
+	"through",
+	"final",
+	"sealed",
+	"tail",
+]);
+const DOCUMENT_FRAGMENT_KEYS: ReadonlySet<string> = new Set([
+	"schemaVersion",
+	"threadId",
+	"itemId",
+	"generation",
+	"dialectRevision",
+	"transaction",
+	"method",
+	"index",
+	"count",
+	"total",
+	"payload",
+]);
+const DOCUMENT_SOURCE_KEYS: ReadonlySet<string> = new Set([
+	"threadId",
+	"itemId",
+	"generation",
+	"dialectRevision",
+	"span",
+	"source",
+]);
+const FIGURE_RESULT_KEYS: ReadonlySet<string> = new Set([
+	"kind",
+	"png",
+	"width",
+	"height",
+	"baseline",
+	"nodes",
+	"edges",
+	"accessibleText",
+	"source",
+	"reason",
+	"detail",
+]);
+
+export function parseDocumentDecimal(value: unknown, label: string): string {
+	if (
+		typeof value !== "string" ||
+		value.length === 0 ||
+		value.length > 20 ||
+		!DOCUMENT_DECIMAL_PATTERN.test(value)
+	) {
+		fail(label);
+	}
+	return value;
+}
+
+export function isSafeHttpUrl(value: string): boolean {
+	if (typeof value !== "string" || value.length === 0 || value.length > 4096) {
+		return false;
+	}
+	for (const char of value) {
+		const code = char.codePointAt(0) ?? 0;
+		if (code < 0x20 || code === 0x7f || char.trim() === "") return false;
+	}
+	let parsed: URL;
+	try {
+		parsed = new URL(value);
+	} catch {
+		return false;
+	}
+	return (
+		(parsed.protocol === "http:" || parsed.protocol === "https:") &&
+		parsed.hostname !== "" &&
+		parsed.username === "" &&
+		parsed.password === ""
+	);
+}
+
+export function decodeBase64Strict(value: string, label: string): Uint8Array {
+	if (
+		typeof value !== "string" ||
+		value.length % 4 !== 0 ||
+		!DOCUMENT_BASE64_PATTERN.test(value)
+	) {
+		fail(label);
+	}
+	const padding = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
+	const dataLength = value.length - padding;
+	const output = new Uint8Array((value.length / 4) * 3 - padding);
+	let accumulator = 0;
+	let accumulatorBits = 0;
+	let position = 0;
+	for (let index = 0; index < dataLength; index += 1) {
+		const digit = DOCUMENT_BASE64_LOOKUP.get(value.charAt(index));
+		if (digit === undefined) {
+			fail(label);
+		}
+		accumulator = (accumulator << 6) | digit;
+		accumulatorBits += 6;
+		if (accumulatorBits >= 8) {
+			accumulatorBits -= 8;
+			output[position] = (accumulator >> accumulatorBits) & 0xff;
+			position += 1;
+			accumulator &= (1 << accumulatorBits) - 1;
+		}
+	}
+	if (position !== output.length) {
+		fail(label);
+	}
+	return output;
+}
+
+function documentKeysSubset(
+	source: { readonly [key: string]: unknown },
+	allowed: ReadonlySet<string>,
+	label: string,
+): void {
+	for (const key of Object.keys(source)) {
+		if (!allowed.has(key)) {
+			fail(label);
+		}
+	}
+}
+
+function documentId(value: unknown, label: string): string {
+	if (typeof value !== "string" || value.length === 0 || value.length > 1024) {
+		fail(label);
+	}
+	return value;
+}
+
+function documentKind(value: unknown, label: string): string {
+	if (
+		typeof value !== "string" ||
+		value.length === 0 ||
+		value.length > 64 ||
+		!DOCUMENT_KIND_PATTERN.test(value)
+	) {
+		fail(label);
+	}
+	return value;
+}
+
+function documentSafeInt(
+	value: unknown,
+	label: string,
+	minimum: number,
+	maximum?: number,
+): number {
+	if (
+		typeof value !== "number" ||
+		!Number.isSafeInteger(value) ||
+		value < minimum ||
+		(maximum !== undefined && value > maximum)
+	) {
+		fail(label);
+	}
+	return value;
+}
+
+function documentOptionalString(
+	source: { readonly [key: string]: unknown },
+	key: string,
+	label: string,
+	maximum: number,
+): string | undefined {
+	const value = source[key];
+	if (value === undefined) {
+		return undefined;
+	}
+	if (typeof value !== "string" || value.length > maximum) {
+		fail(label);
+	}
+	return value;
+}
+
+function parseDocumentSpan(value: unknown, label: string): DocSpan {
+	const raw = object(value, label);
+	documentKeysSubset(raw, new Set(["start", "end"]), label);
+	const start = documentSafeInt(raw["start"], label, 0);
+	const end = documentSafeInt(raw["end"], label, 0);
+	if (end < start) {
+		fail(label);
+	}
+	return { start, end };
+}
+
+interface DocumentBudget {
+	blocks: number;
+	runs: number;
+	readonly maxBlocks: number;
+}
+
+function parseDocumentRun(
+	value: unknown,
+	label: string,
+	through: bigint,
+	blockSpan: DocSpan,
+	budget: DocumentBudget,
+): DocRun {
+	budget.runs += 1;
+	if (budget.runs > DOCUMENT_MAX_RUNS) {
+		fail(label);
+	}
+	const raw = object(value, label);
+	documentKeysSubset(raw, DOCUMENT_RUN_KEYS, label);
+	const kind = documentKind(raw["kind"], label);
+	const span = parseDocumentSpan(raw["span"], label);
+	if (
+		BigInt(span.end) > through ||
+		span.start < blockSpan.start ||
+		span.end > blockSpan.end
+	) {
+		fail(label);
+	}
+	const text = raw["text"];
+	if (typeof text !== "string" || text.length > 1048576) {
+		fail(label);
+	}
+	const style =
+		raw["style"] === undefined
+			? undefined
+			: documentSafeInt(raw["style"], label, 0, 15);
+	const linkValue = raw["link"];
+	let link: string | undefined;
+	let linkStart: number | undefined;
+	if (linkValue !== undefined) {
+		if (typeof linkValue !== "string" || !isSafeHttpUrl(linkValue)) {
+			if (typeof linkValue === "string") {
+				fail(`${label} link ${linkValue.slice(0, 256)}`);
+			}
+			fail(label);
+		}
+		link = linkValue;
+		linkStart = documentSafeInt(raw["linkStart"], label, 0);
+	} else if (raw["linkStart"] !== undefined) {
+		fail(label);
+	}
+	const imageValue = raw["imageUrl"];
+	let imageUrl: string | undefined;
+	if (imageValue !== undefined) {
+		if (typeof imageValue !== "string" || !isSafeHttpUrl(imageValue)) {
+			if (typeof imageValue === "string") {
+				fail(`${label} image ${imageValue.slice(0, 256)}`);
+			}
+			fail(label);
+		}
+		imageUrl = imageValue;
+	}
+	const title = documentOptionalString(raw, "title", label, 4096);
+	const reason = documentOptionalString(raw, "reason", label, 4096);
+	let display: boolean | undefined;
+	if (raw["display"] !== undefined) {
+		if (typeof raw["display"] !== "boolean") {
+			fail(label);
+		}
+		display = raw["display"];
+	}
+	let body: readonly DocSpan[] | undefined;
+	if (raw["body"] !== undefined) {
+		if (!Array.isArray(raw["body"]) || raw["body"].length === 0) {
+			fail(label);
+		}
+		body = raw["body"].map((entry) => {
+			const entrySpan = parseDocumentSpan(entry, label);
+			if (BigInt(entrySpan.end) > through) {
+				fail(label);
+			}
+			return entrySpan;
+		});
+	}
+	let grade: string | undefined;
+	if (raw["grade"] !== undefined) {
+		if (
+			raw["grade"] !== "exact" &&
+			raw["grade"] !== "high" &&
+			raw["grade"] !== "medium" &&
+			raw["grade"] !== "unsure"
+		) {
+			fail(label);
+		}
+		grade = raw["grade"] as string;
+	}
+	return {
+		kind,
+		span,
+		text,
+		...(style === undefined ? {} : { style }),
+		...(link === undefined ? {} : { link }),
+		...(title === undefined ? {} : { title }),
+		...(imageUrl === undefined ? {} : { imageUrl }),
+		...(linkStart === undefined ? {} : { linkStart }),
+		...(display === undefined ? {} : { display }),
+		...(body === undefined ? {} : { body }),
+		...(grade === undefined ? {} : { grade }),
+		...(reason === undefined ? {} : { reason }),
+	};
+}
+
+function parseDocumentBlock(
+	value: unknown,
+	label: string,
+	context: {
+		readonly generation: string;
+		readonly through: bigint;
+		readonly budget: DocumentBudget;
+		readonly topLevel: boolean;
+		readonly depth: number;
+		readonly parentSpan?: DocSpan;
+	},
+): DocBlock {
+	if (context.depth > DOCUMENT_MAX_BLOCK_DEPTH) {
+		fail(label);
+	}
+	context.budget.blocks += 1;
+	if (context.budget.blocks > context.budget.maxBlocks) {
+		fail(label);
+	}
+	const raw = object(value, label);
+	documentKeysSubset(raw, DOCUMENT_BLOCK_KEYS, label);
+	const kind = documentKind(raw["kind"], label);
+	const span = parseDocumentSpan(raw["span"], label);
+	if (BigInt(span.end) > context.through) {
+		fail(label);
+	}
+	if (
+		context.parentSpan !== undefined &&
+		(span.start < context.parentSpan.start || span.end > context.parentSpan.end)
+	) {
+		fail(label);
+	}
+	let id: string | undefined;
+	if (context.topLevel) {
+		const rawId = raw["id"];
+		if (
+			typeof rawId !== "string" ||
+			rawId.length === 0 ||
+			rawId !== `${context.generation}#${span.start}`
+		) {
+			fail(label);
+		}
+		id = rawId;
+	} else if (raw["id"] !== undefined) {
+		fail(label);
+	}
+	let level: number | undefined;
+	if (raw["level"] !== undefined) {
+		level = documentSafeInt(raw["level"], label, 1, 6);
+	}
+	let startNumber: number | undefined;
+	if (raw["startNumber"] !== undefined) {
+		startNumber = documentSafeInt(raw["startNumber"], label, 0);
+	}
+	let tight: boolean | undefined;
+	if (raw["tight"] !== undefined) {
+		if (typeof raw["tight"] !== "boolean") {
+			fail(label);
+		}
+		tight = raw["tight"];
+	}
+	let task: string | undefined;
+	if (raw["task"] !== undefined) {
+		if (raw["task"] !== "open" && raw["task"] !== "done") {
+			fail(label);
+		}
+		task = raw["task"] as string;
+	}
+	const language = documentOptionalString(raw, "language", label, 128);
+	let fence: string | undefined;
+	if (raw["fence"] !== undefined) {
+		if (raw["fence"] !== "open" && raw["fence"] !== "closed") {
+			fail(label);
+		}
+		fence = raw["fence"] as string;
+	}
+	let align: DocBlock["align"];
+	if (raw["align"] !== undefined) {
+		if (
+			raw["align"] !== "left" &&
+			raw["align"] !== "center" &&
+			raw["align"] !== "right"
+		) {
+			fail(label);
+		}
+		align = raw["align"] as DocBlock["align"];
+	}
+	let children: readonly DocBlock[] | undefined;
+	if (raw["children"] !== undefined) {
+		if (!Array.isArray(raw["children"]) || raw["children"].length === 0) {
+			fail(label);
+		}
+		children = raw["children"].map((entry) =>
+			parseDocumentBlock(entry, label, {
+				generation: context.generation,
+				through: context.through,
+				budget: context.budget,
+				topLevel: false,
+				depth: context.depth + 1,
+				parentSpan: span,
+			}),
+		);
+	}
+	let runs: readonly DocRun[] | undefined;
+	if (raw["runs"] !== undefined) {
+		if (!Array.isArray(raw["runs"]) || raw["runs"].length === 0) {
+			fail(label);
+		}
+		runs = raw["runs"].map((entry) =>
+			parseDocumentRun(entry, label, context.through, span, context.budget),
+		);
+	}
+	let diagnostics: readonly DocDiagnostic[] | undefined;
+	if (raw["diagnostics"] !== undefined) {
+		if (
+			!Array.isArray(raw["diagnostics"]) ||
+			raw["diagnostics"].length === 0 ||
+			raw["diagnostics"].length > DOCUMENT_MAX_DIAGNOSTICS
+		) {
+			fail(label);
+		}
+		diagnostics = raw["diagnostics"].map((entry) => {
+			const rawDiagnostic = object(entry, label);
+			documentKeysSubset(rawDiagnostic, new Set(["span", "reason"]), label);
+			const diagnosticSpan = parseDocumentSpan(rawDiagnostic["span"], label);
+			if (BigInt(diagnosticSpan.end) > context.through) {
+				fail(label);
+			}
+			const reason = rawDiagnostic["reason"];
+			if (typeof reason !== "string" || reason.length > 4096) {
+				fail(label);
+			}
+			return { span: diagnosticSpan, reason };
+		});
+	}
+	return {
+		...(id === undefined ? {} : { id }),
+		kind,
+		span,
+		...(children === undefined ? {} : { children }),
+		...(runs === undefined ? {} : { runs }),
+		...(level === undefined ? {} : { level }),
+		...(startNumber === undefined ? {} : { startNumber }),
+		...(tight === undefined ? {} : { tight }),
+		...(task === undefined ? {} : { task }),
+		...(language === undefined ? {} : { language }),
+		...(fence === undefined ? {} : { fence }),
+		...(align === undefined ? {} : { align }),
+		...(diagnostics === undefined ? {} : { diagnostics }),
+	};
+}
+
+interface DocumentRecordHeader {
+	readonly threadId: string;
+	readonly itemId: string;
+	readonly generation: string;
+	readonly dialectRevision: number;
+	readonly through: string;
+	readonly throughValue: bigint;
+}
+
+function parseDocumentRecordHeader(
+	source: { readonly [key: string]: unknown },
+	label: string,
+): DocumentRecordHeader {
+	if (
+		documentSafeInt(source["schemaVersion"], label, 0) !==
+		DOCUMENT_SCHEMA_VERSION
+	) {
+		fail(label);
+	}
+	const threadId = documentId(source["threadId"], label);
+	const itemId = documentId(source["itemId"], label);
+	const generation = documentId(source["generation"], label);
+	if (generation !== itemId) {
+		fail(label);
+	}
+	const dialectRevision = documentSafeInt(source["dialectRevision"], label, 1);
+	const through = parseDocumentDecimal(source["through"], label);
+	return {
+		threadId,
+		itemId,
+		generation,
+		dialectRevision,
+		through,
+		throughValue: BigInt(through),
+	};
+}
+
+function parseDocumentBlockLists(
+	source: { readonly [key: string]: unknown },
+	header: DocumentRecordHeader,
+	label: string,
+	maxBlocks: number,
+): {
+	readonly sealed: readonly DocBlock[];
+	readonly tail: readonly DocBlock[];
+} {
+	if (!Array.isArray(source["sealed"]) || !Array.isArray(source["tail"])) {
+		fail(label);
+	}
+	const budget: DocumentBudget = { blocks: 0, runs: 0, maxBlocks };
+	const parseList = (value: unknown[]): readonly DocBlock[] =>
+		value.map((entry) =>
+			parseDocumentBlock(entry, label, {
+				generation: header.generation,
+				through: header.throughValue,
+				budget,
+				topLevel: true,
+				depth: 1,
+			}),
+		);
+	return {
+		sealed: parseList(source["sealed"]),
+		tail: parseList(source["tail"]),
+	};
+}
+
+function documentFinal(
+	source: { readonly [key: string]: unknown },
+	label: string,
+): boolean {
+	if (typeof source["final"] !== "boolean") {
+		fail(label);
+	}
+	return source["final"];
+}
+
+export function parseDocumentPatch(value: unknown): DocPatch {
+	const label = "document patch";
+	const raw = object(value, label);
+	documentKeysSubset(raw, DOCUMENT_PATCH_KEYS, label);
+	const header = parseDocumentRecordHeader(raw, label);
+	const base = parseDocumentDecimal(raw["base"], label);
+	const revision = parseDocumentDecimal(raw["revision"], label);
+	if (BigInt(revision) !== BigInt(base) + 1n) {
+		fail(label);
+	}
+	const finalValue = documentFinal(raw, label);
+	const lists = parseDocumentBlockLists(
+		raw,
+		header,
+		label,
+		DOCUMENT_MAX_PATCH_BLOCK_NODES,
+	);
+	return {
+		schemaVersion: DOCUMENT_SCHEMA_VERSION,
+		threadId: header.threadId,
+		itemId: header.itemId,
+		generation: header.generation,
+		dialectRevision: header.dialectRevision,
+		base,
+		revision,
+		through: header.through,
+		final: finalValue,
+		sealed: lists.sealed,
+		tail: lists.tail,
+	};
+}
+
+export function parseDocumentSnapshot(value: unknown): DocSnapshot {
+	const label = "document snapshot";
+	const raw = object(value, label);
+	documentKeysSubset(raw, DOCUMENT_SNAPSHOT_KEYS, label);
+	const header = parseDocumentRecordHeader(raw, label);
+	const revision = parseDocumentDecimal(raw["revision"], label);
+	const finalValue = documentFinal(raw, label);
+	const lists = parseDocumentBlockLists(
+		raw,
+		header,
+		label,
+		DOCUMENT_MAX_BLOCK_NODES,
+	);
+	return {
+		schemaVersion: DOCUMENT_SCHEMA_VERSION,
+		threadId: header.threadId,
+		itemId: header.itemId,
+		generation: header.generation,
+		dialectRevision: header.dialectRevision,
+		revision,
+		through: header.through,
+		final: finalValue,
+		sealed: lists.sealed,
+		tail: lists.tail,
+	};
+}
+
+export function parseDocumentFragment(value: unknown): DocFragment {
+	const label = "document fragment";
+	const raw = object(value, label);
+	documentKeysSubset(raw, DOCUMENT_FRAGMENT_KEYS, label);
+	if (
+		documentSafeInt(raw["schemaVersion"], label, 0) !== DOCUMENT_SCHEMA_VERSION
+	) {
+		fail(label);
+	}
+	const threadId = documentId(raw["threadId"], label);
+	const itemId = documentId(raw["itemId"], label);
+	const generation = documentId(raw["generation"], label);
+	if (generation !== itemId) {
+		fail(label);
+	}
+	const dialectRevision = documentSafeInt(raw["dialectRevision"], label, 1);
+	const transaction = raw["transaction"];
+	if (typeof transaction !== "string" || transaction.length > 2048) {
+		fail(label);
+	}
+	const prefix = `${generation}:`;
+	if (!transaction.startsWith(prefix)) {
+		fail(label);
+	}
+	parseDocumentDecimal(transaction.slice(prefix.length), label);
+	if (
+		raw["method"] !== "dalgona/document/patch" &&
+		raw["method"] !== "dalgona/document/snapshot"
+	) {
+		fail(label);
+	}
+	const index = documentSafeInt(raw["index"], label, 0);
+	const count = documentSafeInt(raw["count"], label, 1);
+	if (index >= count) {
+		fail(label);
+	}
+	const total = documentSafeInt(
+		raw["total"],
+		label,
+		1,
+		DOCUMENT_TRANSACTION_LIMIT,
+	);
+	const payload = raw["payload"];
+	if (typeof payload !== "string") {
+		fail(label);
+	}
+	const decoded = decodeBase64Strict(payload, label);
+	if (decoded.length === 0 || decoded.length > DOCUMENT_FRAGMENT_BYTES) {
+		fail(label);
+	}
+	if (decoded.length > total) {
+		fail(label);
+	}
+	return {
+		schemaVersion: DOCUMENT_SCHEMA_VERSION,
+		threadId,
+		itemId,
+		generation,
+		dialectRevision,
+		transaction,
+		method: raw["method"] as DocFragment["method"],
+		index,
+		count,
+		total,
+		payload,
+	};
+}
+
+export function parseDocumentSnapshotResult(
+	value: unknown,
+): DocumentSnapshotResult {
+	const raw = object(value, "document snapshot result");
+	if (raw["sealed"] !== undefined) {
+		return parseDocumentSnapshot(raw);
+	}
+	if (raw["payload"] !== undefined) {
+		return parseDocumentFragment(raw);
+	}
+	return fail("document snapshot result");
+}
+
+export function parseDocumentSourceResult(value: unknown): DocSourceResult {
+	const label = "document source";
+	const raw = object(value, label);
+	documentKeysSubset(raw, DOCUMENT_SOURCE_KEYS, label);
+	const threadId = documentId(raw["threadId"], label);
+	const itemId = documentId(raw["itemId"], label);
+	const generation = documentId(raw["generation"], label);
+	if (generation !== itemId) {
+		fail(label);
+	}
+	const dialectRevision = documentSafeInt(raw["dialectRevision"], label, 1);
+	const span = parseDocumentSpan(raw["span"], label);
+	const source = raw["source"];
+	if (typeof source !== "string") {
+		fail(label);
+	}
+	const decoded = decodeBase64Strict(source, label);
+	if (decoded.length !== span.end - span.start) {
+		fail(label);
+	}
+	return { threadId, itemId, generation, dialectRevision, span, source };
+}
+
+export function parseFigureReadResult(value: unknown): FigureReadResult {
+	const label = "figure result";
+	const raw = object(value, label);
+	documentKeysSubset(raw, FIGURE_RESULT_KEYS, label);
+	const kind = raw["kind"];
+	if (typeof kind !== "string" || kind.length === 0 || kind.length > 64) {
+		fail(label);
+	}
+	const png = raw["png"];
+	if (typeof png !== "string") {
+		fail(label);
+	}
+	decodeBase64Strict(png, label);
+	const source = raw["source"];
+	if (typeof source !== "string") {
+		fail(label);
+	}
+	decodeBase64Strict(source, label);
+	const accessibleText = raw["accessibleText"];
+	if (typeof accessibleText !== "string" || accessibleText.length > 65536) {
+		fail(label);
+	}
+	const reason = raw["reason"];
+	if (typeof reason !== "string" || reason.length > 256) {
+		fail(label);
+	}
+	const detail = raw["detail"];
+	if (typeof detail !== "string" || detail.length > 8192) {
+		fail(label);
+	}
+	return {
+		kind,
+		png,
+		width: documentSafeInt(raw["width"], label, 0),
+		height: documentSafeInt(raw["height"], label, 0),
+		baseline: documentSafeInt(raw["baseline"], label, 0),
+		nodes: documentSafeInt(raw["nodes"], label, 0),
+		edges: documentSafeInt(raw["edges"], label, 0),
+		accessibleText,
+		source,
+		reason,
+		detail,
+	};
+}
+
+function documentPatchNotice(params: Members): AppNotification | null {
+	try {
+		return { type: "documentPatch", patch: parseDocumentPatch(params) };
+	} catch (error) {
+		if (error instanceof InvalidPayload) return null;
+		throw error;
+	}
+}
+
+function documentSnapshotNotice(params: Members): AppNotification | null {
+	try {
+		return {
+			type: "documentSnapshot",
+			snapshot: parseDocumentSnapshot(params),
+		};
+	} catch (error) {
+		if (error instanceof InvalidPayload) return null;
+		throw error;
+	}
+}
+
+function documentFragmentNotice(params: Members): AppNotification | null {
+	try {
+		return {
+			type: "documentFragment",
+			fragment: parseDocumentFragment(params),
+		};
+	} catch (error) {
+		if (error instanceof InvalidPayload) return null;
+		throw error;
+	}
+}
+
 function fileChangesNotice(params: Members): AppNotification | null {
 	const threadId = params["threadId"];
 	const turnId = params["turnId"];
@@ -1923,6 +2765,53 @@ function fileChangesNotice(params: Members): AppNotification | null {
 }
 
 const notifications: Readonly<Record<string, NotificationSpec>> = {
+	"dalgona/document/patch": {
+		required: [
+			"schemaVersion",
+			"threadId",
+			"itemId",
+			"generation",
+			"dialectRevision",
+			"base",
+			"revision",
+			"through",
+			"final",
+			"sealed",
+			"tail",
+		],
+		parse: documentPatchNotice,
+	},
+	"dalgona/document/snapshot": {
+		required: [
+			"schemaVersion",
+			"threadId",
+			"itemId",
+			"generation",
+			"dialectRevision",
+			"revision",
+			"through",
+			"final",
+			"sealed",
+			"tail",
+		],
+		parse: documentSnapshotNotice,
+	},
+	"dalgona/document/fragment": {
+		required: [
+			"schemaVersion",
+			"threadId",
+			"itemId",
+			"generation",
+			"dialectRevision",
+			"transaction",
+			"method",
+			"index",
+			"count",
+			"total",
+			"payload",
+		],
+		parse: documentFragmentNotice,
+	},
 	"thread/started": { required: ["thread"], parse: threadStartedNotice },
 	"thread/status/changed": {
 		required: ["status", "threadId"],

@@ -164,3 +164,40 @@ func decodeApproval(method string, params jsontext.Value) (approval, error) {
 		return approval{}, fmt.Errorf("unsupported server request %s", method)
 	}
 }
+
+type docSnapshotReply struct {
+	threadID string
+	itemID   string
+	snapshot *rpc.DocumentSnapshot
+	fragment *rpc.DocumentFragment
+}
+
+func (r *docSnapshotReply) UnmarshalJSONFrom(d *jsontext.Decoder) error {
+	value, err := d.ReadValue()
+	if err != nil {
+		return err
+	}
+	snapshot, fragment, err := rpc.DecodeDocumentSnapshotOrFragment(value)
+	if err != nil {
+		return err
+	}
+	if fragment == nil {
+		r.snapshot = &snapshot
+	} else {
+		r.fragment = fragment
+	}
+	return nil
+}
+
+type docSourceReply struct {
+	result rpc.DocumentSourceResult
+}
+
+func (r *docSourceReply) UnmarshalJSONFrom(d *jsontext.Decoder) error {
+	value, err := d.ReadValue()
+	if err != nil {
+		return err
+	}
+	r.result, err = rpc.DecodeDocumentSourceResult(value)
+	return err
+}

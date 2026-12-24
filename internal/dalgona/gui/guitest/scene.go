@@ -31,7 +31,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/transcript"
-	gmath "github.com/gosuda/dalgona/internal/figuremath"
+	gmath "github.com/gosuda/marksani/math"
 )
 
 const WindowID state.WindowID = "render-window"

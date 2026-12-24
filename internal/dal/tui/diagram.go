@@ -2,27 +2,20 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/gosuda/dalgona/internal/dal/diagram"
+	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/marksani"
 )
 
 var diagramBudget = diagram.DefaultTimeout
 
-const (
-	diagramSourceLimit = diagram.SourceLimit
-	diagramRenders     = diagram.DefaultWorkers
-)
-
-func isDiagramLang(lang string) bool {
-	return diagram.IsKind(lang)
-}
+const diagramRenders = diagram.DefaultWorkers
 
 type drawFunc func(ctx context.Context, kind, source string) (string, error)
 
@@ -165,33 +158,15 @@ func wrapDrawFunc(draw drawFunc) func(context.Context, diagram.Request, uint32) 
 	}
 }
 
-func (m *model) commitDiagram(key string, b block) {
-	placeholder := diagramSourceCard("diagram "+b.diagram+m.iconSet().separator+"drawing", b)
-	if !m.keepEntry(key, placeholder) {
-		return
-	}
-	entries := m.out.entries
-	if j := slices.IndexFunc(entries, func(e entry) bool { return e.key == key }); j >= 0 {
-		entries[j].diagram = &diagramEntry{
-			kind:        b.diagram,
-			source:      b.text,
-			sourceLines: placeholder,
-			mode:        diagramModeSource,
-		}
-	}
-	m.out.held = append(m.out.held, heldCommit{key: key, waiting: true, root: m.linkRoot()})
-	m.out.launch = append(m.out.launch, m.renderDiagramBlock(key, b))
-}
-
-func (m *model) diagramRequest(b block) diagram.Request {
+func (m *model) diagramRequest(kind, source string) diagram.Request {
 	maxCols := max(20, terminalWidth(m.screen.width)-len(rowGutter))
 	maxRows := reviewBodyRows(max(12, m.screen.height))
 	palette := m.screen.dockTheme().name
 	dark := palette == themeNight || palette == themeSoftNight
 	proto := diagram.ImageProto(m.screen.imgProto)
 	return diagram.Request{
-		Kind:      diagram.Kind(b.diagram),
-		Source:    b.text,
+		Kind:      diagram.Kind(kind),
+		Source:    source,
 		MaxCols:   maxCols,
 		MaxRows:   maxRows,
 		Dark:      dark,
@@ -201,45 +176,6 @@ func (m *model) diagramRequest(b block) diagram.Request {
 	}
 }
 
-func (m *model) renderDiagramBlock(key string, b block) tea.Cmd {
-	renderer := m.diagramRenderer()
-	req := m.diagramRequest(b)
-	separator := m.iconSet().separator
-	return m.conn.link.scope(func() tea.Msg {
-		lines, diag := renderDiagramResult(renderer, req, b, separator)
-		return renderedMsg{key: key, lines: lines, diagram: diag}
-	})
-}
-
-func renderDiagramResult(renderer *diagram.Renderer, req diagram.Request, b block, separator string) ([]string, *diagramEntry) {
-	res, err := renderer.Render(context.Background(), req)
-	imageLines, itermSeq := splitDiagramImage(req.Proto, res.ImageLines)
-	diag := &diagramEntry{
-		kind:        b.diagram,
-		source:      b.text,
-		imageLines:  imageLines,
-		kittyUpload: res.KittyUpload,
-		itermSeq:    itermSeq,
-		kittyID:     res.KittyID,
-		imageProto:  req.Proto,
-	}
-	switch {
-	case errors.Is(err, diagram.ErrTooLarge):
-		diag.sourceLines = diagramSourceCard("diagram "+b.diagram+": too large to draw"+separator+"source shown", b)
-		diag.mode = diagramModeSource
-		return diag.sourceLines, diag
-	case err != nil || res.BoxArt == "":
-		diag.sourceLines = diagramSourceCard("diagram "+b.diagram+": render failed"+separator+"source shown", b)
-		diag.mode = diagramModeSource
-		return diag.sourceLines, diag
-	}
-	artLines := strings.Split(strings.TrimRight(res.BoxArt, "\n"), "\n")
-	diag.boxLines = gutterCard(append([]string{"diagram " + b.diagram + separator + strconv.Itoa(len(artLines)) + " rows"}, artLines...))
-	diag.sourceLines = diagramSourceCard("diagram "+b.diagram+separator+"source", b)
-	diag.mode = diagramModeBoxArt
-	return diag.boxLines, diag
-}
-
 func splitDiagramImage(proto diagram.ImageProto, lines []string) ([]string, string) {
 	if proto != diagram.ProtoIterm || len(lines) == 0 || lines[0] == "" {
 		return lines, ""
@@ -247,8 +183,8 @@ func splitDiagramImage(proto diagram.ImageProto, lines []string) ([]string, stri
 	return make([]string, len(lines)), lines[0]
 }
 
-func diagramSourceCard(head string, b block) []string {
-	return gutterCard(append([]string{head}, strings.Split(b.text, "\n")...))
+func diagramSourceCard(head string, source string) []string {
+	return gutterCard(append([]string{head}, strings.Split(source, "\n")...))
 }
 
 func gutterCard(lines []string) []string {
@@ -260,6 +196,184 @@ func gutterCard(lines []string) []string {
 		out = append(out, line)
 	}
 	return append(out, "")
+}
+
+type figureSpec struct {
+	threadID   string
+	itemID     string
+	generation string
+	blockID    string
+	kind       string
+	lang       string
+	source     string
+	display    bool
+}
+
+type figureInputs struct {
+	Dark    bool    `json:"dark"`
+	Palette string  `json:"palette"`
+	Scale   float32 `json:"scale"`
+	MaxCols int     `json:"maxCols"`
+	MaxRows int     `json:"maxRows"`
+	Display bool    `json:"display"`
+}
+
+type figureReadParams struct {
+	ThreadID        string       `json:"threadId"`
+	ItemID          string       `json:"itemId"`
+	Generation      string       `json:"generation"`
+	DialectRevision int          `json:"dialectRevision"`
+	Block           string       `json:"block"`
+	Kind            string       `json:"kind"`
+	Inputs          figureInputs `json:"inputs"`
+}
+
+func (m *model) figureHead(spec figureSpec) string {
+	if spec.kind == "math" {
+		return "formula"
+	}
+	return "diagram " + spec.lang
+}
+
+func (m *model) figurePlaceholderLines(spec figureSpec) []string {
+	head := m.figureHead(spec) + m.iconSet().separator + "drawing"
+	return diagramSourceCard(head, spec.source)
+}
+
+func (m *model) figureFallbackLines(spec figureSpec) []string {
+	head := m.figureHead(spec) + m.iconSet().separator + "source"
+	body := spec.source
+	if spec.kind == "math" {
+		body = formulaText(spec.source)
+	}
+	lines := append([]string{head}, m.wrapPlainLines(body, m.contentWidth())...)
+	return gutterCard(lines)
+}
+
+func (m *model) allocateKittyID() uint32 {
+	m.out.kittySeq++
+	id := diagram.MinKittyImageID + m.out.kittySeq
+	if id > (1<<24)-1 {
+		m.out.kittySeq = 0
+		id = diagram.MinKittyImageID
+	}
+	return id
+}
+
+func (m *model) commitFigureBlock(doc *docState, spec figureSpec, key string, reserved, insertAt int) int {
+	placeholder := m.figurePlaceholderLines(spec)
+	if !m.keepEntry(key, placeholder) {
+		return insertAt
+	}
+	entries := m.out.entries
+	if j := slices.IndexFunc(entries, func(e entry) bool { return e.key == key }); j >= 0 {
+		entries[j].diagram = &diagramEntry{
+			kind:        spec.kind,
+			source:      spec.source,
+			sourceLines: placeholder,
+			mode:        diagramModeSource,
+		}
+	}
+	held := heldCommit{key: key, waiting: true, root: m.linkRoot()}
+	if reserved >= 0 {
+		m.out.held = slices.Insert(m.out.held, insertAt, held)
+		insertAt++
+	} else {
+		m.out.held = append(m.out.held, held)
+	}
+	var kittyID uint32
+	if diagram.ImageProto(m.screen.imgProto) == diagram.ProtoKitty {
+		kittyID = m.allocateKittyID()
+	}
+	m.out.launch = append(m.out.launch, m.fetchFigureCmd(spec, key, kittyID))
+	return insertAt
+}
+
+func (m *model) fetchFigureCmd(spec figureSpec, key string, kittyID uint32) tea.Cmd {
+	fallbackLines := m.figureFallbackLines(spec)
+	proto := diagram.ImageProto(m.screen.imgProto)
+	maxCols := m.contentWidth()
+	maxRows := reviewBodyRows(max(12, m.screen.height))
+	palette := m.screen.dockTheme().name
+	dark := palette == themeNight || palette == themeSoftNight
+	params := figureReadParams{
+		ThreadID: spec.threadID, ItemID: spec.itemID, Generation: spec.generation,
+		DialectRevision: marksani.DialectRevision, Block: spec.blockID, Kind: spec.kind,
+		Inputs: figureInputs{
+			Dark: dark, Palette: string(palette), Scale: 1,
+			MaxCols: maxCols, MaxRows: maxRows, Display: spec.display,
+		},
+	}
+	client, done := m.conn.client, m.conn.done
+	return m.conn.link.scope(func() tea.Msg {
+		diag := &diagramEntry{kind: spec.kind, source: spec.source, sourceLines: fallbackLines, mode: diagramModeSource}
+		if client == nil {
+			return renderedMsg{key: key, lines: fallbackLines, diagram: diag}
+		}
+		ctx, cancel := requestContext(done)
+		defer cancel()
+		var result rpc.FigureReadResult
+		err := client.Call(ctx, rpc.MethodFigureRead, params, &result)
+		lines, entry := figureResultLines(figureResultInput{
+			spec: spec, result: result, err: err, proto: proto, kittyID: kittyID,
+			maxCols: maxCols, maxRows: maxRows, fallbackLines: fallbackLines,
+		})
+		return renderedMsg{key: key, lines: lines, diagram: entry}
+	})
+}
+
+type figureResultInput struct {
+	spec          figureSpec
+	result        rpc.FigureReadResult
+	err           error
+	proto         diagram.ImageProto
+	kittyID       uint32
+	maxCols       int
+	maxRows       int
+	fallbackLines []string
+}
+
+func figureResultLines(input figureResultInput) ([]string, *diagramEntry) {
+	spec, result, err, proto, kittyID, maxCols, maxRows, fallbackLines := input.spec, input.result, input.err, input.proto, input.kittyID, input.maxCols, input.maxRows, input.fallbackLines
+	diag := &diagramEntry{kind: spec.kind, source: spec.source, sourceLines: fallbackLines, mode: diagramModeSource}
+	if err != nil || len(result.PNG) == 0 || result.Reason != "" {
+		return fallbackLines, diag
+	}
+	cols := figureCells(result.Width, 10, maxCols)
+	rows := figureCells(result.Height, 20, maxRows)
+	switch proto {
+	case diagram.ProtoKitty:
+		upload, lines, encErr := diagram.EncodeKitty(result.PNG, kittyID, cols, rows)
+		if encErr != nil {
+			return fallbackLines, diag
+		}
+		diag.imageLines = lines
+		diag.kittyUpload = upload
+		diag.kittyID = kittyID
+		diag.imageProto = proto
+		diag.mode = diagramModeImage
+	case diagram.ProtoIterm:
+		lines, encErr := diagram.EncodeIterm(spec.kind+".png", result.PNG, cols, rows)
+		if encErr != nil {
+			return fallbackLines, diag
+		}
+		imageLines, seq := splitDiagramImage(proto, lines)
+		diag.imageLines = imageLines
+		diag.itermSeq = seq
+		diag.imageProto = proto
+		diag.mode = diagramModeImage
+	case diagram.ProtoNone:
+		return fallbackLines, diag
+	}
+	return fallbackLines, diag
+}
+
+func figureCells(pixels, perCell, limit int) int {
+	cells := max(1, pixels/perCell)
+	if limit > 0 {
+		cells = min(cells, limit)
+	}
+	return max(1, cells)
 }
 
 func (m *model) takeRenderCommands() tea.Cmd {
@@ -290,12 +404,7 @@ func (m *model) applyRendered(msg renderedMsg) {
 			m.fitReview()
 		}
 	}
-	ready := 0
-	for ready < len(m.out.held) && !m.out.held[ready].waiting {
-		m.appendPending(m.out.held[ready])
-		ready++
-	}
-	m.out.held = slices.Delete(m.out.held, 0, ready)
+	m.flushHeld()
 }
 
 func (m *model) heldLines() int {

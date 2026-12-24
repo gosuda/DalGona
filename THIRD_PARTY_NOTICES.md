@@ -150,7 +150,7 @@ SOFTWARE.
 
 Source: https://github.com/ryanoasis/nerd-fonts/blob/v3.5.1/LICENSE
 
-The native desktop client embeds the same icon subset as `internal/dalgona/gui/platform/fontfaces/SymbolsNerdSubset.ttf`. `just desktop-fonts` converts `web/src/lib/theme/symbols-nerd-subset.woff2` to TrueType without a glyph change.
+The native desktop client embeds the same icon subset as `internal/fontfaces/fontfaces/SymbolsNerdSubset.ttf`. `just desktop-fonts` converts `web/src/lib/theme/symbols-nerd-subset.woff2` to TrueType without a glyph change.
 
 Copyright line quoted from the licence text: Copyright (c) 2014 Ryan L McIntyre
 
@@ -608,7 +608,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 The embedded web build ships the Bricolage Grotesque font through `@fontsource-variable/bricolage-grotesque` 5.3.1, imported by `web/src/lib/theme/fonts.css`. Its licence text follows.
 
-The native desktop client embeds static instances in `internal/dalgona/gui/platform/fontfaces`. Their source is `ofl/bricolagegrotesque/BricolageGrotesque[opsz,wdth,wght].ttf` at google/fonts commit `6ce172f74aa355ea43eb964fa4a91570a4d3064d`, font version 1.001, SHA-256 `413e7357809ddd12fd80a96a8a396de0e401638d4acd3cb3e37532f0472ac682`. `just desktop-fonts` makes the weights 600, 650, and 700 at optical size 14 and width 100 with fontTools 4.69.1. `fontfaces/SHA256SUMS` records the digest of each instance.
+The native desktop client embeds static instances in `internal/fontfaces/fontfaces`. Their source is `ofl/bricolagegrotesque/BricolageGrotesque[opsz,wdth,wght].ttf` at google/fonts commit `6ce172f74aa355ea43eb964fa4a91570a4d3064d`, font version 1.001, SHA-256 `413e7357809ddd12fd80a96a8a396de0e401638d4acd3cb3e37532f0472ac682`. `just desktop-fonts` makes the weights 600, 650, and 700 at optical size 14 and width 100 with fontTools 4.69.1. `fontfaces/SHA256SUMS` records the digest of each instance.
 
 ```text
 Copyright 2022 The Bricolage Grotesque Project Authors (https://github.com/ateliertriay/bricolage)
@@ -710,7 +710,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 The embedded web build ships the Hanken Grotesk font through `@fontsource-variable/hanken-grotesk` 5.3.1, imported by `web/src/lib/theme/fonts.css`. Its licence text follows.
 
-The native desktop client embeds static faces in `internal/dalgona/gui/platform/fontfaces`. Both source fonts are version 3.013 from [google/fonts](https://github.com/google/fonts/tree/c1eda9233c33ad7775b27efd794f931095cf6133/ofl/hankengrotesk).
+The native desktop client embeds static faces in `internal/fontfaces/fontfaces`. Both source fonts are version 3.013 from [google/fonts](https://github.com/google/fonts/tree/c1eda9233c33ad7775b27efd794f931095cf6133/ofl/hankengrotesk).
 
 | Source | Weights | Source SHA-256 |
 |---|---|---|
@@ -819,7 +819,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 The embedded web build ships the Pretendard font through `pretendard` 1.3.9, imported by `web/src/lib/theme/fonts.css`. Its licence text follows.
 
-The native desktop client embeds `public/static/Pretendard-Regular.otf`, `Pretendard-SemiBold.otf`, and `Pretendard-Bold.otf` from the release archive `Pretendard-1.3.9.zip`, SHA-256 `04be351a74d6bf7d60c480a3087e51d185485d35a52023142af1df19eb8c428a`, font version 1.309, as the weights 400, 600, and 700 in `internal/dalgona/gui/platform/fontfaces`. The faces are not modified, so they keep the Reserved Font Name. `fontfaces/SHA256SUMS` records their digests.
+The native desktop client embeds `public/static/Pretendard-Regular.otf`, `Pretendard-SemiBold.otf`, and `Pretendard-Bold.otf` from the release archive `Pretendard-1.3.9.zip`, SHA-256 `04be351a74d6bf7d60c480a3087e51d185485d35a52023142af1df19eb8c428a`, font version 1.309, as the weights 400, 600, and 700 in `internal/fontfaces/fontfaces`. The faces are not modified, so they keep the Reserved Font Name. `fontfaces/SHA256SUMS` records their digests.
 
 ```text
 Copyright (c) 2021, Kil Hyung-jin (https://github.com/orioncactus/pretendard),
@@ -920,7 +920,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ## Source Code Pro (OFL-1.1)
 
-The native desktop client embeds `d2renderers/d2fonts/ttf/SourceCodePro-Regular.ttf`, font version 2.038, and `SourceCodePro-Bold.ttf`, font version 1.018, from the Go module `github.com/d2lang/d2` v0.11.0 as the weights 400 and 700 in `internal/dalgona/gui/platform/fontfaces`. `just desktop-fonts` copies the bytes without change, so the faces keep the Reserved Font Name. `fontfaces/SHA256SUMS` records their digests, and `fontfaces/SourceCodePro-OFL.txt` holds the licence text next to the faces.
+The native desktop client embeds `d2renderers/d2fonts/ttf/SourceCodePro-Regular.ttf`, font version 2.038, and `SourceCodePro-Bold.ttf`, font version 1.018, from the Go module `github.com/d2lang/d2` v0.11.0 as the weights 400 and 700 in `internal/fontfaces/fontfaces`. `just desktop-fonts` copies the bytes without change, so the faces keep the Reserved Font Name. `fontfaces/SHA256SUMS` records their digests, and `fontfaces/SourceCodePro-OFL.txt` holds the licence text next to the faces.
 
 ```text
 Copyright 2010 - 2020 Adobe Systems Incorporated (http://www.adobe.com/), with Reserved Font Name 'Source'.
@@ -1020,7 +1020,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ## STIX Two Math (OFL-1.1)
 
-The native desktop client embeds `fonts/static_otf/STIXTwoMath-Regular.otf` from the stipub/stixfonts release tag `v2.13b171`, font version 2.13 b171, as `internal/dalgona/gui/platform/fontfaces/STIXTwoMath-Regular.otf`. The face is not modified, so it keeps the Reserved Font Name. Its SHA-256 is `3a5f3f26f40d5698b3c62dd085d48d6663696a3f80825aab8b553d5097518e8c`, recorded in `fontfaces/SHA256SUMS` and checked before the math renderer loads the face.
+The native desktop client embeds `fonts/static_otf/STIXTwoMath-Regular.otf` from the stipub/stixfonts release tag `v2.13b171`, font version 2.13 b171, as `internal/fontfaces/fontfaces/STIXTwoMath-Regular.otf`. The face is not modified, so it keeps the Reserved Font Name. Its SHA-256 is `3a5f3f26f40d5698b3c62dd085d48d6663696a3f80825aab8b553d5097518e8c`, recorded in `fontfaces/SHA256SUMS` and checked before the math renderer loads the face.
 
 ```text
 Copyright 2001-2021 The STIX Fonts Project Authors (https://github.com/stipub/stixfonts), with Reserved Font Name "TM Math". STIX Fonts™ is a trademark of The Institute of Electrical and Electronics Engineers, Inc.

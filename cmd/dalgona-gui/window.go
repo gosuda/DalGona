@@ -30,7 +30,8 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/transcript"
-	gmath "github.com/gosuda/dalgona/internal/figuremath"
+	"github.com/gosuda/dalgona/internal/fontfaces"
+	gmath "github.com/gosuda/marksani/math"
 )
 
 const (
@@ -222,7 +223,7 @@ func (win *window) build() error {
 	win.panels = panel.New(win.app.attention.Row(), win.dialogs)
 	win.panels.SetOpenLink(win.openLink)
 	views := transcript.New(transcript.Deps{
-		Figures: win.app.figures, Math: mathFont, MathText: mathText, FigureText: figureText,
+		Figures: win.app.figures, Math: mathFont, MathText: mathText, FigureText: figureText, Call: win.app.callRPC,
 		Save: win.dialogs.choose, OpenLink: win.openLink, Wake: win.w.Invalidate, CopyImage: win.native.ImageClipboard,
 	})
 	win.transcript = views
@@ -244,7 +245,7 @@ func (win *window) build() error {
 }
 
 func loadMath() (*gmath.Font, gmath.TextFace, error) {
-	data, err := platform.MathFontData()
+	data, err := fontfaces.MathFontData()
 	if err != nil {
 		return nil, nil, fmt.Errorf("load the bundled math font: %w", err)
 	}
@@ -252,7 +253,11 @@ func loadMath() (*gmath.Font, gmath.TextFace, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse the bundled math font: %w", err)
 	}
-	text, err := gmath.NewTextFont(platform.MathTextFaceData()...)
+	faces, err := fontfaces.MathTextFaces()
+	if err != nil {
+		return nil, nil, fmt.Errorf("load the bundled math text faces: %w", err)
+	}
+	text, err := gmath.NewTextFont(faces...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse the bundled math text faces: %w", err)
 	}

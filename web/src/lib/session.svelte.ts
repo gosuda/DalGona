@@ -12,6 +12,13 @@ import {
 	slashCommands,
 } from "./commands";
 import type { DeciderCheck, DeciderList } from "./decider";
+import {
+	copyDocumentSource as copyDocumentSourceText,
+	DocumentStore,
+	FigureCache,
+	type MessageKey,
+	messageKeyId,
+} from "./document.svelte";
 import { threadTitle } from "./labels";
 import {
 	type AttentionKind,
@@ -124,7 +131,11 @@ import type {
 	BtwAskResult,
 	BugBundleResult,
 	ConnectionState,
+	DocSpan,
+	DocumentStateView,
 	EffortPick,
+	FigureReadParams,
+	FigureReadResult,
 	FileChange,
 	FileMatch,
 	FlowQueryResult,
@@ -185,7 +196,10 @@ import {
 	parseDeciderCheckResponse,
 	parseDeciderListResponse,
 	parseDeciderSetResponse,
+	parseDocumentSnapshotResult,
+	parseDocumentSourceResult,
 	parseEffectiveSandboxMode,
+	parseFigureReadResult,
 	parseFlowQueryResponse,
 	parseHandoffResponse,
 	parseKeywordMatches,
@@ -302,6 +316,13 @@ export class Session {
 	private shellCount = 0;
 	private threadPageNoticeId = 0;
 	private selectionGeneration = 0;
+	readonly documents: DocumentStore = new DocumentStore({
+		onResync: (key) => {
+			void this.requestDocumentSnapshot(key.threadId, key.itemId);
+		},
+	});
+	private readonly figureCache = new FigureCache();
+	private readonly documentFlights = new Set<string>();
 	private chosenSelection = 0;
 	private deferredResult: ThreadResult | null = null;
 	private unlistedHandoffs: readonly string[] = [];
@@ -1517,6 +1538,8 @@ export class Session {
 		this.loadingTranscript = kind === "resume";
 		this.startingThread = kind === "start";
 		const selection = ++this.selectionGeneration;
+		this.documents.clear();
+		this.figureCache.clear();
 		if (source === "user") {
 			this.chosenSelection = selection;
 			this.deferredResult = null;
@@ -3387,6 +3410,13 @@ export class Session {
 			this.replayThreadFact(notification);
 		}
 		this.transcript = transcript;
+		for (const turn of thread.turns) {
+			for (const entry of turn.items) {
+				if (entry.kind === "agentMessage") {
+					void this.requestDocumentSnapshot(thread.summary.id, entry.id);
+				}
+			}
+		}
 		this.hasConnectionSnapshot = true;
 		for (const request of this.requests) {
 			if (
@@ -3644,7 +3674,151 @@ export class Session {
 		return false;
 	}
 
+	documentFor(threadId: string, itemId: string): DocumentStateView | null {
+		return this.documents.get(threadId, itemId);
+	}
+
+	async requestDocumentSnapshot(
+		threadId: string,
+		itemId: string,
+	): Promise<void> {
+		const key: MessageKey = { threadId, itemId };
+		const flightId = messageKeyId(key);
+		if (
+			this.documentFlights.has(flightId) ||
+			threadId !== this.activeThreadId
+		) {
+			return;
+		}
+		this.documentFlights.add(flightId);
+		const selection = this.selectionGeneration;
+		const generation = this.conn.generation;
+		const current = (): boolean =>
+			selection === this.selectionGeneration &&
+			generation === this.conn.generation &&
+			threadId === this.activeThreadId;
+		try {
+			const first = await this.conn
+				.requireClient()
+				.call(
+					"dalgona/document/snapshot",
+					{ threadId, itemId },
+					parseDocumentSnapshotResult,
+				);
+			if (!current()) return;
+			if (!("transaction" in first)) {
+				this.documents.applySnapshot(first);
+				return;
+			}
+			if (this.documents.feedFragment(first).kind !== "pending") return;
+			for (let index = 1; index < first.count; index += 1) {
+				const page = await this.conn
+					.requireClient()
+					.call(
+						"dalgona/document/snapshot",
+						{ threadId, itemId, transaction: first.transaction, index },
+						parseDocumentSnapshotResult,
+					);
+				if (!current()) return;
+				if (!("transaction" in page)) return;
+				const step = this.documents.feedFragment(page);
+				if (step.kind !== "pending") return;
+			}
+		} catch {
+		} finally {
+			this.documentFlights.delete(flightId);
+		}
+	}
+
+	readFigure(params: FigureReadParams): Promise<FigureReadResult> {
+		return this.figureCache.get(params, () =>
+			this.conn.requireClient().call(
+				"dalgona.figure.read",
+				{
+					threadId: params.threadId,
+					itemId: params.itemId,
+					generation: params.generation,
+					dialectRevision: params.dialectRevision,
+					block: params.block,
+					...(params.runStart === undefined
+						? {}
+						: { runStart: params.runStart }),
+					kind: params.kind,
+					inputs: {
+						dark: params.inputs.dark,
+						palette: params.inputs.palette,
+						scale: params.inputs.scale,
+						maxCols: params.inputs.maxCols,
+						maxRows: params.inputs.maxRows,
+						display: params.inputs.display,
+					},
+				},
+				parseFigureReadResult,
+			),
+		);
+	}
+
+	async copyDocumentSource(
+		threadId: string,
+		itemId: string,
+		span: DocSpan,
+	): Promise<string> {
+		const view = this.documents.get(threadId, itemId);
+		if (view === null) {
+			throw new Error("document unavailable");
+		}
+		return copyDocumentSourceText(
+			(sourceKey, sourceSpan, dialectRevision) =>
+				this.conn.requireClient().call(
+					"dalgona/document/source",
+					{
+						threadId: sourceKey.threadId,
+						itemId: sourceKey.itemId,
+						generation: sourceKey.itemId,
+						dialectRevision,
+						span: { start: sourceSpan.start, end: sourceSpan.end },
+					},
+					parseDocumentSourceResult,
+				),
+			{ threadId, itemId },
+			span,
+			view.dialectRevision,
+		);
+	}
+
+	private applyDocumentNotification(
+		notification: Extract<
+			AppNotification,
+			{
+				readonly type:
+					| "documentPatch"
+					| "documentSnapshot"
+					| "documentFragment";
+			}
+		>,
+	): void {
+		switch (notification.type) {
+			case "documentPatch":
+				this.documents.applyPatch(notification.patch);
+				return;
+			case "documentSnapshot":
+				this.documents.applySnapshot(notification.snapshot);
+				return;
+			case "documentFragment":
+				this.documents.feedFragment(notification.fragment);
+				return;
+		}
+	}
+
 	private handleNotification(notification: AppNotification): void {
+		if (
+			notification.type === "documentPatch" ||
+			notification.type === "documentSnapshot" ||
+			notification.type === "documentFragment"
+		) {
+			this.applyDocumentNotification(notification);
+			return;
+		}
 		if (this.isStaleTurnBoundary(notification)) return;
 		this.observe(notification);
 		const previous = this.transcript;
@@ -3674,6 +3848,16 @@ export class Session {
 				itemId: notification.item.id,
 				changes: notification.item.changes,
 			});
+		}
+		if (
+			(notification.type === "itemStarted" ||
+				notification.type === "itemCompleted") &&
+			notification.item.kind === "agentMessage"
+		) {
+			void this.requestDocumentSnapshot(
+				notification.threadId,
+				notification.item.id,
+			);
 		}
 		const familyChanged = this.knownChildren !== update.knownChildren;
 		this.knownChildren = update.knownChildren;

@@ -291,6 +291,9 @@ func (m *machineModel) phaseChanged(change MachinePhase) tea.Cmd {
 
 func (m *machineModel) machineConnected(s *machineSession, change MachinePhase) tea.Cmd {
 	view := &s.model
+	if view.conn.link.Generation != change.Link.Generation {
+		view.clearOtherInterrupt()
+	}
 	view.conn.link = change.Link
 	view.conn.client = machineCaller{set: m.set, link: change.Link}
 	if view.notice == view.conn.lost {

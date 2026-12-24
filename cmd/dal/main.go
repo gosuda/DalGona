@@ -111,6 +111,7 @@ type localHost struct {
 	host     *agent.Host
 	log      *slog.Logger
 	advisors *advisor.Registry
+	figures  *figure.Service
 	close    func() error
 }
 
@@ -147,8 +148,12 @@ func startHost(ctx context.Context, home string, flags config.Flags) (localHost,
 	if err != nil {
 		return localHost{}, errors.Join(err, closeLog())
 	}
-	closeAll := func() error { return errors.Join(closeHost(), closeLog()) }
-	return localHost{host: host, log: logger, advisors: advisors, close: closeAll}, nil
+	figures, err := figure.NewDefault()
+	if err != nil {
+		return localHost{}, errors.Join(err, closeHost(), closeLog())
+	}
+	closeAll := func() error { return errors.Join(figures.Close(), closeHost(), closeLog()) }
+	return localHost{host: host, log: logger, advisors: advisors, figures: figures, close: closeAll}, nil
 }
 
 func scanHostFlags(args []string) config.Flags {
@@ -220,7 +225,7 @@ func (p *inProcess) dial(ctx context.Context) (io.ReadWriteCloser, error) {
 	client, server := net.Pipe()
 	served := make(chan error, 1)
 	go func() {
-		options := rpcserver.ServeOptions{Logger: local.log, Advisors: local.advisors}
+		options := rpcserver.ServeOptions{Logger: local.log, Advisors: local.advisors, Figures: local.figures}
 		served <- rpcserver.ServeWith(context.WithoutCancel(ctx), server, local.host, options)
 	}()
 	return newServedPipe(client, served), nil

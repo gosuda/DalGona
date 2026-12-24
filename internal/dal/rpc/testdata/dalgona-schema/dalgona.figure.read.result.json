@@ -20,7 +20,8 @@
       "enum": [
         "math",
         "mermaid",
-        "d2"
+        "d2",
+        "svg"
       ]
     },
     "png": {

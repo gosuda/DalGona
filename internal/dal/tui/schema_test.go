@@ -116,7 +116,9 @@ func TestModelKeepsStreamedTextOnCompletion(t *testing.T) {
 	m = schemaNotification(t, m, "item/agentMessage/delta", "AgentMessageDeltaNotification",
 		`{"threadId":"t1","turnId":"turn-1","itemId":"a1","delta":"answer"}`)
 	assertContains(t, m.View().Content, `café "quoted" answer`)
-	_, text := schemaSettled(t, m, `{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"agentMessage","id":"a1","text":""}}`)
+	m, _ = drive(t, m, newNotification("item/completed", schemaValue(t, "ItemCompletedNotification", `{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"agentMessage","id":"a1","text":""}}`)))
+	m, _ = drive(t, m, docSnapshotNotification(t, "t1", "a1", "café \"quoted\" answer"))
+	text := stripANSI(lastEntry(t, m))
 	assertContains(t, text, `café "quoted" answer`)
 }
 

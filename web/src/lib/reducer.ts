@@ -723,6 +723,10 @@ export function reduceNotification(
 				lastOutcomeTurnId: notification.turnId,
 			};
 		}
+		case "documentPatch":
+		case "documentSnapshot":
+		case "documentFragment":
+			return state;
 		default:
 			return state;
 	}

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/gosuda/dalgona/internal/dal/document"
+
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/textinput"
 )
@@ -57,8 +59,15 @@ func TestRenderSettledItemStripsEscapes(t *testing.T) {
 	if !strings.Contains(details, "escaped") {
 		t.Fatalf("details lost sanitized output: %q", details)
 	}
-	agent := settledText(&m, rpc.Item{Type: "agentMessage", Text: "\x1b[8mconcealed\x1b[0m visible"})
-	if !strings.Contains(sanitizeText(agent), "concealed visible") {
+	assertSettledAgentText(t, &m)
+}
+
+func assertSettledAgentText(t *testing.T, m *model) {
+	agentItem := rpc.Item{ID: "a1", Type: "agentMessage", Text: "\x1b[8mconcealed\x1b[0m visible"}
+	seedDocTail(t, m, agentItem.ID, agentItem.Text)
+	agent := settledText(m, agentItem)
+	agentSanitized := sanitizeText(agent)
+	if !strings.Contains(agentSanitized, "concealed") || !strings.Contains(agentSanitized, "visible") || strings.Contains(agentSanitized, "\x1b") {
 		t.Fatalf("agent message text lost after sanitize: %q", agent)
 	}
 }
@@ -73,21 +82,30 @@ func TestRenderedItemsKeepExoticScalarsAndShowDirectionalControls(t *testing.T) 
 		{Type: "commandExecution", Command: "true", Output: source},
 	}
 	for _, item := range items {
-		m := newModel(nil, Options{}, nil)
-		m.screen.width = 80
-		rendered := stripANSI(settledText(&m, item))
-		if item.Type == rpc.KindCommand {
-			if strings.Contains(rendered, "pua") || strings.Contains(rendered, "\u202e") {
-				t.Errorf("%s summary unexpectedly expanded output: %q", item.Type, rendered)
-			}
-			rendered = stripANSI(strings.Join(m.renderItem(item, verbosityFull), "\n"))
+		assertExoticItemRendered(t, item, shown)
+	}
+}
+
+func assertExoticItemRendered(t *testing.T, item rpc.Item, shown string) {
+	m := newModel(nil, Options{}, nil)
+	m.screen.width = 80
+	if item.Type == "agentMessage" {
+		item.ID = "a1"
+		seedDocTail(t, &m, item.ID, item.Text)
+	}
+	rendered := stripANSI(settledText(&m, item))
+	if item.Type == rpc.KindCommand {
+		if strings.Contains(rendered, "pua") || strings.Contains(rendered, "\u202e") {
+			t.Errorf("%s summary unexpectedly expanded output: %q", item.Type, rendered)
 		}
-		if !strings.Contains(rendered, shown) {
-			t.Errorf("%s renders %q, want it to hold %q", item.Type, rendered, shown)
-		}
-		if strings.Contains(rendered, "\u202e") {
-			t.Errorf("%s emits the raw directional control: %q", item.Type, rendered)
-		}
+		rendered = stripANSI(strings.Join(m.renderItem(item, verbosityFull), "\n"))
+	}
+	expected := shown
+	if !strings.Contains(rendered, expected) {
+		t.Errorf("%s renders %q, want it to hold %q", item.Type, rendered, expected)
+	}
+	if strings.Contains(rendered, "\u202e") {
+		t.Errorf("%s emits the raw directional control: %q", item.Type, rendered)
 	}
 }
 
@@ -166,7 +184,7 @@ func runeSanitized(src []byte) []byte {
 	var dst []byte
 	for i := 0; i < len(src); {
 		if src[i] == 0x1b {
-			i = skipEscapeSequence(src, i)
+			i = document.SkipEscapeSequence(src, i)
 			continue
 		}
 		r, size := utf8.DecodeRune(src[i:])

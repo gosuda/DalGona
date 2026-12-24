@@ -2,7 +2,6 @@ package figure
 
 import (
 	"bytes"
-	"context"
 	"encoding/binary"
 	json "encoding/json/v2"
 	"errors"
@@ -13,9 +12,9 @@ import (
 	gomath "math"
 	"slices"
 
-	figmath "github.com/gosuda/dalgona/internal/figuremath"
+	marksanimath "github.com/gosuda/marksani/math"
 
-	"github.com/gosuda/dalgona/internal/dal/diagram"
+	"github.com/gosuda/dalgona/internal/dal/svgrender"
 )
 
 const (
@@ -75,12 +74,15 @@ type jobResult struct {
 type resultHeader = frameHeader
 
 type workerState struct {
-	init    frameHeader
-	body    []byte
-	font    *figmath.Font
-	text    figmath.TextFace
-	loaded  bool
-	loadErr error
+	init          frameHeader
+	body          []byte
+	font          *marksanimath.Font
+	text          marksanimath.TextFace
+	svgFaces      *svgrender.TextFaces
+	svgFacesErr   error
+	diagramLoaded bool
+	loaded        bool
+	loadErr       error
 }
 
 type jobFunc func(state *workerState, job jobRequest) jobResult
@@ -119,6 +121,9 @@ func serveFrame(state *workerState, stdout io.Writer, render jobFunc, header fra
 	case frameInit:
 		state.init = header
 		state.body = body
+		_ = state.loadFonts()
+		_, _ = state.diagramTextFaces()
+		_ = renderMathJob(state, jobRequest{kind: KindMath, source: []byte("x+1")})
 		if err := writeFrame(stdout, frameHeader{Type: frameReady}, nil); err != nil {
 			return 1
 		}
@@ -163,8 +168,8 @@ func renderProductionJob(state *workerState, job jobRequest) jobResult {
 	switch job.kind {
 	case KindMath:
 		return renderMathJob(state, job)
-	case KindMermaid, KindD2:
-		return renderDiagramJob(job)
+	case KindMermaid, KindD2, KindSVG:
+		return renderDiagramJob(state, job)
 	default:
 		return jobResult{status: statusUnsupported, message: "unsupported figure kind"}
 	}
@@ -179,11 +184,11 @@ func (s *workerState) loadFonts() error {
 	return s.loadErr
 }
 
-func parseWorkerFonts(header frameHeader, body []byte) (*figmath.Font, figmath.TextFace, error) {
+func parseWorkerFonts(header frameHeader, body []byte) (*marksanimath.Font, marksanimath.TextFace, error) {
 	if header.MathLen <= 0 || header.MathLen > len(body) {
 		return nil, nil, errors.New("math font is not configured")
 	}
-	font, err := figmath.ParseFont(body[:header.MathLen])
+	font, err := marksanimath.ParseFont(body[:header.MathLen])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -194,12 +199,12 @@ func parseWorkerFonts(header frameHeader, body []byte) (*figmath.Font, figmath.T
 	return font, text, nil
 }
 
-func workerTextFace(header frameHeader, body []byte) (figmath.TextFace, error) {
+func workerTextFace(header frameHeader, body []byte) (marksanimath.TextFace, error) {
 	faces := textFaceBytes(header, body)
 	if len(faces) == 0 {
 		faces = [][]byte{body[:header.MathLen]}
 	}
-	return figmath.NewTextFont(faces...)
+	return marksanimath.NewTextFont(faces...)
 }
 
 func textFaceBytes(header frameHeader, body []byte) [][]byte {
@@ -219,11 +224,11 @@ func renderMathJob(state *workerState, job jobRequest) jobResult {
 	if err := state.loadFonts(); err != nil {
 		return unsupportedResult(err)
 	}
-	formula, err := figmath.Parse(string(job.source))
+	formula, err := marksanimath.Parse(string(job.source))
 	if err != nil {
 		return mathErrorResult(err)
 	}
-	layout, err := state.font.Layout(formula, figmath.Options{
+	layout, err := state.font.Layout(formula, marksanimath.Options{
 		Size: mathBaseSize, Display: job.inputs.Display, Text: state.text,
 	})
 	if err != nil {
@@ -233,7 +238,7 @@ func renderMathJob(state *workerState, job jobRequest) jobResult {
 }
 
 func mathErrorResult(err error) jobResult {
-	if mathErr, ok := errors.AsType[*figmath.Error](err); ok && mathErr.Code == figmath.CodeLimit {
+	if mathErr, ok := errors.AsType[*marksanimath.Error](err); ok && (mathErr.Code == marksanimath.CodeLimit || mathErr.Code == marksanimath.CodeSourceLimit) {
 		return jobResult{status: statusLimit, message: err.Error()}
 	}
 	return jobResult{status: statusUnsupported, message: err.Error()}
@@ -250,7 +255,7 @@ func mathScale(inputs RenderingInputs) float32 {
 	return inputs.Scale
 }
 
-func mathPNGLayout(layout *figmath.Layout, inputs RenderingInputs) jobResult {
+func mathPNGLayout(layout *marksanimath.Layout, inputs RenderingInputs) jobResult {
 	scale := mathScale(inputs)
 	width, height, over := mathPixelSize(layout, scale)
 	if over || width <= 0 || height <= 0 {
@@ -266,7 +271,7 @@ func mathPNGLayout(layout *figmath.Layout, inputs RenderingInputs) jobResult {
 	}
 }
 
-func mathPixelSize(layout *figmath.Layout, scale float32) (int, int, bool) {
+func mathPixelSize(layout *marksanimath.Layout, scale float32) (int, int, bool) {
 	if invalidScale(scale) {
 		return 0, 0, true
 	}
@@ -283,36 +288,6 @@ func mathPixelSize(layout *figmath.Layout, scale float32) (int, int, bool) {
 
 func floatDimensionOver(v float64) bool {
 	return gomath.IsNaN(v) || gomath.IsInf(v, 0) || v <= 0 || v > MaxPixels
-}
-
-func renderDiagramJob(job jobRequest) jobResult {
-	result, err := diagram.RenderPNG(context.Background(), diagram.PNGRequest{
-		Kind: diagram.Kind(job.kind), Source: string(job.source),
-		Dark: job.inputs.Dark, Palette: job.inputs.Palette,
-		MaxCols: job.inputs.MaxCols, MaxRows: job.inputs.MaxRows,
-	})
-	if err != nil {
-		return diagramErrorResult(err)
-	}
-	return jobResult{
-		status: statusOK, width: result.Width, height: result.Height, baseline: result.Height,
-		nodes: result.Nodes, edges: result.Edges, png: result.PNG,
-	}
-}
-
-func diagramErrorResult(err error) jobResult {
-	if isDiagramLimit(err) {
-		return jobResult{status: statusLimit, message: err.Error()}
-	}
-	return jobResult{status: statusUnsupported, message: err.Error()}
-}
-
-func isDiagramLimit(err error) bool {
-	return errors.Is(err, diagram.ErrTooLarge) ||
-		errors.Is(err, diagram.ErrTooManyNodes) ||
-		errors.Is(err, diagram.ErrTooManyEdges) ||
-		errors.Is(err, diagram.ErrTooManyPixels) ||
-		errors.Is(err, diagram.ErrResultTooLarge)
 }
 
 func decodePNGConfig(r io.Reader) (image.Config, error) {

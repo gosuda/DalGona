@@ -40,7 +40,7 @@ Source paths identify the audited reference, not reusable Gio widgets.
 | C14 | [KeywordText](../../../web/src/lib/components/KeywordText.svelte) | Keyword ranges and summaries. |
 | C15 | [ApprovalCard](../../../web/src/lib/components/ApprovalCard.svelte) | Exact command and file-change decisions. |
 | C16 | [QuestionCard](../../../web/src/lib/components/QuestionCard.svelte) | Structured user answers. |
-| C17 | [Markdown](../../../web/src/lib/components/Markdown.svelte) | Prose, code, figures, math, and images. |
+| C17 | [DocumentView](../../../web/src/lib/components/DocumentView.svelte) and [DocumentFigure](../../../web/src/lib/components/DocumentFigure.svelte) | Typed prose, code, figures, math, and images. |
 | C18 | [DiffCard](../../../web/src/lib/components/DiffCard.svelte) | File-change diffs. |
 | C19 | [ReviewView](../../../web/src/lib/components/ReviewView.svelte) | Complete output viewer. |
 | C20 | [Panel](../../../web/src/lib/components/panels/Panel.svelte) | Common modal shell. |
@@ -939,23 +939,20 @@ The forward action on the current structured page MUST be its sole point-filled 
 
 The native document renderer MUST satisfy [native documents](native-documents.md) completely.
 It MUST provide selectable prose, code, lists, tables, quotations, and links.
-It MUST render required Mermaid, D2, nomnoml, SVG, and mathematical content natively.
+It MUST render server typed document blocks, not local Markdown. It MUST apply server snapshots and patches in revision order. A mismatched patch MUST request a fresh snapshot. Figure assets MUST arrive through `dalgona.figure.read`. The client MUST NOT run a Mermaid or D2 renderer for agent messages. The client MUST NOT parse TeX for agent messages.
 It MUST display recorded user images through the image RPC.
 These requirements MUST NOT depend on a WebView, browser DOM, or Electron renderer.
 
-Markdown headings MUST shift down two levels, capped at level six.
-Asterisks MUST allow punctuation inside emphasis beside Chinese, Japanese, or Korean characters.
+Typed headings MUST render at their typed level, capped at level six.
+The server dialect MUST allow punctuation inside emphasis beside Chinese, Japanese, or Korean characters.
 Only runs of exactly two tildes MAY mark strikethrough.
 Raw HTML MUST remain literal text.
 Links MUST retain only HTTP, HTTPS, and mailto targets.
 Opening a link MUST use the platform handler after a user action.
 Other link schemes MUST retain their visible text without activation.
-Markdown remote images MUST show `image: <alternative text>` without automatic network requests.
-Recorded user attachments MUST remain distinct from remote Markdown images.
+Remote images MUST show `image: <alternative text>` without automatic network requests. Recorded user attachments MUST remain distinct from remote images.
 
-Syntax languages and aliases MUST match the document contract.
-Figures MUST expose source, accessible description, copy, and export actions.
-An invalid figure MUST retain its source and a specific error.
+Code styling MUST follow the document contract. Figures MUST expose source, accessible description, copy, save, and export actions. A pending figure MUST show its source text. An invalid figure MUST retain its source and a specific error. Copy MUST fetch source spans through `dalgona/document/source`. Save MUST write the fetched source bytes.
 Malformed input MUST NOT become an executable surface or an empty success.
 Full rendering support MUST be verified before the feature counts as complete.
 
@@ -1401,7 +1398,7 @@ User prompts MUST render inside rounded surface cards and fold long prompts behi
 Assistant content MUST use C17.
 User content MUST retain keyword ranges, attachment order, and recorded images.
 Message headers MUST expose hover-reveal, keyboard-focusable Copy, Fork, and Rewind to here actions with tooltips.
-Assistant Markdown headers MUST also expose hover-reveal Save Markdown without a persistent Document actions pill.
+Assistant headers MUST also expose hover-reveal Save source without a persistent Document actions pill. Save MUST write fetched source bytes.
 Copy MUST preserve complete source content without display-only labels.
 Streaming MUST update the same logical message rather than append duplicate rows.
 Selection MUST remain stable while later text arrives.

@@ -166,6 +166,28 @@ func runCommand(t *testing.T, m model, command tea.Cmd, missing string) model {
 	return m
 }
 
+func drainCallResults(t *testing.T, m model, command tea.Cmd) (model, []tea.Msg) {
+	t.Helper()
+	var collected []tea.Msg
+	for range 64 {
+		var next tea.Cmd
+		found := false
+		for _, msg := range flatten(command) {
+			collected = append(collected, msg)
+			switch msg.(type) {
+			case resultMsg, renderedMsg:
+				m, next = drive(t, m, msg)
+				found = true
+			}
+		}
+		if !found {
+			return m, collected
+		}
+		command = next
+	}
+	return m, collected
+}
+
 func TestModelApprovalPromptAndDecision(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -445,7 +467,9 @@ func TestModelRendersSettledAssistantMarkdown(t *testing.T) {
 	t.Parallel()
 	m := newModel(nil, Options{}, nil)
 	m.screen.width = 40
-	rendered := stripANSI(settledText(&m, rpc.Item{Type: "agentMessage", Text: "**bold** and `code`"}))
+	item := rpc.Item{ID: "a1", Type: "agentMessage", Text: "**bold** and `code`"}
+	seedDocTail(t, &m, item.ID, item.Text)
+	rendered := stripANSI(settledText(&m, item))
 	if !strings.Contains(rendered, "bold and") || strings.Contains(rendered, "*") || !strings.Contains(rendered, "code") {
 		t.Fatalf("settled markdown = %q, want the emphasis markers removed without colour", rendered)
 	}

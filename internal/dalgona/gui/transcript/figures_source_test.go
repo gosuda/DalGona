@@ -14,6 +14,25 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 )
 
+const zoomFigureTurn = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"40\"><rect width=\"400\" height=\"40\" fill=\"#204060\"/></svg>\n```"
+
+func figureDeps(t *testing.T, write func([]byte) error) Deps {
+	t.Helper()
+	deps, _ := imageClipboardDeps(t, write)
+	faces := mathDeps(t)
+	deps.Math, deps.MathText, deps.FigureText = faces.Math, faces.MathText, faces.FigureText
+	return deps
+}
+
+func awaitFigure(t *testing.T, h *harness) {
+	t.Helper()
+	h.size = image.Pt(800, 900)
+	waitFor(t, "the rendered svg figure", func() bool {
+		h.frame()
+		return h.has("svg figure")
+	})
+}
+
 func formulaBounds(t *testing.T, h *harness) image.Rectangle {
 	t.Helper()
 	h.frame()

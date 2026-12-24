@@ -5,17 +5,16 @@ import (
 	"encoding/binary"
 	"fmt"
 	"os"
-	"path/filepath"
-	"runtime"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/gosuda/dalgona/internal/fontfaces"
 )
 
 var testFonts = sync.OnceValue(func() Fonts {
-	_, source, _, _ := runtime.Caller(0)
 	read := func(name string) []byte {
-		data, err := os.ReadFile(filepath.Join(filepath.Dir(source), "..", "platform", "fontfaces", name))
+		data, err := fontfaces.Face(name)
 		if err != nil {
 			panic(err)
 		}

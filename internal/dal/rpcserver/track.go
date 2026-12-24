@@ -61,6 +61,7 @@ type tracker struct {
 	keywords          func(threadID, text string, kind agent.InputKind) []agent.KeywordMatch
 	log               *slog.Logger
 	sink              sink
+	onAgentDelta      func(itemID string)
 	turn              string
 	turnEffort        *string
 	autoEffort        bool
@@ -419,6 +420,9 @@ func (t *tracker) stream(kind, id string) {
 
 func (t *tracker) agentDelta(itemID, delta string) {
 	t.stream(rpc.KindAgent, itemID)
+	if t.onAgentDelta != nil {
+		t.onAgentDelta(itemID)
+	}
 	turnID := t.currentTurn()
 	t.sink.notify("item/agentMessage/delta", func() rpc.Encoder {
 		return rpc.AgentMessageDeltaNotification{ThreadID: t.threadID, TurnID: turnID, ItemID: itemID, Delta: delta}

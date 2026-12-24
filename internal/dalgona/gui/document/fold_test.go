@@ -171,33 +171,6 @@ func TestLineMovementSkipsFoldedRows(t *testing.T) {
 	}
 }
 
-func TestFoldFollowsItsBlockWhenTheStreamCloses(t *testing.T) {
-	scope := NewScope("local", "thread-1")
-	open := openMarkdown(t, "stream", "intro\n\n"+strings.TrimSuffix(codeLines(12), "```\n"))
-	if _, err := scope.Put(open); err != nil {
-		t.Fatal(err)
-	}
-	st := NewState(scope)
-	v := NewViewport()
-	v.Sync(scope, fixedRows)
-	fold := open.Folds()[0]
-	if !fold.Key.Provisional {
-		t.Fatalf("growing code fold key %+v", fold.Key)
-	}
-	st.ToggleFold(v, fold)
-	closed, change, err := open.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.Publish(change, closed); err != nil {
-		t.Fatal(err)
-	}
-	final := closed.Folds()[0]
-	if final.Key == fold.Key || !scope.Folded(final.Key) || scope.Folded(fold.Key) {
-		t.Fatalf("fold stayed on %+v after the block closed as %+v", fold.Key, final.Key)
-	}
-}
-
 func TestFoldedQuotedCodeAndQuotationStaySeparate(t *testing.T) {
 	var source strings.Builder
 	source.WriteString("> ```go\n")

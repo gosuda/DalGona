@@ -1,10 +1,10 @@
 package tui
 
 import (
+	"fmt"
 	"image/color"
 	"math"
 	"strconv"
-	"strings"
 
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
@@ -114,21 +114,6 @@ func (t *theme) checkContrast(background uint32) {
 	}
 }
 
-func (t theme) markdownColour(r role) string {
-	if t.profile == colorprofile.ANSI256 {
-		return strconv.Itoa(int(t.roleToken(r)))
-	}
-	return paletteHex(t, r)
-}
-
-func (t theme) legibleMarkdown(text string) string {
-	for _, r := range [...]role{roleText, roleDim, roleFaint, roleAccentText} {
-		if !t.fallback[r] {
-			continue
-		}
-		prefix := "\x1b[" + strings.Join(t.colourCodes("38", t.roleToken(r)), ";")
-		text = strings.ReplaceAll(text, prefix+"m", "\x1b[1;39m")
-		text = strings.ReplaceAll(text, prefix+";", "\x1b[1;39;")
-	}
-	return text
+func paletteHex(t theme, r role) string {
+	return fmt.Sprintf("#%06x", palettes[t.name][r])
 }

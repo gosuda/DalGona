@@ -140,6 +140,7 @@ type ThreadView struct {
 	Topology        *rpc.TopologyReadResult
 	Warning         string
 	Applied         uint64
+	Documents       map[string]*DocumentReplica
 
 	Sandbox          string
 	EffectiveSandbox string
@@ -437,6 +438,7 @@ func (m *machine) threadView(ep *endpointState, ts *threadState) *ThreadView {
 	t.contents, t.images = ts.pages.views()
 	m.describe(ep, ts, t)
 	applyProjectionView(ep, ts, t, live)
+	t.Documents = ep.documentViews(ts.key.Thread)
 	t.Idle = live && m.ready(ep, ts)
 	m.cache[ts.key] = cachedThread{version: ts.version, endpoint: ep.version, view: t}
 	return t

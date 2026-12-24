@@ -56,6 +56,7 @@ func TestCodeRowsKeepTheAnswerGutterAndWidth(t *testing.T) {
 	long := "\treturn x * 1 // " + strings.Repeat("y", 60)
 	m, _ = drive(t, m, answerDelta("```go\nfunc f() {\n"+long+"\n}\n```\nafter the code\n"))
 	m, _ = drive(t, m, rawNote("item/completed", `{"threadId":"t1","turnId":"turn-1","item":{"type":"agentMessage","id":"a1","text":""}}`))
+	m, _ = drive(t, m, docSnapshotNotification(t, "t1", "a1", "```go\nfunc f() {\n"+long+"\n}\n```\nafter the code\n"))
 	code := codeEntries(m)
 	if len(code) != 1 {
 		t.Fatalf("code entries = %q, want 1", code)
@@ -73,7 +74,7 @@ func TestCodeRowsKeepTheAnswerGutterAndWidth(t *testing.T) {
 func codeEntries(m model) [][]string {
 	var code [][]string
 	for _, entry := range m.out.entries {
-		if strings.HasPrefix(entry.key, "block:t1:turn-1:a1:") && !strings.Contains(entry.text, "after the code") {
+		if strings.HasPrefix(entry.key, "block:t1:a1:") && !strings.Contains(entry.text, "after the code") {
 			code = append(code, strings.Split(entry.text, "\n"))
 		}
 	}
@@ -97,9 +98,10 @@ func TestReasoningRowPrintsBeforeTheAnswerThatFollowsIt(t *testing.T) {
 	m, _ = drive(t, m, answerDelta("First paragraph.\n\nSecond"))
 	m, _ = drive(t, m, rawNote("item/completed", `{"threadId":"t1","turnId":"turn-1","item":{"type":"reasoning","id":"a1-reasoning","text":"Planning the answer."}}`))
 	m, _ = drive(t, m, rawNote("item/completed", `{"threadId":"t1","turnId":"turn-1","item":{"type":"agentMessage","id":"a1","text":"First paragraph.\n\nSecond"}}`))
+	m, _ = drive(t, m, docSnapshotNotification(t, "t1", "a1", "First paragraph.\n\nSecond"))
 	thinking := entryIndex(m, "item:t1:turn-1:a1-reasoning", "Thinking")
-	first := entryIndex(m, "block:t1:turn-1:a1:", "First paragraph.")
-	second := entryIndex(m, "block:t1:turn-1:a1:", "Second")
+	first := entryIndex(m, "block:t1:a1:", "First paragraph.")
+	second := entryIndex(m, "block:t1:a1:", "Second")
 	if thinking < 0 || first < 0 || second < 0 || thinking > first || first > second {
 		t.Fatalf("entry order thinking %d, first %d, second %d, want the reasoning row before the answer", thinking, first, second)
 	}
@@ -115,7 +117,8 @@ func TestFailedTurnPrintsThePartialAnswerBeforeTheError(t *testing.T) {
 	m, _ = drive(t, m, rawNote("error", `{"threadId":"t1","turnId":"turn-1","willRetry":false,"error":{"message":"unexpected EOF while the provider stream was open"}}`))
 	m, _ = drive(t, m, rawNote("item/completed", `{"threadId":"t1","turnId":"turn-1","item":{"type":"agentMessage","id":"a1","text":"Starting the slow part. "}}`))
 	m, _ = drive(t, m, turnCompleted("failed"))
-	answer := entryIndex(m, "block:t1:turn-1:a1:", "Starting the slow part.")
+	m, _ = drive(t, m, docSnapshotNotification(t, "t1", "a1", "Starting the slow part. "))
+	answer := entryIndex(m, "block:t1:a1:", "Starting the slow part.")
 	notice := entryIndex(m, "note:", "unexpected EOF")
 	if answer < 0 || notice < 0 || answer > notice {
 		t.Fatalf("entry order answer %d, error %d, want the partial answer before the error", answer, notice)
@@ -134,7 +137,7 @@ func TestOneRowWindowHoldsRowsUntilTheWindowGrows(t *testing.T) {
 		defer run.stop()
 		run.send(resultMsg{op: "initialize", value: &rpc.InitializeResult{UserAgent: "dalgona/test", PlatformFamily: "unix"}})
 		run.send(startupModels())
-		for _, msg := range agentMessageTurn("alpha beta gamma delta epsilon zeta eta theta iota kappa lambda omega\n") {
+		for _, msg := range agentMessageTurn(t, "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda omega\n") {
 			run.send(msg)
 		}
 		time.Sleep(time.Second)

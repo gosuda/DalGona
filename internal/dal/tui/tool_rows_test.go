@@ -421,7 +421,8 @@ func TestAskToolReviewUsesOnlyMatchingOfferFacts(t *testing.T) {
 	if strings.Contains(replayed, "questions") || strings.Contains(replayed, "answered") || strings.Contains(replayed, "private-") {
 		t.Fatalf("Ask invented facts or copied private details across turns: %q", replayed)
 	}
-	if len(itemCopyTargets(rpc.Item{Type: rpc.KindDynamic, Tool: "ask", Output: "private-answer"})) != 0 {
+	copyWait := m.newCopyWait([]rpc.Turn{{ID: "turn-ask", Items: []rpc.Item{{Type: rpc.KindDynamic, ID: "call-q", Tool: "ask", Output: "private-answer"}}}})
+	if len(copyWait.seq) != 0 {
 		t.Fatal("private answer became a copy target")
 	}
 }

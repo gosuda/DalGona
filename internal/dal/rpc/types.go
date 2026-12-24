@@ -126,15 +126,14 @@ type (
 		Display bool    `json:"display"`
 	}
 	FigureReadParams struct {
-		Generation      uint64                `json:"generation"`
-		DialectRevision uint64                `json:"dialectRevision"`
-		Item            string                `json:"item"`
+		ThreadID        string                `json:"threadId"`
+		ItemID          string                `json:"itemId"`
+		Generation      string                `json:"generation"`
+		DialectRevision int                   `json:"dialectRevision"`
 		Block           string                `json:"block"`
+		RunStart        *int                  `json:"runStart,omitempty"`
 		Kind            string                `json:"kind"`
 		Inputs          FigureRenderingInputs `json:"inputs"`
-		InputsDigest    string                `json:"inputsDigest"`
-		SourceDigest    string                `json:"sourceDigest"`
-		Digest          string                `json:"digest"`
 	}
 	FigureReadResult struct {
 		Kind           string `json:"kind"`
@@ -148,6 +147,102 @@ type (
 		Source         []byte `json:"source"`
 		Reason         string `json:"reason"`
 		Detail         string `json:"detail"`
+	}
+	DocumentSpan struct {
+		Start int `json:"start"`
+		End   int `json:"end"`
+	}
+	DocumentDiagnostic struct {
+		Span   DocumentSpan `json:"span"`
+		Reason string       `json:"reason"`
+	}
+	DocumentRun struct {
+		Kind      string         `json:"kind"`
+		Span      DocumentSpan   `json:"span"`
+		Text      string         `json:"text"`
+		Style     int            `json:"style,omitempty"`
+		Link      string         `json:"link,omitempty"`
+		Title     string         `json:"title,omitempty"`
+		ImageURL  string         `json:"imageUrl,omitempty"`
+		LinkStart int            `json:"linkStart,omitempty"`
+		Display   bool           `json:"display,omitempty"`
+		Body      []DocumentSpan `json:"body,omitempty"`
+		Grade     string         `json:"grade,omitempty"`
+		Reason    string         `json:"reason,omitempty"`
+	}
+	DocumentBlock struct {
+		ID          string               `json:"id,omitempty"`
+		Kind        string               `json:"kind"`
+		Span        DocumentSpan         `json:"span"`
+		Children    []DocumentBlock      `json:"children,omitempty"`
+		Runs        []DocumentRun        `json:"runs,omitempty"`
+		Level       int                  `json:"level,omitempty"`
+		StartNumber int                  `json:"startNumber,omitempty"`
+		Tight       bool                 `json:"tight,omitempty"`
+		Task        string               `json:"task,omitempty"`
+		Language    string               `json:"language,omitempty"`
+		Fence       string               `json:"fence,omitempty"`
+		Align       string               `json:"align,omitempty"`
+		Diagnostics []DocumentDiagnostic `json:"diagnostics,omitempty"`
+	}
+	DocumentPatch struct {
+		SchemaVersion   int             `json:"schemaVersion"`
+		ThreadID        string          `json:"threadId"`
+		ItemID          string          `json:"itemId"`
+		Generation      string          `json:"generation"`
+		DialectRevision int             `json:"dialectRevision"`
+		Base            uint64          `json:"base"`
+		Revision        uint64          `json:"revision"`
+		Through         int             `json:"through"`
+		Final           bool            `json:"final"`
+		Sealed          []DocumentBlock `json:"sealed"`
+		Tail            []DocumentBlock `json:"tail"`
+	}
+	DocumentSnapshot struct {
+		SchemaVersion   int             `json:"schemaVersion"`
+		ThreadID        string          `json:"threadId"`
+		ItemID          string          `json:"itemId"`
+		Generation      string          `json:"generation"`
+		DialectRevision int             `json:"dialectRevision"`
+		Revision        uint64          `json:"revision"`
+		Through         int             `json:"through"`
+		Final           bool            `json:"final"`
+		Sealed          []DocumentBlock `json:"sealed"`
+		Tail            []DocumentBlock `json:"tail"`
+	}
+	DocumentSnapshotParams struct {
+		ThreadID    string `json:"threadId"`
+		ItemID      string `json:"itemId"`
+		Transaction string `json:"transaction,omitempty"`
+		Index       int    `json:"index,omitempty"`
+	}
+	DocumentSourceParams struct {
+		ThreadID        string       `json:"threadId"`
+		ItemID          string       `json:"itemId"`
+		Generation      string       `json:"generation"`
+		DialectRevision int          `json:"dialectRevision"`
+		Span            DocumentSpan `json:"span"`
+	}
+	DocumentSourceResult struct {
+		ThreadID        string       `json:"threadId"`
+		ItemID          string       `json:"itemId"`
+		Generation      string       `json:"generation"`
+		DialectRevision int          `json:"dialectRevision"`
+		Span            DocumentSpan `json:"span"`
+		Source          []byte       `json:"source"`
+	}
+	DocumentFragment struct {
+		SchemaVersion   int    `json:"schemaVersion"`
+		ThreadID        string `json:"threadId"`
+		ItemID          string `json:"itemId"`
+		Generation      string `json:"generation"`
+		DialectRevision int    `json:"dialectRevision"`
+		Transaction     string `json:"transaction"`
+		Method          string `json:"method"`
+		Index           int    `json:"index"`
+		Count           int    `json:"count"`
+		Total           int    `json:"total"`
+		Payload         []byte `json:"payload"`
 	}
 	FileChange struct {
 		Path        string          `json:"path"`

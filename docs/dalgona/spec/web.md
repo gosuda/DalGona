@@ -204,7 +204,7 @@ Headings MUST use `text-wrap-style: stable` and optical tracking tokens from `DE
 The document root MUST set `font-optical-sizing: auto` and `font-synthesis-weight: none` so Pretendard Variable never faux-bolds Hangul or CJK text.
 Elapsed time, timers, costs, counts, and percentages MUST use tabular figures, including in buttons and notices.
 Uppercase captions MUST use the caption tracking token.
-Markdown MUST follow the prose wrapping rules in both the transcript and review. Markdown headings MUST be at least as large as body text. Markdown table headers and cells MUST render the left, center, or right alignment specified for their column.
+Document text MUST follow the prose wrapping rules in both the transcript and review. Document headings MUST be at least as large as body text. Table headers and cells MUST render the left, center, or right alignment specified for their column.
 Nerd Font glyphs MUST come from the `Symbols Nerd Subset` font that `web/src/lib/theme/fonts.css` declares.
 The licence texts of the fonts and the icon subset MUST ship in `web/static/licenses`.
 
@@ -342,33 +342,43 @@ Each expanded file change MUST show its edit review as one line under its diff c
 
 ### Markdown
 
-- The client MUST render model text with the renderer in `web/src/lib/markdown.ts`.
+- The client MUST render model text with `DocumentView` from typed document blocks.
+- The client MUST NOT parse model Markdown.
+- Session MUST hold one document replica per agent message.
+- A replica MUST apply a server snapshot from `dalgona/document/snapshot`.
+- A replica MUST apply patches only in revision order.
+- A patch MUST follow its base revision exactly.
+- A mismatched patch MUST request a fresh snapshot.
+- Fragments MUST feed the replica in transaction order until complete.
+- Completed, resumed, and live messages MUST use the same typed view.
+- A missing replica MUST show the plain message text as fallback.
+- A failed snapshot MUST show the plain message text without interrupting the transcript.
+- A legacy delta MUST update only plain live status text.
+- A legacy delta MUST NOT build document blocks.
 - Asterisks MUST allow punctuation inside emphasis beside Chinese, Japanese, or Korean characters.
 - Only runs of exactly two tildes MAY mark strikethrough.
-- Both streaming and complete renderers MUST limit combined quote and list nesting to 32 levels per line before parsing. Each marker MUST count once, plus one level per two preceding indentation spaces. Each tab MUST count as four spaces.
-- The renderer MUST show over-limit blank-line-delimited blocks as escaped preformatted text and preserve their contents.
-- Parser failures MUST display the affected input as escaped preformatted text without interrupting the transcript.
-- The renderer MUST shift each heading down two levels, so `#` renders as `h3`.
-- The renderer MUST highlight code blocks in bash, css, diff, dockerfile, go, ini, javascript, json, markdown, python, rust, sql, typescript, xml and yaml.
-- The renderer MUST accept `sh` and `shell` as bash, `toml` as ini, `html` as xml, `ts` as typescript and `js` as javascript.
-- The renderer MUST show raw HTML as escaped text.
-- The renderer MUST keep a link only when its target starts with `http:`, `https:` or `mailto:`. Any other link MUST show its text alone.
-- Each kept link MUST open in a new tab with `rel="noopener noreferrer nofollow"`.
-- The renderer MUST NOT render images. An image MUST show its alternative text as `image: <text>`.
-- The sanitizer MUST drop every tag and attribute that the renderer does not produce.
-- Streaming Markdown MUST reuse completed blocks and sanitize each new fragment before display.
-- Plain paragraph continuations MUST reuse the rendered prefix when appending text cannot change earlier Markdown syntax.
-- Changed link definitions MUST invalidate only completed blocks that depend on those definitions.
-- The renderer MUST normalize only appended text on append and treat CRLF split across frames as one newline.
-- A fenced block with info `mermaid`, `d2`, `nomnoml` or `svg` MUST render to a sanitized SVG figure.
-- Rendered diagrams MUST reuse a bounded content-hash LRU cache in `web/src/lib/diagrams.ts`.
-- Each rendered diagram MUST open an interactive 2D pan-zoom modal viewer anchored to its trigger origin.
-- The reset button’s accessible name MUST start with the displayed zoom percentage.
-- Pan-zoom drag MUST use pointer capture, keep the grab offset, stay interruptible mid-flight, rubber-band at bounds, and project release velocity via `requestAnimationFrame` on `transform` only.
-- A failed diagram render MUST mark the block `diagram-error` and MUST keep the source text.
-- Diagram SVG MUST drop `style` elements and attributes and every element that loads a resource.
-- Mermaid labels and connectors MUST remain visible in each theme, both inline and in the diagram viewer.
-- D2 figures MUST preserve label alignment, label size and connector paths after filtering.
+- The server dialect MUST limit combined quote and list nesting to 32 levels per line. Each marker MUST count once, plus one level per two preceding indentation spaces. Each tab MUST count as four spaces.
+- The client MUST show literal blocks as preformatted text and preserve their contents.
+- A typed heading MUST render at its typed level. The level MUST clamp to `h1` through `h6`.
+- A code block MUST show its typed source text in a preformatted block.
+- The client MUST show raw HTML as escaped text.
+- The client MUST keep a link only when its target is a safe HTTP or HTTPS URL. Any other link MUST show its text alone.
+- Each kept link MUST open in a new tab. It MUST carry `rel="noopener noreferrer"`.
+- An image run with a safe HTTP or HTTPS target MUST render as an image. Its alternative text MUST be the run text. Any other image run MUST show its text alone.
+- Each sealed block MUST offer Copy source. Copy MUST fetch the block span through `dalgona/document/source`. Copy MUST write the fetched source bytes. It MUST NOT copy rendered text.
+- Whole message Copy MUST fetch the span from zero through the document end. If no document exists, Copy MUST use the plain message text.
+- A sealed `formula` block MUST render through `DocumentFigure`.
+- A sealed `diagram` block with language `mermaid` or `d2` MUST render through `DocumentFigure`.
+- An inline formula run MUST render through `DocumentFigure`.
+- `DocumentFigure` MUST request the asset through `dalgona.figure.read`.
+- The request MUST name the thread, item, generation, dialect revision, and block.
+- The client MUST NOT run a Mermaid or D2 renderer for agent messages.
+- The client MUST NOT parse TeX for agent messages.
+- A pending figure MUST show its source text.
+- A failed figure MUST show its source text.
+- A returned PNG MUST show as an image with its accessible text.
+- Figure results MUST reuse a bounded cache keyed by the request inputs.
+- Figure labels and connectors MUST remain visible in each theme.
 
 ### Motion
 

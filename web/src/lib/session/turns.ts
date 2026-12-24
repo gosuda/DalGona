@@ -201,8 +201,16 @@ export const reducerKinds = [
 
 export type ReducerKind = (typeof reducerKinds)[number];
 
+export const documentKinds = [
+	"documentPatch",
+	"documentSnapshot",
+	"documentFragment",
+] as const;
+
+export type DocumentKind = (typeof documentKinds)[number];
+
 export const _everyNotificationListed: [
-	Exclude<AppNotification["type"], EffectKind | ReducerKind>,
+	Exclude<AppNotification["type"], EffectKind | ReducerKind | DocumentKind>,
 ] extends [never]
 	? true
 	: never = true;

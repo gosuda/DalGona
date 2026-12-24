@@ -612,7 +612,7 @@ func (r *reviewer) fieldRow(f *viewField) *row {
 		text, err := f.displayText(r.t.loader)
 		rw.sheet = sheet{format: f.format, source: text, projectionErr: err}
 	}
-	if f.format == document.FormatMarkdown && rw.sheet.source == "" {
+	if f.format == document.FormatReplica && rw.sheet.source == "" {
 		rw.sheet.format = document.FormatNotice
 	}
 	return rw

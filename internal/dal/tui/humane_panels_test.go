@@ -408,7 +408,7 @@ func assertBtwUnchanged(t *testing.T, m model, entries []entry, pending []pendin
 func assertBtwActions(t *testing.T, m model, entries []entry, pending []pendingRow) {
 	t.Helper()
 	m, cmd := drive(t, m, press('c', 0, "c"))
-	if got := clipboardText(t, cmd); got != "Acquire conn lock before state lock." {
+	if got := clipboardText(t, flatten(cmd)); got != "Acquire conn lock before state lock." {
 		t.Fatalf("copied btw text = %q", got)
 	}
 	m, _ = drive(t, m, press('i', 0, "i"))

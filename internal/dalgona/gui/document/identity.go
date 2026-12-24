@@ -68,6 +68,7 @@ type Key struct {
 	Span        Span
 	Kind        Kind
 	Hash        uint64
+	BlockID     string
 	Provisional bool
 }
 

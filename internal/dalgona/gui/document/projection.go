@@ -72,6 +72,7 @@ func (p *projector) add(source Span, text string, kind RunKind, style Style, lin
 
 func mergeable(previous, next Run) bool {
 	return previous.Kind == Verbatim && next.Kind == Verbatim &&
+		previous.Text.Len() == previous.Source.Len() && next.Text.Len() == next.Source.Len() &&
 		previous.Style == next.Style && previous.Link == next.Link &&
 		previous.Source.End == next.Source.Start
 }

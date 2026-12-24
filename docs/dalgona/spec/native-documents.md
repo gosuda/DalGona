@@ -21,22 +21,21 @@ The implementation MUST use these boundaries:
 
 | Owner | Required responsibility |
 |---|---|
-| `internal/dalgona/gui/document` | Parse Markdown, maintain document revisions, shape text, map positions, manage selection, and emit Gio operations. |
-| `internal/dalgona/gui/figure` | Compile diagrams, decode static SVG, supervise renderer children, and validate figure results. |
-| `internal/figuremath` | Parse and lay out math into glyphs, rules, and text runs, and write SVG and PNG exports for a laid-out formula. |
+| `internal/dalgona/gui/document` | Apply typed snapshots and patches, shape text, map positions, manage selection, and emit Gio operations. |
+| `internal/dalgona/gui/figure` | Supervise the renderer child for highlighting, image decoding, and clipboard image export, and draw topology display lists. |
+| `internal/dal/figure` through `dalgona.figure.read` | Render agent document diagrams and math to PNG assets for the client. |
+| `github.com/gosuda/marksani/math` | Parse and lay out math into glyphs, rules, and text runs, and write SVG and PNG exports for a laid-out formula. |
 | `internal/dalgona/gui/terminal` | Maintain terminal cells, terminal selection, scrollback, and terminal input encoding. |
 | `internal/dalgona/gui/platform` | Supply fonts, clipboard formats, native dialogs, accessibility, and window handles. |
 
-The implementation MUST choose a supervised renderer child for expensive figure work.
-It MUST keep ordinary document layout in the GUI process.
+The GUI MUST keep ordinary document layout in the GUI process. It MUST NOT compile agent document diagrams or math in the GUI process. The server MUST render those figures before the client draws them.
 
 | Candidate | Consequence | Decision |
 |---|---|---|
-| Render everything in the GUI process | A noncooperative diagram layout can retain resources after a context timeout. | Rejected. |
-| Keep text local and render figures in a child | A deadline can terminate the actual computation while the interface remains usable. | Selected. |
+| Render agent figures in the GUI process | Diagram compilation would run beside the frame handler. | Rejected. |
+| Request server PNG assets and draw them locally | The frame handler only decodes and paints bounded images. | Selected. |
 
-The current [terminal diagram implementation](../../../internal/dal/tui/diagram.go) already records this problem through its D2 busy gate.
-The GUI MUST NOT copy its goroutine timeout as a hard cancellation mechanism.
+The terminal diagram path already requests server figure assets. The client MUST NOT treat a context timeout as cancellation of diagram compilation it does not run.
 
 ## D02. Fix the dependency decisions
 
@@ -45,28 +44,23 @@ An indirect dependency promoted to direct use MUST receive its own row in the [d
 
 | Function | Selected implementation | Required boundary |
 |---|---|---|
-| Markdown parsing | Existing `github.com/yuin/goldmark/v2` line with GFM extensions | Consume its AST directly. Do not invoke its HTML renderer. |
+| Markdown parsing | Server typed patches from `github.com/gosuda/marksani` at the pinned dialect revision | The client MUST consume typed blocks, spans, runs, and diagnostics without parsing Markdown. |
 | Code highlighting | Existing `github.com/alecthomas/chroma/v3` | Consume token ranges directly. Do not create ANSI or HTML. |
 | Text shaping | Gio text shaping and its compatible Go text dependencies | Keep one pinned font and shaping revision across document and figure work. |
-| D2 | Existing `github.com/d2lang/d2` with its bundled Dagre layout | Deny filesystem imports, remote resources, and external layout plugins. |
-| Mermaid | The web client's pinned `beautiful-mermaid` bundle | Execute its synchronous SVG algorithm inside the existing pure Go QuickJS runtime. |
-| Nomnoml | The web client's pinned nomnoml and graphre bundles | Execute `renderSvg` inside QuickJS without a canvas or browser. |
-| Math | An owned bounded parser and box layout using OpenType MATH metrics | Implement the grammar in D09 and preserve its semantic tree. |
-| Static SVG | An owned bounded decoder and display list | Implement the complete required profile in D08. |
+| D2 | Server rendering behind `dalgona.figure.read` | The client MUST NOT compile D2 for agent documents. |
+| Mermaid | Server rendering behind `dalgona.figure.read` | The client MUST NOT run Mermaid or QuickJS for agent documents. |
+| Nomnoml | Server rendering behind `dalgona.figure.read` | The client MUST NOT run Nomnoml or QuickJS for agent documents. |
+| Math | Released `github.com/gosuda/marksani/math` | The server MUST lay out agent document math. The client MAY lay out local non-replica math with the same package. |
+| Static SVG | Server rendering behind `dalgona.figure.read` | The client MUST draw PNG assets for agent document SVG fences. |
 | Terminal emulation | The owned VT processor in `internal/dalgona/vtstate` on the existing `github.com/charmbracelet/x/ansi` parser | Keep the processor outside the GUI package. Keep the `VTStateV1` checkpoint contract in D13. |
 
-QuickJS MUST serve only the vendored diagram algorithms.
-Model text MUST enter those algorithms as data.
-The runtime MUST expose no filesystem, module download, network, process, DOM, or application callback API.
-The distribution MUST require neither Node nor a JavaScript package manager.
+The GUI MUST NOT run QuickJS for agent documents. Model text MUST reach server-side renderers as typed block data. The client MUST expose no diagram filesystem, network, or module API. The distribution MUST require neither Node nor a JavaScript package manager.
 
-The [current web renderers](../../../web/src/lib/diagrams.ts) and [package pins](../../../web/package.json) define the initial diagram baseline.
-The implementation MUST pin exact engine artifacts and record their licenses and hashes.
-It MUST update the native adapters and conformance corpus whenever an engine pin changes.
+The server figure service MUST pin its engine artifacts and record licenses and hashes in its own dependency records. The client MUST update its figure fixtures whenever a server engine pin changes.
 
 ## D03. Preserve document identity
 
-Each committed document MUST carry endpoint, thread, turn, and item identifiers, a monotonic revision, and immutable source bytes.
+Each committed document MUST carry endpoint, thread, turn, and item identifiers, a monotonic revision, and an immutable source identity.
 Equal item identifiers from different turns or endpoints MUST identify different documents.
 Draft documents MUST use a separate local identity until the server assigns their committed identity.
 Each block MUST carry a stable identity, source span, semantic kind, and rendered text projection.
@@ -94,22 +88,14 @@ A replacement MUST map surviving spans before publishing the new revision.
 An anchor inside removed text MUST move to the nearest surviving boundary with its original affinity.
 Selection repair MUST NOT select unrelated text.
 
-Stale parsing, highlighting, image, and figure results MUST be discarded by document revision and content key.
+Stale patch, highlighting, image, and figure results MUST be discarded by document revision and content key.
 Results from another thread MUST never change the current document.
 
-Status: `internal/dalgona/gui/document` keeps immutable source, revisions, block keys, and positions with an affinity.
-Each run in a projection maps to its source span.
-Tail blocks keep a provisional key until they close.
-`State.Publish` remaps the selection, focus, scroll anchor, and pending renderer keys in one step.
-Grapheme boundaries and unit conversions come from `internal/dal/textinput`.
-`LocalDraft` makes a draft identity, and `Document.Assign` replaces it with a committed identity one time.
-The thread transcript shows a message only after the server commits it, so no transcript document uses a draft identity.
-D2 label parsing uses a draft identity because its labels never get a committed identity.
+Status: `internal/dalgona/gui/document` converts server blocks into local blocks from snapshots and patches. A replica keeps generation, dialect revision, revision, through offset, and sealed and tail blocks. Source bytes for a replica stay on the server and are paged on demand. Tail blocks keep a provisional key until they close. Grapheme boundaries and unit conversions come from `internal/dal/textinput`. `LocalDraft` still serves local D2 labels that have no committed identity.
 
 ## D04. Render Markdown and GFM
 
-The parser MUST support CommonMark and the GFM features listed below.
-The native renderer MUST use the [web Markdown contract](web.md#markdown) as its presentation baseline.
+The server parser MUST support CommonMark and the GFM features listed below. The native renderer MUST present the typed blocks that parser produces.
 
 | Construct | Required behavior |
 |---|---|
@@ -132,48 +118,13 @@ Link activation MUST require a user gesture.
 Only `https`, `http`, and `mailto` links MAY reach the platform opener.
 Malformed links MUST remain selectable text with a visible explanation when activated.
 
-Parsing MUST operate on the smallest invalidated region that preserves correct Markdown interpretation.
-Reference definitions can affect earlier blocks.
-The parser MUST track these dependencies and invalidate affected blocks when a definition changes.
-It MUST NOT assume that only the last paragraph can change.
+The server MUST invalidate affected blocks when a definition changes. The client MUST replace local blocks only from a newer server patch. It MUST NOT assume that only the last paragraph can change.
 
-An open code or diagram fence MUST show its growing source immediately.
-Closing a valid diagram fence MUST replace that presentation with its figure when compilation completes.
-An incomplete fragment MUST not erase the last valid rendered revision.
+An open diagram fence MUST show its growing source immediately. A closed diagram block MUST show its source until the server PNG arrives. A failed or pending figure MUST NOT erase the last valid rendered revision.
 
-A Markdown step is a first parse, an append, a replacement, or a close.
-A step MUST run in the frame only when the parser reads 16 KiB or less and the step copies 16,384 blocks or less.
-All other Markdown steps MUST run on a parse worker.
-Two parse workers MUST be the limit for the application.
-Each request MUST carry a generation, which is the identity and the content revision of the document that the step starts from.
-The frame MUST install a result only when its generation is the installed revision.
-The frame MUST drop a result that has a different generation.
-Each document MUST have one parse or less at a time.
-Source that arrives during a parse MUST wait, and newer source MUST replace the source that waits.
-When the step to the newest source fits the frame, the frame MUST stop the parse and run that step at once.
-The next step MUST start from the installed result.
-A result from the worker MUST request a redraw.
-When a document closes or its source goes out of the window, the transcript MUST stop its parse.
-A stopped parse MUST NOT request a redraw, and its goroutine MUST end.
-During a parse, the transcript MUST show the last parsed revision.
-If that revision has no text, the transcript MUST show the source as plain rows with the status "Formatting…".
-When the result replaces these rows, the selection and the scroll anchor MUST stay on the same source bytes.
+A server update is a snapshot or a patch carrying base, revision, and through offset. The client MUST apply patches in the frame without a parse worker. Each patch MUST carry generation, dialect revision, revision, and through offset. The client MUST install a result only when generation and dialect match. It MUST drop a result with a different generation or dialect. The client MUST drop a patch whose base is not the installed revision. It MUST request a fresh snapshot after dropping such a patch. During a patch, the transcript MUST show the last installed revision. If no revision is installed, the transcript MUST show plain rows with the status "Formatting…". Selection and scroll anchor MUST stay on the same source bytes when a patch replaces rows.
 
-Status: `internal/dalgona/gui/document` builds typed blocks from the goldmark GFM tree without the HTML renderer.
-A stream parses only its tail region again.
-A changed link definition parses the earlier regions that mention its label.
-The package also scans math delimiters, and each formula projects as one atomic run whose source span includes its delimiters.
-Markdown is limited to 4 MiB per message, 64 KiB per line, and 32 nesting levels.
-Content above a limit shows as literal source with a diagnostic.
-`Build` and `Advance` in `internal/dalgona/gui/document` apply the frame rules above, and the transcript installs their results.
-`BenchmarkMarkdownFrameAtBound` measures one message at the 4 MiB bound without the worker.
-The measurement used an Intel Xeon Gold 6138 at 2.0 GHz under shared load.
-A full parse took about 1.1 s, and an append to one revision took 38 ms to 56 ms.
-`BenchmarkMarkdownFrameWithWorker` measures the frame part of each step at the same bound.
-The plain rows of a new message took 12 ms to 15 ms.
-An append, a replacement, or a close that goes to the worker took less than 1.4 ms in the frame.
-Thus the frame part of each step is in the 16.7 ms frame budget at the bound.
-The stress fixtures in D14 parse on the worker and keep their structure.
+Status: `internal/dalgona/gui/document` builds replica blocks from `marksani` blocks in snapshots and patches. It does not parse Markdown in the GUI process. Local code, notice, and patch documents still build blocks in the GUI process. Typed replica documents change only through server patches and reject local appends and replacements. Local documents keep the 32 nesting and 64 KiB row limits in `limits.go`. Content above a limit shows as literal source with a diagnostic. `NewReplica` installs a snapshot or patch as one revision in the frame.
 
 ## D05. Implement real text selection
 
@@ -228,7 +179,7 @@ In Full text, Find MUST locate a match by its original byte offset even after th
 If the viewer discards part of a line containing the match, it MUST reload the match without splitting a UTF-8 character.
 
 Status: `internal/dalgona/gui/document` implements one selection across blocks and documents with grapheme, word, and block movement.
-Copy uses the plain text projection, and `Markdown` returns the exact source slice.
+Copy uses the plain text projection. For local documents, `Markdown` returns the exact source slice.
 Copy and Find page unloaded documents and return an error instead of partial text.
 `internal/dalgona/gui/transcript` binds Find in the Full text viewer and in the thread transcript.
 The viewer shows the match count and the section count.
@@ -318,7 +269,7 @@ Status: `internal/dalgona/gui/document` implements the height index, the oversca
 The anchor keeps its source position when content arrives above it.
 Only `gui` code measures real row heights.
 Each geometry key holds the shaping version, the font digest, and the inline formula boxes in separate fields.
-The font digest is the SHA-256 of `fontfaces/SHA256SUMS`, and `platform.FacesDigest` returns it.
+The font digest is the SHA-256 of `internal/fontfaces/fontfaces/SHA256SUMS`, and `platform.FacesDigest` returns it.
 Code blocks of ten or more lines, diff file sections with more than one line, and top-level quotations fold to one header row.
 Toggling a fold keeps the reader's anchor, and an anchor inside the fold moves to the fold header at or below the viewport top.
 Folds follow their block keys when a stream closes, and line movement skips folded rows.
@@ -328,7 +279,7 @@ Each transcript keeps at most 64 MiB of figure tiles on its canvases. It drops t
 
 ## D07. Draw code and diffs
 
-The highlighter MUST support every language and alias registered by the [web renderer](../../../web/src/lib/markdown.ts).
+The highlighter MUST support every language and alias registered by the [web renderer](../../../web/src/lib/components/DocumentView.svelte).
 That baseline includes Bash, CSS, diff, Dockerfile, Go, INI, JavaScript, JSON, Markdown, Python, Rust, SQL, TypeScript, XML, and YAML.
 Aliases MUST include `sh`, `shell`, `toml`, `html`, `ts`, and `js`.
 Unknown languages MUST render faithful plain code with their language label.
@@ -375,102 +326,26 @@ Edits of 24 lines or fewer and zero-symbol-delta edits stay expanded verbatim.
 
 ## D08. Render diagrams and static SVG
 
-The client MUST render Mermaid, D2, nomnoml, and SVG fences as native figures.
+The client MUST present Mermaid, D2, nomnoml, and SVG fences as native figures.
 The language label, source inspector, Copy source, Copy image, Save SVG, Save PNG, zoom, and fit controls MUST remain available.
 These actions MUST have keyboard and accessibility equivalents.
 
-The initial Mermaid dialect MUST include every construct accepted by the web client's pinned `beautiful-mermaid` version.
-Its baseline diagram families are flowchart, state, sequence, class, entity relationship, and XY chart.
-The implementation MUST not describe that dialect as the entire Mermaid language.
-Each accepted family MUST have native conformance fixtures covering nesting, labels, directions, edges, and theme changes.
+Accepted Mermaid families MUST include flowchart, state, sequence, class, entity relationship, and XY chart. The client MUST not describe that dialect as the entire Mermaid language. Each accepted family MUST have conformance fixtures covering nesting, labels, directions, edges, and theme changes.
 
-D2 MUST support the bundled Dagre grammar, containers, connections, labels, shapes, and styles without external plugins.
-Nomnoml MUST support the pinned parser's nodes, relations, compartments, directives, and styles.
-Neither compiler MAY resolve external files or URLs.
-An import or resource directive MUST produce a precise error at its source span.
+D2 blocks MUST receive server PNG assets through `dalgona.figure.read`. Nomnoml and SVG blocks MUST use the same request path. The client MUST NOT resolve external files or URLs for a figure block. A server failure MUST show its reason and intact source in the client.
 
-The figure decoder MUST convert engine SVG into an immutable display list.
-It MUST preserve vector paths, text labels, group transforms, clipping, opacity, and paint order.
-The display list MUST contain finite coordinates and bounded counts.
-It MUST carry semantic labels separately from glyph outlines.
-
-The static SVG profile MUST include the following features:
-
-| Area | Required behavior |
-|---|---|
-| Geometry | `svg`, `g`, `path`, `rect`, `circle`, `ellipse`, `line`, `polyline`, and `polygon`. |
-| Paths | Absolute and relative moves, lines, cubic curves, quadratic curves, arcs, and close operations. |
-| Coordinates | `viewBox`, `preserveAspectRatio`, nested transforms, and bounded lengths in numbers, pixels, points, picas, inches, centimeters, millimeters, ems, exs, and percentages. |
-| Paint | Solid fills, strokes, fill rules, opacity, joins, caps, dash arrays, and current color. |
-| Definitions | Local identifiers, bounded `use`, markers, symbols, clipping paths, and masks. |
-| Gradients | Linear and radial gradients with stop opacity and their transforms. |
-| Text | `text`, `tspan`, anchors, baselines, font weights, and shaped multiline labels. |
-| Generator styles | Resolve every style emitted by the pinned engines into explicit display-list properties. |
-| Generator effects | Implement each emitted static filter through bounded native raster tiles. |
-
-The renderer owner MUST maintain an engine-output inventory and fixtures for every emitted feature.
-An engine feature missing from the decoder is required implementation work and blocks release.
-It MUST NOT become a permanent source-only fallback for a supported diagram.
-
-Percentages MUST resolve against the corresponding viewport or object bounding box required by that SVG property.
-Font-relative units MUST use the selected label face's metrics.
-The decoder MUST reject non-finite transforms and coordinates beyond one million logical pixels in magnitude.
-
-Raw SVG MUST reject scripts, event attributes, animation, `foreignObject`, external references, and resource-loading elements.
-It MUST reject document types and entity declarations before decoding.
-Raw styles MUST use the same bounded property allowlist as normalized engine styles.
-Selectors, variables, and unsupported properties MUST produce a located error rather than partially changing meaning.
-Local identifier references MUST detect cycles and enforce the expansion limit.
-Authored SVG gradients are document content and MAY retain their colors.
+The client MUST request each figure by thread, item, generation, dialect revision, and block identity. It MUST NOT dispatch a provisional block or a block without an identity. The result MUST carry PNG bytes, width, height, baseline, and accessible text. The client MUST decode the PNG before admitting it to the figure cache. It MUST reject a side above 16,384 pixels or above 64 million pixels total. A rejected or failed asset MUST leave visible source with Retry.
 The interface chrome MUST continue to obey the design system's prohibition on gradients.
 
-Diagram label measurement MUST use the same bundled fonts as figure rendering.
-Each figure engine MUST measure a label with the face that draws it.
-Prose uses Hanken Grotesk, code uses Source Code Pro, and Hangul in both uses Pretendard.
-The measured width of a label MUST equal its drawn width within 0.5 px.
-The adapter MUST replace byte-count approximations that clip Hangul or mixed-script labels.
-All supported diagrams MUST fit their declared bounds without losing labels, edges, or arrowheads.
+Server figure rendering MUST measure each label with the face that draws it. Prose uses Hanken Grotesk, code uses Source Code Pro, and Hangul in both uses Pretendard. The measured width of a label MUST equal its drawn width within 0.5 px. All supported diagrams MUST fit their declared bounds without losing labels, edges, or arrowheads.
 
 Source inspection MUST remain a secondary view of a successfully rendered figure.
-A figure awaiting compilation MUST reserve vertical height and suppress raw source rows until rendering completes, fails, or the user opens source view.
+A figure awaiting its server asset MUST reserve vertical height and suppress raw source rows until rendering completes, fails, or the user opens source view.
 A failure MUST show its cause, source location when known, Retry, and intact source.
-Retry MUST follow the worker restart policy in D11.
+Retry MUST request the asset again without restarting the daemon.
 
-Status: `internal/dalgona/gui/figure` compiles D2 with the bundled dagre layout.
-It refuses D2 imports, icons, and image shapes, sketch mode, fill patterns, and other layout engines at their source spans.
-D2 Markdown labels are parsed by the `internal/dalgona/gui/document` model and laid out as native text runs measured with the bundled figure faces.
-`internal/figuremath` parses and lays out D2 LaTeX labels. It draws them as glyph outlines. The formula source is the semantic label.
-It runs the vendored Mermaid, elkjs, entities, nomnoml, and graphre bundles in QuickJS. The only host API is the text measure function `__measureText`.
-The files `js/SHA256SUMS` and `js/NOTICE` pin the bytes, versions, and licenses of these bundles.
-A test compares each version and integrity string in `js/NOTICE` with `web/pnpm-lock.yaml`.
-The owned decoder changes raw SVG and engine SVG into a validated display list.
-The decoder covers the geometry, path, coordinate, paint, definition, gradient, and text rows of the profile. It resolves the engine styles and the engine shadow filter.
-Thus even-odd fills and radial gradients become raster tiles.
-Masks and clips are decomposed into exact trapezoid regions, so overlapping mask shapes, partial luminance or alpha, and `evenodd` clip children keep their meaning.
-A gradient inside a mask is drawn in bands of 1/64 of its offset. At most one mask gradient may shade one area.
-D2 sequence-diagram groups use multiply blending. The decoder draws the group under its backdrop. It replays the backdrop inside the group tinted by the multiply factor.
-`figure.TextFaces` measures all figure text.
-For each weight, it selects the primary face and the Pretendard face with the CSS weight rules of the Gio shaper.
-Gio v0.10.3 draws a weight that is not a multiple of 100 from 100 to 900 at 400, so `TextFaces` measures it at 400 too.
-D2 measures each text of the graph with these faces and gives the sizes to its layout without the D2 ruler.
-The nomnoml canvas and the Mermaid bundle call the host function `__measureText`.
-After the loader checks the pinned bytes, it replaces the Mermaid width estimates `measureTextWidth` and `estimateMonoTextWidth` with this call.
-`Canvas` draws labels with `platform.ProseFace` and `platform.FigureCodeFace`. These faces use only bundled fonts, so the drawn face is the measured face.
-Figure export draws text with the same `TextFaces`.
-`mermaid_fonts_test.go` holds the Hangul fit fixtures for Mermaid node and edge labels. Each measured width equals the drawn width within 0.5 px.
-A `gui` test compares `TextFaces` with the Gio shaper at seven weights within 0.5 px.
-The renderer font manifest hashes the math face and each weight of the prose, code, and Hangul faces.
-`mermaid_conformance_test.go` holds the Mermaid conformance fixtures. Each family has one nested or composite fixture and one fixture for each direction that the pinned engine supports.
-Each fixture checks the labels, the edge counts, the bounds, and the paint of two themes.
-`testdata/engine-inventory.txt` lists each element, attribute, style property, at-rule, and filter primitive that the engines emit for the fixture corpus.
-A test fails when an engine emits a feature that the inventory does not list. It also fails when no fixture emits a listed feature, or when the decoder refuses a fixture.
-A `gui` build draws the display list through `Canvas`, which caches its recorded Gio call operation across unchanged scale, list, shaper, and face inputs.
-`internal/dalgona/gui/transcript` reserves vertical height from SVG dimensions or a fixed default while a figure compiles and retains prior height across re-renders.
-`internal/dalgona/gui/transcript` gives each figure a language label and the Copy image, Zoom in, Zoom out, and Fit buttons.
-Copy image rasterizes the display list to PNG and sends it through the clipboard image job of the renderer child. A PNG of more than 5 MiB fails with a visible notice.
-Each Zoom in step doubles the figure scale, to at most eight times the fitted scale.
-A figure wider than its column gets the Pan left and Pan right buttons.
-`figure.TopologyViewer` compiles D2 topology graphs with registered theme roles and decodes SVG via `internal/dal/svgrender`.
+Status: transcript figure blocks fetch PNG assets through `dalgona.figure.read` by block identity. The client does not compile D2, Mermaid, nomnoml, or SVG for agent documents. It does not run QuickJS for agent document figures. Math blocks with a block identity take the same PNG path with kind `math`. SVG fences take the same path with kind `svg`. A math block without an identity can fall back to local `marksani/math` layout. `internal/dalgona/gui/transcript` reserves vertical height while a figure asset loads and retains prior height across re-renders. For SVG blocks it reserves height from width, height, or viewBox in the source. `internal/dalgona/gui/transcript` gives each figure a language label and the Copy image, Zoom in, Zoom out, and Fit buttons. Copy image sends the server PNG bytes through the clipboard image job of the renderer child. A PNG of more than 5 MiB fails with a visible notice. Each Zoom in step doubles the figure scale, to at most eight times the fitted scale. A figure wider than its column gets the Pan left and Pan right buttons.
+`figure.TopologyViewer` compiles D2 topology graphs with registered theme roles and decodes SVG via `internal/dal/svgrender`. `internal/dal/svgrender` also decodes server figure SVG behind `dalgona.figure.read`.
 It supports 2D drag panning, wheel zooming, and zero idle frames, with a Unicode lane-tree fallback below 480 dp.
 
 ## D09. Render mathematical notation
@@ -505,8 +380,8 @@ Set operators MUST include union, intersection, difference, empty set, conjuncti
 Each command in these groups MUST have an explicit parser entry and a conformance fixture.
 Unknown commands MUST identify their name and location without swallowing surrounding source.
 
-The implementation MUST use an owned math AST and box layout.
-It MUST implement font metrics from the [OpenType MATH table](https://learn.microsoft.com/en-us/typography/opentype/spec/math).
+Server rendering MUST use the released `github.com/gosuda/marksani/math` parser and layout.
+That package MUST implement font metrics from the [OpenType MATH table](https://learn.microsoft.com/en-us/typography/opentype/spec/math).
 Fractions, scripts, radicals, large operators, accents, and stretchable delimiters MUST use those metrics.
 Arbitrary glyph scaling MUST NOT replace delimiter assemblies or math-axis placement.
 
@@ -528,13 +403,13 @@ Save SVG and Save PNG MUST export the rendered formula.
 Accessibility MUST expose a formula role, source, and a navigable semantic expression.
 Source inspection alone MUST NOT satisfy the math accessibility gate.
 
-Status: `internal/figuremath` parses this grammar into an owned semantic tree with source spans.
+Status: agent document math blocks with a block identity fetch server PNG assets through `dalgona.figure.read`. `github.com/gosuda/marksani/math` parses this grammar into an owned semantic tree with source spans.
 It enforces the formula source, nesting, node, and array bounds in D11.
 It reports each refusal with its source span.
 It reads the OpenType MATH table itself.
 The layout puts fractions, scripts, primes, operator limits, radicals, accents, braces, stretchy delimiters, arrays, alignment environments, and tags into positioned glyphs, rules, and text runs.
 A `gui` build draws these items from the glyph outlines of the math font and the document text face.
-`internal/dalgona/gui/platform` embeds STIX Two Math 2.13 b171, and `MathFontData` returns it only after it checks the pinned SHA-256.
+`internal/fontfaces/fontfaces` embeds STIX Two Math 2.13 b171. `internal/fontfaces` returns it through `MathFontData` only after a pinned SHA-256 check.
 The caller passes those bytes to `ParseFont`. The caller passes Hanken Grotesk with the Pretendard fallback from `MathTextFaceData` to `NewTextFont` for text runs and missing math glyphs.
 The math package does not import the platform package.
 Script and scriptscript glyphs take the `ssty` alternates of the `math` script, or of the `DFLT` script when `math` has none.
@@ -548,7 +423,7 @@ It refuses more than 32 million pixels or 256 MiB of encoded output.
 A display formula wider than its column gets the Pan left formula and Pan right formula buttons.
 `Layout.Expression` returns math-owned nodes in reading order, each after its parent, for the caller to map into the platform semantic model.
 Each node names its role, speaks its subtree, carries its source text, and has its bounds in layout pixels.
-`internal/dalgona/gui/document` scans the Markdown delimiters `$`, `$$`, `\(`, and `\[` and applies the opener, closer, digit, and escape rules.
+Server `marksani` blocks carry formula source spans for `$`, `$$`, `\(`, and `\[` forms.
 
 ## D10. Handle image attachments
 
@@ -616,6 +491,7 @@ Pan moves the view inside the admitted preview and requests no tiles.
 The GUI executable MUST provide a private renderer-child entry point.
 The parent MUST launch it before any GUI, daemon, or credential initialization occurs in the child.
 Invocation without valid inherited worker pipes MUST fail before that initialization.
+The child serves highlighting, image decoding, and clipboard image export in the GUI. It MUST NOT render agent document diagrams or math.
 The child MUST receive framed requests over inherited pipes and return framed typed results.
 It MUST receive no daemon credentials, journal handles, terminal descriptors, or environment secrets.
 On Unix, the parent MUST mark each other open descriptor close-on-exec before it starts the child, so that the child holds only its three pipes.
@@ -638,9 +514,9 @@ Binary pixels and source bytes MUST not be base64-encoded inside this private pr
 | `error` | Job ID, typed failure code, bounded message, and optional source span. |
 
 Request and result payload lengths MUST be checked before allocation or reading.
-Complete semantic labels and expression trees MUST travel in typed result chunks, not the bounded envelope.
+Highlight token ranges and image tiles MUST travel in typed result chunks, not the bounded envelope.
 Their bytes count toward the serialized result limit and final digest.
-Valid figures with more than 4,096 bytes of labels MUST preserve every label within that result budget.
+Highlight and image results MUST preserve every token and tile within that result budget.
 The parent MUST compare the hello manifests with its own embedded manifests before dispatch.
 A version, manifest, or nonce mismatch MUST terminate the child.
 The nonce detects a mismatched channel and MUST not be described as a process sandbox.
@@ -691,8 +567,8 @@ They MUST NOT be described as an operating-system sandbox.
 The parent MUST terminate and reap the child after a deadline or resource breach.
 Cancellation MUST terminate a running job when its engine cannot stop cooperatively.
 A pending obsolete job MUST be discarded without launching it.
-Queue saturation MUST preserve visible source and display `Waiting to render`.
-Visible figures MUST take priority over overscan figures.
+A saturated figure request MUST preserve visible source and display `Waiting to render`.
+Visible jobs MUST take priority over overscan jobs.
 
 Failed input MUST not trigger a restart loop.
 The user MAY retry that figure once after changing the source or explicitly choosing Retry.
@@ -704,16 +580,7 @@ The parent is `Supervisor`.
 It checks the frames, the nonce, the manifests, the chunk digests, and each result.
 It stops the child at the deadline, keeps one queue of eight jobs, and pauses after three failures.
 It permits one retry of failed input.
-A figure that the full queue refuses shows `Waiting to render` above its source. The transcript sends the request again on each frame.
-The transcript marks a figure or code-highlighting request as visible only when its row is in the viewport. The queue sends a visible job before an earlier overscan job.
-A child that stops during a job gives a `figure renderer stopped` failure with the first line of its error output.
-On Linux, the parent samples the resident memory of the child from `/proc`.
-The macOS sampler reads `proc_pidinfo` task information. The Windows sampler reads `GetProcessMemoryInfo`. Both are compile-checked and have not yet run on those hosts.
-The child also stops when its Go memory is more than the threshold.
-The child loads a script engine on the first job of that kind.
-A warm-up request loads the engine, and the job deadline does not include this time.
-The transcript parses and lays out Markdown formulas in the GUI process.
-The formula bounds in this table limit that work, and the render deadline does not apply to it.
+Agent document figures bypass the child queue and fetch `dalgona.figure.read` assets. A pending server asset shows a rendering placeholder above its source. The transcript marks a code-highlighting request as visible only when its row is in the viewport. The queue sends a visible job before an earlier overscan job. The transcript fetches a math PNG asset for a typed math block. It lays out math locally only for a block without a server identity. The `marksani/math` bounds limit that local fallback work. The child loads a script engine on the first render job of that kind. A warm-up request loads the engine and excludes that time from the job deadline.
 
 ## D12. Export complete content
 
@@ -741,7 +608,7 @@ Status: `internal/dalgona/gui/document` streams Save Markdown from loaded and pa
 It keeps the old destination when an export fails or stops before the replacement.
 A failed folder sync after the replacement returns an error that says the destination already holds the new content.
 `WriteSource` writes the exact code, diagram, or formula source.
-Save SVG and Save PNG belong to the figure package, and `internal/figuremath` writes both for a laid-out formula.
+Save PNG for a typed figure or formula fetches a fresh server PNG asset at the chosen scale. Save SVG remains available only on the local math layout path.
 Save PNG sends a Scale choice with the save dialog request. The options are 1×, 2×, 3×, 4×, and the display density, and the display density is the default.
 The status line gives the scale of the saved file.
 The Save source button of a figure or a display formula in `internal/dalgona/gui/transcript` saves the `WriteSource` bytes through the save dialog.
@@ -815,12 +682,12 @@ Each gate MUST identify the exact corpus, runtime versions, and platform used.
 
 | Gate | Required evidence |
 |---|---|
-| Markdown | CommonMark and GFM semantic cases, plus the web renderer's accepted fixtures, pass through native AST and layout. |
+| Markdown | Server `marksani` patches for CommonMark and GFM cases render through typed blocks and layout in every client. |
 | Selection | Cross-block copy exactly matches an independent expected text projection through streaming, reflow, and virtualization. |
 | Unicode | Hangul, combining marks, emoji sequences, RTL runs, ligatures, and UTF-16 boundaries preserve text and selection. |
 | Code | The registered language corpus highlights without altering or losing source bytes. |
 | Diffs | Unified and split views preserve patch meaning, missing-blob states, and exact copied text. |
-| Diagrams | Every pinned engine family and emitted SVG feature renders correctly at all supported scales. |
+| Diagrams | Every server engine family and PNG asset renders correctly at all supported scales. |
 | Math | Every required command group and environment renders, copies, exports, and exposes its semantic expression. |
 | Images | Valid formats preview and send unchanged. Malformed headers and decompression cases fail within resource bounds. |
 | Worker | Forced hangs, crashes, malformed frames, and resource breaches leave no child or goroutine leak. |
@@ -843,12 +710,10 @@ Fixtures of these sizes for a selection across unloaded pages and for an active 
 - [The requested Gio Context7 reference](https://context7.com/git_git_sr_ht/~eliasnaur_gio).
 - [Gio text widgets](https://pkg.go.dev/gioui.org/widget).
 - [Gio list layout](https://pkg.go.dev/gioui.org/layout#List).
-- [Goldmark v2 source](https://github.com/yuin/goldmark/tree/v2.1.17).
 - [Chroma v3 source](https://github.com/alecthomas/chroma/tree/v3.1.0).
-- [Beautiful Mermaid's pinned native-independent API](https://github.com/lukilabs/beautiful-mermaid/blob/v1.1.3/src/index.ts).
 - [D2 compiler](https://github.com/d2lang/d2/tree/v0.11.0/d2lib).
+- [Released marksani math package](https://pkg.go.dev/github.com/gosuda/marksani/math).
 - [Nomnoml's source and SVG API](https://github.com/skanaar/nomnoml).
-- [Pure Go QuickJS resource APIs](https://pkg.go.dev/modernc.org/quickjs).
 - [OpenType mathematical layout metrics](https://learn.microsoft.com/en-us/typography/opentype/spec/math).
 - [STIX fonts and licenses](https://github.com/stipub/stixfonts).
 - [The Charm ANSI parser](https://pkg.go.dev/github.com/charmbracelet/x/ansi).

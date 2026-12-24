@@ -242,7 +242,9 @@ func TestMissingPathStaysPlain(t *testing.T) {
 
 func TestModelTextCannotOpenLink(t *testing.T) {
 	m := rowModel(t, 80)
-	m.queueRows(m.renderItem(rpc.Item{Type: "agentMessage", Text: "reply \x1b]8;;evil\x1b\\visible"}, verbosityMedium))
+	text := "reply \x1b]8;;evil\x1b\\visible"
+	m = rawUpdate(t, m, newNotification(rpc.MethodDocumentSnapshot, marshalWire(t, docSnapshotWire(1, len(text), []rpc.DocumentBlock{}, []rpc.DocumentBlock{docParagraph("a1#0", 0, text)}))))
+	m.queueRows(m.renderItem(rpc.Item{ID: "a1", Type: "agentMessage", Text: text}, verbosityMedium))
 	got := strings.Join(drainLinks(&m), "")
 	if !strings.Contains(got, "visible") || strings.Contains(got, linkPrefix+"evil") {
 		t.Fatalf("unsafe reply: %q", got)

@@ -153,9 +153,7 @@ func TestAScanStopsAfterItsEntryLimitAndLeavesTheRestUntouched(t *testing.T) {
 		t.Fatal("no draft key whose file name sorts after the filler entries")
 	}
 	mustWrite(t, filepath.Join(dir, draftFile(late)), draftBody(late, "beyond the limit"))
-	for i := range scanEntryLimit {
-		mustWrite(t, filepath.Join(dir, fmt.Sprintf("0zzz%04d", i)), "filler")
-	}
+	mustFillEntries(t, dir, func(i int) string { return fmt.Sprintf("0zzz%04d", i) }, "filler")
 	v, sent := restoredView(t, dir)
 	expectNoSends(t, sent)
 	expectDraftText(t, v, late, "")

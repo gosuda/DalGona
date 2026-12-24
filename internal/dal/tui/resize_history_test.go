@@ -109,6 +109,7 @@ func TestLiveWidthChangeDoesNotCommitDockReserveBeforeAnswer(t *testing.T) {
 				t.Fatalf("dock height at width %d = %d, want %d", width, got, dockRows)
 			}
 		}
+		run.send(docSnapshotNotification(t, "t1", "a1", "Starting."))
 		run.send(turnCompleted("interrupted"))
 		run.waitFor(t, "answer committed", func(_, s string) bool { return strings.Contains(s, "Starting.") })
 		run.send(commitRows("flush", 31))

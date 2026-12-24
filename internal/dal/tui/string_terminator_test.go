@@ -5,6 +5,8 @@ import (
 	"testing"
 )
 
+const pendingLimit = maxStreamPending
+
 func TestAnswerUTF8StringTerminator(t *testing.T) {
 	t.Parallel()
 	checkStringPartitions(t, "", []byte("\x1b]Üx\u009cOK"))
@@ -14,14 +16,13 @@ func TestAnswerUTF8StringTerminator(t *testing.T) {
 
 func checkStringPartitions(t *testing.T, prefix string, raw []byte) {
 	t.Helper()
-	var m model
 	for mask := range 1 << (len(raw) - 1) {
 		item := &liveItem{}
-		m.streamAnswer("t1", item, []byte(prefix))
+		item.accumulateAgentDelta([]byte(prefix))
 		start := 0
 		for i := range len(raw) {
 			if i == len(raw)-1 || mask&(1<<i) != 0 {
-				m.streamAnswer("t1", item, raw[start:i+1])
+				item.accumulateAgentDelta(raw[start : i+1])
 				start = i + 1
 			}
 		}

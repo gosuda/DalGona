@@ -4,25 +4,30 @@ package transcript
 
 import (
 	"context"
-	"image"
 	"strings"
 	"testing"
 	"time"
 
-	"gioui.org/layout"
-	"gioui.org/op"
-	"gioui.org/text"
-	"gioui.org/unit"
-
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
-	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
-	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
 func linkOf(t *testing.T, target string) document.Link {
 	t.Helper()
 	return document.Link{Destination: target}
+}
+
+func testFigureRow(t *testing.T) *row {
+	t.Helper()
+	id, err := document.Committed("local", "thread-1", "turn-1", "item-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := document.New(document.Header{Identity: id, Format: document.FormatNotice}, "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &row{id: id, doc: doc}
 }
 
 func waitFor(t *testing.T, what string, cond func() bool) {
@@ -131,145 +136,6 @@ func TestTailBodyPromotesToFullOnDemand(t *testing.T) {
 	if b.start != 0 || b.next != 0 || !b.full || b.data != nil || l.resident != 0 {
 		t.Fatalf("promote left start=%d next=%d full=%v data=%d resident=%d, want a fresh from-zero load",
 			b.start, b.next, b.full, len(b.data), l.resident)
-	}
-}
-
-func TestFigureSweepCancelsStaleJobsAndCapsEntries(t *testing.T) {
-	sup := &figure.Supervisor{}
-	tr := &Transcript{deps: Deps{Figures: &figure.Hub{Supervisor: sup}}, figures: map[document.Key]*figureState{}, figureClock: 100}
-	for i := range figureStateLimit + 6 {
-		tr.figures[document.Key{Hash: uint64(i + 1)}] = &figureState{seen: uint64(i + 1)}
-	}
-	stale := &figureState{seen: 1, job: 9}
-	tr.figures[document.Key{Hash: 999}] = stale
-	tr.sweepFigures()
-	if len(tr.figures) > figureStateLimit {
-		t.Fatalf("sweep kept %d figure states, want at most %d", len(tr.figures), figureStateLimit)
-	}
-	if stale.job != 0 {
-		t.Fatal("sweep left the off-screen job running")
-	}
-}
-
-func TestFigureOutcomeNeedsTheCurrentJob(t *testing.T) {
-	cold := &figureState{}
-	if !cold.adopts(figure.Outcome{Job: 5}) {
-		t.Fatal("a fresh state refuses the cached outcome for its key")
-	}
-	running := &figureState{job: 7}
-	if !running.adopts(figure.Outcome{Job: 7}) {
-		t.Fatal("a running job refuses its own outcome")
-	}
-	if running.adopts(figure.Outcome{Job: 9}) {
-		t.Fatal("a running job adopts another job's outcome")
-	}
-}
-
-func testFrame(row *row) *frame {
-	return &frame{
-		gtx: layout.Context{
-			Ops:         new(op.Ops),
-			Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
-			Constraints: layout.Exact(image.Pt(800, 600)),
-		},
-		env:    shell.Env{Shaper: text.NewShaper(text.NoSystemFonts())},
-		row:    row,
-		ref:    document.RowRef{Row: 0},
-		column: 800,
-	}
-}
-
-func testFigureRow(t *testing.T) *row {
-	t.Helper()
-	id, err := document.Committed("local", "thread-1", "turn-1", "item-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc, err := document.New(document.Header{Identity: id, Format: document.FormatMarkdown}, "text")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return &row{id: id, doc: doc}
-}
-
-func TestFigureDropsCanvasWhenRenderInputsChange(t *testing.T) {
-	sup, err := figure.NewSupervisor(figure.SupervisorConfig{Fonts: figureFonts()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(sup.Close)
-	hub := figure.NewHub(sup, nil)
-	tr := &Transcript{deps: Deps{Figures: hub}}
-	kind, ok := figure.ParseKind("mermaid")
-	if !ok {
-		t.Fatal("no mermaid figure kind registered")
-	}
-	source := "graph TD\nA-->B"
-	f := testFrame(testFigureRow(t))
-	s := &figureState{}
-	tr.renderFigure(f, s, kind, source, false)
-	if s.key == "" || s.job == 0 {
-		t.Fatalf("initial render left key %q job %d, want a submitted job", s.key, s.job)
-	}
-	first := s.key
-	tr.palette.Text = theme.Palette{}.Text
-	tr.palette.Text.R ^= 0xff
-	tr.renderFigure(f, s, kind, source, false)
-	if s.key == first {
-		t.Fatal("a palette change kept the stale figure layout")
-	}
-	if s.canvas != nil {
-		t.Fatal("a palette change kept the stale figure canvas")
-	}
-}
-
-func TestSaturatedRenderStaysWaitingInsteadOfFailing(t *testing.T) {
-	sup, err := figure.NewSupervisor(figure.SupervisorConfig{Fonts: figureFonts()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(sup.Close)
-	big := []byte(strings.Repeat("value = 1\n", 1<<18))
-	for range 8 {
-		if _, _, err := sup.Highlight(figure.HighlightRequest{Document: "d", Revision: 1, Language: "go", Source: big, Visible: true}); err != nil {
-			t.Fatalf("setup highlight: %v", err)
-		}
-	}
-	hub := figure.NewHub(sup, nil)
-	tr := &Transcript{deps: Deps{Figures: hub}}
-	kind, ok := figure.ParseKind("mermaid")
-	if !ok {
-		t.Fatal("no mermaid figure kind registered")
-	}
-	s := &figureState{}
-	tr.renderFigure(testFrame(testFigureRow(t)), s, kind, "graph TD\nA-->B", false)
-	if s.err != nil {
-		t.Fatalf("saturated render failed with %v, want a waiting retry", s.err)
-	}
-	if s.job != 0 {
-		t.Fatalf("saturated render recorded job %d, want no job while waiting", s.job)
-	}
-}
-
-func TestContentKeyTracksEveryRenderInput(t *testing.T) {
-	sup := &figure.Supervisor{}
-	kind, ok := figure.ParseKind("mermaid")
-	if !ok {
-		t.Fatal("no mermaid figure kind registered")
-	}
-	base := figure.Request{Kind: kind, Source: []byte("graph TD\nA-->B"), Scale: 1, Viewport: [2]float64{800, 800}}
-	themeReq := base
-	themeReq.Theme = figure.Theme{Text: figure.Color{R: 1, G: 2, B: 3, A: 255}}
-	scaleReq := base
-	scaleReq.Scale = 2
-	if got := sup.ContentKey(base); got != sup.ContentKey(base) {
-		t.Fatal("identical render inputs hash differently")
-	}
-	if sup.ContentKey(themeReq) == sup.ContentKey(base) {
-		t.Fatal("a theme change kept the figure content key")
-	}
-	if sup.ContentKey(scaleReq) == sup.ContentKey(base) {
-		t.Fatal("a scale change kept the figure content key")
 	}
 }
 

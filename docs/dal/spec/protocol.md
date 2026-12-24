@@ -19,7 +19,7 @@ Error codes:
 | `-32603` | Internal failure, and every handler error without a more specific code. The message is the cause. |
 | `-32001` | `advisor runtime is not available`. |
 
-A connection MUST run one writer. The writer queue MUST hold at most 4096 messages. Delta notifications MAY merge only while the queue holds 1024 or more messages. Delta notifications for `item/agentMessage/delta`, `item/reasoning/textDelta`, and `item/commandExecution/outputDelta` MAY merge into the newest queued delta for the same item. The merge MUST keep the order of the text of that item. A merged delta MAY reach the client before a message that was queued between the two deltas. Other messages MUST NOT be dropped or merged. Queued deltas and post-merge deltas MUST fit under the 16 MiB line limit. A streamed delta reaching or exceeding that limit MUST fail with `-32014` `limit_exceeded` before enqueueing. A merge that would reach or exceed that limit MUST queue a separate delta frame. A connection with 4096 queued messages, deltas included, MUST close and log `rpc: closing slow client <addr>`. Pushing onto a closed queue MUST return a closed-pipe error rather than triggering slow-client shutdown.
+A connection MUST run one writer. The writer queue MUST hold at most 4096 messages. Delta notifications MAY merge only while the queue holds 1024 or more messages. Delta notifications for `item/agentMessage/delta`, `item/reasoning/textDelta`, and `item/commandExecution/outputDelta` MAY merge into the newest queued delta for the same item. The merge MUST keep the order of the text of that item. A merged delta MAY reach the client before a message that was queued between the two deltas. Other messages MUST NOT be dropped or merged. Queued deltas and post-merge deltas MUST fit under the 16 MiB line limit. A streamed delta reaching or exceeding that limit MUST fail with `-32014` `limit_exceeded` before enqueueing. A merge that would reach or exceed that limit MUST queue a separate delta frame. A connection with 4096 queued messages, deltas included, MUST close and log `rpc: closing slow client <addr>`. Pushing onto a closed queue MUST return a closed-pipe error rather than triggering slow-client shutdown. Each connection MUST coalesce at most one waiting dalgona/document/patch preview per item. Previews MUST publish at most ten times per second while sealed or final patches publish immediately.
 
 The wire supports concurrent requests in both directions. A server connection MUST bound concurrent handlers at 64, queueing up to 256 additional requests under backpressure. A dialed client connection MUST answer `-32016` `too many concurrent requests` beyond 64 open server requests. Response decoding MUST run in the caller without blocking the read loop on concurrent responses or notifications. Request identifiers MUST route responses to the waiting caller. A reply whose encoded line reaches or exceeds 16 MiB MUST return `-32014` `limit_exceeded` instead of closing. The transport MUST close when its stream closes. A waiting call with a buffered response MUST receive that response. Any other call waiting at that time MUST return a closed-pipe error. Cancellation of a caller context MUST remove the pending request.
 
@@ -121,6 +121,26 @@ The strict field checks are a compatibility tightening where an older caller rel
 Implementations MUST expose those failures and preserve editable drafts for correction.
 They MUST NOT silently repair a rejected value or retry an effect with modified text.
 
+## Document wire
+
+The document wire has four methods: `dalgona/document/patch`, `dalgona/document/snapshot`, `dalgona/document/source`, and `dalgona/document/fragment`.
+Fixtures for these methods live under `internal/dal/rpc/testdata/dalgona-schema`.
+`base`, `revision`, and `through` MUST be decimal strings.
+`payload` and `source` MUST be base64 strings.
+A source span request MUST be at most 262144 bytes.
+One stream chunk MUST be at most 16384 bytes.
+A patch allows at most 16384 block nodes.
+A snapshot allows at most 524288 block nodes.
+Block depth MUST be at most 32.
+A block carries at most 256 diagnostics.
+A block carries at most 16384 runs.
+A block carries at most 16384 body spans.
+Snapshot revision is canonical.
+Live patch revision increments per emitted patch.
+Sealed or final patches publish immediately.
+A gap or mismatch requires snapshot resync.
+Journal text stays the source of truth.
+
 ## Client guarantees
 
 A client MAY validate every message against the schemas. A client MUST ignore an unknown member and an unknown notification method.
@@ -190,7 +210,9 @@ A client MAY validate every message against the schemas. A client MUST ignore an
 | `dalgona/mail/status {threadId}` | `{runOnMail, pending, autoTurns, heldReason}`. `pending` counts the received mail that no turn consumed. `heldReason` is empty when no hold applies. See Postbox mail events in `events.md`. |
 | `dalgona/mail/set {threadId, runOnMail}` | The status after the change, with the members of `dalgona/mail/status`. Only `dalgona` serves the two mail methods. A missing `threadId` MUST give `-32602` `threadId is required`, and a missing `runOnMail` MUST give `-32602` `runOnMail is required`. A thread with no mailbox MUST give `-32020` `post: no mailbox for thread "<id>"`. When the postbox does not run, the methods MUST give `-32010` `mail is unavailable: the postbox is not running`. |
 | `dalgona/item/output/read {threadId, itemId, offset?}` | `{text, offset, next, total}`. `next` equals `total` at the end of the output. A call without a spill MUST give `-32602` `call <id> has no spilled output`. |
-| `dalgona/figure/read {generation, dialectRevision, item, block, kind, inputs, inputsDigest, sourceDigest, digest}` | `{kind, png, width, height, baseline, nodes, edges, accessibleText, source, reason, detail}`. Reads a sealed figure asset through bounded workers. Reject stale or mismatched scope with `-32012` `stale_revision`. Return a limits fallback when the response exceeds the frame limit. |
+| `dalgona/figure/read {threadId, itemId, generation, dialectRevision, block, runStart?, kind, inputs}` | `{kind, png, width, height, baseline, nodes, edges, accessibleText, source, reason, detail}`. `inputs` holds `{dark, palette, scale, maxCols, maxRows, display}`. Reads a sealed figure asset through bounded workers. Reject stale or mismatched scope with `-32012` `stale_revision`. Return a limits fallback when the response exceeds the frame limit. |
+| `dalgona/document/snapshot {threadId, itemId, transaction?, index?}` | `DocumentSnapshot` or `DocumentFragment`. Fragmented replies continue with both `transaction` and `index`. Snapshot revision is canonical. See Document wire. |
+| `dalgona/document/source {threadId, itemId, generation, dialectRevision, span}` | `{threadId, itemId, generation, dialectRevision, span, source}`. `source` is base64. A source span request MUST be at most 262144 bytes. See Document wire. |
 | `dalgona/keywords/match {threadId?, text, kind?}` | `{matches:[{word, byteRange:{start, end}, hue, effort?, summary}]}`, sorted by start. `kind` is `prompt` (the default) or `steer`. Text over 64 KiB MUST give `-32602` `invalid text: text: text_too_large`. |
 | `fuzzyFileSearch {query, roots, cancellationToken?}` | `{files: [{root, path, file_name, match_type, score, indices}]}`, at most 50 results. The server MUST rank base names first and relative paths second with the shared completion ranker before limiting results. See Fuzzy file search in `search.md`. |
 | `dalgona/retry/wait {threadId, turnId, remainingMs}` | Notification, not a method. Sent once a second during an attended rate-limit wait, and once with `remainingMs` 0 when the wait ends. Not journaled. |
@@ -391,6 +413,7 @@ Turn objects carry `startedAt` and `completedAt` as Unix seconds, and `durationM
 | text delta | `item/started` once, then `item/agentMessage/delta` |
 | reasoning delta | `item/started` once, then `item/reasoning/textDelta` for item `<item>-reasoning` |
 | `assistant.message` | `item/completed` for the `agentMessage` and the `reasoning` item, `thread/tokenUsage/updated` |
+| document stream | `dalgona/document/snapshot` once per live item, then `dalgona/document/patch` or `dalgona/document/fragment` notifications. Previews coalesce to at most one waiting preview per item. Sealed or final patches publish immediately. A gap or mismatch requires a snapshot resync. |
 | `approval.requested` | `item/started` for the call when it is not started and the journal knows its tool name, `thread/status/changed` with `waitingOnApproval`. A nested call whose tool name is not journaled yet MUST get no item here. |
 | `approval.resolved` | `serverRequest/resolved` |
 | `tool.started` | `item/started` once per call. This opens a nested call whose name was unknown at approval time. |

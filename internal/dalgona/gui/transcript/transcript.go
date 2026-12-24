@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 
 	"gioui.org/f32"
@@ -27,7 +28,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
-	gmath "github.com/gosuda/dalgona/internal/figuremath"
+	gmath "github.com/gosuda/marksani/math"
 )
 
 const factCacheLimit = 4096
@@ -62,6 +63,8 @@ type Transcript struct {
 	observed         map[document.Identity]callFact
 	figures          map[document.Key]*figureState
 	formulas         map[formulaKey]*gmath.Layout
+	figureFetches    map[string]chan figureReply
+	figureResults    map[string]figureReply
 	exports          exporter
 	linkMu           sync.Mutex
 	linkGen          uint64
@@ -483,12 +486,61 @@ func (p *pane) carrySelection(next *document.State) {
 	}
 }
 
-func (p *pane) estimate(ref document.RowRef, _ *document.Scope) float32 {
-	h := float32(theme.SizeBody) * theme.LeadingBody
+func (p *pane) estimate(ref document.RowRef, scope *document.Scope) float32 {
+	perLine := float32(theme.SizeBody) * theme.LeadingBody
+	lines := float32(1)
+	spacing := float32(0)
+	if b, ok := estimateBlock(ref, scope); ok {
+		if b.Kind == document.KindTable {
+			perLine += 2 * float32(theme.TableCellPadY)
+		}
+		lines = estimateLines(ref, b)
+		spacing = estimateSpacing(ref, b)
+	}
+	h := perLine*lines + spacing
 	if ref.Block <= 0 && ref.Row == 0 {
 		h += float32(theme.Space6 + theme.MetaHeight)
 	}
 	return h
+}
+
+func estimateBlock(ref document.RowRef, scope *document.Scope) (document.Block, bool) {
+	if scope == nil || ref.Entry < 0 || ref.Entry >= scope.Len() || ref.Block < 0 {
+		return document.Block{}, false
+	}
+	doc, ok := scope.Loaded(ref.Entry)
+	if !ok || ref.Block >= doc.Len() {
+		return document.Block{}, false
+	}
+	return doc.Block(ref.Block), true
+}
+
+func estimateLines(ref document.RowRef, b document.Block) float32 {
+	if ref.Row < 0 || ref.Row >= len(b.Rows) {
+		return 1
+	}
+	span := b.Rows[ref.Row]
+	if span.Start < 0 || span.End < span.Start || span.End > len(b.Projection.Text) {
+		return 1
+	}
+	if n := strings.Count(b.Projection.Text[span.Start:span.End], "\n"); n > 0 {
+		return float32(n)
+	}
+	return 1
+}
+
+func estimateSpacing(ref document.RowRef, b document.Block) float32 {
+	if ref.Row != 0 || ref.Block <= 0 {
+		return 0
+	}
+	switch {
+	case b.Kind == document.KindHeading && b.Level <= 2:
+		return float32(theme.Space4)
+	case b.Kind == document.KindHeading, b.Kind == document.KindCode, b.Kind == document.KindTable:
+		return float32(theme.Space3)
+	default:
+		return float32(theme.Space2)
+	}
 }
 
 func zeroTop(int, document.Position) float32 { return 0 }
@@ -1104,7 +1156,18 @@ func (t *Transcript) parkedSelection(p *pane, pc *pendingCopy) (document.Selecti
 }
 
 func (t *Transcript) writeCopy(gtx layout.Context, p *pane, sel document.Selection) {
-	if err := p.scope.CopyText(context.Background(), gtx.Source, sel, residentPager{}); err != nil {
+	var parked []*document.Document
+	for i := 0; i < p.scope.Len(); i++ {
+		if doc, ok := p.scope.Loaded(i); ok && doc.Format() == document.FormatReplica {
+			parked = append(parked, doc)
+			p.scope.Unload(i)
+		}
+	}
+	err := p.scope.CopyText(context.Background(), gtx.Source, sel, t.pagerFor(p.key))
+	for _, doc := range parked {
+		_, _ = p.scope.Put(doc)
+	}
+	if err != nil {
 		t.notice = messages.ReaderCopyFailed(err.Error())
 		return
 	}

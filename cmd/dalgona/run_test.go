@@ -18,6 +18,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/agent"
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/figure"
 	"github.com/gosuda/dalgona/internal/dal/journal"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/runner"
@@ -30,6 +31,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == figure.WorkerArgument {
+		os.Exit(figure.WorkerMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if os.Getenv(boxFixtureEnvironment) != "" {
 		main()
 	}

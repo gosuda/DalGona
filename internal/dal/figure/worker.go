@@ -319,7 +319,11 @@ func (s *Service) runJob(ctx context.Context, deadline time.Time, w *worker, ref
 	}
 	header, png, err := readResultFrame(w.stdout)
 	if err != nil {
-		return jobOutcome{reason: crashReasonFor(jobCtx), detail: err.Error()}
+		detail := err.Error()
+		if errors.Is(jobCtx.Err(), context.DeadlineExceeded) {
+			detail = context.DeadlineExceeded.Error()
+		}
+		return jobOutcome{reason: crashReasonFor(jobCtx), detail: detail}
 	}
 	return outcomeFromHeader(header, png)
 }

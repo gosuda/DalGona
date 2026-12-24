@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 
@@ -263,15 +264,47 @@ func sseCompleted() string {
 	return sseEvent("response.completed", `{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":20,"output_tokens":7}}}`)
 }
 
-func quoted(s string) string { return strconv.Quote(s) }
+func quoted(s string) string {
+	out, err := jsontext.AppendQuote(nil, s)
+	if err != nil {
+		panic(err)
+	}
+	return string(out)
+}
 
 func sseText(parts ...string) string {
 	var b strings.Builder
 	for _, part := range parts {
-		b.WriteString(sseEvent("response.output_text.delta", `{"type":"response.output_text.delta","output_index":0,"delta":`+quoted(part)+`}`))
+		writeSSETextPart(&b, part)
 	}
 	b.WriteString(sseCompleted())
 	return b.String()
+}
+
+func writeSSETextPart(b *strings.Builder, part string) {
+	for {
+		chunk, rest := splitSSETextPart(part)
+		b.WriteString(sseEvent("response.output_text.delta", `{"type":"response.output_text.delta","output_index":0,"delta":`+quoted(chunk)+`}`))
+		if rest == "" {
+			return
+		}
+		part = rest
+	}
+}
+
+func splitSSETextPart(part string) (string, string) {
+	const maxChunkBytes = 256 << 10
+	if len(part) <= maxChunkBytes {
+		return part, ""
+	}
+	end := maxChunkBytes
+	for end > 0 && !utf8.RuneStart(part[end]) {
+		end--
+	}
+	if end == 0 {
+		end = maxChunkBytes
+	}
+	return part[:end], part[end:]
 }
 
 func sseCall(id, name, args string) string {

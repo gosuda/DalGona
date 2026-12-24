@@ -1094,6 +1094,10 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				onAnnounce={(text) => (announcement = text)}
 				panelOpen={session.panel !== null || paletteOpen}
 				onInspectFlow={(symbol, path) => session.openFlow(symbol, path)}
+				documentFor={(threadId, itemId) => session.documentFor(threadId, itemId)}
+				onReadFigure={(params) => session.readFigure(params)}
+				onCopySpanSource={(threadId, itemId, span) =>
+					session.copyDocumentSource(threadId, itemId, span)}
 			/>
 			<ChangedFilesDrawer
 				open={filesDrawerOpen}

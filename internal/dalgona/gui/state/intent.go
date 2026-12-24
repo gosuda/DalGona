@@ -27,9 +27,13 @@ type (
 		Window WindowID
 		Frame  WindowFrame
 	}
-	LoadOlder struct{ Thread ThreadKey }
-	Refresh   struct{ Thread ThreadKey }
-	PutDraft  struct {
+	LoadOlder     struct{ Thread ThreadKey }
+	FetchDocument struct {
+		Thread ThreadKey
+		Item   string
+	}
+	Refresh  struct{ Thread ThreadKey }
+	PutDraft struct {
 		Key   DraftKey
 		Draft Draft
 	}

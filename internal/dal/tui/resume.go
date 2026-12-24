@@ -94,11 +94,11 @@ func (m *model) replayResumed(response *resumedThread, held []notificationMsg, i
 		m.commit(fmt.Sprintf("earlier:%s:%d", m.thread.id, m.out.loads), []string{rowGutter + pluralText(len(items)-maxSettledItems, "earlier item") + " not shown; the replay keeps the newest " + strconv.Itoa(maxSettledItems)})
 		items = items[len(items)-maxSettledItems:]
 	}
-	m.settleResumedItems(items)
+	settleCmd := m.settleResumedItems(items)
 	m.restoreActiveTurn(response)
 	command := m.replayHeld(held)
 	m.emitStatus()
-	return command
+	return tea.Batch(settleCmd, command)
 }
 
 func snapshotItems(turns []rpc.Turn) ([]turnItem, string) {
@@ -118,33 +118,47 @@ func snapshotItems(turns []rpc.Turn) ([]turnItem, string) {
 	return items, status
 }
 
-func (m *model) settleResumedItems(items []turnItem) {
+func (m *model) settleResumedItems(items []turnItem) tea.Cmd {
+	var cmds []tea.Cmd
 	for _, entry := range items {
 		if entry.item.Type == "userMessage" {
 			m.input.history.add(entry.item.Text, entry.turn)
 		}
 		m.thread.turnID = entry.turn
 		if entry.item.Status == rpc.StatusInProgress {
-			m.resumeLiveItem(entry.turn, entry.item)
+			cmds = append(cmds, m.resumeLiveItem(entry.turn, entry.item))
 			continue
 		}
 		if entry.item.Type == "agentMessage" {
-			m.settleAnswer(entry.item)
+			cmds = append(cmds, m.settleAnswer(entry.item))
 			continue
 		}
 		m.settleItem(itemKey(m.thread.id, entry.turn, entry.item.ID), entry.item, nil)
 	}
 	m.thread.turnID = ""
 	m.thread.turnEffort = nil
+	return tea.Batch(cmds...)
 }
 
-func (m *model) resumeLiveItem(turnID string, item rpc.Item) {
+func (m *model) resumeLiveItem(turnID string, item rpc.Item) tea.Cmd {
 	live := m.liveItem(m.thread.id, turnID, item.ID)
 	if live == nil {
-		return
+		return nil
 	}
 	live.start(item)
 	live.gapped = item.Type == rpc.KindCommand && item.Output == ""
+	if item.Type == "agentMessage" {
+		text := sanitizeText(item.Text)
+		live.streamTail = text
+		if _, tail, ok := strings.CutLast(text, "\n"); ok {
+			live.streamTail = tail
+		}
+		live.streamTail = strings.TrimSpace(live.streamTail)
+		doc := m.docFor(m.thread.id, item.ID)
+		m.reserveDocumentPrint(doc)
+		return m.enqueueDocumentJob(docJob{threadID: m.thread.id, itemID: item.ID})
+	}
+	return nil
 }
 
 func (m *model) restoreActiveTurn(response *resumedThread) {

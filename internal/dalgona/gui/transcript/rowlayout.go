@@ -194,7 +194,7 @@ func (t *Transcript) text(f *frame, info *placed) {
 		return
 	}
 	line := r.lineOf(b, ref.Row)
-	if r.sheet.source == "" && r.doc.Len() == 1 {
+	if r.sheet.source == "" && r.sheet.replica == nil && r.doc.Len() == 1 {
 		return
 	}
 	if b.Kind == document.KindCode {
@@ -245,7 +245,7 @@ func (t *Transcript) paintText(f *frame, info *placed, b document.Block, diff di
 	stack := op.Offset(at).Push(gtx.Ops)
 	area := clip.Rect{Max: rl.Size()}.Push(gtx.Ops)
 	span := b.Rows[ref.Row]
-	semantic.LabelOp(strings.TrimRight(b.Projection.Text[span.Start:span.End], "\n")).Add(gtx.Ops)
+	rowLabel(gtx, b, rl, span)
 	t.rowSemantics(gtx, r, line, role)
 	area.Pop()
 	ink := roleColor(t.palette, role)
@@ -272,6 +272,26 @@ func (t *Transcript) paintText(f *frame, info *placed, b document.Block, diff di
 	}
 	t.foldNote(f)
 	info.layout, info.text = rl, at
+}
+
+func rowLabel(gtx layout.Context, b document.Block, rl *document.RowLayout, span document.Span) {
+	text := strings.TrimRight(b.Projection.Text[span.Start:span.End], "\n")
+	if rl == nil || len(rl.Lines) == 0 || !strings.Contains(text, "\n") {
+		semantic.LabelOp(text).Add(gtx.Ops)
+		return
+	}
+	for _, ln := range rl.Lines {
+		if ln.Text.Start < span.Start || ln.Text.End > span.End || ln.Text.Start > ln.Text.End {
+			continue
+		}
+		lineText := strings.TrimRight(b.Projection.Text[ln.Text.Start:ln.Text.End], "\n")
+		if strings.TrimSpace(lineText) == "" {
+			continue
+		}
+		line := clip.Rect{Min: image.Pt(0, int(ln.Top)), Max: image.Pt(rl.Size().X, int(ln.Bottom))}.Push(gtx.Ops)
+		semantic.LabelOp(lineText).Add(gtx.Ops)
+		line.Pop()
+	}
 }
 
 func (t *Transcript) paintRow(gtx layout.Context, f *frame, b document.Block, rl *document.RowLayout, ink color.NRGBA) {
@@ -534,7 +554,7 @@ func (r *row) lineOf(b document.Block, rowIndex int) int {
 	if len(r.sheet.diffLines) > 0 {
 		return sort.Search(len(r.sheet.diffLines), func(i int) bool { return r.sheet.diffLines[i].start > start }) - 1
 	}
-	if r.doc.Format() == document.FormatMarkdown {
+	if r.doc.Format() == document.FormatReplica {
 		return 0
 	}
 	return strings.Count(src[:min(start, len(src))], "\n")

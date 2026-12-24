@@ -322,7 +322,7 @@ desktop-capture destination:
     umask 077
     [[ $(go env GOOS)/$(go env GOARCH) == linux/amd64 ]] || { echo "desktop-capture: reference frames require Linux amd64 with Mesa software rendering" >&2; exit 1; }
     tags=$("{{just_executable()}}" --justfile "{{justfile()}}" desktop-tags)
-    (cd internal/dalgona/gui/platform/fontfaces && sha256sum --check --quiet SHA256SUMS)
+    (cd internal/fontfaces/fontfaces && sha256sum --check --quiet SHA256SUMS)
     mkdir -- "$1"
     out=$(realpath -- "$1")
     export DALGONA_GUI_RENDER_DIR="$out" EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2 LC_ALL=C.UTF-8 TZ=UTC
@@ -331,7 +331,7 @@ desktop-capture destination:
         printf 'RGBA SHA-256 v1; Mesa llvmpipe; locale en; density 1; tags %s\n' "$tags"
         go env GOOS GOARCH GOVERSION
         go list -mod=readonly -m gioui.org github.com/go-text/typesetting
-        sha256sum internal/dalgona/gui/platform/fontfaces/SHA256SUMS "$libs"/libEGL_mesa.so.0 "$libs"/dri/swrast_dri.so "$libs"/libgallium-*.so
+        sha256sum internal/fontfaces/fontfaces/SHA256SUMS "$libs"/libEGL_mesa.so.0 "$libs"/dri/swrast_dri.so "$libs"/libgallium-*.so
     } > "$out/renderer.txt"
     "{{just_executable()}}" --justfile "{{justfile()}}" desktop-gallery-test TestDesktopGallery 60m "$tags"
     echo "desktop-capture: unapproved candidate frames in $out"
@@ -380,7 +380,7 @@ desktop-check-gui:
     go test -race -count=1 -tags "$tags" ./cmd/dalgona-gui/... ./internal/dalgona/gui/...
     checksum=(sha256sum --check --quiet)
     if [ "$(go env GOOS)" = darwin ]; then checksum=(shasum -a 256 --check); fi
-    (cd internal/dalgona/gui/platform/fontfaces && "${checksum[@]}" SHA256SUMS)
+    (cd internal/fontfaces/fontfaces && "${checksum[@]}" SHA256SUMS)
     deps=$(go list -deps ./cmd/dal ./cmd/dalgona)
     if grep -q '^gioui\.org' <<<"$deps"; then
         echo "desktop-check-gui: a headless binary imports gioui.org" >&2
@@ -516,7 +516,7 @@ desktop-fonts:
     command -v uv >/dev/null || { echo "desktop-fonts: uv is required to run fontTools" >&2; exit 1; }
     work=$(mktemp -d)
     trap 'rm -rf "$work"' EXIT
-    out=internal/dalgona/gui/platform/fontfaces
+    out=internal/fontfaces/fontfaces
     fetch() {
         curl -fsSL -o "$work/$1" "$2"
         printf '%s  %s\n' "$3" "$work/$1" | sha256sum --check --quiet
