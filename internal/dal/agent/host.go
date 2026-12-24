@@ -15,6 +15,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/agent/prompt"
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/document"
 	"github.com/gosuda/dalgona/internal/dal/journal"
 	"github.com/gosuda/dalgona/internal/dal/keywords"
 	"github.com/gosuda/dalgona/internal/dal/runner"
@@ -55,6 +56,7 @@ type Host struct {
 	slots          childSlots
 	failures       *failureLog
 	spend          *SpendCache
+	documents      *document.Service
 	shellNoticeMu  sync.Mutex
 	shellNotice    string
 	shellNoticeGen uint64
@@ -63,6 +65,8 @@ type Host struct {
 func (h *Host) SandboxCapabilities() runner.Capabilities {
 	return h.cfg.SandboxCapabilities()
 }
+
+func (h *Host) Documents() *document.Service { return h.documents }
 
 func (cfg *HostConfig) prepare() error {
 	if cfg.Journal == nil || cfg.Providers == nil || cfg.Tools == nil || cfg.Runner == nil {
@@ -79,9 +83,11 @@ func NewHost(cfg HostConfig) (*Host, error) {
 	if err := cfg.prepare(); err != nil {
 		return nil, err
 	}
+	documents := document.New(document.ServerOptions)
 	h := &Host{
 		cfg: cfg, live: cfg.Config, journal: cfg.Journal, log: cmp.Or(cfg.Logger, slog.Default()), clock: cfg.Clock,
-		closing: make(chan struct{}), closedDone: make(chan struct{}),
+		documents: documents,
+		closing:   make(chan struct{}), closedDone: make(chan struct{}),
 		threads: make(map[string]*Thread), sessions: make(map[string]ThreadInfo),
 		logged: make(map[string]bool), models: make(map[string]modelCache),
 		reviewTimeout: reviewTimeout, reviewSlots: make(chan struct{}, reviewHostRequests),
@@ -559,6 +565,9 @@ func (h *Host) Close() error {
 	var errs []error
 	for _, thread := range threads {
 		errs = append(errs, thread.Close())
+	}
+	if h.documents != nil {
+		errs = append(errs, h.documents.Close())
 	}
 	h.slots.join()
 	h.closeErr = errors.Join(errs...)

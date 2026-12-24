@@ -323,10 +323,12 @@ func (w *worker) step(ctx context.Context, v view, messages []model.Message) err
 	reply, err := w.callModel(ctx, v, messages)
 	if err != nil {
 		w.flushInBand(context.WithoutCancel(ctx), v.head())
+		w.discardDocument(reply)
 		return err
 	}
 	if err = w.journalAssistant(ctx, reply); err != nil {
 		w.flushInBand(context.WithoutCancel(ctx), v.head())
+		w.discardDocument(reply)
 		return err
 	}
 	if len(reply.calls) == 0 {

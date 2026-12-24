@@ -15,6 +15,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/document"
 	model "github.com/gosuda/dalgona/llm"
 )
 
@@ -452,17 +453,7 @@ func (w *worker) applyWithTTSR(result *reply, next model.Event, guard *ttsrGuard
 	switch value := next.(type) {
 	case model.TextDelta:
 		w.markDelta(value.Text)
-		if trip := guard.feedText(value.Text); trip != nil {
-			return trip
-		}
-		if w.streamRecoveries == 0 && !w.attempt.hasSideEffects() {
-			if trip := guard.triggers.feed(value.Text); trip != nil {
-				return trip
-			}
-		}
-		result.text.WriteString(value.Text)
-		w.t.publish(Update{Kind: UpdateTextDelta, ItemID: result.itemID, Delta: value.Text})
-		return nil
+		return w.applyTTSRText(result, value.Text, guard)
 	case model.ReasoningDelta:
 		w.markDelta(value.Text)
 		if trip := guard.feedReasoning(value.Text); trip != nil {
@@ -476,12 +467,25 @@ func (w *worker) applyWithTTSR(result *reply, next model.Event, guard *ttsrGuard
 	}
 }
 
+func (w *worker) applyTTSRText(result *reply, text string, guard *ttsrGuard) error {
+	if trip := guard.feedText(text); trip != nil {
+		return trip
+	}
+	if w.streamRecoveries == 0 && !w.attempt.hasSideEffects() {
+		if trip := guard.triggers.feed(text); trip != nil {
+			return trip
+		}
+	}
+	return w.writeText(result, text)
+}
+
 func (w *worker) apply(result *reply, next model.Event) error {
 	switch value := next.(type) {
 	case model.TextDelta:
 		w.markDelta(value.Text)
-		result.text.WriteString(value.Text)
-		w.t.publish(Update{Kind: UpdateTextDelta, ItemID: result.itemID, Delta: value.Text})
+		if err := w.writeText(result, value.Text); err != nil {
+			return err
+		}
 	case model.ReasoningDelta:
 		w.markDelta(value.Text)
 		result.reasoning.WriteString(value.Text)
@@ -503,6 +507,15 @@ func (w *worker) apply(result *reply, next model.Event) error {
 	case model.Error:
 		return modelFailure{failure: value}
 	}
+	return nil
+}
+
+func (w *worker) writeText(result *reply, text string) error {
+	result.text.WriteString(text)
+	if err := w.feedDocument(result, text); err != nil {
+		return err
+	}
+	w.t.publish(Update{Kind: UpdateTextDelta, ItemID: result.itemID, Delta: text})
 	return nil
 }
 
@@ -537,8 +550,43 @@ func (w *worker) journalAssistant(ctx context.Context, result *reply) error {
 		ToolCalls: calls, StopReason: cmp.Or(result.stop, stop), ContextSeq: result.contextSeq, ContextWindow: w.contextWindow,
 		Usage: event.Usage{Input: result.usage.Input, Output: result.usage.Output, CacheRead: result.usage.CacheRead, CacheWrite: result.usage.CacheWrite},
 	}
-	_, err = w.t.appendEvents(ctx, message)
-	return err
+	return w.appendAssistant(ctx, result, message)
+}
+
+func (w *worker) appendAssistant(ctx context.Context, result *reply, message event.AssistantMessage) error {
+	if _, err := w.t.appendEvents(ctx, message); err != nil {
+		return err
+	}
+	return w.finishDocument(result)
+}
+
+func (w *worker) feedDocument(result *reply, text string) error {
+	docs := w.t.host.documents
+	if docs == nil {
+		return nil
+	}
+	return docs.Feed(document.MessageKey{Thread: w.t.id, Item: result.itemID}, []byte(text))
+}
+
+func (w *worker) finishDocument(result *reply) error {
+	docs := w.t.host.documents
+	if docs == nil {
+		return nil
+	}
+	return docs.Finish(document.MessageKey{Thread: w.t.id, Item: result.itemID}, []byte(result.text.String()))
+}
+
+func (w *worker) discardDocument(result *reply) {
+	if result == nil {
+		return
+	}
+	docs := w.t.host.documents
+	if docs == nil {
+		return
+	}
+	if err := docs.Discard(document.MessageKey{Thread: w.t.id, Item: result.itemID}); err != nil && !errors.Is(err, document.ErrClosed) {
+		w.t.host.log.Warn("agent: discard document failed", "thread", w.t.id, "item", result.itemID, "error", err)
+	}
 }
 
 func (w *worker) storeCallArgs(calls []event.ToolCall) error {
