@@ -53,7 +53,7 @@ func (s *Shell) fitHeader(gtx layout.Context, f frame) headerFit {
 	h := headerFit{
 		f:        f,
 		space:    theme.Space2,
-		palette:  s.buttonWidth(gtx, p, s.paletteButton()),
+		palette:  s.buttonWidth(gtx, p, s.paletteButton(gtx, p)),
 		menu:     s.buttonWidth(gtx, p, button{label: appMenuLabel}),
 		collapse: s.buttonWidth(gtx, p, s.hideButton()),
 		filter:   filter,

@@ -319,6 +319,9 @@ func assertLabelsFit(t *testing.T, s sidebarView, header []sidebarRegion, reques
 		sidebarCollapse.name: labels.collapse,
 		sidebarFilter.name:   labels.filter,
 	}
+	if !s.h.shell.apps.paletteFolded && s.pinned(sidebarPalette).Empty() {
+		t.Errorf("palette trigger is missing or lost its accessible name %q", sidebarPalette.label)
+	}
 	for _, r := range header {
 		need := want[r.name]
 		if r.name == "brand" && r.box.Dx() != int(markBandSize) {
