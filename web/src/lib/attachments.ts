@@ -28,6 +28,14 @@ export interface ImageChip {
 	readonly dataUrl: string;
 }
 
+export interface PendingImageChip {
+	readonly kind: "pendingImage";
+	readonly id: number;
+	readonly name: string;
+	readonly mime: string;
+	readonly size: number;
+}
+
 export interface ShellRun {
 	readonly n: number;
 	readonly exitCode: number;
@@ -40,7 +48,7 @@ interface ShellChip extends ShellRun {
 	readonly id: number;
 }
 
-export type Chip = PasteChip | ImageChip | ShellChip;
+export type Chip = PasteChip | ImageChip | PendingImageChip | ShellChip;
 
 export interface Attachments {
 	readonly texts: readonly string[];
@@ -54,7 +62,7 @@ export function attachmentsOf(chips: readonly Chip[]): Attachments {
 	const images: ImageChip[] = [];
 	for (const chip of chips) {
 		if (chip.kind === "paste" || chip.kind === "shell") texts.push(chip.text);
-		else images.push(chip);
+		else if (chip.kind === "image") images.push(chip);
 	}
 	return { texts, images };
 }
@@ -76,6 +84,24 @@ export function messageInput(
 
 export function messageBytes(typed: string, attachments: Attachments): number {
 	return new Blob([JSON.stringify(messageInput(typed, attachments))]).size;
+}
+
+export function dataUrlBytes(dataUrl: string): number {
+	const comma = dataUrl.indexOf(",");
+	if (comma === -1) return new Blob([dataUrl]).size;
+	const header = dataUrl.slice(0, comma);
+	const body = dataUrl.slice(comma + 1);
+	if (!header.endsWith(";base64")) {
+		try {
+			return new Blob([decodeURIComponent(body)]).size;
+		} catch {
+			return new Blob([body]).size;
+		}
+	}
+	const clean = body.replace(/\s+/g, "");
+	if (clean.length === 0) return 0;
+	const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+	return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
 }
 
 export function readDataUrl(file: Blob): Promise<string> {
