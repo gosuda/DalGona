@@ -2963,6 +2963,57 @@ function holdMethod(port: FakePort, method: string, gate: Promise<void>): void {
 			: call(name, params, parse);
 }
 
+function agentMessageNotice(
+	method: "item/started" | "item/completed",
+	text: string,
+): AppNotification {
+	const parsed = parseNotification({
+		method,
+		params: {
+			threadId: "t1",
+			turnId: "turn-1",
+			startedAtMs: 1,
+			completedAtMs: 1,
+			item: { id: "answer", type: "agentMessage", text },
+		},
+	});
+	if (parsed === null) throw new Error("agent message did not parse");
+	return parsed;
+}
+
+function documentSnapshotRecord(
+	itemId: string,
+	revision: string,
+	text: string,
+	final: boolean,
+): JsonValue {
+	return {
+		schemaVersion: 1,
+		threadId: "t1",
+		itemId,
+		generation: itemId,
+		dialectRevision: 1,
+		revision,
+		through: String(text.length),
+		final,
+		sealed: [],
+		tail: [
+			{
+				id: `${itemId}#0`,
+				kind: "paragraph",
+				span: { start: 0, end: text.length },
+				runs: [
+					{
+						kind: "text",
+						span: { start: 0, end: text.length },
+						text,
+					},
+				],
+			},
+		],
+	};
+}
+
 function turnStarted(threadId: string, turnId: string): AppNotification {
 	const parsed = parseNotification({
 		method: "turn/started",
@@ -4571,6 +4622,90 @@ describe("offer dispatch", () => {
 		expect(session.respondToOffer(offer, "accept")).toBe(true);
 		expect(session.respondToOffer(offer, "accept")).toBe(false);
 		expect(port.responses).toEqual([["req-display", { decision: "accept" }]]);
+		session.stop();
+	});
+
+	test("a completion snapshot request during an open flight repeats once after it settles", async () => {
+		const firstText = Array.from({ length: 385 }, (_, index) =>
+			`line ${index + 1}`,
+		).join("\n");
+		const secondText = Array.from({ length: 400 }, (_, index) =>
+			`line ${index + 1}`,
+		).join("\n");
+		let snapshotCount = 0;
+		const { dial, ports } = fakeDial("t1", {
+			"dalgona/document/snapshot": () => {
+				snapshotCount += 1;
+				return snapshotCount === 1
+					? documentSnapshotRecord("answer", "1", firstText, false)
+					: documentSnapshotRecord("answer", "2", secondText, true);
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const gate = Promise.withResolvers<void>();
+		holdMethod(port, "dalgona/document/snapshot", gate.promise);
+		port.deliver(agentMessageNotice("item/started", firstText));
+		port.deliver(agentMessageNotice("item/completed", firstText));
+		port.deliver(agentMessageNotice("item/completed", secondText));
+
+		gate.resolve();
+		await vi.waitFor(() => {
+			expect(session.documents.get("t1", "answer")?.final).toBe(true);
+		});
+		expect(
+			port.calls.filter((call) => call === "dalgona/document/snapshot"),
+		).toHaveLength(2);
+		expect(snapshotCount).toBe(2);
+		expect(session.documents.get("t1", "answer")?.through).toBe(
+			String(secondText.length),
+		);
+		session.stop();
+	});
+
+	test("switching threads discards a pending snapshot repeat", async () => {
+		const firstText = Array.from({ length: 385 }, (_, index) =>
+			`line ${index + 1}`,
+		).join("\n");
+		const secondText = Array.from({ length: 400 }, (_, index) =>
+			`line ${index + 1}`,
+		).join("\n");
+		let snapshotCount = 0;
+		const { dial, ports } = fakeDial("t1", {
+			"dalgona/document/snapshot": () => {
+				snapshotCount += 1;
+				return snapshotCount === 1
+					? documentSnapshotRecord("answer", "1", firstText, false)
+					: documentSnapshotRecord("answer", "2", secondText, true);
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const gate = Promise.withResolvers<void>();
+		holdMethod(port, "dalgona/document/snapshot", gate.promise);
+		port.deliver(agentMessageNotice("item/started", firstText));
+		port.deliver(agentMessageNotice("item/completed", firstText));
+		port.deliver(agentMessageNotice("item/completed", secondText));
+
+		await session.selectThread("t2");
+		gate.resolve();
+		await vi.waitFor(() => {
+			expect(
+				port.calls.filter((call) => call === "dalgona/document/snapshot"),
+			).toHaveLength(1);
+		});
+		await Promise.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(
+			port.calls.filter((call) => call === "dalgona/document/snapshot"),
+		).toHaveLength(1);
+		expect(snapshotCount).toBe(1);
+		expect(session.documents.get("t1", "answer")).toBeNull();
 		session.stop();
 	});
 });

@@ -323,6 +323,7 @@ export class Session {
 	});
 	private readonly figureCache = new FigureCache();
 	private readonly documentFlights = new Set<string>();
+	private readonly documentSnapshotRepeats = new Set<string>();
 	private chosenSelection = 0;
 	private deferredResult: ThreadResult | null = null;
 	private unlistedHandoffs: readonly string[] = [];
@@ -3684,10 +3685,11 @@ export class Session {
 	): Promise<void> {
 		const key: MessageKey = { threadId, itemId };
 		const flightId = messageKeyId(key);
-		if (
-			this.documentFlights.has(flightId) ||
-			threadId !== this.activeThreadId
-		) {
+		if (threadId !== this.activeThreadId) {
+			return;
+		}
+		if (this.documentFlights.has(flightId)) {
+			this.documentSnapshotRepeats.add(flightId);
 			return;
 		}
 		this.documentFlights.add(flightId);
@@ -3727,6 +3729,9 @@ export class Session {
 		} catch {
 		} finally {
 			this.documentFlights.delete(flightId);
+			if (this.documentSnapshotRepeats.delete(flightId)) {
+				void this.requestDocumentSnapshot(threadId, itemId);
+			}
 		}
 	}
 
