@@ -373,7 +373,7 @@ The counter MUST follow a change of that preference while the page is open. A ch
 The elapsed counter MUST read in the duration form of `web/src/lib/format.ts`: `0 ms`, `1s`, `1m 00s`, and `1h 00m`.
 The counter MUST start from the turn start that the server reports, in `turn/started` or in a resumed turn. A `turn/start` response without a start for the open turn MUST NOT clear the start. A different turn MUST NOT inherit the start of an earlier turn. The counter MUST stay empty until the server reports a start.
 `? Waiting` MUST be shown for a waiting thread in the sidebar and header. `Declined` MUST NOT be shown as a waiting thread state.
-During a rate-limit wait the tag MUST show `rate limited · retrying in <m>m <ss>s · esc stops` in place of the counter until `dalgona/retry/wait` reports zero.
+During a rate-limit wait the tag MUST show `rate limited · retrying in <m>m <ss>s · esc stops` in place of the counter. That wait MUST clear when `dalgona/retry/wait` reports zero, when the connection drops, or when live turn progress arrives.
 A finished row MUST NOT tick.
 After an agent message, reasoning row, or tool call finishes, the client MUST ignore later starts, deltas, and completions for that item in that turn.
 
@@ -489,6 +489,9 @@ A `serverRequest/resolved` with `timedOut` closes the card and shows the notice 
 - A late reconnect page MUST preserve the successfully resumed active thread even when that page omits it.
 - A `thread/resume` that fails with `-32602` (unknown thread) MUST clear the open thread and its transcript.
 - A new connection MUST discard thread resumes still in flight from the previous connection.
+- Live notifications received while `thread/resume` or `thread/read` runs MUST merge onto the snapshot without duplicating deltas.
+- Late completion of `thread/fork`, `dalgona/thread/leaf/set`, `thread/revert`, `dalgona/thread/undoFiles`, or `dalgona/thread/handoff` after selection changes MUST NOT switch threads or discard queued follow-ups.
+- Only the first accepted `completed` transition of the active turn MUST release one queued follow-up.
 - In the approval card, Decline and Cancel use the quiet style. The composer's `Interrupt` button has the danger style.
 
 ### Notices
@@ -502,6 +505,9 @@ The page MUST keep at most five notices. It MUST remove the oldest first.
 A failed request MUST show `<action>: <detail>.`. While connected, the notice MUST offer `Try again`, which repeats the request. Otherwise it MUST offer `Reconnect`.
 A failed thread start MUST omit RPC codes and direct users without a configured model to `/model` or `/preset`.
 A queued follow-up whose send fails MUST leave the queue. Its notice's `Try again` MUST send it once.
+Each notice recovery action MUST run at most once and report `aria-disabled` after activation.
+Send and steer retries MUST remain bound to their originating connection, thread, and turn. If selection moved before failure, the notice MUST omit `Try again`.
+A failed send or steer MUST keep its text and attachments recoverable on the source thread without replacing another draft.
 A dropped connection MUST show `Disconnected from dalgona.` with `Reconnect` once no attempts remain.
 A failed first or manual connect MUST show `Unable to connect to dalgona: <detail>. Check that dalgona web is still running.` with `Reconnect`.
 A socket error MUST show `Connection error: <message>.` with `Reconnect`.
@@ -626,6 +632,8 @@ Text of 10 or more lines pasted into the message field MUST become a chip that s
 Line counting MUST occur after the shared line-ending conversion. The chip MUST preserve the final LF and every other accepted scalar.
 Chip identities MUST remain separate from Unicode text. Expanding a chip MUST recover its exact accepted text.
 Pasted images MUST be PNG, JPEG, WebP, or GIF files of at most 5 MiB. The composer MUST keep at most 10 images. When a model cannot accept images, the composer MUST refuse the image and direct the user to `/model`.
+Each pasted image MUST reserve its attachment order when reading starts and keep send and steer unavailable with an explanation until reads settle.
+Removing a pending chip, exiting, or switching threads MUST discard in-flight image reads for that draft. Dispatch MUST recheck model image support and byte limits.
 
 Enter MUST send or steer with the typed text, then the pasted texts, then the images, as one message. A follow-up MUST keep the chips for the next send.
 An empty typed text MUST NOT add a text item to the message.

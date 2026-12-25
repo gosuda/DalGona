@@ -117,7 +117,7 @@ function savePosition(): () => void {
 	}
 	const range = row ? visibleCharacter(row, top) : null;
 	const offset = (range ?? row)?.getBoundingClientRect().top ?? top;
-	const key = row?.dataset["entryKey"];
+	const key = row?.getAttribute("data-entry-key") ?? null;
 	return () => {
 		const target = readingSurface();
 		if (!target.owner) return;
@@ -125,15 +125,15 @@ function savePosition(): () => void {
 			target.owner.scrollTop = target.owner.scrollHeight;
 			return;
 		}
-		if (key === undefined) {
+		if (key === null) {
 			target.owner.scrollTop = scrollTop;
 			return;
 		}
 		const item =
-			row?.isConnected && row.dataset["entryKey"] === key
+			row?.isConnected && row.getAttribute("data-entry-key") === key
 				? row
 				: Array.from(target.rows ?? []).find(
-						(entry) => entry.dataset["entryKey"] === key,
+						(entry) => entry.getAttribute("data-entry-key") === key,
 					);
 		if (!item) {
 			announcement =
@@ -299,7 +299,7 @@ function openFileSource(source: {
 	const key = transcriptEntryKey(item, index);
 	const row = Array.from(
 		document.querySelectorAll<HTMLElement>("#transcript [data-entry-key]"),
-	).find((entry) => entry.dataset["entryKey"] === key);
+	).find((entry) => entry.getAttribute("data-entry-key") === key);
 	if (!row) return false;
 	filesSheetSuspended = sheet !== null;
 	fileReturn = saveReader();
@@ -1215,6 +1215,8 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				onInterrupt={() => void session.interruptTurn()}
 				retrying={session.retryRemainingMs !== null}
 				acceptsImages={session.modelAcceptsImages}
+				recoveredDraft={session.recoveredDraft(session.activeThreadId)}
+				onConsumeRecoveredDraft={(threadId, id) => session.consumeRecoveredDraft(threadId, id)}
 				onOpenPanel={(kind) => session.openPanel(kind)}
 				onBusyCommand={(name) => session.refuseCommandWhileRunning(name)}
 				onExit={exit}

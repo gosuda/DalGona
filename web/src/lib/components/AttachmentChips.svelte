@@ -30,7 +30,11 @@ function promptField(): HTMLElement | undefined {
 {#if chips.length > 0}
 	<ul class="chips" aria-label="Attachments">
 		{#each chips as chip (chip.id)}
-			<li class="chip">
+			<li
+				class="chip"
+				class:pending={chip.kind === "pendingImage"}
+				aria-busy={chip.kind === "pendingImage" ? "true" : undefined}
+			>
 				{#if chip.kind === "paste"}
 					<span class="label">Pasted text · {countLabel(chip.lines, "line", "lines")}</span>
 					<button
@@ -40,6 +44,8 @@ function promptField(): HTMLElement | undefined {
 					>{shown[chip.id] ? "Hide" : "Show"}</button>
 				{:else if chip.kind === "shell"}
 					<span class="label">[Shell #{chip.n} exit {chip.exitCode}, {countLabel(chip.lines, "line", "lines")}]</span>
+				{:else if chip.kind === "pendingImage"}
+					<span class="label">Reading image · <EscapedText text={chip.name} /> · {sizeLabel(chip.size)}</span>
 				{:else}
 					<span class="label">Image · <EscapedText text={chip.name} /> · {sizeLabel(chip.size)}</span>
 				{/if}
@@ -73,6 +79,12 @@ function promptField(): HTMLElement | undefined {
 		border-radius: var(--radius-tag);
 		padding: var(--space-1) var(--space-2);
 		font-size: var(--size-caption);
+	}
+
+	.chip.pending {
+		border-style: dashed;
+		background: var(--surface);
+		color: var(--dim);
 	}
 
 	.label {

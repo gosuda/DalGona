@@ -662,7 +662,7 @@ await runMount("ThreadHeader", async ({ resize, evaluate, click, key }) => {
 						document.elementFromPoint(x + width / 2, y + height / 2),
 					)
 				)
-					reachable.push(item.innerText.trim());
+					reachable.push(item.textContent.trim());
 			}
 			return reachable;
 		});
