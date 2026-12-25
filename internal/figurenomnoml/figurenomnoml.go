@@ -242,7 +242,11 @@ func withVMRun(ctx context.Context, faces *svgrender.TextFaces, fn func(vm *quic
 func contextFailure(ctx context.Context) error {
 	err := ctx.Err()
 	if err == nil {
-		return nil
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			err = context.DeadlineExceeded
+		} else {
+			return nil
+		}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fail(svgrender.FailureTimeout, "nomnoml engine stopped at its deadline")
