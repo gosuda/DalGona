@@ -317,6 +317,7 @@ function onKeydown(event: KeyboardEvent): void {
 		display: flex;
 		min-width: 0;
 		flex-direction: column;
+		min-height: 0;
 		margin: var(--space-4) var(--space-6) 0;
 		border: var(--border-width) solid var(--line);
 		border-radius: var(--radius-card);
@@ -346,7 +347,9 @@ function onKeydown(event: KeyboardEvent): void {
 	}
 
 	.question-body {
-		max-height: min(60dvh, 40rem);
+		flex: 1 1 auto;
+		min-height: 0;
+		max-height: var(--question-body-max, min(60dvh, 40rem));
 		min-width: 0;
 		margin-block-start: var(--space-4);
 		overflow-y: auto;

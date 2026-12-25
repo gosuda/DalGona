@@ -1397,16 +1397,26 @@ function onWindowKeydown(event: KeyboardEvent): void {
 	}
 
 	.dock.deciding {
+		--question-body-max: none;
+		display: flex;
+		flex-direction: column;
 		flex: 0 1 auto;
 		max-height: calc(var(--vvh, 100dvh) - var(--thread-header-height, 6rem));
-		overflow-y: auto;
+		overflow: hidden;
 		overscroll-behavior: contain;
 	}
 
 	.dock :global(.request-card) {
-		flex: 0 1 auto;
+		flex: 1 1 auto;
+		min-height: 0;
 		width: min(calc(100% - 2 * var(--space-6)), calc(56rem - 2 * var(--space-6)));
 		margin-inline: auto;
+	}
+
+	.dock :global(.question-card) {
+		flex: 1 1 auto;
+		min-height: 0;
+		overflow: hidden;
 	}
 
 	:global(form.model fieldset) {

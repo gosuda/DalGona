@@ -303,10 +303,10 @@ function composition(event: CompositionEvent): void {
 
 	.question-body {
 		--body-floor: calc(var(--control-height) * 2 + var(--space-6));
-		flex: 0 1 auto;
+		flex: 1 1 auto;
 		min-width: 0;
 		min-height: var(--control-height);
-		max-height: clamp(var(--body-floor), calc(var(--vvh, 100dvh) * 0.4), 40rem);
+		max-height: var(--question-body-max, clamp(var(--body-floor), calc(var(--vvh, 100dvh) * 0.4), 40rem));
 		margin-inline: calc(-1 * var(--space-1));
 		padding: var(--space-1);
 		scroll-padding-block: var(--space-1);
@@ -339,7 +339,7 @@ function composition(event: CompositionEvent): void {
 	}
 
 	@media (max-height: 30rem) {
-		.question-body { max-height: var(--body-floor); }
+		.question-body { max-height: var(--question-body-max, var(--body-floor)); }
 	}
 
 	@media (max-width: 52rem), (max-height: 30rem) {

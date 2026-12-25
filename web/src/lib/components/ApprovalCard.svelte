@@ -652,7 +652,7 @@ function scrollApproval(event: KeyboardEvent, target: Node): void {
 
 	.request-card.flow {
 		flex-shrink: 1;
-		overflow-y: auto;
+		overflow: auto;
 		overscroll-behavior: contain;
 	}
 
