@@ -41,11 +41,11 @@ import {
 	emptyTranscript,
 	familyHeads,
 	forgetPatchChanges,
+	inheritSettledTurns,
 	itemKey,
 	itemsAwaitingApproval,
 	type KnownChildThreads,
 	keepPendingPatchChanges,
-	lastTurnStatus,
 	mergeTranscriptSnapshot,
 	type PatchChanges,
 	patchChangesFor,
@@ -499,7 +499,10 @@ export class Session {
 
 	private assignTranscript(next: TranscriptState, structural: boolean): void {
 		const previous = this._transcript;
-		this._transcript = next;
+		this._transcript =
+			next.threadId !== null && next.threadId === previous.threadId
+				? inheritSettledTurns(previous, next)
+				: next;
 		if (
 			structural &&
 			(next.threadId !== previous.threadId || next.items !== previous.items)
@@ -986,7 +989,10 @@ export class Session {
 		await this.conn
 			.requireClient()
 			.call("thread/clear", { threadId }, parseVoidResponse);
-		if (generation === this.conn.generation && threadId === this.activeThreadId) {
+		if (
+			generation === this.conn.generation &&
+			threadId === this.activeThreadId
+		) {
 			this.pushNotice("info", "Context cleared; thread history kept");
 		}
 	}
@@ -1149,7 +1155,7 @@ export class Session {
 		await this.conn
 			.requireClient()
 			.call("dalgona/preset/set", params, parseVoidResponse);
-		if (generation !== this.conn.generation) return false;
+		if (generation !== this.conn.generation) return true;
 		await this.loadConfig(generation).catch(() => undefined);
 		await this.loadModels(generation).catch(() => undefined);
 		if (scope === "global") await this.loadSettings(generation);
@@ -1971,7 +1977,7 @@ export class Session {
 			);
 			return false;
 		}
-		if (generation !== this.conn.generation) return false;
+		if (generation !== this.conn.generation) return true;
 		this.selectedModel = model;
 		try {
 			await this.loadConfig(generation);
@@ -1984,9 +1990,9 @@ export class Session {
 				);
 			}
 		}
-		if (generation !== this.conn.generation) return false;
+		if (generation !== this.conn.generation) return true;
 		await this.loadSettings(generation);
-		if (generation !== this.conn.generation) return false;
+		if (generation !== this.conn.generation) return true;
 		this.closePanelIf(opened);
 		return true;
 	}
@@ -2603,10 +2609,7 @@ export class Session {
 				this.conn.reconnectAction(),
 			]);
 		}
-		return this.pushSingleUseError(
-			`${action}: ${errorSentence(error)}`,
-			retry,
-		);
+		return this.pushSingleUseError(`${action}: ${errorSentence(error)}`, retry);
 	}
 
 	private async loadInitialData(generation: number): Promise<void> {
@@ -3081,7 +3084,8 @@ export class Session {
 		) {
 			this.reviewNote = notification.review.summary;
 		}
-		const openThreadEvent = notification.threadId === previous.threadId;
+		const openThreadEvent =
+			targetThread !== null && targetThread === previous.threadId;
 		if (
 			(notification.type === "turnStarted" ||
 				notification.type === "turnCompleted") &&
