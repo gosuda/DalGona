@@ -27,11 +27,10 @@ var (
 func kimiProvider() Provider {
 	host := kimiOAuthHost()
 	return Provider{ //nolint:gosec // G101: public OAuth client ID and device endpoints for Kimi Code
-		ID:           "kimi",
-		ClientID:     kimiPublicID,
-		DeviceURL:    host + "/api/oauth/device_authorization",
-		TokenURL:     host + "/api/oauth/token",
-		ExtraHeaders: KimiHeaders(),
+		ID:        "kimi",
+		ClientID:  kimiPublicID,
+		DeviceURL: host + "/api/oauth/device_authorization",
+		TokenURL:  host + "/api/oauth/token",
 	}
 }
 

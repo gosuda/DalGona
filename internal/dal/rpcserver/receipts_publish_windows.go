@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 	"golang.org/x/sys/windows"
 )
 
@@ -23,7 +24,10 @@ func publishReceipt(temporary, path string) error {
 	if err != nil {
 		return fmt.Errorf("encode receipt destination path: %w", err)
 	}
-	if err := windows.MoveFileEx(source, destination, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {
+	isDir := func() bool { info, err := os.Lstat(path); return err == nil && info.IsDir() }
+	if err := fsutil.RetryRename(func() error {
+		return windows.MoveFileEx(source, destination, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+	}, isDir); err != nil {
 		return fmt.Errorf("move receipt with write-through: %w", err)
 	}
 	return nil
