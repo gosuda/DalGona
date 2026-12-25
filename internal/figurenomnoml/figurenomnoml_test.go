@@ -124,8 +124,8 @@ func TestNomnomlDeadlineInterruptsRender(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		if err := engine.Close(); err != nil {
-			t.Fatalf("close engine: %v", err)
+		if closeErr := engine.Close(); closeErr != nil {
+			t.Fatalf("close engine: %v", closeErr)
 		}
 	}()
 	var source strings.Builder

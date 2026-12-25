@@ -37,34 +37,11 @@ while :; do sleep 1 2>/dev/null; done`
 	if err := local.RenewLease(t.Context(), spec.ID, 500*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	waitTerms := func(want int) {
-		path := filepath.Join(dir, "terms")
-		for time.Now().Before(deadline) {
-			data, err := os.ReadFile(path)
-			if err == nil {
-				count := bytes.Count(data, []byte("term\n"))
-				if count == want {
-					return
-				}
-				if count > want {
-					t.Fatalf("terms = %q, want exactly %d term trap lines", data, want)
-				}
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				t.Fatal(err)
-			}
-			time.Sleep(20 * time.Millisecond)
-		}
-		data, err := os.ReadFile(path)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			t.Fatal(err)
-		}
-		t.Fatalf("terms = %q, want %d term trap lines", data, want)
-	}
-	waitTerms(1)
+	waitForTerms(t, dir, 1, deadline)
 	if err := local.RenewLease(t.Context(), spec.ID, 500*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	waitTerms(2)
+	waitForTerms(t, dir, 2, deadline)
 	state := waitForExit(t, local, spec.ID)
 	terms, err := os.ReadFile(filepath.Join(dir, "terms"))
 	if err != nil {
@@ -73,6 +50,38 @@ while :; do sleep 1 2>/dev/null; done`
 	if state.Exit.Code != 0 || bytes.Count(terms, []byte("term\n")) != 2 {
 		t.Fatalf("after renewal: exit = %+v, terms = %q, want two TERM deliveries", state.Exit, terms)
 	}
+}
+
+func waitForTerms(t *testing.T, dir string, want int, deadline time.Time) {
+	t.Helper()
+	path := filepath.Join(dir, "terms")
+	for time.Now().Before(deadline) {
+		if termsMatch(t, path, want) {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	t.Fatalf("terms = %q, want %d term trap lines", data, want)
+}
+
+func termsMatch(t *testing.T, path string, want int) bool {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		t.Fatal(err)
+	}
+	count := bytes.Count(data, []byte("term\n"))
+	if count > want {
+		t.Fatalf("terms = %q, want exactly %d term trap lines", data, want)
+	}
+	return count == want
 }
 
 func waitForLeaseTrap(t *testing.T, path string, deadline time.Time) {

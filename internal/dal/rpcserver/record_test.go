@@ -240,32 +240,36 @@ func copyHome(t *testing.T, from, to string) {
 	}
 	defer source.Close()
 	err = fs.WalkDir(source.FS(), ".", func(rel string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if rel == "." {
-			return nil
-		}
-		name := entry.Name()
-		if skipCrashCopy(name, rel) {
-			if entry.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		target := filepath.Join(to, rel)
-		if entry.IsDir() {
-			return os.MkdirAll(target, 0o700)
-		}
-		data, err := source.ReadFile(rel)
-		if err != nil {
-			return err
-		}
-		return os.WriteFile(target, data, 0o600)
+		return copyHomeEntry(source, to, rel, entry, err)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func copyHomeEntry(source *os.Root, to, rel string, entry fs.DirEntry, walkErr error) error {
+	if walkErr != nil {
+		return walkErr
+	}
+	if rel == "." {
+		return nil
+	}
+	name := entry.Name()
+	if skipCrashCopy(name, rel) && entry.IsDir() {
+		return fs.SkipDir
+	}
+	if skipCrashCopy(name, rel) {
+		return nil
+	}
+	target := filepath.Join(to, rel)
+	if entry.IsDir() {
+		return os.MkdirAll(target, 0o700)
+	}
+	data, err := source.ReadFile(rel)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(target, data, 0o600)
 }
 
 func awaitRecovered(t *testing.T, c *wireClient, threadID, itemID string) map[string]rpc.Item {

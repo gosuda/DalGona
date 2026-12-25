@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -943,21 +944,12 @@ func TestOversizedSealPreservesIssuedRefs(t *testing.T) {
 }
 
 func TestZombieProcessIsNotAlive(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("zombie process check requires linux or darwin")
-	}
+	requireZombiePlatform(t)
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("Executable: %v", err)
 	}
-	running := exec.Command(exe, testWorkerArgument)
-	runningStdin, err := running.StdinPipe()
-	if err != nil {
-		t.Fatalf("StdinPipe: %v", err)
-	}
-	if err := running.Start(); err != nil {
-		t.Fatalf("Start running: %v", err)
-	}
+	running, runningStdin := startRunningWorker(t, exe)
 	defer func() {
 		_ = runningStdin.Close()
 		_ = running.Process.Kill()
@@ -966,19 +958,49 @@ func TestZombieProcessIsNotAlive(t *testing.T) {
 	if !processAlive(running.Process.Pid) {
 		t.Fatalf("running process %d reported dead", running.Process.Pid)
 	}
+	exited := startExitedWorker(t, exe)
+	defer func() {
+		_ = exited.Wait()
+	}()
+	waitForProcessDeath(exited.Process.Pid)
+	if processAlive(exited.Process.Pid) {
+		t.Fatalf("zombie process %d reported alive", exited.Process.Pid)
+	}
+}
+
+func requireZombiePlatform(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("zombie process check requires linux or darwin")
+	}
+}
+
+func startRunningWorker(t *testing.T, exe string) (*exec.Cmd, io.WriteCloser) {
+	t.Helper()
+	running := exec.Command(exe, testWorkerArgument)
+	runningStdin, err := running.StdinPipe()
+	if err != nil {
+		t.Fatalf("StdinPipe: %v", err)
+	}
+	if err := running.Start(); err != nil {
+		t.Fatalf("Start running: %v", err)
+	}
+	return running, runningStdin
+}
+
+func startExitedWorker(t *testing.T, exe string) *exec.Cmd {
+	t.Helper()
 	exited := exec.Command(exe, testWorkerArgument)
 	exited.Stdin = strings.NewReader("")
 	if err := exited.Start(); err != nil {
 		t.Fatalf("Start exited: %v", err)
 	}
-	defer func() {
-		_ = exited.Wait()
-	}()
+	return exited
+}
+
+func waitForProcessDeath(pid int) {
 	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) && processAlive(exited.Process.Pid) {
+	for time.Now().Before(deadline) && processAlive(pid) {
 		time.Sleep(5 * time.Millisecond)
-	}
-	if processAlive(exited.Process.Pid) {
-		t.Fatalf("zombie process %d reported alive", exited.Process.Pid)
 	}
 }
