@@ -946,20 +946,30 @@ func TestZombieProcessIsNotAlive(t *testing.T) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("zombie process check requires linux or darwin")
 	}
-	running := exec.Command("sleep", "5")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("Executable: %v", err)
+	}
+	running := exec.Command(exe, testWorkerArgument)
+	runningStdin, err := running.StdinPipe()
+	if err != nil {
+		t.Fatalf("StdinPipe: %v", err)
+	}
 	if err := running.Start(); err != nil {
-		t.Fatalf("Start sleep: %v", err)
+		t.Fatalf("Start running: %v", err)
 	}
 	defer func() {
+		_ = runningStdin.Close()
 		_ = running.Process.Kill()
 		_ = running.Wait()
 	}()
 	if !processAlive(running.Process.Pid) {
 		t.Fatalf("running process %d reported dead", running.Process.Pid)
 	}
-	exited := exec.Command("/bin/true")
+	exited := exec.Command(exe, testWorkerArgument)
+	exited.Stdin = strings.NewReader("")
 	if err := exited.Start(); err != nil {
-		t.Fatalf("Start /bin/true: %v", err)
+		t.Fatalf("Start exited: %v", err)
 	}
 	defer func() {
 		_ = exited.Wait()
