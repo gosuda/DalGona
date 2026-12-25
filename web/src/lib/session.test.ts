@@ -4626,11 +4626,13 @@ describe("offer dispatch", () => {
 	});
 
 	test("a completion snapshot request during an open flight repeats once after it settles", async () => {
-		const firstText = Array.from({ length: 385 }, (_, index) =>
-			`line ${index + 1}`,
+		const firstText = Array.from(
+			{ length: 385 },
+			(_, index) => `line ${index + 1}`,
 		).join("\n");
-		const secondText = Array.from({ length: 400 }, (_, index) =>
-			`line ${index + 1}`,
+		const secondText = Array.from(
+			{ length: 400 },
+			(_, index) => `line ${index + 1}`,
 		).join("\n");
 		let snapshotCount = 0;
 		const { dial, ports } = fakeDial("t1", {
@@ -4666,11 +4668,13 @@ describe("offer dispatch", () => {
 	});
 
 	test("switching threads discards a pending snapshot repeat", async () => {
-		const firstText = Array.from({ length: 385 }, (_, index) =>
-			`line ${index + 1}`,
+		const firstText = Array.from(
+			{ length: 385 },
+			(_, index) => `line ${index + 1}`,
 		).join("\n");
-		const secondText = Array.from({ length: 400 }, (_, index) =>
-			`line ${index + 1}`,
+		const secondText = Array.from(
+			{ length: 400 },
+			(_, index) => `line ${index + 1}`,
 		).join("\n");
 		let snapshotCount = 0;
 		const { dial, ports } = fakeDial("t1", {

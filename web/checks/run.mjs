@@ -196,8 +196,8 @@ async function navigate(tab, url) {
 			const retryMessage = retryError?.message ?? String(retryError);
 			throw new Error(
 				`navigate ${url} for target ${tab.targetId} ` +
-				`(dialogSeen: ${tab.dialogSeen}) ${message}; ` +
-				`retry: ${retryMessage}`,
+					`(dialogSeen: ${tab.dialogSeen}) ${message}; ` +
+					`retry: ${retryMessage}`,
 			);
 		}
 	}
