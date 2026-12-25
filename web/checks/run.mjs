@@ -181,10 +181,32 @@ async function emulate(tab, view, forced) {
 	});
 }
 
+async function navigate(tab, url) {
+	try {
+		return await tab.send("Page.navigate", { url });
+	} catch (error) {
+		const message = error?.message ?? String(error);
+		if (!String(message).includes("no reply within")) {
+			throw error;
+		}
+		await tab.activate().catch(() => {});
+		try {
+			return await tab.send("Page.navigate", { url });
+		} catch (retryError) {
+			const retryMessage = retryError?.message ?? String(retryError);
+			throw new Error(
+				`navigate ${url} for target ${tab.targetId} ` +
+				`(dialogSeen: ${tab.dialogSeen}) ${message}; ` +
+				`retry: ${retryMessage}`,
+			);
+		}
+	}
+}
+
 async function load(tab, url) {
-	await tab.send("Page.navigate", { url: "about:blank" });
+	await navigate(tab, "about:blank");
 	tab.sockets.clear();
-	const { errorText } = await tab.send("Page.navigate", { url });
+	const { errorText } = await navigate(tab, url);
 	if (errorText !== undefined) {
 		throw new Error(`navigate: ${errorText}`);
 	}

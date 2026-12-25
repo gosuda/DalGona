@@ -144,8 +144,14 @@ async function attachTab(browser, log) {
 	});
 	const errors = [];
 	const sockets = new Set();
+	let dialogSeen = false;
+	const send = (method, params) => browser.send(method, params, sessionId);
 	browser.listen(({ method, params, sessionId: from }) => {
 		if (from !== sessionId) return;
+		if (method === "Page.javascriptDialogOpening") {
+			dialogSeen = true;
+			send("Page.handleJavaScriptDialog", { accept: true }).catch(() => {});
+		}
 		if (method === "Network.webSocketCreated") sockets.add(params.requestId);
 		if (method === "Network.webSocketClosed") sockets.delete(params.requestId);
 		if (method === "Runtime.exceptionThrown") {
@@ -160,16 +166,25 @@ async function attachTab(browser, log) {
 			errors.push(params.entry.text);
 		}
 	});
-	const send = (method, params) => browser.send(method, params, sessionId);
 	await send("Runtime.enable");
 	if (log) {
 		await send("Log.enable");
 		await send("Page.enable");
 	} else {
 		await send("Network.enable");
+		await send("Page.enable");
 	}
 	await send("Emulation.setFocusEmulationEnabled", { enabled: true });
-	return { send, errors, sockets };
+	return {
+		send,
+		errors,
+		sockets,
+		targetId,
+		activate: () => browser.send("Target.activateTarget", { targetId }),
+		get dialogSeen() {
+			return dialogSeen;
+		},
+	};
 }
 
 export async function openTab(browser) {
