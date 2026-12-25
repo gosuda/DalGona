@@ -66,8 +66,7 @@ const FILE_LIMIT = 20;
 const APPROVAL_CHOICES = ["ask", "auto", "yolo"] as const;
 const IMAGE_MODEL_NOTICE =
 	"This model does not accept images. Choose an image model with /model.";
-const IMAGE_SIZE_NOTICE =
-	"Image too large. Choose an image of 5 MiB or less.";
+const IMAGE_SIZE_NOTICE = "Image too large. Choose an image of 5 MiB or less.";
 const IMAGE_LIMIT_NOTICE =
 	"This message has 10 images. Remove one to add another.";
 const PENDING_SEND_NOTICE =
@@ -330,6 +329,12 @@ let draftEpoch = 0;
 const pendingRecipes = new Set<string | null>();
 let lastInsertionId = 0;
 let lastRecoveredId = 0;
+let activeRecovery = $state<{
+	readonly id: number;
+	readonly key: string;
+	readonly text: string;
+	readonly chipIds: readonly number[];
+} | null>(null);
 const reverseHistoryMatches = $derived(
 	historySearchOpen ? searchHistoryReverse(history, historySearchQuery) : [],
 );
@@ -728,8 +733,7 @@ $effect(() => {
 	draftEpoch += 1;
 	attachmentEpoch += 1;
 	const restored = loadLocalDraft(key);
-	const parked =
-		key !== null ? (parkedChipFailures.get(key) ?? null) : null;
+	const parked = key !== null ? (parkedChipFailures.get(key) ?? null) : null;
 	if (key !== null && parked !== null) {
 		parkedChipFailures.delete(key);
 	}
@@ -747,31 +751,60 @@ $effect(() => {
 	paletteActive = 0;
 	fileActive = 0;
 	fileResult = null;
+	activeRecovery = null;
+	lastRecoveredId = 0;
 });
+
+function releaseActiveRecovery(): void {
+	if (activeRecovery === null) return;
+	const current = activeRecovery;
+	activeRecovery = null;
+	onConsumeRecoveredDraft?.(current.key, current.id);
+}
 
 $effect(() => {
 	const recovered = recoveredDraft;
 	const key = draftKey;
-	if (
-		recovered === null ||
-		key === null ||
-		recovered.id === lastRecoveredId
-	) {
+	if (key === null) return;
+	if (recovered === null) {
+		if (activeRecovery !== null && activeRecovery.key === key) {
+			const current = activeRecovery;
+			activeRecovery = null;
+			if (text === current.text) {
+				text = "";
+				caret = 0;
+				clearLocalDraft(key);
+			}
+			if (current.chipIds.length > 0) {
+				const ids = new Set(current.chipIds);
+				chips = chips.filter((chip) => !ids.has(chip.id));
+			}
+		}
 		return;
 	}
+	if (recovered.id === lastRecoveredId) return;
 	lastRecoveredId = recovered.id;
+	let restoredText = "";
 	if (isBlank(text) && recovered.text !== "") {
 		text = recovered.text;
 		caret = recovered.text.length;
 		saveLocalDraft(key, recovered.text);
+		restoredText = recovered.text;
 	}
+	let restoredChipIds: readonly number[] = [];
 	if (chips.length === 0) {
 		const restored = chipsFromAttachments(recovered.attachments);
 		if (restored.length > 0) {
 			chips = restored;
+			restoredChipIds = restored.map((chip) => chip.id);
 		}
 	}
-	onConsumeRecoveredDraft?.(key, recovered.id);
+	activeRecovery = {
+		id: recovered.id,
+		key,
+		text: restoredText,
+		chipIds: restoredChipIds,
+	};
 });
 
 $effect(() => {
@@ -969,6 +1002,7 @@ function refused(parts: readonly string[]): boolean {
 }
 
 function clearDraft(): void {
+	releaseActiveRecovery();
 	text = "";
 	browsing = null;
 	clearLocalDraft(draftKey);
@@ -998,6 +1032,7 @@ function clearPendingReadNotice(): void {
 }
 
 function removeChip(id: number): void {
+	releaseActiveRecovery();
 	chips = chips.filter((chip) => chip.id !== id);
 	clearPendingReadNotice();
 }
@@ -1152,10 +1187,7 @@ function restoreFailedSubmission(
 	if (loadLocalDraft(submittedKey) === "" && submittedText !== "") {
 		saveLocalDraft(submittedKey, submittedText);
 	}
-	if (
-		submittedChips.length > 0 &&
-		!parkedChipFailures.has(submittedKey)
-	) {
+	if (submittedChips.length > 0 && !parkedChipFailures.has(submittedKey)) {
 		parkedChipFailures.set(submittedKey, submittedChips);
 	}
 }
@@ -1561,7 +1593,10 @@ function onKeydown(event: KeyboardEvent): void {
 						browsing = null;
 						paletteClosed = false;
 						dismissedFileRoot = null;
-						if (!localOnly) saveLocalDraft(draftKey, event.currentTarget.value);
+						if (!localOnly) {
+							releaseActiveRecovery();
+							saveLocalDraft(draftKey, event.currentTarget.value);
+						}
 					}}
 					onkeyup={(event) => syncCaret(event.currentTarget)}
 					onclick={(event) => syncCaret(event.currentTarget)}
