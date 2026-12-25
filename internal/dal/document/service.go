@@ -194,18 +194,23 @@ func (s *Service) Watch(key MessageKey, onSnapshot func(Snapshot) error, onPatch
 	}
 	sess.mu.Lock()
 	snapshot := sess.snapshotLocked()
-	if err := onSnapshot(snapshot); err != nil {
-		sess.mu.Unlock()
+	var id uint64
+	if !snapshot.Final {
+		id = sess.nextSubscriber
+		sess.nextSubscriber++
+		sess.subscribers[id] = onPatch
+	}
+	err = onSnapshot(snapshot)
+	if err != nil && !snapshot.Final {
+		delete(sess.subscribers, id)
+	}
+	sess.mu.Unlock()
+	if err != nil {
 		return nil, err
 	}
 	if snapshot.Final {
-		sess.mu.Unlock()
 		return func() {}, nil
 	}
-	id := sess.nextSubscriber
-	sess.nextSubscriber++
-	sess.subscribers[id] = onPatch
-	sess.mu.Unlock()
 	stop := func() {
 		sess.mu.Lock()
 		delete(sess.subscribers, id)

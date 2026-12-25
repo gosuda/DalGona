@@ -125,6 +125,7 @@ type watch struct {
 	live       liveProjection
 	docs       map[string]func()
 	docSeen    map[string]bool
+	docInitial map[string]*documentPatchCoalescer
 }
 
 type Extension func(ctx context.Context, params jsontext.Value) (jsontext.Value, error)
@@ -439,6 +440,7 @@ func (s *server) initializeWatch(ctx context.Context, w *watch, replay replayer)
 		return snapshot{}, err
 	}
 	w.tracker.deferred = s.native.Load() != nil
+	s.attachLiveDocuments(w)
 	if !s.startWatcher(w) {
 		return snapshot{}, io.ErrClosedPipe
 	}

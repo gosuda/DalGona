@@ -452,12 +452,87 @@ func (s *server) sendDocumentWire(method string, wire rpc.Encoder, template rpc.
 	return nil
 }
 
-func (l liveSink) attachDocument(itemID string) {
-	if l.w.docs == nil {
-		l.w.docs = map[string]func(){}
+func (s *server) attachLiveDocuments(w *watch) {
+	sink := liveSink{s: s, thread: w.thread.ID(), w: w}
+	for id, it := range w.tracker.items {
+		if it.Type == rpc.KindAgent {
+			sink.seedDocument(id)
+		}
 	}
-	if l.w.docSeen == nil {
-		l.w.docSeen = map[string]bool{}
+}
+
+func (w *watch) ensureDocumentMaps() {
+	if w.docs == nil {
+		w.docs = map[string]func(){}
+	}
+	if w.docSeen == nil {
+		w.docSeen = map[string]bool{}
+	}
+	if w.docInitial == nil {
+		w.docInitial = map[string]*documentPatchCoalescer{}
+	}
+}
+
+func (l liveSink) handleDocumentError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, document.ErrNoSession) {
+		return true
+	}
+	l.s.closeStream(err)
+	return true
+}
+
+func (l liveSink) seedDocument(itemID string) {
+	l.w.ensureDocumentMaps()
+	if _, ok := l.w.docs[itemID]; ok {
+		return
+	}
+	if l.w.docSeen[itemID] {
+		return
+	}
+	docs := l.s.host.Documents()
+	if docs == nil {
+		return
+	}
+	key := document.MessageKey{Thread: l.thread, Item: itemID}
+	view, err := docs.SourceView(key)
+	if l.handleDocumentError(err) {
+		return
+	}
+	coalescer := &documentPatchCoalescer{s: l.s, source: func() ([]byte, error) { return view.Bytes(), nil }, threadID: l.thread, itemID: itemID}
+	snap, stopWatch, err := docs.Attach(key, coalescer.accept)
+	if l.handleDocumentError(err) {
+		return
+	}
+	coalescer.mu.Lock()
+	coalescer.initial = snap
+	coalescer.mu.Unlock()
+	stop := func() {
+		stopWatch()
+		coalescer.close()
+	}
+	l.w.docs[itemID] = stop
+	if snap.Final {
+		if err := coalescer.sendInitial(); err != nil {
+			l.s.closeStream(err)
+		}
+		l.w.docSeen[itemID] = true
+		return
+	}
+	l.w.docInitial[itemID] = coalescer
+}
+
+func (l liveSink) attachDocument(itemID string) {
+	l.w.ensureDocumentMaps()
+	if pending, ok := l.w.docInitial[itemID]; ok {
+		delete(l.w.docInitial, itemID)
+		if err := pending.sendInitial(); err != nil {
+			l.s.closeStream(err)
+		}
+		l.w.docSeen[itemID] = true
+		return
 	}
 	if _, ok := l.w.docs[itemID]; ok {
 		return
@@ -470,11 +545,7 @@ func (l liveSink) attachDocument(itemID string) {
 		return
 	}
 	stop, err := l.watchDocument(docs, itemID)
-	switch {
-	case errors.Is(err, document.ErrNoSession):
-		return
-	case err != nil:
-		l.s.closeStream(err)
+	if l.handleDocumentError(err) {
 		return
 	}
 	l.w.docs[itemID] = stop
@@ -487,7 +558,7 @@ func (l liveSink) watchDocument(docs *document.Service, itemID string) (func(), 
 	if err != nil {
 		return nil, err
 	}
-	coalescer := &documentPatchCoalescer{s: l.s, source: func() ([]byte, error) { return view.Bytes(), nil }, threadID: l.thread, itemID: itemID}
+	coalescer := &documentPatchCoalescer{s: l.s, source: func() ([]byte, error) { return view.Bytes(), nil }, threadID: l.thread, itemID: itemID, initialSent: true}
 	stopWatch, err := docs.Watch(key, func(snap document.Snapshot) error {
 		wire, convErr := documentSnapshotFromDocument(snap, view.Bytes())
 		if convErr != nil {
@@ -519,6 +590,9 @@ type documentPatchCoalescer struct {
 	pending      *marksani.Patch
 	timer        *time.Timer
 	stopped      bool
+	initial      document.Snapshot
+	buffered     []marksani.Patch
+	initialSent  bool
 }
 
 func (c *documentPatchCoalescer) setRevision(revision uint64) {
@@ -531,9 +605,56 @@ func (c *documentPatchCoalescer) setRevision(revision uint64) {
 	c.stopPendingLocked()
 }
 
+func (c *documentPatchCoalescer) sendInitial() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped || c.initialSent {
+		return nil
+	}
+	snap := c.initial
+	var heldFinal *marksani.Patch
+	for _, patch := range c.buffered {
+		if patch.Final {
+			finalPatch := patch
+			heldFinal = &finalPatch
+			break
+		}
+		snap.Sealed = append(snap.Sealed, patch.Sealed...)
+		snap.Tail = patch.Tail
+		snap.Revision = patch.Revision
+		snap.Through = patch.Through
+	}
+	c.buffered = nil
+	c.initialSent = true
+	c.lastRevision = snap.Revision
+	c.stopPendingLocked()
+	source, err := c.source()
+	if err != nil {
+		return err
+	}
+	wire, err := documentSnapshotFromDocument(snap, source)
+	if err != nil {
+		return err
+	}
+	template := documentFragmentTemplate(documentFragmentTemplateParams{threadID: wire.ThreadID, itemID: wire.ItemID, generation: wire.Generation, dialectRevision: wire.DialectRevision, method: rpc.MethodDocumentSnapshot, revision: wire.Revision})
+	if err := c.s.sendDocumentWire(rpc.MethodDocumentSnapshot, wire, template); err != nil {
+		return err
+	}
+	c.lastSent = time.Now()
+	if heldFinal != nil {
+		return c.emitLocked(*heldFinal)
+	}
+	return nil
+}
+
 func (c *documentPatchCoalescer) accept(patch marksani.Patch) error {
 	c.mu.Lock()
 	if c.stopped {
+		c.mu.Unlock()
+		return nil
+	}
+	if !c.initialSent {
+		c.buffered = append(c.buffered, patch)
 		c.mu.Unlock()
 		return nil
 	}
@@ -641,6 +762,7 @@ func (w *watch) releaseDocuments() {
 		stops = append(stops, stop)
 	}
 	clear(w.docs)
+	clear(w.docInitial)
 	for _, stop := range stops {
 		stop()
 	}
