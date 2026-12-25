@@ -348,7 +348,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 	.question-body {
 		flex: 1 1 auto;
-		min-height: 0;
+		min-height: var(--control-height);
 		max-height: var(--question-body-max, min(60dvh, 40rem));
 		min-width: 0;
 		margin-block-start: var(--space-4);

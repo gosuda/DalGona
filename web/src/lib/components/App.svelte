@@ -1402,7 +1402,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 		flex-direction: column;
 		flex: 0 1 auto;
 		max-height: calc(var(--vvh, 100dvh) - var(--thread-header-height, 6rem));
-		overflow: hidden;
+		overflow-y: auto;
 		overscroll-behavior: contain;
 	}
 
@@ -1416,7 +1416,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 	.dock :global(.question-card) {
 		flex: 1 1 auto;
 		min-height: 0;
-		overflow: hidden;
+		overflow-y: auto;
 	}
 
 	:global(form.model fieldset) {
