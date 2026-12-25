@@ -35,11 +35,6 @@ export function settledTurnIds(state: TranscriptState): ReadonlySet<string> {
 	) {
 		inferred.add(state.lastOutcomeTurnId);
 	}
-	for (const item of state.items) {
-		if (item.turnId !== undefined && item.turnId !== state.turnId) {
-			inferred.add(item.turnId);
-		}
-	}
 	return inferred.size > 0 ? inferred : emptySettled;
 }
 
@@ -49,6 +44,16 @@ function withSettled(
 ): TranscriptState {
 	settledTurns.set(state, settled);
 	return state;
+}
+
+export function inheritSettledTurns(
+	previous: TranscriptState,
+	next: TranscriptState,
+): TranscriptState {
+	if (settledTurns.has(next)) return next;
+	const settled = settledTurns.get(previous);
+	if (settled !== undefined) settledTurns.set(next, settled);
+	return next;
 }
 
 function addSettled(
