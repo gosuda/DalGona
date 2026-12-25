@@ -119,14 +119,23 @@ func TestNomnomlContextFailure(t *testing.T) {
 
 func TestNomnomlDeadlineInterruptsRender(t *testing.T) {
 	t.Parallel()
+	engine, err := NewEngine(context.Background(), loadFaces(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := engine.Close(); err != nil {
+			t.Fatalf("close engine: %v", err)
+		}
+	}()
 	var source strings.Builder
-	for i := 0; i < 2000; i++ {
+	for i := 0; i < NodeLimit-1; i++ {
 		fmt.Fprintf(&source, "[n%d]->[n%d]\n", i, i+1)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err := Render(ctx, loadFaces(t), source.String(), testTheme())
+	_, err = engine.Render(ctx, source.String(), testTheme())
 	elapsed := time.Since(start)
 	requireCode(t, err, svgrender.FailureTimeout)
 	if elapsed >= 10*time.Second {
@@ -148,6 +157,15 @@ func TestNomnomlCountMatchesRender(t *testing.T) {
 func TestNomnomlSourceLimit(t *testing.T) {
 	t.Parallel()
 	_, err := Render(context.Background(), loadFaces(t), strings.Repeat("a", svgrender.SourceLimit+1), testTheme())
+	requireCode(t, err, svgrender.FailureLimit)
+}
+
+func TestNomnomlGraphNodeLimit(t *testing.T) {
+	var source strings.Builder
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&source, "[n%d]->[n%d]\n", i, i+1)
+	}
+	_, err := Render(context.Background(), loadFaces(t), source.String(), testTheme())
 	requireCode(t, err, svgrender.FailureLimit)
 }
 
