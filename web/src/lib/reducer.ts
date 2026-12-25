@@ -575,6 +575,24 @@ function withToolReview(
 	};
 }
 
+const UUID_V7_RE =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const NUMBERED_TURN_RE = /^(.*?)(\d+)$/;
+
+function isOlderUnseenTurnId(candidate: string, active: string): boolean {
+	if (UUID_V7_RE.test(candidate) && UUID_V7_RE.test(active)) {
+		return (
+			candidate.slice(0, 13).toLowerCase() < active.slice(0, 13).toLowerCase()
+		);
+	}
+	const left = NUMBERED_TURN_RE.exec(candidate);
+	const right = NUMBERED_TURN_RE.exec(active);
+	if (left !== null && right !== null && left[1] === right[1]) {
+		return Number(left[2]) < Number(right[2]);
+	}
+	return false;
+}
+
 export function reduceNotification(
 	state: TranscriptState,
 	notification: AppNotification,
@@ -661,8 +679,7 @@ export function reduceNotification(
 					turnId: notification.turn.id,
 					turnStatus: notification.turn.status,
 					error: notification.turn.error,
-					plan:
-						state.plan?.turnId === notification.turn.id ? state.plan : null,
+					plan: state.plan?.turnId === notification.turn.id ? state.plan : null,
 					turnStartedAtMs:
 						notification.turn.startedAtMs ??
 						turnStart(state, notification.turn.id),
@@ -684,7 +701,8 @@ export function reduceNotification(
 				settled.has(notification.turn.id) ||
 				(state.turnStatus === "inProgress" &&
 					state.turnId !== null &&
-					state.turnId !== notification.turn.id)
+					state.turnId !== notification.turn.id &&
+					isOlderUnseenTurnId(notification.turn.id, state.turnId))
 			) {
 				return state;
 			}
@@ -709,8 +727,7 @@ export function reduceNotification(
 					turnId: notification.turn.id,
 					turnStatus: notification.turn.status,
 					error: notification.turn.error,
-					plan:
-						state.plan?.turnId === notification.turn.id ? state.plan : null,
+					plan: state.plan?.turnId === notification.turn.id ? state.plan : null,
 					turnStartedAtMs:
 						notification.turn.startedAtMs ??
 						turnStart(state, notification.turn.id),
