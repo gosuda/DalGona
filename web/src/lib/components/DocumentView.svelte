@@ -316,4 +316,6 @@ async function copyBlock(block: DocBlock): Promise<void> {
 	.doc-copy {
 		margin-block-end: var(--space-2);
 	}
+
+	:global(body:has(.completion)) .doc-copy { display: none; }
 </style>
