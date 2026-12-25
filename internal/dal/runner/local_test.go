@@ -24,7 +24,7 @@ func TestLocalRenewedLeaseSendsTermAgain(t *testing.T) {
 	dir := t.TempDir()
 	local := newTestLocal(t, filepath.Join(dir, "runs"))
 	const script = `n=0
-trap 'echo term; n=$((n+1)); if [ "$n" = 2 ]; then exit 0; fi' TERM
+trap 'printf "term\n" >> terms; n=$((n+1)); if [ "$n" = 2 ]; then exit 0; fi' TERM
 : > ready
 while :; do sleep 1 2>/dev/null; done`
 	spec := ProcessSpec{
@@ -37,15 +37,41 @@ while :; do sleep 1 2>/dev/null; done`
 	if err := local.RenewLease(t.Context(), spec.ID, 500*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
-	if data := waitForBoundedOutput(t, local, spec.ID, time.Until(deadline)); string(data) != "term\n" {
-		t.Fatalf("first expiry output = %q", data)
+	waitTerms := func(want int) {
+		path := filepath.Join(dir, "terms")
+		for time.Now().Before(deadline) {
+			data, err := os.ReadFile(path)
+			if err == nil {
+				count := bytes.Count(data, []byte("term\n"))
+				if count == want {
+					return
+				}
+				if count > want {
+					t.Fatalf("terms = %q, want exactly %d term trap lines", data, want)
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		t.Fatalf("terms = %q, want %d term trap lines", data, want)
 	}
+	waitTerms(1)
 	if err := local.RenewLease(t.Context(), spec.ID, 500*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
+	waitTerms(2)
 	state := waitForExit(t, local, spec.ID)
-	if state.Exit.Code != 0 || bytes.Count(state.Data, []byte("term\n")) != 2 {
-		t.Fatalf("after renewal: exit = %+v, output = %q, want two TERM deliveries", state.Exit, state.Data)
+	terms, err := os.ReadFile(filepath.Join(dir, "terms"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Exit.Code != 0 || bytes.Count(terms, []byte("term\n")) != 2 {
+		t.Fatalf("after renewal: exit = %+v, terms = %q, want two TERM deliveries", state.Exit, terms)
 	}
 }
 
