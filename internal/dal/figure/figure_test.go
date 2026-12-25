@@ -943,8 +943,8 @@ func TestOversizedSealPreservesIssuedRefs(t *testing.T) {
 }
 
 func TestZombieProcessIsNotAlive(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("zombie process check requires linux")
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("zombie process check requires linux or darwin")
 	}
 	running := exec.Command("sleep", "5")
 	if err := running.Start(); err != nil {

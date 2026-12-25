@@ -10,6 +10,8 @@ import (
 	"hash"
 	"math"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"sync"
@@ -221,6 +223,13 @@ func New(cfg Config) (*Service, error) {
 		if exe, err = os.Executable(); err != nil {
 			return nil, err
 		}
+	}
+	if runtime.GOOS == "windows" && filepath.Ext(exe) == "" {
+		exe += ".exe"
+	}
+	var err error
+	if exe, err = filepath.Abs(exe); err != nil {
+		return nil, err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Service{
