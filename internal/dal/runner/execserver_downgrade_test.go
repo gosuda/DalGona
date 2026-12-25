@@ -93,6 +93,9 @@ func TestExecServerPreservesRootSymlinkAlias(t *testing.T) {
 	if err = remote.Start(t.Context(), ProcessSpec{ID: "p-alias", Argv: []string{"sh", "-c", "pwd"}, Dir: aliasWorkspace}); err != nil {
 		t.Fatalf("Start in alias root failed: %v", err)
 	}
+	if _, waitErr := waitRemoteProcessExit(t, remote, "p-alias"); waitErr != nil {
+		t.Fatal(waitErr)
+	}
 	escapeFile := filepath.Join(base, "outside.txt")
 	if err = remote.WriteFile(t.Context(), escapeFile, []byte("nope"), 0o600); err == nil || !strings.Contains(err.Error(), "escapes exec-server root") {
 		t.Fatalf("WriteFile outside root err = %v, want escapes exec-server root", err)
