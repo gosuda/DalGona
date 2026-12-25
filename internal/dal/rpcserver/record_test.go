@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json/jsontext"
 	"flag"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -209,9 +210,7 @@ func requireSameFacts(t *testing.T, id string, got, want rpc.Item) {
 func (run *recordRun) crash() *wireClient {
 	run.t.Helper()
 	home := run.t.TempDir()
-	if err := os.CopyFS(home, os.DirFS(run.r.home)); err != nil {
-		run.t.Fatal(err)
-	}
+	copyHome(run.t, run.r.home, home)
 	store, err := journal.Open(home)
 	if err != nil {
 		run.t.Fatal(err)
@@ -227,6 +226,46 @@ func (run *recordRun) crash() *wireClient {
 	var resumed rpc.ThreadResumeResponse
 	c.ok("thread/resume", map[string]any{"threadId": run.threadID}, &resumed)
 	return c
+}
+
+func skipCrashCopy(name, rel string) bool {
+	return strings.HasPrefix(rel, "state.db") || name == "lock" || strings.HasSuffix(name, ".lock") || strings.Contains(rel, "runs")
+}
+
+func copyHome(t *testing.T, from, to string) {
+	t.Helper()
+	source, err := os.OpenRoot(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	err = fs.WalkDir(source.FS(), ".", func(rel string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return nil
+		}
+		name := entry.Name()
+		if skipCrashCopy(name, rel) {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		target := filepath.Join(to, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		data, err := source.ReadFile(rel)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o600)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func awaitRecovered(t *testing.T, c *wireClient, threadID, itemID string) map[string]rpc.Item {
