@@ -42,6 +42,7 @@ func mustLockSession(t *testing.T, dir, session string) func() error {
 	if err != nil {
 		t.Fatalf("LockSession %s: %v", session, err)
 	}
+	t.Cleanup(func() { _ = release() })
 	return release
 }
 
@@ -208,6 +209,7 @@ func mustLockOwnedSession(t *testing.T, store *Store, session string) func() err
 	if err != nil {
 		t.Fatalf("LockSession %s: %v", session, err)
 	}
+	t.Cleanup(func() { _ = release() })
 	return release
 }
 
@@ -325,6 +327,8 @@ func TestOpenSharedLeavesMirrorWhilePeerIsOpen(t *testing.T) {
 	if err = waitFileShared(peer); err != nil {
 		t.Fatal(err)
 	}
+	releasePeer := sync.OnceValue(func() error { return releaseLock(peer) })
+	t.Cleanup(func() { _ = releasePeer() })
 	dbPath := filepath.Join(dir, "state.db")
 	removeStateDB(t, dir)
 	garbage := bytes.Repeat([]byte("not a database "), 512)
@@ -341,7 +345,7 @@ func TestOpenSharedLeavesMirrorWhilePeerIsOpen(t *testing.T) {
 		t.Fatal("OpenShared replaced state.db while a peer is open")
 	}
 	requireNoMirrorQuarantine(t, dir)
-	if err = releaseLock(peer); err != nil {
+	if err = releasePeer(); err != nil {
 		t.Fatal(err)
 	}
 

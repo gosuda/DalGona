@@ -63,28 +63,49 @@ func (s *Store) joinMirror() (_ map[string]*sessIndex, retErr error) {
 	if err != nil {
 		return nil, err
 	}
-	s.users = users
+	locked := false
+	defer func() {
+		if !locked {
+			retErr = errors.Join(retErr, users.Close())
+		}
+	}()
 	sole, err := tryLock(users)
 	if err != nil {
 		return nil, err
 	}
 	var snapshot map[string]*sessIndex
 	if sole {
-		snapshot, err = s.openMirrorSnapshot()
+		snapshot, err = s.openSoleSnapshot(users, &locked)
 		if err != nil {
 			return nil, err
-		}
-		if err := unlockFile(users); err != nil {
-			return nil, fmt.Errorf("journal: unlock %s: %w", users.Name(), err)
 		}
 	}
 	if err := waitFileShared(users); err != nil {
 		return nil, fmt.Errorf("journal: lock %s: %w", users.Name(), err)
 	}
+	s.users = users
+	locked = true
 	if sole {
 		return snapshot, nil
 	}
 	return s.attachMirrorSnapshot()
+}
+
+func (s *Store) openSoleSnapshot(users *os.File, locked *bool) (map[string]*sessIndex, error) {
+	s.users = users
+	*locked = true
+	snapshot, err := s.openMirrorSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	if err := unlockFile(users); err != nil {
+		s.users = nil
+		*locked = false
+		return nil, fmt.Errorf("journal: unlock %s: %w", users.Name(), err)
+	}
+	s.users = nil
+	*locked = false
+	return snapshot, nil
 }
 
 func (s *Store) attachMirrorSnapshot() (map[string]*sessIndex, error) {
