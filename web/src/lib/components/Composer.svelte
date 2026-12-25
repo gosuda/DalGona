@@ -1917,7 +1917,7 @@ function onKeydown(event: KeyboardEvent): void {
 	.composer.deciding {
 		--decision-field-height: var(--control-height);
 		flex: 0 1 auto;
-		min-height: calc(var(--control-height) * 2 + var(--space-2));
+		min-height: calc(var(--decision-field-height) * 2 + var(--space-2));
 		max-height: 40dvh;
 		overflow-y: auto;
 	}
