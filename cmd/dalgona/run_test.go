@@ -210,7 +210,8 @@ func executeRecipeCase(t *testing.T, entry string, rec *recipeNodeRecorder) (wor
 
 func (env recipeFallbackRun) assertRejected(t *testing.T, diagnostic string, result workflowRunResult, got []string) {
 	t.Helper()
-	if result.code == 0 || len(got) != 0 || !strings.Contains(result.errOut, env.path) || !strings.Contains(result.errOut, diagnostic) {
+	shown := strings.ReplaceAll(result.errOut, "\\\\", "\\")
+	if result.code == 0 || len(got) != 0 || !strings.Contains(shown, env.path) || !strings.Contains(result.errOut, diagnostic) {
 		t.Errorf("want %q error for %s before dispatch; exit = %d, nodes = %q, stdout = %q, stderr = %q", diagnostic, env.path, result.code, got, result.out, result.errOut)
 	}
 }

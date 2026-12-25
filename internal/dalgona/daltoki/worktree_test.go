@@ -818,7 +818,11 @@ func TestPushKeepsLandedResultWhenGuardCleanupFails(t *testing.T) {
 	if err != nil || len(left) != 1 {
 		t.Fatalf("guards after failed cleanup = %v, %v, want one", left, err)
 	}
-	if err := os.RemoveAll(filepath.Join(mirror, filepath.Base(left[0]))); err == nil {
+	mirrorInfo, mirrorErr := os.Stat(mirror)
+	if mirrorErr != nil || mirrorInfo.IsDir() {
+		t.Fatal("the cleanup fault did not fire")
+	}
+	if _, err := os.Stat(left[0]); err != nil {
 		t.Fatal("the cleanup fault did not fire")
 	}
 }

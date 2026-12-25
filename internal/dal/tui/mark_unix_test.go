@@ -3,15 +3,16 @@
 package tui
 
 import (
-	"bytes"
 	"encoding/base64"
 	"errors"
 	"image/png"
 	"io"
+	"os"
 	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/creack/pty"
@@ -23,8 +24,11 @@ func TestWelcomeMarkPTY(t *testing.T) {
 		t.Run(proto.String(), func(t *testing.T) {
 			written := captureWelcome(t, proto)
 			before, after, found := strings.Cut(written, strings.Repeat("x", 70)+"visible")
-			if !found || !strings.Contains(before, "dalgona") {
-				t.Fatal("missing product name or full transcript row")
+			if !found {
+				t.Fatal("missing full transcript row")
+			}
+			if !strings.Contains(before, "dalgona") {
+				t.Fatal("missing product name before transcript row")
 			}
 			if strings.Contains(after, "a=T") || strings.Contains(after, "\x1b]1337;File=") {
 				t.Fatal("graphic mark repainted over the transcript")
@@ -41,10 +45,10 @@ func captureWelcome(t *testing.T, proto tea.ImageProtocol) string {
 		t.Fatal(err)
 	}
 	defer master.Close()
-	var output bytes.Buffer
+	output := new(recordedOutput)
 	done := make(chan error, 1)
 	go func() {
-		_, err := io.Copy(&output, master)
+		_, err := io.Copy(output, master)
 		done <- err
 	}()
 	synctest.Test(t, func(t *testing.T) {
@@ -70,6 +74,18 @@ func captureWelcome(t *testing.T, proto tea.ImageProtocol) string {
 			return strings.Contains(record.String(), "visible") && !m.out.printing
 		})
 	})
+	return finishWelcome(t, slave, output, done)
+}
+
+func finishWelcome(t *testing.T, slave *os.File, output *recordedOutput, done <-chan error) string {
+	t.Helper()
+	deadline := time.Now().Add(emuWaitBudget)
+	for time.Now().Before(deadline) {
+		if strings.Contains(output.String(), strings.Repeat("x", 70)+"visible") {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
 	if err := slave.Close(); err != nil {
 		t.Fatal(err)
 	}

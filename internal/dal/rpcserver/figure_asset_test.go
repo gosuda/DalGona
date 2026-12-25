@@ -141,7 +141,7 @@ func buildFigureWorkerExe() ([]byte, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(outDir)
-	exe := filepath.Join(outDir, "figure-worker")
+	exe := filepath.Join(outDir, figureWorkerExeName("figure-worker"))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", exe, "./"+filepath.Base(dir))
@@ -151,13 +151,20 @@ func buildFigureWorkerExe() ([]byte, error) {
 	return os.ReadFile(exe)
 }
 
+func figureWorkerExeName(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
+
 func figureExePath(t *testing.T) string {
 	t.Helper()
 	data, err := figureWorkerExeBytes()
 	if err != nil {
 		t.Fatal(err)
 	}
-	exe := filepath.Join(t.TempDir(), "figure-worker")
+	exe := filepath.Join(t.TempDir(), figureWorkerExeName("figure-worker"))
 	if writeErr := os.WriteFile(exe, data, 0o755); writeErr != nil {
 		t.Fatal(writeErr)
 	}
@@ -198,7 +205,7 @@ func figureFakeWorkerExe(t *testing.T) string {
 	if err := os.WriteFile(src, []byte(figureFakeWorkerMain), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	exe := filepath.Join(dir, "figure-fake-worker")
+	exe := filepath.Join(dir, figureWorkerExeName("figure-fake-worker"))
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", "build", "-o", exe, src)

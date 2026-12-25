@@ -129,8 +129,9 @@ func TestFIFOInterruptedPollsKeepOriginalDeadline(t *testing.T) {
 			},
 			poll: func(_ []unix.PollFd, timeout int) (int, error) {
 				left := time.Until(deadline)
-				if left <= 0 || int64(timeout) != left.Milliseconds() {
-					t.Fatalf("poll timeout = %d ms with %v left until original deadline", timeout, left)
+				want := int64((min(left, fifoPollSlice) + time.Millisecond - 1) / time.Millisecond)
+				if left <= 0 || int64(timeout) != want {
+					t.Fatalf("poll timeout = %d ms with %v left until original deadline, want %d ms", timeout, left, want)
 				}
 				polls++
 				time.Sleep(interval)
@@ -215,6 +216,8 @@ func openFIFO(t *testing.T, path string, flags int) *os.File {
 	return file
 }
 
+const fifoPollSlice = 5 * time.Millisecond
+
 type fifoReader struct {
 	file *os.File
 	read func(int, []byte) (int, error)
@@ -295,16 +298,14 @@ func (r *fifoReader) pollOnce(fds []unix.PollFd, deadline time.Time, got *fifoOb
 		return os.ErrDeadlineExceeded
 	}
 	got.polls++
-	ready, err := r.poll(fds, int((left+time.Millisecond-1)/time.Millisecond))
+	slice := min(left, fifoPollSlice)
+	_, err := r.poll(fds, int((slice+time.Millisecond-1)/time.Millisecond))
 	got.revents = fds[0].Revents
 	if errors.Is(err, unix.EINTR) {
 		return nil
 	}
 	if err != nil {
 		return err
-	}
-	if ready == 0 {
-		return os.ErrDeadlineExceeded
 	}
 	return nil
 }

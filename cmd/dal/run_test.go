@@ -130,7 +130,8 @@ func executeRecipeFileCase(t *testing.T, entry string) (code int, stdout, stderr
 
 func assertRecipeFileRejected(t *testing.T, runCase recipeFileRun, outcome recipeFileOutcome) {
 	t.Helper()
-	if outcome.code == 0 || len(outcome.got) != 0 || !strings.Contains(outcome.stderr, runCase.path) || !strings.Contains(outcome.stderr, runCase.tc.diagnostic) {
+	shown := strings.ReplaceAll(outcome.stderr, "\\\\", "\\")
+	if outcome.code == 0 || len(outcome.got) != 0 || !strings.Contains(shown, runCase.path) || !strings.Contains(outcome.stderr, runCase.tc.diagnostic) {
 		t.Errorf("want %q error for %s before dispatch; exit = %d, nodes = %q, stdout = %q, stderr = %q", runCase.tc.diagnostic, runCase.path, outcome.code, outcome.got, outcome.stdout, outcome.stderr)
 	}
 }
