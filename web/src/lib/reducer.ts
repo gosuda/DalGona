@@ -15,6 +15,52 @@ import { isPrivateAsk, isToolItem, type ToolItem } from "./verbosity";
 
 export type KnownChildThreads = Readonly<Record<string, readonly string[]>>;
 
+const emptySettled: ReadonlySet<string> = new Set();
+const settledTurns = new WeakMap<TranscriptState, ReadonlySet<string>>();
+
+export function settledTurnIds(state: TranscriptState): ReadonlySet<string> {
+	const recorded = settledTurns.get(state);
+	if (recorded !== undefined) return recorded;
+	const inferred = new Set<string>();
+	if (
+		state.turnId !== null &&
+		state.turnStatus !== null &&
+		state.turnStatus !== "inProgress"
+	) {
+		inferred.add(state.turnId);
+	}
+	if (
+		state.lastOutcomeTurnId !== null &&
+		state.lastOutcomeTurnId !== state.turnId
+	) {
+		inferred.add(state.lastOutcomeTurnId);
+	}
+	for (const item of state.items) {
+		if (item.turnId !== undefined && item.turnId !== state.turnId) {
+			inferred.add(item.turnId);
+		}
+	}
+	return inferred.size > 0 ? inferred : emptySettled;
+}
+
+function withSettled(
+	state: TranscriptState,
+	settled: ReadonlySet<string>,
+): TranscriptState {
+	settledTurns.set(state, settled);
+	return state;
+}
+
+function addSettled(
+	settled: ReadonlySet<string>,
+	turnId: string | null,
+): ReadonlySet<string> {
+	if (turnId === null || settled.has(turnId)) return settled;
+	const next = new Set(settled);
+	next.add(turnId);
+	return next;
+}
+
 export function appendThreadPage(
 	current: readonly ThreadSummary[],
 	page: readonly ThreadSummary[],
@@ -42,21 +88,24 @@ export function recordChildThread(
 }
 
 export function emptyTranscript(threadId: string | null): TranscriptState {
-	return {
-		threadId,
-		turnId: null,
-		turnStatus: null,
-		items: [],
-		itemIndex: new Map(),
-		error: null,
-		plan: null,
-		childThreadIds: [],
-		turnStartedAtMs: null,
-		turnReview: null,
-		consecutiveVerificationFailures: 0,
-		lastTurnVerified: false,
-		lastOutcomeTurnId: null,
-	};
+	return withSettled(
+		{
+			threadId,
+			turnId: null,
+			turnStatus: null,
+			items: [],
+			itemIndex: new Map(),
+			error: null,
+			plan: null,
+			childThreadIds: [],
+			turnStartedAtMs: null,
+			turnReview: null,
+			consecutiveVerificationFailures: 0,
+			lastTurnVerified: false,
+			lastOutcomeTurnId: null,
+		},
+		emptySettled,
+	);
 }
 
 function hasFailedCommand(
@@ -157,7 +206,14 @@ export function transcriptForThread(
 		lastTurnVerified: false,
 		lastOutcomeTurnId: null,
 	};
-	for (const turn of thread.turns) {
+	const settled = new Set<string>();
+	const lastTurnIndex = thread.turns.length - 1;
+	for (let index = 0; index < thread.turns.length; index += 1) {
+		const turn = thread.turns[index];
+		if (turn === undefined) continue;
+		if (index < lastTurnIndex || turn.status !== "inProgress") {
+			settled.add(turn.id);
+		}
 		turnId = turn.id;
 		turnStatus = turn.status;
 		turnStartedAtMs = turn.startedAtMs ?? null;
@@ -186,19 +242,22 @@ export function transcriptForThread(
 		);
 	}
 	const preserved: readonly string[] = knownChildren[thread.summary.id] ?? [];
-	return {
-		threadId: thread.summary.id,
-		turnId,
-		turnStatus,
-		items,
-		itemIndex: buildItemIndex(items),
-		error,
-		plan: null,
-		childThreadIds: [...preserved],
-		turnStartedAtMs,
-		turnReview: null,
-		...outcome,
-	};
+	return withSettled(
+		{
+			threadId: thread.summary.id,
+			turnId,
+			turnStatus,
+			items,
+			itemIndex: buildItemIndex(items),
+			error,
+			plan: null,
+			childThreadIds: [...preserved],
+			turnStartedAtMs,
+			turnReview: null,
+			...outcome,
+		},
+		settled.size > 0 ? settled : emptySettled,
+	);
 }
 
 function buildItemIndex(
@@ -520,6 +579,7 @@ export function reduceNotification(
 	state: TranscriptState,
 	notification: AppNotification,
 ): TranscriptState {
+	const settled = settledTurnIds(state);
 	switch (notification.type) {
 		case "threadStarted": {
 			if (
@@ -530,7 +590,10 @@ export function reduceNotification(
 			}
 			const rebuilt = transcriptForThread(notification.thread);
 			if (state.threadId !== null && state.threadId === rebuilt.threadId) {
-				return { ...rebuilt, childThreadIds: [...state.childThreadIds] };
+				return withSettled(
+					{ ...rebuilt, childThreadIds: [...state.childThreadIds] },
+					settledTurnIds(rebuilt),
+				);
 			}
 			return rebuilt;
 		}
@@ -548,48 +611,81 @@ export function reduceNotification(
 			if (state.childThreadIds.includes(notification.childId)) {
 				return state;
 			}
-			return {
-				...state,
-				childThreadIds: [...state.childThreadIds, notification.childId],
-			};
+			return withSettled(
+				{
+					...state,
+					childThreadIds: [...state.childThreadIds, notification.childId],
+				},
+				settled,
+			);
 		}
 		case "plan": {
 			if (!sameThread(state, notification.threadId)) {
 				return state;
 			}
+			if (
+				settled.has(notification.turnId) &&
+				state.turnId !== null &&
+				state.turnId !== notification.turnId
+			) {
+				return state;
+			}
 			const { turnId, explanation, steps } = notification;
-			return { ...state, plan: { turnId, explanation, steps } };
+			return withSettled(
+				{ ...state, plan: { turnId, explanation, steps } },
+				settled,
+			);
 		}
 		case "turnStarted": {
 			if (!sameThread(state, notification.threadId)) {
 				return state;
 			}
 			if (
-				state.turnId === notification.turn.id &&
-				state.turnStatus !== null &&
-				state.turnStatus !== "inProgress"
+				settled.has(notification.turn.id) ||
+				(state.turnId === notification.turn.id &&
+					state.turnStatus !== null &&
+					state.turnStatus !== "inProgress")
 			) {
 				return state;
 			}
-			return {
-				...state,
-				turnId: notification.turn.id,
-				turnStatus: notification.turn.status,
-				error: notification.turn.error,
-				plan: state.plan?.turnId === notification.turn.id ? state.plan : null,
-				turnStartedAtMs:
-					notification.turn.startedAtMs ??
-					turnStart(state, notification.turn.id),
-				turnReview:
-					state.turnId === notification.turn.id ? state.turnReview : null,
-				lastTurnVerified:
-					notification.turn.status === "inProgress"
-						? false
-						: state.lastTurnVerified,
-			};
+			let nextSettled =
+				state.turnId !== null && state.turnId !== notification.turn.id
+					? addSettled(settled, state.turnId)
+					: settled;
+			if (notification.turn.status !== "inProgress") {
+				nextSettled = addSettled(nextSettled, notification.turn.id);
+			}
+			return withSettled(
+				{
+					...state,
+					turnId: notification.turn.id,
+					turnStatus: notification.turn.status,
+					error: notification.turn.error,
+					plan:
+						state.plan?.turnId === notification.turn.id ? state.plan : null,
+					turnStartedAtMs:
+						notification.turn.startedAtMs ??
+						turnStart(state, notification.turn.id),
+					turnReview:
+						state.turnId === notification.turn.id ? state.turnReview : null,
+					lastTurnVerified:
+						notification.turn.status === "inProgress"
+							? false
+							: state.lastTurnVerified,
+				},
+				nextSettled,
+			);
 		}
 		case "turnCompleted": {
 			if (!sameThread(state, notification.threadId)) {
+				return state;
+			}
+			if (
+				settled.has(notification.turn.id) ||
+				(state.turnStatus === "inProgress" &&
+					state.turnId !== null &&
+					state.turnId !== notification.turn.id)
+			) {
 				return state;
 			}
 			const review =
@@ -600,17 +696,28 @@ export function reduceNotification(
 				notification.turn.status,
 				review,
 			);
-			return {
-				...state,
-				turnId: notification.turn.id,
-				turnStatus: notification.turn.status,
-				error: notification.turn.error,
-				plan: state.plan?.turnId === notification.turn.id ? state.plan : null,
-				turnStartedAtMs:
-					notification.turn.startedAtMs ??
-					turnStart(state, notification.turn.id),
-				...outcome,
-			};
+			let nextSettled =
+				state.turnId !== null && state.turnId !== notification.turn.id
+					? addSettled(settled, state.turnId)
+					: settled;
+			if (notification.turn.status !== "inProgress") {
+				nextSettled = addSettled(nextSettled, notification.turn.id);
+			}
+			return withSettled(
+				{
+					...state,
+					turnId: notification.turn.id,
+					turnStatus: notification.turn.status,
+					error: notification.turn.error,
+					plan:
+						state.plan?.turnId === notification.turn.id ? state.plan : null,
+					turnStartedAtMs:
+						notification.turn.startedAtMs ??
+						turnStart(state, notification.turn.id),
+					...outcome,
+				},
+				nextSettled,
+			);
 		}
 		case "itemStarted":
 		case "itemCompleted": {
@@ -624,16 +731,32 @@ export function reduceNotification(
 				notification.type,
 			);
 			if (updated === null) return state;
-			return {
-				...state,
-				...updated,
-				turnId: notification.turnId,
-				turnStartedAtMs: turnStart(state, notification.turnId),
-				consecutiveVerificationFailures: compacted
-					? 0
-					: state.consecutiveVerificationFailures,
-				lastTurnVerified: compacted ? false : state.lastTurnVerified,
-			};
+			const keepActive =
+				settled.has(notification.turnId) &&
+				state.turnId !== null &&
+				state.turnId !== notification.turnId;
+			const nextTurnId = keepActive ? state.turnId : notification.turnId;
+			const nextSettled =
+				!keepActive &&
+				state.turnId !== null &&
+				state.turnId !== notification.turnId
+					? addSettled(settled, state.turnId)
+					: settled;
+			return withSettled(
+				{
+					...state,
+					...updated,
+					turnId: nextTurnId,
+					turnStartedAtMs: keepActive
+						? state.turnStartedAtMs
+						: turnStart(state, notification.turnId),
+					consecutiveVerificationFailures: compacted
+						? 0
+						: state.consecutiveVerificationFailures,
+					lastTurnVerified: compacted ? false : state.lastTurnVerified,
+				},
+				nextSettled,
+			);
 		}
 		case "delta": {
 			if (!sameThread(state, notification.threadId)) {
@@ -641,16 +764,43 @@ export function reduceNotification(
 			}
 			const updated = applyDelta(state, notification);
 			if (updated === state) return state;
-			return {
-				...updated,
-				turnId: notification.turnId,
-				turnStartedAtMs: turnStart(state, notification.turnId),
-			};
+			const keepActive =
+				settled.has(notification.turnId) &&
+				state.turnId !== null &&
+				state.turnId !== notification.turnId;
+			const nextTurnId = keepActive ? state.turnId : notification.turnId;
+			const nextSettled =
+				!keepActive &&
+				state.turnId !== null &&
+				state.turnId !== notification.turnId
+					? addSettled(settled, state.turnId)
+					: settled;
+			return withSettled(
+				{
+					...updated,
+					turnId: nextTurnId,
+					turnStartedAtMs: keepActive
+						? state.turnStartedAtMs
+						: turnStart(state, notification.turnId),
+				},
+				nextSettled,
+			);
 		}
 		case "error": {
 			if (!sameThread(state, notification.threadId)) {
 				return state;
 			}
+			if (
+				settled.has(notification.turnId) &&
+				state.turnId !== null &&
+				state.turnId !== notification.turnId
+			) {
+				return state;
+			}
+			const nextSettled =
+				state.turnId !== null && state.turnId !== notification.turnId
+					? addSettled(settled, state.turnId)
+					: settled;
 			const outcome = notification.willRetry
 				? {
 						consecutiveVerificationFailures:
@@ -664,25 +814,29 @@ export function reduceNotification(
 						"failed",
 						state.turnReview,
 					);
-			return {
-				...state,
-				turnId: notification.turnId,
-				turnStartedAtMs: turnStart(state, notification.turnId),
-				turnStatus: notification.willRetry ? state.turnStatus : "failed",
-				error: notification.message,
-				...outcome,
-			};
+			return withSettled(
+				{
+					...state,
+					turnId: notification.turnId,
+					turnStartedAtMs: turnStart(state, notification.turnId),
+					turnStatus: notification.willRetry ? state.turnStatus : "failed",
+					error: notification.message,
+					...outcome,
+				},
+				nextSettled,
+			);
 		}
 		case "toolJudged": {
 			if (!sameThread(state, notification.threadId)) {
 				return state;
 			}
-			return withToolReview(
+			const updated = withToolReview(
 				state,
 				notification.itemId,
 				notification.turnId,
 				notification.review,
 			);
+			return updated === state ? state : withSettled(updated, settled);
 		}
 		case "turnJudged": {
 			if (
@@ -696,7 +850,7 @@ export function reduceNotification(
 				turnReview: notification.review,
 			};
 			if (state.turnStatus !== "completed") {
-				return base;
+				return withSettled(base, settled);
 			}
 			const failed =
 				hasFailedCommand(state.items, notification.turnId) ||
@@ -705,23 +859,29 @@ export function reduceNotification(
 				const alreadyFailed =
 					hasFailedCommand(state.items, notification.turnId) ||
 					reviewFailed(state.turnReview);
-				return {
-					...base,
-					consecutiveVerificationFailures: alreadyFailed
-						? state.consecutiveVerificationFailures
-						: state.consecutiveVerificationFailures + 1,
-					lastTurnVerified: false,
-					lastOutcomeTurnId: notification.turnId,
-				};
+				return withSettled(
+					{
+						...base,
+						consecutiveVerificationFailures: alreadyFailed
+							? state.consecutiveVerificationFailures
+							: state.consecutiveVerificationFailures + 1,
+						lastTurnVerified: false,
+						lastOutcomeTurnId: notification.turnId,
+					},
+					settled,
+				);
 			}
-			return {
-				...base,
-				consecutiveVerificationFailures: 0,
-				lastTurnVerified:
-					hasPassedCommand(state.items, notification.turnId) ||
-					notification.review.verdict === "clean",
-				lastOutcomeTurnId: notification.turnId,
-			};
+			return withSettled(
+				{
+					...base,
+					consecutiveVerificationFailures: 0,
+					lastTurnVerified:
+						hasPassedCommand(state.items, notification.turnId) ||
+						notification.review.verdict === "clean",
+					lastOutcomeTurnId: notification.turnId,
+				},
+				settled,
+			);
 		}
 		default:
 			return state;
@@ -744,6 +904,7 @@ export function applyOpenThreadNotification(
 	state: OpenThreadState,
 	notification: AppNotification,
 ): OpenThreadUpdate {
+	const previouslySettled = settledTurnIds(state.transcript);
 	const transcript = reduceNotification(state.transcript, notification);
 	const knownChildren =
 		notification.type === "childSpawned"
@@ -756,8 +917,176 @@ export function applyOpenThreadNotification(
 	const sendFollowup =
 		notification.type === "turnCompleted" &&
 		notification.threadId === state.activeThreadId &&
-		notification.turn.status === "completed";
+		notification.turn.status === "completed" &&
+		transcript !== state.transcript &&
+		!previouslySettled.has(notification.turn.id) &&
+		transcript.turnId === notification.turn.id &&
+		transcript.turnStatus === "completed";
 	return { transcript, knownChildren, sendFollowup };
+}
+
+export interface SnapshotMergeResult {
+	readonly transcript: TranscriptState;
+	readonly sendFollowup: boolean;
+}
+
+function unseenDeltaSuffix(
+	snapshotText: string,
+	deltas: readonly string[],
+): string {
+	for (let count = deltas.length; count > 0; count -= 1) {
+		const prefix = deltas.slice(0, count).join("");
+		if (prefix !== "" && snapshotText.endsWith(prefix)) {
+			return deltas.slice(count).join("");
+		}
+	}
+	return deltas.join("");
+}
+
+function reconcileStreamingItem(
+	snapshotItem: TranscriptItem,
+	liveItem: TranscriptItem,
+	sawStart: boolean,
+	deltas: readonly string[],
+): TranscriptItem {
+	if (finishedStream(snapshotItem)) return snapshotItem;
+	if (finishedStream(liveItem)) return liveItem;
+	if (
+		(snapshotItem.kind === "agentMessage" &&
+			liveItem.kind === "agentMessage") ||
+		(snapshotItem.kind === "reasoning" && liveItem.kind === "reasoning")
+	) {
+		if (sawStart) {
+			return snapshotItem.text.length > liveItem.text.length &&
+				snapshotItem.text.startsWith(liveItem.text)
+				? snapshotItem
+				: liveItem;
+		}
+		if (deltas.length === 0) return snapshotItem;
+		const suffix = unseenDeltaSuffix(snapshotItem.text, deltas);
+		return suffix === ""
+			? snapshotItem
+			: { ...snapshotItem, text: snapshotItem.text + suffix };
+	}
+	if (
+		snapshotItem.kind === "commandExecution" &&
+		liveItem.kind === "commandExecution"
+	) {
+		if (sawStart) {
+			return snapshotItem.output.length > liveItem.output.length &&
+				snapshotItem.output.startsWith(liveItem.output)
+				? snapshotItem
+				: liveItem;
+		}
+		if (deltas.length === 0) return snapshotItem;
+		const suffix = unseenDeltaSuffix(snapshotItem.output, deltas);
+		return suffix === ""
+			? snapshotItem
+			: liveCommand(snapshotItem, snapshotItem.output + suffix);
+	}
+	return liveItem;
+}
+
+export function mergeTranscriptSnapshot(
+	snapshot: TranscriptState,
+	notifications: readonly AppNotification[],
+	alreadySettled: ReadonlySet<string> = emptySettled,
+): SnapshotMergeResult {
+	if (notifications.length === 0 || snapshot.threadId === null) {
+		return { transcript: snapshot, sendFollowup: false };
+	}
+	const startedKeys = new Set<string>();
+	const deltasByKey = new Map<string, string[]>();
+	let live = emptyTranscript(snapshot.threadId);
+	for (const notification of notifications) {
+		live = reduceNotification(live, notification);
+		if (notification.type === "itemStarted") {
+			startedKeys.add(itemKey(notification.turnId, notification.item.id));
+		} else if (notification.type === "delta") {
+			const key = itemKey(notification.turnId, notification.itemId);
+			const bucket = deltasByKey.get(key);
+			if (bucket === undefined) {
+				deltasByKey.set(key, [notification.delta]);
+			} else {
+				bucket.push(notification.delta);
+			}
+		}
+	}
+	const liveByKey = new Map<string, TranscriptItem>();
+	for (const item of live.items) {
+		liveByKey.set(itemKey(item.turnId, item.id), item);
+	}
+	const reconciledKeys = new Set<string>();
+	let mergedItems: TranscriptItem[] | null = null;
+	for (let index = 0; index < snapshot.items.length; index += 1) {
+		const entry = snapshot.items[index];
+		if (entry === undefined) continue;
+		const key = itemKey(entry.turnId, entry.id);
+		const liveEntry = liveByKey.get(key);
+		if (liveEntry === undefined) continue;
+		reconciledKeys.add(key);
+		const reconciled = reconcileStreamingItem(
+			entry,
+			liveEntry,
+			startedKeys.has(key),
+			deltasByKey.get(key) ?? [],
+		);
+		if (reconciled !== entry) {
+			mergedItems ??= snapshot.items.slice();
+			if (entry.kind === reconciled.kind) {
+				occurrences.set(reconciled, itemOccurrence(entry));
+			}
+			mergedItems[index] = reconciled;
+		}
+	}
+	let current =
+		mergedItems === null
+			? snapshot
+			: withSettled(
+					{
+						...snapshot,
+						items: mergedItems,
+						itemIndex: buildItemIndex(mergedItems),
+					},
+					settledTurnIds(snapshot),
+				);
+	let sawNewCompletion = false;
+	for (const notification of notifications) {
+		if (
+			notification.type === "itemStarted" ||
+			notification.type === "itemCompleted"
+		) {
+			const key = itemKey(notification.turnId, notification.item.id);
+			if (reconciledKeys.has(key)) continue;
+		} else if (notification.type === "delta") {
+			const key = itemKey(notification.turnId, notification.itemId);
+			if (reconciledKeys.has(key)) continue;
+		}
+		const beforeSettled = settledTurnIds(current);
+		const next = reduceNotification(current, notification);
+		if (
+			notification.type === "turnCompleted" &&
+			notification.threadId === snapshot.threadId &&
+			notification.turn.status === "completed" &&
+			next !== current &&
+			!beforeSettled.has(notification.turn.id) &&
+			!alreadySettled.has(notification.turn.id)
+		) {
+			sawNewCompletion = true;
+		}
+		current = next;
+	}
+	if (alreadySettled.size > 0) {
+		let combined = settledTurnIds(current);
+		for (const turnId of alreadySettled) {
+			combined = addSettled(combined, turnId);
+		}
+		current = withSettled(current, combined);
+	}
+	return {
+		transcript: current,
+		sendFollowup: sawNewCompletion && current.turnStatus !== "inProgress",
+	};
 }
 
 export function itemKey(turnId: string | undefined, itemId: string): string {
