@@ -117,7 +117,7 @@ function savePosition(): () => void {
 	}
 	const range = row ? visibleCharacter(row, top) : null;
 	const offset = (range ?? row)?.getBoundingClientRect().top ?? top;
-	const key = row?.dataset["entryKey"];
+	const key = row?.dataset.entryKey;
 	return () => {
 		const target = readingSurface();
 		if (!target.owner) return;
@@ -130,10 +130,10 @@ function savePosition(): () => void {
 			return;
 		}
 		const item =
-			row?.isConnected && row.dataset["entryKey"] === key
+			row?.isConnected && row.dataset.entryKey === key
 				? row
 				: Array.from(target.rows ?? []).find(
-						(entry) => entry.dataset["entryKey"] === key,
+						(entry) => entry.dataset.entryKey === key,
 					);
 		if (!item) {
 			announcement =
@@ -299,7 +299,7 @@ function openFileSource(source: {
 	const key = transcriptEntryKey(item, index);
 	const row = Array.from(
 		document.querySelectorAll<HTMLElement>("#transcript [data-entry-key]"),
-	).find((entry) => entry.dataset["entryKey"] === key);
+	).find((entry) => entry.dataset.entryKey === key);
 	if (!row) return false;
 	filesSheetSuspended = sheet !== null;
 	fileReturn = saveReader();
