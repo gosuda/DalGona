@@ -242,6 +242,32 @@ func TestApplyPatchesAtomicStillRejectsConflictingPatchesUntouched(t *testing.T)
 	}
 }
 
+func TestSnapshotTreeCommitCapturesIgnoredTrackedUnmergedPath(t *testing.T) {
+	t.Parallel()
+	dir := initIgnoredTrackedRepo(t)
+	baseBranch := strings.TrimSpace(runTestGit(t, dir, "branch", "--show-current"))
+	runTestGit(t, dir, "checkout", "-b", "side")
+	writeWorktreeFile(t, dir, "tracked.secret", "side\n")
+	runTestGit(t, dir, "add", "tracked.secret")
+	runTestGit(t, dir, "commit", "-m", "side")
+	runTestGit(t, dir, "checkout", baseBranch)
+	writeWorktreeFile(t, dir, "tracked.secret", "base-edit\n")
+	runTestGit(t, dir, "add", "tracked.secret")
+	runTestGit(t, dir, "commit", "-m", "base edit")
+	mergeCmd := exec.CommandContext(t.Context(), "git", "merge", "side")
+	mergeCmd.Dir = dir
+	_ = mergeCmd.Run()
+	writeWorktreeFile(t, dir, "tracked.secret", "live-conflict-bytes\n")
+
+	commitSHA, err := SnapshotTreeCommit(t.Context(), dir, t.TempDir())
+	if err != nil {
+		t.Fatalf("SnapshotTreeCommit: %v", err)
+	}
+	if got := runTestGit(t, dir, "show", commitSHA+":tracked.secret"); got != "live-conflict-bytes\n" {
+		t.Fatalf("snapshot tracked.secret = %q, want live conflict bytes", got)
+	}
+}
+
 func TestSnapshotTreeCommitCapturesLiveBytesDespiteUnmergedPath(t *testing.T) {
 	t.Parallel()
 	dir := initIgnoredTrackedRepo(t)

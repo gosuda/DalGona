@@ -149,6 +149,9 @@ func prepareSnapshotIndexEntries(ctx context.Context, repoDir string, env []stri
 		if _, removeErr := gitRunInput(ctx, repoDir, env, joinGitZ(unmerged), "update-index", "--force-remove", "-z", "--stdin"); removeErr != nil {
 			return removeErr
 		}
+		if readdErr := readdPresentUnmergedPaths(ctx, repoDir, env, unmerged); readdErr != nil {
+			return readdErr
+		}
 	}
 	if len(stageZero) == 0 {
 		return nil
@@ -158,6 +161,22 @@ func prepareSnapshotIndexEntries(ctx context.Context, repoDir string, env []stri
 		return err
 	}
 	_, err = gitRunInput(ctx, repoDir, env, paths, "update-index", "--no-skip-worktree", "-z", "--stdin")
+	return err
+}
+
+func readdPresentUnmergedPaths(ctx context.Context, repoDir string, env []string, unmerged [][]byte) error {
+	var present [][]byte
+	for _, path := range unmerged {
+		if _, err := os.Lstat(filepath.Join(repoDir, string(path))); err == nil {
+			present = append(present, path)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("scripthost: stat unmerged path: %w", err)
+		}
+	}
+	if len(present) == 0 {
+		return nil
+	}
+	_, err := gitRunInput(ctx, repoDir, env, joinGitZ(present), "update-index", "--add", "-z", "--stdin")
 	return err
 }
 
