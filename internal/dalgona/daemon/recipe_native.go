@@ -368,6 +368,7 @@ func compileRecipeParams(target, cwd string, params rpc.RecipeRunParams) (script
 	}
 	input.Recipe = name
 	input.Source = src
+	input.ExplicitSource = true
 	return scripthost.Compile(input)
 }
 
