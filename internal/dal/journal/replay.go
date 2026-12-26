@@ -157,7 +157,7 @@ func (s *replayScanner) overlongErr(hadNL bool) error {
 	if !hadNL && (s.cursor.openTail || s.cutShort(false, io.EOF)) {
 		return nil
 	}
-	return &DamageError{Session: s.cursor.session, Seq: s.cursor.seq}
+	return errLineTooLong
 }
 
 func (s *replayScanner) cutShort(hadNL bool, readErr error) bool {

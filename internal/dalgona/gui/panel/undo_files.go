@@ -4,6 +4,7 @@ package panel
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 
@@ -60,6 +61,10 @@ func (u *undoFilesPanel) settle(s *scene) {
 		res, err := decodeCall[rpc.UndoFilesResult](v)
 		if err != nil {
 			u.applyErr = err.Error()
+			if strings.Contains(u.applyErr, "preview turn no longer matches") && !u.preview.running() {
+				u.loaded = false
+				u.loadPreview(s)
+			}
 			s.announce(platform.AnnounceFailure, u.applyErr)
 			return
 		}
@@ -75,8 +80,13 @@ func (u *undoFilesPanel) handleClicks(gtx layout.Context, s *scene) {
 	}
 	if u.restoreBtn.Clicked(gtx) && u.loaded && len(u.data.Files) > 0 && !u.apply.running() && !u.restored {
 		u.applyErr = ""
+		expectedTurnID := u.data.TurnID
 		u.apply.startCall(s, func(id state.CallID) state.Call {
-			return state.UndoFilesCall(id, u.thread.Endpoint, rpc.UndoFilesParams{ThreadID: u.thread.Thread, DryRun: false})
+			return state.UndoFilesCall(id, u.thread.Endpoint, rpc.UndoFilesParams{
+				ThreadID:       u.thread.Thread,
+				ExpectedTurnID: expectedTurnID,
+				DryRun:         false,
+			})
 		})
 	}
 }
@@ -136,7 +146,11 @@ func (u *undoFilesPanel) body(s *scene) []layout.Widget {
 	}
 	out = append(out, s.legend(heading))
 	for _, f := range u.data.Files {
-		out = append(out, s.code(fmt.Sprintf("%s · %s", f.Path, shortSHA(f.RestoredSHA))))
+		line := fmt.Sprintf("%s · %s", f.Path, shortSHA(f.RestoredSHA))
+		if f.DefaultMode {
+			line += " · mode 0644 (default)"
+		}
+		out = append(out, s.code(line))
 	}
 	return out
 }

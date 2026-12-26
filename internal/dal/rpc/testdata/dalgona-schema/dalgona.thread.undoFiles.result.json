@@ -24,6 +24,9 @@
           },
           "restoredSha": {
             "type": "string"
+          },
+          "defaultMode": {
+            "type": "boolean"
           }
         }
       }

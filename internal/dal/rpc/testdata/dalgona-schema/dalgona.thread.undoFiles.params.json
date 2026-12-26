@@ -9,6 +9,9 @@
     "threadId": {
       "type": "string"
     },
+    "expectedTurnId": {
+      "type": "string"
+    },
     "dryRun": {
       "type": "boolean"
     }

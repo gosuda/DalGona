@@ -68,6 +68,9 @@ func validateFileChanges(files []FileChange) error {
 		if file.Path == "" {
 			return fmt.Errorf("files[%d]: path must not be empty", i)
 		}
+		if file.PreMode > 0o777 {
+			return fmt.Errorf("files[%d]: pre_mode exceeds 0777", i)
+		}
 		if err := optionalSHA("pre_sha", file.PreSHA); err != nil {
 			return fmt.Errorf("files[%d]: %w", i, err)
 		}

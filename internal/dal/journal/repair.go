@@ -546,19 +546,19 @@ func stageMirrorSuffix(scan *scanState, start, end uint64, fetch rowFetcher) (bo
 }
 
 func repairDamagedLineWith(scan *scanState, start uint64, si *sessIndex, fetch rowFetcher) error {
-	corruptBudget := uint64(0)
-	if si != nil && si.head >= start {
-		ok, err := stageMirrorSuffix(scan, start, si.head, fetch)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			scan.damagedSeq = start
-			return nil
-		}
-		corruptBudget = si.head - start + 1
+	if si == nil || si.head < start {
+		scan.damagedSeq = start
+		return nil
 	}
-	reconcileTail(scan, start, corruptBudget)
+	ok, err := stageMirrorSuffix(scan, start, si.head, fetch)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		scan.damagedSeq = start
+		return nil
+	}
+	reconcileTail(scan, start, si.head-start+1)
 	return nil
 }
 

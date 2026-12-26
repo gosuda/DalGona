@@ -33,7 +33,7 @@ func TestUndoFilesRestoresPurePatchTurnAndSupportsDryRun(t *testing.T) {
 	h.submit(thread, "update a and b")
 	h.waitIdle(thread)
 
-	dry, err := thread.UndoFiles(t.Context(), true)
+	dry, err := thread.UndoFiles(t.Context(), "", true)
 	if err != nil {
 		t.Fatalf("dry-run UndoFiles: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestUndoFilesRestoresPurePatchTurnAndSupportsDryRun(t *testing.T) {
 	}
 	assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "alpha two\n")
 
-	res, err := thread.UndoFiles(t.Context(), false)
+	res, err := thread.UndoFiles(t.Context(), dry.TurnID, false)
 	if err != nil {
 		t.Fatalf("UndoFiles: %v", err)
 	}
@@ -74,9 +74,13 @@ func TestUndoFilesNegativeControl4RefusesDriftedFileAtomically(t *testing.T) {
 	h.submit(thread, "edit a and b")
 	h.waitIdle(thread)
 
+	dry, err := thread.UndoFiles(t.Context(), "", true)
+	if err != nil {
+		t.Fatalf("dry-run UndoFiles: %v", err)
+	}
 	h.write("b.txt", "externally drifted\n")
 
-	_, err := thread.UndoFiles(t.Context(), false)
+	_, err = thread.UndoFiles(t.Context(), dry.TurnID, false)
 	if !errors.Is(err, ErrUndoFileDrift) {
 		t.Fatalf("UndoFiles err = %v, want ErrUndoFileDrift", err)
 	}
@@ -101,7 +105,7 @@ func TestUndoFilesNegativeControl4RefusesWhenExecRan(t *testing.T) {
 	h.submit(thread, "patch and run exec")
 	h.waitIdle(thread)
 
-	_, err := thread.UndoFiles(t.Context(), false)
+	_, err := thread.UndoFiles(t.Context(), lastTurnID(t, thread), false)
 	if !errors.Is(err, ErrUndoExecRan) {
 		t.Fatalf("UndoFiles err = %v, want ErrUndoExecRan", err)
 	}
@@ -126,7 +130,7 @@ func TestUndoFilesFailsClosedWhenPreBlobWasSecretMasked(t *testing.T) {
 	h.submit(thread, "edit secret file")
 	h.waitIdle(thread)
 
-	_, err = thread.UndoFiles(t.Context(), false)
+	_, err = thread.UndoFiles(t.Context(), lastTurnID(t, thread), false)
 	if !errors.Is(err, ErrUndoMissingPreImage) {
 		t.Fatalf("UndoFiles err = %v, want ErrUndoMissingPreImage", err)
 	}
@@ -150,7 +154,7 @@ func TestUndoFilesSkipsCreateThenDeleteNoopInSameTurn(t *testing.T) {
 	h.submit(thread, "edit a and create then delete scratch")
 	h.waitIdle(thread)
 
-	res, err := thread.UndoFiles(t.Context(), false)
+	res, err := thread.UndoFiles(t.Context(), lastTurnID(t, thread), false)
 	if err != nil {
 		t.Fatalf("UndoFiles: %v", err)
 	}
@@ -175,7 +179,7 @@ func TestUndoFilesReturnsNothingWhenOnlyCreateThenDelete(t *testing.T) {
 	h.submit(thread, "create then delete scratch")
 	h.waitIdle(thread)
 
-	if _, err := thread.UndoFiles(t.Context(), false); !errors.Is(err, ErrUndoNothing) {
+	if _, err := thread.UndoFiles(t.Context(), lastTurnID(t, thread), false); !errors.Is(err, ErrUndoNothing) {
 		t.Fatalf("UndoFiles err = %v, want ErrUndoNothing", err)
 	}
 }
@@ -264,10 +268,11 @@ func TestUndoFilesBlocksConcurrentSubmitDuringApply(t *testing.T) {
 	h.submit(thread, "update a")
 	h.waitIdle(thread)
 
+	turnID := lastTurnID(t, thread)
 	hookActive = true
 	undoErr := make(chan error, 1)
 	go func() {
-		_, err := thread.UndoFiles(t.Context(), false)
+		_, err := thread.UndoFiles(t.Context(), turnID, false)
 		undoErr <- err
 	}()
 	select {
@@ -321,8 +326,9 @@ func TestUndoFilesPartialFailureRollsBackModifiedAndRemovedFiles(t *testing.T) {
 	h.submit(thread, "edit a create b edit c")
 	h.waitIdle(thread)
 
+	turnID := lastTurnID(t, thread)
 	failWrite = true
-	_, err := thread.UndoFiles(t.Context(), false)
+	_, err := thread.UndoFiles(t.Context(), turnID, false)
 	if err == nil {
 		t.Fatal("UndoFiles succeeded despite injected write failure")
 	}
@@ -352,7 +358,7 @@ func TestUndoFilesRefusesDamagedThreadWithValidEditPrefix(t *testing.T) {
 	defer closeThread(t, resumed)
 
 	for _, dryRun := range []bool{true, false} {
-		_, err := resumed.UndoFiles(t.Context(), dryRun)
+		_, err := resumed.UndoFiles(t.Context(), "turn-1", dryRun)
 		if !errors.Is(err, ErrDamaged) {
 			t.Fatalf("UndoFiles(dryRun=%v) err = %v, want ErrDamaged", dryRun, err)
 		}
@@ -361,4 +367,17 @@ func TestUndoFilesRefusesDamagedThreadWithValidEditPrefix(t *testing.T) {
 		}
 	}
 	assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "after-a\n")
+}
+
+func lastTurnID(t *testing.T, thread *Thread) string {
+	t.Helper()
+	v, err := thread.view(t.Context())
+	if err != nil {
+		t.Fatalf("thread.view: %v", err)
+	}
+	turnID, _, ok := lastCompletedTurnEvents(v.records)
+	if !ok {
+		t.Fatal("no completed turn found")
+	}
+	return turnID
 }
