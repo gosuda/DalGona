@@ -59,6 +59,17 @@ func TestConflictingOrUnnamedToolFragmentsFailWithoutEmittingCalls(t *testing.T)
 	}
 }
 
+func TestToolOnlyUsageStaysPendingUntilCallsEmit(t *testing.T) {
+	t.Parallel()
+	sse := "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-1\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":1}}\n\n" +
+		"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\",\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":12}}]}\n\n" +
+		"data: [DONE]\n\n"
+	summary, usageEvents := collectChatUsageEvents(t, sse)
+	if summary.failure != nil || summary.stop != "toolUse" || usageEvents != 1 || summary.usage != (model.Usage{Input: 100, Output: 12}) {
+		t.Fatalf("summary=%+v usageEvents=%d", summary, usageEvents)
+	}
+}
+
 func TestInterleavedLateIdentifiedAndFreeformToolFragments(t *testing.T) {
 	t.Parallel()
 	sse := "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"path\\\":\"}},{\"index\":1,\"id\":\"call-2\",\"function\":{\"name\":\"search\",\"arguments\":\"{\\\"q\\\":\"}}]}}]}\n\n" +

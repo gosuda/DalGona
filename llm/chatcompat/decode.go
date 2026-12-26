@@ -22,6 +22,7 @@ type responseState struct {
 	freeform        map[string]bool
 	pendingUsage    model.Usage
 	hasPendingUsage bool
+	usageCommitted  bool
 	sawTool         bool
 	sawContent      bool
 	done            bool
@@ -122,7 +123,7 @@ func (s *responseState) dispatch(value responseEvent) error {
 }
 
 func (s *responseState) recordUsage(u model.Usage) {
-	if s.sawContent || s.sawTool {
+	if s.usageCommitted {
 		s.stream.Emit(u)
 		return
 	}
@@ -137,14 +138,19 @@ func (s *responseState) flushPendingUsage() {
 	}
 }
 
+func (s *responseState) commitUsage() {
+	s.usageCommitted = true
+	s.flushPendingUsage()
+}
+
 func (s *responseState) handleChoice(choice choice) error {
 	if choice.Delta.Content != "" {
-		s.flushPendingUsage()
+		s.commitUsage()
 		s.sawContent = true
 		s.stream.Emit(model.TextDelta{Text: choice.Delta.Content})
 	}
 	if reasoning := choice.Delta.reasoning(); reasoning != "" {
-		s.flushPendingUsage()
+		s.commitUsage()
 		s.sawContent = true
 		s.stream.Emit(model.ReasoningDelta{Text: reasoning})
 	}
@@ -294,7 +300,7 @@ func (s *responseState) emitCalls() error {
 		}
 	}
 	if len(s.order) != 0 {
-		s.flushPendingUsage()
+		s.commitUsage()
 	}
 	for _, index := range s.order {
 		s.stream.Emit(*s.calls[index])
