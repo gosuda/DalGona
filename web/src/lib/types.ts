@@ -874,6 +874,8 @@ export interface BtwAskResult {
 export interface UndoFileEntry {
 	readonly path: string;
 	readonly restoredSha: string;
+	readonly restoredMode?: string;
+	readonly modeFallback?: boolean;
 }
 
 export interface UndoFilesResult {

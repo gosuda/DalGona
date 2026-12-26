@@ -230,18 +230,28 @@ func scanCleanReader(sid string, r io.Reader, si *sessIndex) (reconcileResult, b
 			}
 			prev = next
 		}
-		if readErr == nil {
-			continue
+		done, clean, err := scanCleanReadResult(readErr)
+		if !clean {
+			return empty, false, err
 		}
-		if errors.Is(readErr, io.EOF) {
+		if done {
 			break
 		}
-		if errors.Is(readErr, errLineTooLong) {
-			return empty, false, nil
-		}
-		return empty, false, readErr
 	}
 	return cleanResult(sid, si, seq, prev)
+}
+
+func scanCleanReadResult(readErr error) (bool, bool, error) {
+	if readErr == nil {
+		return false, true, nil
+	}
+	if errors.Is(readErr, io.EOF) {
+		return true, true, nil
+	}
+	if errors.Is(readErr, errLineTooLong) {
+		return true, false, nil
+	}
+	return true, false, readErr
 }
 
 func cleanResult(sid string, si *sessIndex, seq uint64, prev string) (reconcileResult, bool, error) {
@@ -406,63 +416,85 @@ func streamJournalScan(r io.Reader) (scanState, uint64, error) {
 	}
 	reader := bufio.NewReaderSize(r, 64*1024)
 	var scratch []byte
-	var badSeq uint64
-	seq := uint64(1)
+	cursor := streamedScanCursor{seq: 1}
 	for {
-		done, nextSeq, nextBad, err := advanceStreamedScan(reader, &scratch, &scan, seq, badSeq)
+		done, next, err := advanceStreamedScan(reader, &scratch, &scan, cursor)
 		if err != nil {
 			return scanState{}, 0, err
 		}
-		seq, badSeq = nextSeq, nextBad
+		cursor = next
 		if done {
 			break
 		}
 	}
-	return scan, badSeq, nil
+	return scan, cursor.badSeq, nil
 }
 
-func advanceStreamedScan(reader *bufio.Reader, scratch *[]byte, scan *scanState, seq, badSeq uint64) (bool, uint64, uint64, error) {
+type streamedScanCursor struct {
+	seq    uint64
+	badSeq uint64
+}
+
+type streamedScanStep struct {
+	item    streamedLine
+	lineOff int64
+	seq     uint64
+	atEnd   bool
+}
+
+func advanceStreamedScan(reader *bufio.Reader, scratch *[]byte, scan *scanState, cursor streamedScanCursor) (bool, streamedScanCursor, error) {
 	item, err := nextStreamedLine(reader, scratch)
 	if err != nil {
-		return true, seq, badSeq, err
+		return true, cursor, err
 	}
 	if item.consumed == 0 && item.eof {
-		return true, seq, badSeq, nil
+		return true, cursor, nil
 	}
 	lineOff := scan.origSize
 	scan.origSize += item.consumed
 	atEnd, err := readerAtEOF(reader, item.eof)
 	if err != nil {
-		return true, seq, badSeq, err
+		return true, cursor, err
 	}
-	badSeq = stepStreamedScan(scan, item, lineOff, seq, atEnd, badSeq)
+	cursor.badSeq = stepStreamedScan(scan, streamedScanStep{
+		item:    item,
+		lineOff: lineOff,
+		seq:     cursor.seq,
+		atEnd:   atEnd,
+	}, cursor.badSeq)
 	if scan.stopOff < 0 {
-		seq++
+		cursor.seq++
 	}
-	return scan.torn || item.eof, seq, badSeq, nil
+	return scan.torn || item.eof, cursor, nil
 }
 
-func stepStreamedScan(scan *scanState, item streamedLine, lineOff int64, seq uint64, atEnd bool, badSeq uint64) uint64 {
+func stepStreamedScan(scan *scanState, step streamedScanStep, badSeq uint64) uint64 {
 	if scan.stopOff >= 0 {
-		scan.tail = append(scan.tail, makeTailLine(item, lineOff))
+		scan.tail = append(scan.tail, makeTailLine(step.item, step.lineOff))
 		return badSeq
 	}
-	if !item.overlong {
-		verified := verifyRecord(item.raw, seq, scan.lastHash)
-		if verified.kind == lineOK && item.hadNL {
-			appendScannedRecord(scan, item.raw, verified)
+	if step.item.overlong && step.atEnd {
+		scan.stopOff = step.lineOff
+		scan.torn = true
+		scan.changed = true
+		return 0
+	}
+	if !step.item.overlong {
+		verified := verifyRecord(step.item.raw, step.seq, scan.lastHash)
+		if verified.kind == lineOK && step.item.hadNL {
+			appendScannedRecord(scan, step.item.raw, verified)
 			return 0
 		}
-		if tornTail(atEnd, item.hadNL, verified.kind) {
-			scan.stopOff = lineOff
+		if tornTail(step.atEnd, step.item.hadNL, verified.kind) {
+			scan.stopOff = step.lineOff
 			scan.torn = true
 			scan.changed = true
 			return 0
 		}
 	}
-	scan.stopOff = lineOff
-	scan.tail = append(scan.tail, makeTailLine(item, lineOff))
-	return seq
+	scan.stopOff = step.lineOff
+	scan.tail = append(scan.tail, makeTailLine(step.item, step.lineOff))
+	return step.seq
 }
 
 func makeTailLine(item streamedLine, lineOff int64) tailLine {
@@ -586,6 +618,11 @@ func scanPrefixLine(scan *scanState, idx int, seq uint64) (uint64, bool) {
 	rawLen := line.record.lineEnd - line.record.lineOff
 	if rawLen+1 > maxLine {
 		scan.stopOff = line.record.lineOff
+		if line.last {
+			scan.torn = true
+			scan.changed = true
+			return 0, true
+		}
 		return seq, true
 	}
 	raw := scan.orig[line.record.lineOff:line.record.lineEnd]
@@ -685,6 +722,7 @@ func appendValidTail(scan *scanState, start, resume uint64) {
 	}
 	for idx, tl := range scan.tail {
 		if idx == 0 && replacedByMirror(tl, start) {
+			cur.lastCovered = start
 			continue
 		}
 		if !stepValidTail(scan, tl, &cur) {
@@ -699,7 +737,7 @@ func stepValidTail(scan *scanState, tl tailLine, cur *tailResumeCursor) bool {
 		return false
 	}
 	parsed, ok := parseEnvelope(tl.raw)
-	if !ok || validEventJSON(parsed.ev) != nil {
+	if !ok {
 		return false
 	}
 	if !cur.continuing && parsed.seq <= cur.resume {
@@ -708,6 +746,9 @@ func stepValidTail(scan *scanState, tl tailLine, cur *tailResumeCursor) bool {
 		}
 		cur.lastCovered = parsed.seq
 		return true
+	}
+	if validEventJSON(parsed.ev) != nil {
+		return false
 	}
 	cur.continuing = true
 	verified := verifyRecord(tl.raw, cur.wantSeq, scan.lastHash)
@@ -728,7 +769,18 @@ func matchesCoveredMirror(scan *scanState, raw []byte, parsed parsedEnvelope, st
 		prev = scan.emits[parsed.seq-2].hash
 	}
 	verified := verifyRecord(raw, parsed.seq, prev)
-	return verified.kind == lineOK && verified.hash == scan.emits[parsed.seq-1].hash
+	if verified.kind == lineOK && verified.hash == scan.emits[parsed.seq-1].hash {
+		return true
+	}
+	if parsed.seq != lastCovered+1 {
+		return false
+	}
+	declared, ok := parseHex32(parsed.hash)
+	if !ok {
+		return true
+	}
+	computed := hashRecord(parsed.prev, parsed.seq, parsed.ev)
+	return !bytes.Equal(declared[:], computed[:])
 }
 
 func replacedByMirror(tl tailLine, start uint64) bool {

@@ -117,7 +117,7 @@ func replayFile(file *os.File, limit int64, cursor *replayCursor) error {
 
 func (s *replayScanner) chunk(line []byte, hadNL bool, readErr error) (bool, error) {
 	if errors.Is(readErr, errLineTooLong) {
-		return true, &DamageError{Session: s.cursor.session, Seq: s.cursor.seq}
+		return true, &DamageError{Session: s.cursor.session, Seq: s.cursor.seq, LineTooLong: true}
 	}
 	if line != nil && (hadNL || !s.cursor.openTail) {
 		if s.cutShort(hadNL, readErr) {

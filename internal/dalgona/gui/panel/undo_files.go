@@ -3,8 +3,6 @@
 package panel
 
 import (
-	"fmt"
-
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
@@ -159,14 +157,11 @@ func (u *undoFilesPanel) body(s *scene) []layout.Widget {
 }
 
 func formatUndoEntryRow(f rpc.UndoFileEntry) string {
-	row := fmt.Sprintf("%s · %s", f.Path, shortSHA(f.RestoredSHA))
-	if f.ModeFallback {
-		return row + " · mode 0644 (original mode missing)"
+	mode := f.RestoredMode
+	if f.ModeFallback && mode == "" {
+		mode = "0644"
 	}
-	if f.RestoredMode != "" {
-		return row + " · mode " + f.RestoredMode
-	}
-	return row
+	return messages.PanelUndoFileRow(f.Path, shortSHA(f.RestoredSHA), mode, f.ModeFallback)
 }
 
 func shortSHA(sha string) string {

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io/fs"
@@ -84,11 +83,11 @@ func TestUndoFilesRejectsStaleOrBlankExpectedTurnID(t *testing.T) {
 	h.submit(thread, "turn 2")
 	h.waitIdle(thread)
 
-	if _, err := thread.UndoFiles(t.Context(), false, ""); !errors.Is(err, ErrUndoStaleTurn) {
-		t.Fatalf("blank turnId err = %v, want ErrUndoStaleTurn", err)
+	if _, undoErr := thread.UndoFiles(t.Context(), false, ""); !errors.Is(undoErr, ErrUndoStaleTurn) {
+		t.Fatalf("blank turnId err = %v, want ErrUndoStaleTurn", undoErr)
 	}
-	if _, err := thread.UndoFiles(t.Context(), false, previewT1.TurnID); !errors.Is(err, ErrUndoStaleTurn) {
-		t.Fatalf("stale turnId err = %v, want ErrUndoStaleTurn", err)
+	if _, undoErr := thread.UndoFiles(t.Context(), false, previewT1.TurnID); !errors.Is(undoErr, ErrUndoStaleTurn) {
+		t.Fatalf("stale turnId err = %v, want ErrUndoStaleTurn", undoErr)
 	}
 	assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "v1\n")
 	assertDiskContent(t, filepath.Join(h.cwd, "b.txt"), "b1\n")
@@ -106,27 +105,19 @@ func TestUndoFilesRejectsStaleOrBlankExpectedTurnID(t *testing.T) {
 
 func TestUndoFilesRefusesExternalMidTurnHistoryGap(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, withApproval(config.ApprovalYolo), func(h *harness) {
-		h.cfg.Runner = func(ctx context.Context, id, name string) (runner.Runner, error) {
-			base, err := h.runner(ctx, id, name)
-			if err != nil {
-				return nil, err
-			}
-			return lateFailWriteRunner{
-				Runner:     base,
-				failTarget: "a.txt",
-				onAfter: func(path string) error {
-					cur, readErr := base.ReadFile(ctx, path)
-					if readErr == nil && bytes.Equal(cur, []byte("step-b\n")) {
-						return base.WriteFile(ctx, path, []byte("external\n"), 0o644)
-					}
-					return nil
-				},
-			}, nil
-		}
-	})
+	h := newHarness(t, withApproval(config.ApprovalYolo))
 	h.write("a.txt", "step-a\n")
 	h.write("clean.txt", "clean-0\n")
+	writeErr := make(chan error, 1)
+	requests := 0
+	h.model.route = func([]byte) (response, bool) {
+		requests++
+		if requests != 2 {
+			return response{}, false
+		}
+		writeErr <- os.WriteFile(filepath.Join(h.cwd, "a.txt"), []byte("external\n"), 0o644)
+		return response{}, false
+	}
 	thread := h.start()
 	defer closeThread(t, thread)
 
@@ -140,6 +131,9 @@ func TestUndoFilesRefusesExternalMidTurnHistoryGap(t *testing.T) {
 	)
 	h.submit(thread, "mid-turn external edit")
 	h.waitIdle(thread)
+	if err := <-writeErr; err != nil {
+		t.Fatalf("external write: %v", err)
+	}
 
 	if _, err := thread.UndoFiles(t.Context(), false); !errors.Is(err, ErrUndoHistoryGap) {
 		t.Fatalf("UndoFiles err = %v, want ErrUndoHistoryGap", err)

@@ -47,18 +47,11 @@ function refreshPreview(): void {
 }
 
 function entryModeNote(entry: UndoFilesResult["files"][number]): string {
-	const restoredMode = Reflect.get(entry, "restoredMode");
-	const modeText =
-		typeof restoredMode === "string" && restoredMode.length > 0
-			? restoredMode
-			: "0644";
-	if (Reflect.get(entry, "modeFallback") === true) {
+	const modeText = entry.restoredMode || "0644";
+	if (entry.modeFallback === true) {
 		return `mode ${modeText} (original mode missing)`;
 	}
-	if (typeof restoredMode === "string" && restoredMode.length > 0) {
-		return `mode ${restoredMode}`;
-	}
-	return "";
+	return entry.restoredMode ? `mode ${entry.restoredMode}` : "";
 }
 
 async function confirmRestore(): Promise<void> {
@@ -66,7 +59,7 @@ async function confirmRestore(): Promise<void> {
 	applying = true;
 	error = "";
 	try {
-		const restored = await session.undoFiles(false);
+		const restored = await session.undoFiles(false, preview.turnId);
 		session.notify(
 			"info",
 			`Restored ${countLabel(restored.files.length, "file", "files")}`,

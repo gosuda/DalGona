@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -46,6 +46,7 @@ type UndoFilesResult struct {
 type undoTarget struct {
 	path         string
 	firstPreSHA  string
+	firstPreMode string
 	firstPreBlob *event.BlobRef
 	lastPostSHA  string
 }
@@ -177,8 +178,8 @@ func (t *Thread) UndoFiles(ctx context.Context, dryRun bool, expectedTurnID ...s
 		defer t.endUndo(owner)
 	}
 	turnID, turnEvents, ok := lastCompletedTurnEvents(event.ActivePath(v.records))
-	if err := checkUndoTurn(dryRun, ok, turnID, expectedTurnID); err != nil {
-		return UndoFilesResult{}, err
+	if turnErr := checkUndoTurn(dryRun, ok, turnID, expectedTurnID); turnErr != nil {
+		return UndoFilesResult{}, turnErr
 	}
 	targets, err := t.collectUndoTargets(turnEvents)
 	if err != nil {
@@ -210,7 +211,7 @@ func checkUndoTurn(dryRun, hasTurn bool, turnID string, expected []string) error
 	return nil
 }
 
-func lastCompletedTurnEvents(path []event.Seqd) (string, []event.Event, bool) {
+func lastCompletedTurnEvents(path []event.Seqd) (string, []event.Seqd, bool) {
 	endIdx := -1
 	turnID := ""
 	for i, p := range slices.Backward(path) {
@@ -230,18 +231,15 @@ func lastCompletedTurnEvents(path []event.Seqd) (string, []event.Event, bool) {
 			break
 		}
 	}
-	out := make([]event.Event, 0, endIdx-startIdx+1)
-	for i := startIdx; i <= endIdx; i++ {
-		out = append(out, path[i].Event)
-	}
+	out := slices.Clone(path[startIdx : endIdx+1])
 	return turnID, out, true
 }
 
-func (t *Thread) collectUndoTargets(turnEvents []event.Event) ([]undoTarget, error) {
+func (t *Thread) collectUndoTargets(turnEvents []event.Seqd) ([]undoTarget, error) {
 	completed := completedCallsByID(turnEvents)
 	byPath := make(map[string]*undoTarget)
 	for _, item := range turnEvents {
-		started, ok := item.(event.ToolStarted)
+		started, ok := item.Event.(event.ToolStarted)
 		if !ok {
 			continue
 		}
@@ -274,16 +272,6 @@ func (t *Thread) foldStartedTool(byPath map[string]*undoTarget, started event.To
 	return recordTurnFileChanges(byPath, changes)
 }
 
-func completedCallsByID(turnEvents []event.Event) map[string]event.ToolCompleted {
-	out := make(map[string]event.ToolCompleted)
-	for _, item := range turnEvents {
-		if done, ok := item.(event.ToolCompleted); ok {
-			out[done.CallID] = done
-		}
-	}
-	return out
-}
-
 type parsedCallOutcome struct {
 	commit string
 	paths  map[string]string
@@ -300,6 +288,10 @@ func (t *Thread) verifiedCallChanges(started event.ToolStarted, done event.ToolC
 	if !ok {
 		return nil, fmt.Errorf("%w: unverified failed edit call %s", ErrUndoHistoryGap, started.CallID)
 	}
+	return t.failedCommitChanges(started, parsed)
+}
+
+func (t *Thread) failedCommitChanges(started event.ToolStarted, parsed parsedCallOutcome) ([]event.FileChange, error) {
 	switch tool.CommitState(parsed.commit) {
 	case tool.CommitNone, tool.CommitRestored:
 		if hasInstalledOrUnknownState(parsed.paths) {
@@ -311,6 +303,8 @@ func (t *Thread) verifiedCallChanges(started event.ToolStarted, done event.ToolC
 			return nil, fmt.Errorf("%w: incomplete path verification on %s", ErrUndoHistoryGap, started.CallID)
 		}
 		return started.Files, nil
+	case tool.CommitPartial, tool.CommitUnknown:
+		return nil, fmt.Errorf("%w: %s outcome on %s", ErrUndoHistoryGap, parsed.commit, started.CallID)
 	default:
 		return nil, fmt.Errorf("%w: %s outcome on %s", ErrUndoHistoryGap, parsed.commit, started.CallID)
 	}
@@ -471,6 +465,7 @@ func recordTurnFileChanges(byPath map[string]*undoTarget, files []event.FileChan
 			byPath[fc.Path] = &undoTarget{
 				path:         fc.Path,
 				firstPreSHA:  fc.PreSHA,
+				firstPreMode: fc.PreMode,
 				firstPreBlob: fc.PreBlob,
 				lastPostSHA:  fc.PostSHA,
 			}
@@ -567,7 +562,7 @@ func (t *Thread) verifySingleUndoTarget(ctx context.Context, target undoTarget) 
 	if err != nil {
 		return undoPlan{}, err
 	}
-	perm, restoredMode, fallback := resolveRestoredMode(live, wasMasked)
+	perm, restoredMode, fallback := resolveRestoredMode(live, wasMasked, target.firstPreMode)
 	return undoPlan{
 		relPath:      target.path,
 		absPath:      absPath,
@@ -582,9 +577,14 @@ func (t *Thread) verifySingleUndoTarget(ctx context.Context, target undoTarget) 
 	}, nil
 }
 
-func resolveRestoredMode(live liveUndoState, wasMasked bool) (fs.FileMode, string, bool) {
+func resolveRestoredMode(live liveUndoState, wasMasked bool, preMode string) (fs.FileMode, string, bool) {
 	if live.existed {
 		return live.perm, "", false
+	}
+	if preMode != "" {
+		if value, err := strconv.ParseUint(preMode, 8, 32); err == nil {
+			return fs.FileMode(value), preMode, false
+		}
 	}
 	if wasMasked {
 		return 0o600, "0600", true

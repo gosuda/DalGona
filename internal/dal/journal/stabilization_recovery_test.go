@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"testing"
 )
@@ -31,13 +30,13 @@ func makeSyntheticChain(n int) syntheticChain {
 	return out
 }
 
-func (c syntheticChain) mirrorUpTo(head int) (*sessIndex, rowFetcher) {
-	si := &sessIndex{head: uint64(head), hashes: make(map[uint64]string, head)}
-	for i := 1; i <= head; i++ {
-		si.hashes[uint64(i)] = c.hashes[i-1]
+func (c syntheticChain) mirrorUpTo(head uint64) (*sessIndex, rowFetcher) {
+	si := &sessIndex{head: head, hashes: make(map[uint64]string)}
+	for i := uint64(1); i <= head; i++ {
+		si.hashes[i] = c.hashes[i-1]
 	}
 	fetch := func(seq uint64) (fetchResult, error) {
-		if seq < 1 || int(seq) > head {
+		if seq < 1 || seq > head {
 			return fetchResult{}, nil
 		}
 		return fetchResult{ok: true, hash: c.hashes[seq-1], ev: c.evs[seq-1]}, nil
@@ -52,6 +51,35 @@ func TestRepairMissingLinePreservesUnmirroredContinuation(t *testing.T) {
 	var disk bytes.Buffer
 	disk.Write(chain.lines[0])
 	disk.Write(chain.lines[2])
+	disk.Write(chain.lines[3])
+
+	scan, badSeq, err := streamJournalScan(bytes.NewReader(disk.Bytes()))
+	if err != nil {
+		t.Fatalf("streamJournalScan: %v", err)
+	}
+	if err := completeJournalScan(&scan, badSeq, si, fetch); err != nil {
+		t.Fatalf("completeJournalScan: %v", err)
+	}
+	if scan.damagedSeq != 0 || len(scan.emits) != 4 {
+		t.Fatalf("repaired emits=%d damagedSeq=%d, want 4 and 0", len(scan.emits), scan.damagedSeq)
+	}
+	if !bytes.HasSuffix(scan.rebuilt, chain.lines[3]) {
+		t.Fatalf("rebuilt suffix did not preserve original event 4 bytes")
+	}
+}
+
+func TestRepairConsecutiveMirrorCoveredCorruptionsPreservesContinuation(t *testing.T) {
+	t.Parallel()
+	chain := makeSyntheticChain(4)
+	si, fetch := chain.mirrorUpTo(3)
+	corrupt := func(line []byte) []byte {
+		out := bytes.Clone(line)
+		return bytes.Replace(out, []byte(`"type"`), []byte(`"xype"`), 1)
+	}
+	var disk bytes.Buffer
+	disk.Write(chain.lines[0])
+	disk.Write(corrupt(chain.lines[1]))
+	disk.Write(corrupt(chain.lines[2]))
 	disk.Write(chain.lines[3])
 
 	scan, badSeq, err := streamJournalScan(bytes.NewReader(disk.Bytes()))
@@ -91,6 +119,26 @@ func TestRepairDuplicateLineMarksAmbiguousContinuationDamaged(t *testing.T) {
 	}
 }
 
+func TestRepairFinalOverlongFragmentAsTornTail(t *testing.T) {
+	t.Parallel()
+	chain := makeSyntheticChain(1)
+	var disk bytes.Buffer
+	disk.Write(chain.lines[0])
+	disk.WriteString(strings.Repeat("x", maxLine+64))
+
+	si, fetch := chain.mirrorUpTo(1)
+	scan, badSeq, err := streamJournalScan(bytes.NewReader(disk.Bytes()))
+	if err != nil {
+		t.Fatalf("streamJournalScan: %v", err)
+	}
+	if err := completeJournalScan(&scan, badSeq, si, fetch); err != nil {
+		t.Fatalf("completeJournalScan: %v", err)
+	}
+	if !scan.torn || scan.damagedSeq != 0 || len(scan.emits) != 1 {
+		t.Fatalf("final overlong fragment torn=%v emits=%d damagedSeq=%d, want torn with 1 and 0", scan.torn, len(scan.emits), scan.damagedSeq)
+	}
+}
+
 func TestOverlongLineRecoversFromMirrorOrMarksDamagedWithoutUnboundedBuffer(t *testing.T) {
 	t.Parallel()
 	chain := makeSyntheticChain(3)
@@ -105,8 +153,8 @@ func TestOverlongLineRecoversFromMirrorOrMarksDamagedWithoutUnboundedBuffer(t *t
 	if err != nil {
 		t.Fatalf("streamJournalScan full mirror: %v", err)
 	}
-	if err := completeJournalScan(&scan, badSeq, fullIndex, fullFetch); err != nil {
-		t.Fatalf("completeJournalScan full mirror: %v", err)
+	if completeErr := completeJournalScan(&scan, badSeq, fullIndex, fullFetch); completeErr != nil {
+		t.Fatalf("completeJournalScan full mirror: %v", completeErr)
 	}
 	if scan.damagedSeq != 0 || len(scan.emits) != 3 {
 		t.Fatalf("full mirror emits=%d damagedSeq=%d, want 3 and 0", len(scan.emits), scan.damagedSeq)

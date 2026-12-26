@@ -184,7 +184,7 @@ func (a *actor) submit(ctx context.Context, in preparedInput) error {
 		Notices: in.notices, Mentions: in.mentions, Images: in.images, Effort: in.effort, Verbatim: in.verbatim,
 		Model: in.settings.Model, Approval: string(in.settings.Approval), Sandbox: string(in.settings.Sandbox), Operation: operationOf(ctx),
 	}
-	if a.undoing {
+	if a.undoOwner != 0 {
 		return runningError(a.t.id)
 	}
 	if a.busy {
@@ -269,7 +269,7 @@ func (t *Thread) Revert(ctx context.Context, beforeTurn string) error {
 		if a.closing {
 			return ErrClosed
 		}
-		if a.busy || a.undoing {
+		if a.busy || a.undoOwner != 0 {
 			return runningError(a.t.id)
 		}
 		parent, err := revertParent(event.ActivePath(a.records), beforeTurn)
@@ -301,7 +301,7 @@ func (t *Thread) SetLeaf(ctx context.Context, turn string) error {
 		if a.closing {
 			return ErrClosed
 		}
-		if a.busy || a.undoing {
+		if a.busy || a.undoOwner != 0 {
 			return runningError(a.t.id)
 		}
 		seq, ok := a.state.CompletedTurns[turn]
@@ -346,7 +346,7 @@ func (a *actor) forkSource(lastTurn string) forkSource {
 	if a.closing {
 		return forkSource{err: ErrClosed}
 	}
-	if a.busy || a.undoing {
+	if a.busy || a.undoOwner != 0 {
 		return forkSource{err: runningError(a.t.id)}
 	}
 	path := a.forkPath()
@@ -499,7 +499,7 @@ func (a *actor) spawnCompaction(operation string) chan error {
 		done <- ErrClosed
 		return done
 	}
-	if a.busy || a.undoing {
+	if a.busy || a.undoOwner != 0 {
 		done <- runningError(a.t.id)
 		return done
 	}

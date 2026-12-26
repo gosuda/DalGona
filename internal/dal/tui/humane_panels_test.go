@@ -494,10 +494,7 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	m.conn.clock = func() time.Time { return now }
 	m, cmd := submitSlash(t, m, "/undo-files")
 	m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
-	if m.confirm == nil || m.confirm.kind != confirmUndoFiles {
-		t.Fatalf("expected undo-files confirm panel, got %#v", m.confirm)
-	}
-	assertContains(t, dockText(m), "Restore 1 file from last turn?", "main.go · deadbeef")
+	assertUndoPreviewPanel(t, m)
 
 	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
 	if m.confirm == nil || cmd != nil {
@@ -506,11 +503,29 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	now = now.Add(decisionArmWindow)
 	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
 	m = runCommand(t, m, cmd, "armed Enter on /undo-files produced no command")
+	assertUndoApplyResult(t, m, caller)
+}
+
+func assertUndoPreviewPanel(t *testing.T, m model) {
+	t.Helper()
+	if m.confirm == nil || m.confirm.kind != confirmUndoFiles {
+		t.Fatalf("expected undo-files confirm panel, got %#v", m.confirm)
+	}
+	assertContains(t, dockText(m), "Restore 1 file from last turn?", "main.go · deadbeef")
+}
+
+func assertUndoApplyResult(t *testing.T, m model, caller *humaneCaller) {
+	t.Helper()
 	if m.confirm != nil {
 		t.Fatal("confirm panel stayed open after armed Enter")
 	}
 	if !strings.Contains(m.notice, "Restored 1 file from turn turn-7") {
 		t.Fatalf("notice = %q, want Restored 1 file from turn turn-7", m.notice)
+	}
+	last := caller.calls[len(caller.calls)-1]
+	params, ok := last.params.(rpc.UndoFilesParams)
+	if !ok || last.method != rpc.MethodUndoFiles || params.TurnID != "turn-7" {
+		t.Fatalf("apply call = %s %#v, want undoFiles with turn-7", last.method, last.params)
 	}
 }
 

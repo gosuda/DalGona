@@ -51,6 +51,30 @@ function sessionWithRequestElsewhere(): Session {
 	return session;
 }
 
+describe("focus and comfort integration", () => {
+	afterEach(() => {
+		cleanup();
+		localStorage.clear();
+		document.documentElement.removeAttribute("data-high-contrast");
+		document.documentElement.removeAttribute("data-reading-scale");
+	});
+
+	test("mounts the comfort controls and applies sensory root attributes", async () => {
+		render(App, { props: { session: sessionWithRequestElsewhere() } });
+		expect(
+			screen.getByRole("button", { name: "Focus & comfort" }),
+		).toBeDefined();
+		expect(document.documentElement.getAttribute("data-reading-scale")).toBe(
+			"standard",
+		);
+		const user = userEvent.setup();
+		await user.click(screen.getByRole("button", { name: "High contrast" }));
+		expect(document.documentElement.getAttribute("data-high-contrast")).toBe(
+			"true",
+		);
+	});
+});
+
 describe("requests elsewhere", () => {
 	afterEach(() => {
 		cleanup();
