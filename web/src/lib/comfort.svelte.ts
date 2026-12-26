@@ -47,26 +47,26 @@ function readPersisted(): PersistedComfort {
 }
 
 export class NeuroComfortState {
-	highContrast = $state(false);
-	spacious = $state(false);
-	quietFocus = $state(false);
-	forceReducedMotion = $state(false);
-	readingScale = $state<ReadingScale>("standard");
-	dockOpen = $state(false);
-	steps = $state<MicroStep[]>([]);
-	parked = $state<ParkedThought[]>([]);
-	bodyDouble = $state<BodyDoubleSession | null>(null);
+	highContrast: boolean = $state(false);
+	spacious: boolean = $state(false);
+	quietFocus: boolean = $state(false);
+	forceReducedMotion: boolean = $state(false);
+	readingScale: ReadingScale = $state<ReadingScale>("standard");
+	dockOpen: boolean = $state(false);
+	steps: MicroStep[] = $state<MicroStep[]>([]);
+	parked: ParkedThought[] = $state<ParkedThought[]>([]);
+	bodyDouble: BodyDoubleSession | null = $state<BodyDoubleSession | null>(null);
 
-	readonly reducedMotion = $derived(
+	readonly reducedMotion: boolean = $derived(
 		this.forceReducedMotion || prefersReducedMotion.current,
 	);
 
-	readonly activeStep = $derived.by(
-		() => this.steps.find((item) => !item.done) ?? null,
+	readonly activeStep: MicroStep | null = $derived.by(
+		(): MicroStep | null => this.steps.find((item) => !item.done) ?? null,
 	);
 
-	readonly completedSteps = $derived.by(
-		() => this.steps.filter((item) => item.done).length,
+	readonly completedSteps: number = $derived.by(
+		(): number => this.steps.filter((item) => item.done).length,
 	);
 
 	constructor() {
@@ -208,7 +208,7 @@ export class NeuroComfortState {
 		this.persist();
 	}
 
-	startBodyDouble(rawGoal: string, durationMinutes = 25): void {
+	startBodyDouble(rawGoal: string, durationMinutes: number = 25): void {
 		const goal = rawGoal.trim() || "One calm step at a time";
 		const now = new Date();
 		const hh = String(now.getHours()).padStart(2, "0");
@@ -246,9 +246,9 @@ function isValidStep(value: unknown): value is MicroStep {
 	if (typeof value !== "object" || value === null) return false;
 	const candidate = value as Record<string, unknown>;
 	return (
-		typeof candidate.id === "string" &&
-		typeof candidate.title === "string" &&
-		typeof candidate.done === "boolean"
+		typeof candidate["id"] === "string" &&
+		typeof candidate["title"] === "string" &&
+		typeof candidate["done"] === "boolean"
 	);
 }
 
@@ -256,9 +256,9 @@ function isValidThought(value: unknown): value is ParkedThought {
 	if (typeof value !== "object" || value === null) return false;
 	const candidate = value as Record<string, unknown>;
 	return (
-		typeof candidate.id === "string" &&
-		typeof candidate.text === "string" &&
-		typeof candidate.capturedAt === "string"
+		typeof candidate["id"] === "string" &&
+		typeof candidate["text"] === "string" &&
+		typeof candidate["capturedAt"] === "string"
 	);
 }
 
@@ -266,8 +266,8 @@ function isValidBodyDouble(value: unknown): value is BodyDoubleSession {
 	if (typeof value !== "object" || value === null) return false;
 	const candidate = value as Record<string, unknown>;
 	return (
-		typeof candidate.goal === "string" &&
-		typeof candidate.startedLabel === "string" &&
-		typeof candidate.durationMinutes === "number"
+		typeof candidate["goal"] === "string" &&
+		typeof candidate["startedLabel"] === "string" &&
+		typeof candidate["durationMinutes"] === "number"
 	);
 }

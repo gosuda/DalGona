@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -104,34 +106,61 @@ func TestUndoFilesRejectsStaleOrBlankExpectedTurnID(t *testing.T) {
 
 func TestUndoFilesRefusesExternalMidTurnHistoryGap(t *testing.T) {
 	t.Parallel()
-	 targets := []undoTarget{}
-	_ = targets
-	byPath := make(map[string]*undoTarget)
-	first := recordTurnFileChanges(byPath, nil)
-	if first != nil {
-		t.Fatalf("empty changes err = %v", first)
-	}
-	h := newHarness(t, withApproval(config.ApprovalYolo))
+	h := newHarness(t, withApproval(config.ApprovalYolo), func(h *harness) {
+		h.cfg.Runner = func(ctx context.Context, id, name string) (runner.Runner, error) {
+			base, err := h.runner(ctx, id, name)
+			if err != nil {
+				return nil, err
+			}
+			return lateFailWriteRunner{
+				Runner:     base,
+				failTarget: "a.txt",
+				onAfter: func(path string) error {
+					cur, readErr := base.ReadFile(ctx, path)
+					if readErr == nil && bytes.Equal(cur, []byte("step-b\n")) {
+						return base.WriteFile(ctx, path, []byte("external\n"), 0o644)
+					}
+					return nil
+				},
+			}, nil
+		}
+	})
 	h.write("a.txt", "step-a\n")
 	h.write("clean.txt", "clean-0\n")
 	thread := h.start()
 	defer closeThread(t, thread)
 
 	h.model.push(
-		calls(call{id: "p1", name: "patch", args: patchArgs("a.txt", [2]string{"step-a", "step-b"})}),
-		text("first"),
+		calls(
+			call{id: "p1", name: "patch", args: patchArgs("a.txt", [2]string{"step-a", "step-b"})},
+			call{id: "p-clean", name: "patch", args: patchArgs("clean.txt", [2]string{"clean-0", "clean-1"})},
+		),
+		calls(call{id: "p2", name: "patch", args: patchArgs("a.txt", [2]string{"external", "step-c"})}),
+		text("done"),
 	)
-	h.submit(thread, "first")
+	h.submit(thread, "mid-turn external edit")
 	h.waitIdle(thread)
+
+	if _, err := thread.UndoFiles(t.Context(), false); !errors.Is(err, ErrUndoHistoryGap) {
+		t.Fatalf("UndoFiles err = %v, want ErrUndoHistoryGap", err)
+	}
+	assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "step-c\n")
+	assertDiskContent(t, filepath.Join(h.cwd, "clean.txt"), "clean-1\n")
 }
 
 type lateFailWriteRunner struct {
 	runner.Runner
 	failTarget string
+	before     func(path string) error
 	onAfter    func(path string) error
 }
 
 func (r lateFailWriteRunner) WriteFile(ctx context.Context, path string, data []byte, perm fs.FileMode) error {
+	if r.before != nil && filepath.Base(path) == r.failTarget {
+		if err := r.before(path); err != nil {
+			return err
+		}
+	}
 	if err := r.Runner.WriteFile(ctx, path, data, perm); err != nil {
 		return err
 	}
@@ -181,4 +210,48 @@ func TestUndoFilesCompensatesLateWriteFailureAfterInstallation(t *testing.T) {
 	}
 	assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "after-a\n")
 	assertDiskContent(t, filepath.Join(h.cwd, "b.txt"), "after-b\n")
+}
+
+func TestUndoFilesDoesNotResurrectExternallyDeletedFileOnWriteFailure(t *testing.T) {
+	t.Parallel()
+	failBeforeWrite := false
+	h := newHarness(t, withApproval(config.ApprovalYolo), func(h *harness) {
+		h.cfg.Runner = func(ctx context.Context, id, name string) (runner.Runner, error) {
+			base, err := h.runner(ctx, id, name)
+			if err != nil {
+				return nil, err
+			}
+			return lateFailWriteRunner{
+				Runner:     base,
+				failTarget: "b.txt",
+				before: func(path string) error {
+					if failBeforeWrite {
+						failBeforeWrite = false
+						_ = os.Remove(path)
+						return errors.New("write refused after external delete")
+					}
+					return nil
+				},
+			}, nil
+		}
+	})
+	h.write("a.txt", "before-a\n")
+	h.write("b.txt", "before-b\n")
+	h.model.push(
+		calls(call{id: "p1", name: "patch", args: patchArgs("a.txt", [2]string{"before-a", "after-a"})}),
+		calls(call{id: "p2", name: "patch", args: patchArgs("b.txt", [2]string{"before-b", "after-b"})}),
+		text("done"),
+	)
+	thread := h.start()
+	h.submit(thread, "edit both")
+	h.waitIdle(thread)
+
+	failBeforeWrite = true
+	if _, err := thread.UndoFiles(t.Context(), false); err == nil {
+		t.Fatal("expected UndoFiles write failure on b.txt")
+	}
+	assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "after-a\n")
+	if _, err := os.Stat(filepath.Join(h.cwd, "b.txt")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("externally deleted b.txt was resurrected: stat err = %v", err)
+	}
 }

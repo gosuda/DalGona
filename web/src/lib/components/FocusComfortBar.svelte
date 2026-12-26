@@ -12,7 +12,10 @@ let thoughtDraft = $state("");
 let anchorGoal = $state("");
 let anchorMinutes = $state(25);
 
-const scales: readonly { readonly id: ReadingScale; readonly label: string }[] = [
+const scales: readonly {
+	readonly id: ReadingScale;
+	readonly label: string;
+}[] = [
 	{ id: "compact", label: "Compact" },
 	{ id: "standard", label: "Standard" },
 	{ id: "large", label: "Large" },
@@ -41,22 +44,21 @@ function beginAnchor(): void {
 	<div class="focus-strip">
 		<button
 			type="button"
-			class="focus-toggle"
+			class="quiet"
 			aria-expanded={comfort.dockOpen}
 			onclick={() => comfort.toggleDock()}
 		>
-			<span class="focus-dot" aria-hidden="true"></span>
-			<span>Focus &amp; comfort</span>
-			{#if comfort.activeStep}
-				<span class="focus-pill">Next: {comfort.activeStep.title}</span>
-			{:else if comfort.bodyDouble}
-				<span class="focus-pill">Body-double: {comfort.bodyDouble.goal}</span>
-			{/if}
+			{comfort.dockOpen ? "Hide focus & comfort" : "Focus & comfort"}
 		</button>
+		{#if comfort.activeStep}
+			<span class="focus-pill">Next: {comfort.activeStep.title}</span>
+		{:else if comfort.bodyDouble}
+			<span class="focus-pill">Body-double: {comfort.bodyDouble.goal}</span>
+		{/if}
 		<div class="quick-pills" role="group" aria-label="Sensory quick toggles">
 			<button
 				type="button"
-				class="chip-btn"
+				class="quiet"
 				aria-pressed={comfort.quietFocus}
 				onclick={() => comfort.setQuietFocus(!comfort.quietFocus)}
 			>
@@ -64,7 +66,7 @@ function beginAnchor(): void {
 			</button>
 			<button
 				type="button"
-				class="chip-btn"
+				class="quiet"
 				aria-pressed={comfort.highContrast}
 				onclick={() => comfort.setHighContrast(!comfort.highContrast)}
 			>
@@ -72,7 +74,7 @@ function beginAnchor(): void {
 			</button>
 			<button
 				type="button"
-				class="chip-btn"
+				class="quiet"
 				aria-pressed={comfort.spacious}
 				onclick={() => comfort.setSpacious(!comfort.spacious)}
 			>
@@ -91,8 +93,10 @@ function beginAnchor(): void {
 						<strong>{comfort.activeStep.title}</strong>
 						<button
 							type="button"
-							class="chip-btn primary"
-							onclick={() => comfort.activeStep && comfort.toggleStep(comfort.activeStep.id)}
+							class="point"
+							onclick={() =>
+								comfort.activeStep &&
+								comfort.toggleStep(comfort.activeStep.id)}
 						>
 							Complete step
 						</button>
@@ -100,7 +104,7 @@ function beginAnchor(): void {
 				{/if}
 				<form
 					class="inline-form"
-					onsubmit={(event) => {
+					onsubmit={(event: SubmitEvent) => {
 						event.preventDefault();
 						submitSteps();
 					}}
@@ -111,7 +115,7 @@ function beginAnchor(): void {
 						placeholder="Add a micro-step or comma-separated sequence"
 						aria-label="Micro-step input"
 					/>
-					<button type="submit" class="chip-btn">Add</button>
+					<button type="submit" class="quiet">Add</button>
 				</form>
 				{#if comfort.steps.length > 0}
 					<ul class="item-list">
@@ -131,7 +135,7 @@ function beginAnchor(): void {
 					{#if comfort.completedSteps > 0}
 						<button
 							type="button"
-							class="text-link"
+							class="quiet"
 							onclick={() => comfort.clearCompletedSteps()}
 						>
 							Clear completed ({comfort.completedSteps})
@@ -149,7 +153,7 @@ function beginAnchor(): void {
 					</p>
 					<button
 						type="button"
-						class="chip-btn"
+						class="quiet"
 						onclick={() => comfort.endBodyDouble()}
 					>
 						Complete block
@@ -168,7 +172,7 @@ function beginAnchor(): void {
 							<option value={25}>25m</option>
 							<option value={45}>45m</option>
 						</select>
-						<button type="button" class="chip-btn primary" onclick={beginAnchor}>
+						<button type="button" class="point" onclick={beginAnchor}>
 							Start
 						</button>
 					</div>
@@ -180,7 +184,7 @@ function beginAnchor(): void {
 						{#each scales as s (s.id)}
 							<button
 								type="button"
-								class="chip-btn"
+								class="quiet"
 								aria-pressed={comfort.readingScale === s.id}
 								onclick={() => comfort.setReadingScale(s.id)}
 							>
@@ -189,9 +193,10 @@ function beginAnchor(): void {
 						{/each}
 						<button
 							type="button"
-							class="chip-btn"
+							class="quiet"
 							aria-pressed={comfort.forceReducedMotion}
-							onclick={() => comfort.setForceReducedMotion(!comfort.forceReducedMotion)}
+							onclick={() =>
+								comfort.setForceReducedMotion(!comfort.forceReducedMotion)}
 						>
 							Still motion
 						</button>
@@ -203,7 +208,7 @@ function beginAnchor(): void {
 				<h3>Thought parking lot</h3>
 				<form
 					class="inline-form"
-					onsubmit={(event) => {
+					onsubmit={(event: SubmitEvent) => {
 						event.preventDefault();
 						submitThought();
 					}}
@@ -214,7 +219,7 @@ function beginAnchor(): void {
 						placeholder="Park a side thought so you stay in flow"
 						aria-label="Park a thought"
 					/>
-					<button type="submit" class="chip-btn">Park</button>
+					<button type="submit" class="quiet">Park</button>
 				</form>
 				{#if comfort.parked.length > 0}
 					<ul class="item-list">
@@ -225,7 +230,7 @@ function beginAnchor(): void {
 									{#if onPromoteThought}
 										<button
 											type="button"
-											class="text-link"
+											class="quiet"
 											onclick={() => {
 												onPromoteThought(note.text);
 												comfort.removeParked(note.id);
@@ -236,7 +241,7 @@ function beginAnchor(): void {
 									{/if}
 									<button
 										type="button"
-										class="text-link"
+										class="quiet"
 										onclick={() => comfort.removeParked(note.id)}
 									>
 										Dismiss
@@ -266,30 +271,8 @@ function beginAnchor(): void {
 		gap: var(--space-2);
 	}
 
-	.focus-toggle {
-		display: inline-flex;
-		align-items: center;
-		gap: var(--space-2);
-		min-height: 36px;
-		padding: var(--space-1) var(--space-3);
-		border: var(--border-width) solid var(--line);
-		border-radius: var(--radius-control);
-		background: var(--canvas);
-		color: var(--text);
-		font: inherit;
-		font-size: var(--size-small);
-		cursor: pointer;
-	}
-
-	.focus-dot {
-		width: 8px;
-		height: 8px;
-		border-radius: 999px;
-		background: var(--accent-text);
-	}
-
 	.focus-pill {
-		padding: 2px var(--space-2);
+		padding: var(--space-1) var(--space-2);
 		border-radius: var(--radius-tag);
 		background: var(--tone);
 		color: var(--dim);
@@ -306,23 +289,10 @@ function beginAnchor(): void {
 		gap: var(--space-2);
 	}
 
-	.chip-btn {
-		min-height: 34px;
-		padding: var(--space-1) var(--space-3);
-		border: var(--border-width) solid var(--line);
-		border-radius: var(--radius-control);
-		background: var(--canvas);
-		color: var(--text);
-		font: inherit;
-		font-size: var(--size-caption);
-		cursor: pointer;
-	}
-
-	.chip-btn[aria-pressed="true"],
-	.chip-btn.primary {
+	.focus-dock button[aria-pressed="true"] {
 		border-color: var(--strong);
 		background: var(--tone);
-		font-weight: var(--weight-strong);
+		color: var(--text);
 	}
 
 	.focus-grid {
@@ -378,14 +348,12 @@ function beginAnchor(): void {
 	.inline-form select {
 		flex: 1;
 		min-width: 0;
-		min-height: 34px;
+		min-height: var(--control-height);
 		padding: var(--space-1) var(--space-2);
 		border: var(--border-width) solid var(--line);
 		border-radius: var(--radius-control);
 		background: var(--surface);
 		color: var(--text);
-		font: inherit;
-		font-size: var(--size-small);
 	}
 
 	.item-list {
@@ -402,7 +370,6 @@ function beginAnchor(): void {
 		display: flex;
 		align-items: center;
 		gap: var(--space-2);
-		font-size: var(--size-small);
 	}
 
 	.done {
@@ -412,10 +379,9 @@ function beginAnchor(): void {
 
 	.parked-row {
 		display: flex;
-		align-items: baseline;
+		align-items: center;
 		justify-content: space-between;
 		gap: var(--space-2);
-		font-size: var(--size-small);
 	}
 
 	.parked-row small {
@@ -425,17 +391,6 @@ function beginAnchor(): void {
 	.parked-actions {
 		display: inline-flex;
 		gap: var(--space-2);
-	}
-
-	.text-link {
-		padding: 0;
-		border: none;
-		background: none;
-		color: var(--accent-text);
-		font: inherit;
-		font-size: var(--size-caption);
-		cursor: pointer;
-		justify-self: start;
 	}
 
 	.sensory-controls {

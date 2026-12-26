@@ -47,10 +47,14 @@ function refreshPreview(): void {
 }
 
 function entryModeNote(entry: UndoFilesResult["files"][number]): string {
-	if (Reflect.get(entry, "modeFallback") === true) {
-		return "mode 0644 (original mode missing)";
-	}
 	const restoredMode = Reflect.get(entry, "restoredMode");
+	const modeText =
+		typeof restoredMode === "string" && restoredMode.length > 0
+			? restoredMode
+			: "0644";
+	if (Reflect.get(entry, "modeFallback") === true) {
+		return `mode ${modeText} (original mode missing)`;
+	}
 	if (typeof restoredMode === "string" && restoredMode.length > 0) {
 		return `mode ${restoredMode}`;
 	}

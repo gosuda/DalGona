@@ -563,11 +563,11 @@ func (t *Thread) verifySingleUndoTarget(ctx context.Context, target undoTarget) 
 			livePerm:    live.perm,
 		}, nil
 	}
-	preBytes, err := t.loadVerifiedPreBlob(target)
+	preBytes, wasMasked, err := t.loadVerifiedPreBlob(target)
 	if err != nil {
 		return undoPlan{}, err
 	}
-	perm, restoredMode, fallback := resolveRestoredMode(live)
+	perm, restoredMode, fallback := resolveRestoredMode(live, wasMasked)
 	return undoPlan{
 		relPath:      target.path,
 		absPath:      absPath,
@@ -582,9 +582,12 @@ func (t *Thread) verifySingleUndoTarget(ctx context.Context, target undoTarget) 
 	}, nil
 }
 
-func resolveRestoredMode(live liveUndoState) (fs.FileMode, string, bool) {
+func resolveRestoredMode(live liveUndoState, wasMasked bool) (fs.FileMode, string, bool) {
 	if live.existed {
 		return live.perm, "", false
+	}
+	if wasMasked {
+		return 0o600, "0600", true
 	}
 	return 0o644, "0644", true
 }
@@ -621,26 +624,26 @@ func (t *Thread) verifyLivePostSHA(ctx context.Context, absPath, relPath, wantPo
 	return liveUndoState{data: live, existed: true, perm: perm}, nil
 }
 
-func (t *Thread) loadVerifiedPreBlob(target undoTarget) ([]byte, error) {
+func (t *Thread) loadVerifiedPreBlob(target undoTarget) ([]byte, bool, error) {
 	if target.firstPreBlob == nil {
-		return nil, fmt.Errorf("%w: %s", ErrUndoMissingPreImage, target.path)
+		return nil, false, fmt.Errorf("%w: %s", ErrUndoMissingPreImage, target.path)
 	}
 	preBytes, err := t.host.journal.Blob(target.firstPreBlob.Blob)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", ErrUndoMissingPreImage, target.path, err)
+		return nil, false, fmt.Errorf("%w: %s: %w", ErrUndoMissingPreImage, target.path, err)
 	}
 	if int64(len(preBytes)) != target.firstPreBlob.Bytes || snapshot.Digest(preBytes) != target.firstPreBlob.Blob {
-		return nil, fmt.Errorf("%w: %s", ErrUndoMissingPreImage, target.path)
+		return nil, false, fmt.Errorf("%w: %s", ErrUndoMissingPreImage, target.path)
 	}
 	raw, err := t.host.unmaskStrict(string(preBytes))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrUndoMissingPreImage, target.path)
+		return nil, false, fmt.Errorf("%w: %s", ErrUndoMissingPreImage, target.path)
 	}
 	out := []byte(raw)
 	if snapshot.Digest(out) != target.firstPreSHA {
-		return nil, fmt.Errorf("%w: %s", ErrUndoMissingPreImage, target.path)
+		return nil, false, fmt.Errorf("%w: %s", ErrUndoMissingPreImage, target.path)
 	}
-	return out, nil
+	return out, !bytes.Equal(preBytes, out), nil
 }
 
 func (t *Thread) applyUndoPlans(ctx context.Context, plans []undoPlan) error {
@@ -649,7 +652,7 @@ func (t *Thread) applyUndoPlans(ctx context.Context, plans []undoPlan) error {
 		if err := t.applySingleUndoPlan(ctx, plan); err != nil {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoCleanupTimeout)
 			defer cancel()
-			failErr := t.reconcileUndoPlan(cleanupCtx, plan, true)
+			failErr := t.reconcileUndoPlan(cleanupCtx, plan)
 			rbErr := t.rollbackUndoPlans(cleanupCtx, applied)
 			return errors.Join(err, failErr, rbErr)
 		}
@@ -675,14 +678,14 @@ func (t *Thread) applySingleUndoPlan(ctx context.Context, plan undoPlan) error {
 func (t *Thread) rollbackUndoPlans(ctx context.Context, applied []undoPlan) error {
 	var errs []error
 	for _, plan := range slices.Backward(applied) {
-		if err := t.reconcileUndoPlan(ctx, plan, false); err != nil {
+		if err := t.reconcileUndoPlan(ctx, plan); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func (t *Thread) reconcileUndoPlan(ctx context.Context, plan undoPlan, failedStep bool) error {
+func (t *Thread) reconcileUndoPlan(ctx context.Context, plan undoPlan) error {
 	t.snapshots.Invalidate(plan.relPath)
 	cur, existed, err := t.inspectCurrentFile(ctx, plan.absPath)
 	if err != nil {
@@ -691,7 +694,7 @@ func (t *Thread) reconcileUndoPlan(ctx context.Context, plan undoPlan, failedSte
 	if matchesPreUndoState(plan, cur, existed) {
 		return nil
 	}
-	if !matchesInstalledUndoState(plan, cur, existed, failedStep) {
+	if !matchesInstalledUndoState(plan, cur, existed) {
 		return fmt.Errorf("undo-files: preserved concurrent edit at unresolved path %s", plan.relPath)
 	}
 	return t.restoreLiveState(ctx, plan)
@@ -722,14 +725,11 @@ func matchesPreUndoState(plan undoPlan, cur []byte, existed bool) bool {
 	return existed && bytes.Equal(cur, plan.liveData)
 }
 
-func matchesInstalledUndoState(plan undoPlan, cur []byte, existed bool, failedStep bool) bool {
+func matchesInstalledUndoState(plan undoPlan, cur []byte, existed bool) bool {
 	if plan.remove {
 		return !existed
 	}
-	if existed && bytes.Equal(cur, plan.data) {
-		return true
-	}
-	return failedStep && !existed && plan.liveExisted
+	return existed && bytes.Equal(cur, plan.data)
 }
 
 func (t *Thread) restoreLiveState(ctx context.Context, plan undoPlan) error {
