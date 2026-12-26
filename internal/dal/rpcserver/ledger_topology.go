@@ -62,7 +62,7 @@ func (s *server) btwAsk(ctx context.Context, params jsontext.Value) (jsontext.Va
 }
 
 func (s *server) undoFiles(ctx context.Context, params jsontext.Value) (jsontext.Value, error) {
-	p, err := decodeUndoFilesParams(params)
+	p, hasTurnID, err := decodeUndoFilesParams(params)
 	if err != nil {
 		return nil, err
 	}
@@ -70,17 +70,13 @@ func (s *server) undoFiles(ctx context.Context, params jsontext.Value) (jsontext
 	if err != nil {
 		return nil, err
 	}
-	res, err := thread.UndoFiles(ctx, p.DryRun)
+	var expected []string
+	if hasTurnID {
+		expected = []string{p.TurnID}
+	}
+	res, err := thread.UndoFiles(ctx, p.DryRun, expected...)
 	if err != nil {
-		coded, ok := errors.AsType[*rpc.RPCError](undoFilesError(err, p.ThreadID))
-		if !ok {
-			return nil, internalError(errors.New("undo-files: error details withheld"))
-		}
-		message, maskErr := maskEditText(s.host.Auth(), coded.Message)
-		if maskErr != nil {
-			message = "undo-files: error details withheld"
-		}
-		return nil, &rpc.RPCError{Code: coded.Code, Message: message}
+		return nil, s.maskedUndoError(err, p.ThreadID)
 	}
 	entries := make([]rpc.UndoFileEntry, 0, len(res.Files))
 	for _, entry := range res.Files {
@@ -88,13 +84,31 @@ func (s *server) undoFiles(ctx context.Context, params jsontext.Value) (jsontext
 		if maskErr != nil {
 			path = "[redacted]"
 		}
-		entries = append(entries, rpc.UndoFileEntry{Path: path, RestoredSHA: entry.RestoredSHA})
+		entries = append(entries, rpc.UndoFileEntry{
+			Path:         path,
+			RestoredSHA:  entry.RestoredSHA,
+			RestoredMode: entry.RestoredMode,
+			ModeFallback: entry.ModeFallback,
+		})
 	}
 	return rpc.Marshal(rpc.UndoFilesResult{TurnID: res.TurnID, Files: entries})
 }
 
-func decodeUndoFilesParams(params jsontext.Value) (rpc.UndoFilesParams, error) {
+func (s *server) maskedUndoError(err error, threadID string) error {
+	coded, ok := errors.AsType[*rpc.RPCError](undoFilesError(err, threadID))
+	if !ok {
+		return internalError(errors.New("undo-files: error details withheld"))
+	}
+	message, maskErr := maskEditText(s.host.Auth(), coded.Message)
+	if maskErr != nil {
+		message = "undo-files: error details withheld"
+	}
+	return &rpc.RPCError{Code: coded.Code, Message: message}
+}
+
+func decodeUndoFilesParams(params jsontext.Value) (rpc.UndoFilesParams, bool, error) {
 	var p rpc.UndoFilesParams
+	hasTurnID := false
 	err := decodeParams(params, func(name string, d *jsontext.Decoder) error {
 		var readErr error
 		switch name {
@@ -102,21 +116,29 @@ func decodeUndoFilesParams(params jsontext.Value) (rpc.UndoFilesParams, error) {
 			p.ThreadID, readErr = rpc.ReadString(d)
 		case "dryRun":
 			p.DryRun, readErr = rpc.ReadBool(d)
+		case "turnId":
+			hasTurnID = true
+			p.TurnID, readErr = rpc.ReadString(d)
 		default:
 			readErr = d.SkipValue()
 		}
 		return readErr
 	})
-	return p, err
+	return p, hasTurnID, err
+}
+
+var undoRefusalSentinels = []error{
+	agent.ErrUndoNothing,
+	agent.ErrUndoExecRan,
+	agent.ErrUndoFileDrift,
+	agent.ErrUndoMissingPreImage,
+	agent.ErrUndoUnsafePath,
+	agent.ErrUndoStaleTurn,
+	agent.ErrUndoHistoryGap,
 }
 
 func undoFilesError(err error, threadID string) error {
-	switch {
-	case errors.Is(err, agent.ErrUndoNothing),
-		errors.Is(err, agent.ErrUndoExecRan),
-		errors.Is(err, agent.ErrUndoFileDrift),
-		errors.Is(err, agent.ErrUndoMissingPreImage),
-		errors.Is(err, agent.ErrUndoUnsafePath):
+	if slices.ContainsFunc(undoRefusalSentinels, func(target error) bool { return errors.Is(err, target) }) {
 		return invalidRequest(err.Error())
 	}
 	return hostError(err, threadID, "")
