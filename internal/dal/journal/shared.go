@@ -230,15 +230,14 @@ type loadSessionSpec struct {
 }
 
 func (s *Store) loadSession(sid string) error {
-	data, err := os.ReadFile(s.journalPath(sid))
+	scan, badSeq, err := s.scanJournalFile(sid)
 	if err != nil {
-		return fmt.Errorf("journal: read %s: %w", sid, err)
+		return err
 	}
 	markerSeq, hasMarker, err := readMarker(s.sessionDir(sid))
 	if err != nil {
 		return err
 	}
-	scan, badSeq := scanJournalPrefix(data)
 	spec := loadSessionSpec{sid: sid, scan: &scan, badSeq: badSeq, hasMarker: hasMarker, markerSeq: markerSeq}
 	step, si, err := s.scanSharedSessionInDB(spec)
 	if err != nil {

@@ -63,25 +63,26 @@ type emitRec struct {
 }
 
 type Store struct {
-	dir         string
-	mirror      *mirrorDB
-	idx         *dbIndex
-	sessions    map[string]*sessionState
-	slocks      map[string]*sync.Mutex
-	lock        *os.File
-	users       *os.File
-	shared      bool
-	syncfsRoot  string
-	dirSync     func(string) error
-	rename      func(oldpath, newpath string) error
-	mu          sync.Mutex
-	blobMu      sync.Mutex
-	syncedBlobs map[string]blobFingerprint
-	backupStop  chan struct{}
-	backupWg    sync.WaitGroup
-	closed      bool
-	ownedMu     sync.Mutex
-	owned       map[string]int
+	dir             string
+	mirror          *mirrorDB
+	idx             *dbIndex
+	sessions        map[string]*sessionState
+	slocks          map[string]*sync.Mutex
+	lock            *os.File
+	users           *os.File
+	shared          bool
+	syncfsRoot      string
+	dirSync         func(string) error
+	rename          func(oldpath, newpath string) error
+	openJournalRead func(path string) (io.ReadCloser, int64, error)
+	mu              sync.Mutex
+	blobMu          sync.Mutex
+	syncedBlobs     map[string]blobFingerprint
+	backupStop      chan struct{}
+	backupWg        sync.WaitGroup
+	closed          bool
+	ownedMu         sync.Mutex
+	owned           map[string]int
 }
 
 var syncfsHook = syncfsDir
@@ -118,18 +119,23 @@ func OpenShared(dir string) (*Store, error) {
 }
 
 func open(dir string, shared bool) (_ *Store, retErr error) {
+	return openWithHook(dir, shared, nil)
+}
+
+func openWithHook(dir string, shared bool, readHook func(string) (io.ReadCloser, int64, error)) (_ *Store, retErr error) {
 	if dir == "" {
 		return nil, errors.New("journal: empty home dir")
 	}
 	s := &Store{
-		dir:         dir,
-		shared:      shared,
-		sessions:    map[string]*sessionState{},
-		slocks:      map[string]*sync.Mutex{},
-		owned:       map[string]int{},
-		dirSync:     syncDir,
-		rename:      os.Rename,
-		syncedBlobs: map[string]blobFingerprint{},
+		dir:             dir,
+		shared:          shared,
+		sessions:        map[string]*sessionState{},
+		slocks:          map[string]*sync.Mutex{},
+		owned:           map[string]int{},
+		dirSync:         syncDir,
+		rename:          os.Rename,
+		openJournalRead: readHook,
+		syncedBlobs:     map[string]blobFingerprint{},
 	}
 	defer func() {
 		if retErr != nil {
@@ -643,7 +649,7 @@ func (s *Store) Status(session string) (SessionHead, error) {
 	st := s.sessions[session]
 	if st == nil {
 		if row, ok := s.idx.sessions[session]; ok {
-			return mirrorRowHead(session, row), nil
+			return s.mirrorHead(session, row), nil
 		}
 		return SessionHead{}, fmt.Errorf("journal: unknown session %s", session)
 	}
@@ -720,7 +726,7 @@ func (s *Store) Sessions() ([]SessionHead, error) {
 			continue
 		}
 		if row, ok := s.idx.sessions[id]; ok {
-			heads = append(heads, mirrorRowHead(id, row))
+			heads = append(heads, s.mirrorHead(id, row))
 		}
 	}
 	return heads, nil
@@ -728,11 +734,37 @@ func (s *Store) Sessions() ([]SessionHead, error) {
 
 func (s *Store) freshHead(id string, st *sessionState) SessionHead {
 	if s.shared {
-		if row, ok := s.idx.sessions[id]; ok && !st.damaged {
-			return mirrorRowHead(id, row)
+		if row, ok := s.idx.sessions[id]; ok {
+			mirror := s.mirrorHead(id, row)
+			if st.damaged {
+				return SessionHead{
+					ID:         id,
+					HeadSeq:    max(st.seq, mirror.HeadSeq),
+					Status:     SessionDamaged,
+					DamagedSeq: st.damagedSeq,
+				}
+			}
+			if mirror.Status == SessionDamaged {
+				mirror.HeadSeq = max(mirror.HeadSeq, st.seq)
+				return mirror
+			}
+			if st.unmirrored != 0 && st.seq > mirror.HeadSeq {
+				return SessionHead{ID: id, HeadSeq: st.seq, Status: SessionOK}
+			}
+			return mirror
 		}
 	}
 	return s.headOf(id, st)
+}
+
+func (s *Store) mirrorHead(id string, row sessionRow) SessionHead {
+	head := mirrorRowHead(id, row)
+	if head.Status == SessionDamaged && head.DamagedSeq == 0 {
+		if seq, marked, err := readMarker(s.sessionDir(id)); err == nil && marked {
+			head.DamagedSeq = seq
+		}
+	}
+	return head
 }
 
 func mirrorRowHead(id string, row sessionRow) SessionHead {

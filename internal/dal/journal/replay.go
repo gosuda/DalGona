@@ -10,17 +10,19 @@ import (
 	"slices"
 )
 
+var errLineTooLong = errors.New("journal: line exceeds 16 MiB")
+
 func (s *Store) Replay(session string, fn func(seq uint64, ev []byte) error) error {
 	snap, err := s.beginReplay(session)
 	if err != nil {
 		return err
 	}
-	if snap.file == nil {
+	if snap.reader == nil {
 		return nil
 	}
 	cursor := replayCursor{session: session, seq: 1, prevHash: genesisPrev, fn: fn, openTail: s.shared}
-	replayErr := replayFile(snap.file, snap.limit, &cursor)
-	if closeErr := snap.file.Close(); closeErr != nil || replayErr != nil {
+	replayErr := replayStream(snap.reader, snap.file, snap.limit, &cursor)
+	if closeErr := snap.reader.Close(); closeErr != nil || replayErr != nil {
 		return errors.Join(replayErr, closeErr)
 	}
 	if snap.damaged {
@@ -30,6 +32,7 @@ func (s *Store) Replay(session string, fn func(seq uint64, ev []byte) error) err
 }
 
 type replaySnapshot struct {
+	reader     io.ReadCloser
 	file       *os.File
 	limit      int64
 	damaged    bool
@@ -58,7 +61,7 @@ func (s *Store) beginReplay(session string) (replaySnapshot, error) {
 }
 
 func (s *Store) openReplay(session string, known bool, snap replaySnapshot) (replaySnapshot, error) {
-	file, err := os.Open(s.journalPath(session))
+	rc, file, size, err := s.openJournalStream(s.journalPath(session))
 	if errors.Is(err, fs.ErrNotExist) {
 		if !known {
 			return replaySnapshot{}, nil
@@ -68,12 +71,24 @@ func (s *Store) openReplay(session string, known bool, snap replaySnapshot) (rep
 	if err != nil {
 		return replaySnapshot{}, err
 	}
+	snap.reader, snap.file, snap.limit = rc, file, size
+	return snap, nil
+}
+
+func (s *Store) openJournalStream(path string) (io.ReadCloser, *os.File, int64, error) {
+	if s != nil && s.openJournalRead != nil {
+		rc, size, err := s.openJournalRead(path)
+		return rc, nil, size, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, nil, 0, err
+	}
 	info, err := file.Stat()
 	if err != nil {
-		return replaySnapshot{}, errors.Join(err, file.Close())
+		return nil, nil, 0, errors.Join(err, file.Close())
 	}
-	snap.file, snap.limit = file, info.Size()
-	return snap, nil
+	return file, file, info.Size(), nil
 }
 
 type replayCursor struct {
@@ -95,11 +110,15 @@ type replayScanner struct {
 }
 
 func replayFile(file *os.File, limit int64, cursor *replayCursor) error {
+	return replayStream(file, file, limit, cursor)
+}
+
+func replayStream(rc io.Reader, file *os.File, limit int64, cursor *replayCursor) error {
 	scanner := &replayScanner{
 		file:   file,
 		limit:  limit,
 		cursor: cursor,
-		reader: bufio.NewReaderSize(io.LimitReader(file, limit), 64*1024),
+		reader: bufio.NewReaderSize(io.LimitReader(rc, limit), 64*1024),
 	}
 	for {
 		line, hadNL, readErr := readJournalLine(scanner.reader, &scanner.scratch)
@@ -114,6 +133,9 @@ func replayFile(file *os.File, limit int64, cursor *replayCursor) error {
 }
 
 func (s *replayScanner) chunk(line []byte, hadNL bool, readErr error) (bool, error) {
+	if errors.Is(readErr, errLineTooLong) {
+		return true, s.overlongErr(hadNL)
+	}
 	if line != nil && (hadNL || !s.cursor.openTail) {
 		if s.cutShort(hadNL, readErr) {
 			return true, nil
@@ -131,8 +153,15 @@ func (s *replayScanner) chunk(line []byte, hadNL bool, readErr error) (bool, err
 	return true, readErr
 }
 
+func (s *replayScanner) overlongErr(hadNL bool) error {
+	if !hadNL && (s.cursor.openTail || s.cutShort(false, io.EOF)) {
+		return nil
+	}
+	return &DamageError{Session: s.cursor.session, Seq: s.cursor.seq}
+}
+
 func (s *replayScanner) cutShort(hadNL bool, readErr error) bool {
-	if hadNL || s.cursor.openTail || !errors.Is(readErr, io.EOF) {
+	if hadNL || s.cursor.openTail || !errors.Is(readErr, io.EOF) || s.file == nil {
 		return false
 	}
 	grown, err := fileGrownBeyond(s.file, s.limit)
@@ -166,16 +195,49 @@ func (c *replayCursor) replayLine(line []byte, hadNL bool) error {
 }
 
 func readJournalLine(reader *bufio.Reader, scratch *[]byte) ([]byte, bool, error) {
+	_, line, hadNL, err := readJournalLineCounted(reader, scratch)
+	return line, hadNL, err
+}
+
+func readJournalLineCounted(reader *bufio.Reader, scratch *[]byte) (int64, []byte, bool, error) {
 	acc := (*scratch)[:0]
+	var total int64
 	for {
 		frag, err := reader.ReadSlice('\n')
-		acc = append(acc, frag...)
-		if len(acc) > maxLine {
-			return nil, false, errors.New("journal: line exceeds 16 MiB")
+		total += int64(len(frag))
+		if int64(len(acc))+int64(len(frag)) > maxLine {
+			drained, hadNL, drainErr := drainOverlongLine(reader, frag, err)
+			total += drained
+			if drainErr != nil && !errors.Is(drainErr, io.EOF) {
+				return total, nil, false, drainErr
+			}
+			return total, nil, hadNL, errLineTooLong
 		}
+		acc = append(acc, frag...)
 		if !errors.Is(err, bufio.ErrBufferFull) {
 			*scratch = acc
-			return finishJournalLine(acc, err)
+			line, hadNL, ferr := finishJournalLine(acc, err)
+			return total, line, hadNL, ferr
+		}
+	}
+}
+
+func drainOverlongLine(reader *bufio.Reader, frag []byte, sliceErr error) (int64, bool, error) {
+	if len(frag) > 0 && frag[len(frag)-1] == '\n' {
+		return 0, true, nil
+	}
+	if !errors.Is(sliceErr, bufio.ErrBufferFull) {
+		return 0, false, sliceErr
+	}
+	var drained int64
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		drained += int64(len(chunk))
+		if len(chunk) > 0 && chunk[len(chunk)-1] == '\n' {
+			return drained, true, nil
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return drained, false, err
 		}
 	}
 }
