@@ -136,15 +136,63 @@ func seedSnapshotIndex(ctx context.Context, repoDir, snapshotIndex string, env [
 	if writeErr := os.WriteFile(snapshotIndex, data, 0o600); writeErr != nil {
 		return fmt.Errorf("scripthost: write snapshot index: %w", writeErr)
 	}
-	entries, err := gitRun(ctx, repoDir, env, "ls-files", "-z")
+	return prepareSnapshotIndexEntries(ctx, repoDir, env)
+}
+
+func prepareSnapshotIndexEntries(ctx context.Context, repoDir string, env []string) error {
+	entries, err := gitRun(ctx, repoDir, env, "ls-files", "--stage", "-z")
 	if err != nil {
 		return err
 	}
-	if len(entries) == 0 {
+	stageZero, unmerged := splitSnapshotIndexEntries(entries)
+	if len(unmerged) > 0 {
+		if _, removeErr := gitRunInput(ctx, repoDir, env, joinGitZ(unmerged), "update-index", "--force-remove", "-z", "--stdin"); removeErr != nil {
+			return removeErr
+		}
+	}
+	if len(stageZero) == 0 {
 		return nil
 	}
-	_, err = gitRunInput(ctx, repoDir, env, entries, "update-index", "--no-assume-unchanged", "-z", "--stdin")
+	_, err = gitRunInput(ctx, repoDir, env, joinGitZ(stageZero), "update-index", "--no-assume-unchanged", "-z", "--stdin")
 	return err
+}
+
+func splitSnapshotIndexEntries(entries []byte) (stageZero, unmerged [][]byte) {
+	seenUnmerged := make(map[string]bool)
+	for _, entry := range bytes.Split(entries, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		tab := bytes.IndexByte(entry, '\t')
+		if tab < 0 {
+			continue
+		}
+		fields := strings.Fields(string(entry[:tab]))
+		if len(fields) < 3 {
+			continue
+		}
+		path := bytes.Clone(entry[tab+1:])
+		switch fields[2] {
+		case "0":
+			stageZero = append(stageZero, path)
+		default:
+			key := string(path)
+			if !seenUnmerged[key] {
+				seenUnmerged[key] = true
+				unmerged = append(unmerged, path)
+			}
+		}
+	}
+	return stageZero, unmerged
+}
+
+func joinGitZ(paths [][]byte) []byte {
+	var out []byte
+	for _, path := range paths {
+		out = append(out, path...)
+		out = append(out, 0)
+	}
+	return out
 }
 
 func CreateWorktree(ctx context.Context, repoDir, wtDir, commitSHA string) error {

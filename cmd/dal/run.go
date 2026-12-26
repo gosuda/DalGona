@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/gosuda/dalgona/internal/dal/agent"
 	"github.com/gosuda/dalgona/internal/dal/config"
@@ -47,7 +49,11 @@ func runRecipe(ctx context.Context, home string, args []string, stdout, stderr i
 		fmt.Fprintf(stderr, "%s: %v\n", binary, err)
 		return 1
 	}
-	if err := writeDalRecipeOutput(stdout, res.Final); err != nil {
+	sigpipe := make(chan os.Signal, 1)
+	signal.Notify(sigpipe, syscall.SIGPIPE)
+	writeErr := writeDalRecipeOutput(stdout, res.Final)
+	signal.Stop(sigpipe)
+	if err := writeErr; err != nil {
 		fmt.Fprintf(stderr, "%s: recipe completed, failed to write output: %v\n", binary, err)
 		return 1
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -228,5 +229,35 @@ func TestApplyPatchesAtomicStillRejectsConflictingPatchesUntouched(t *testing.T)
 	}
 	if !bytes.Equal(readGitIndexBytes(t, dir), indexBefore) {
 		t.Fatal("failed conflict apply mutated parent .git/index")
+	}
+}
+
+func TestSnapshotTreeCommitCapturesLiveBytesDespiteUnmergedPath(t *testing.T) {
+	t.Parallel()
+	dir := initIgnoredTrackedRepo(t)
+	baseBranch := strings.TrimSpace(runTestGit(t, dir, "branch", "--show-current"))
+	runTestGit(t, dir, "checkout", "-b", "side")
+	writeWorktreeFile(t, dir, "README.md", "side\n")
+	runTestGit(t, dir, "add", "README.md")
+	runTestGit(t, dir, "commit", "-m", "side")
+	runTestGit(t, dir, "checkout", baseBranch)
+	writeWorktreeFile(t, dir, "README.md", "base-edit\n")
+	runTestGit(t, dir, "add", "README.md")
+	runTestGit(t, dir, "commit", "-m", "base edit")
+	mergeCmd := exec.CommandContext(t.Context(), "git", "merge", "side")
+	mergeCmd.Dir = dir
+	_ = mergeCmd.Run()
+	writeWorktreeFile(t, dir, "README.md", "live-conflict-bytes\n")
+	indexBefore := readGitIndexBytes(t, dir)
+
+	commitSHA, err := SnapshotTreeCommit(t.Context(), dir, t.TempDir())
+	if err != nil {
+		t.Fatalf("SnapshotTreeCommit: %v", err)
+	}
+	if got := runTestGit(t, dir, "show", commitSHA+":README.md"); got != "live-conflict-bytes\n" {
+		t.Fatalf("snapshot README.md = %q, want live conflict bytes", got)
+	}
+	if !bytes.Equal(readGitIndexBytes(t, dir), indexBefore) {
+		t.Fatal("SnapshotTreeCommit modified parent conflicted index bytes")
 	}
 }

@@ -232,3 +232,26 @@ func assertNormalOutputDelivery(t *testing.T, home, finalText string) {
 		t.Fatalf("stdout = %q, want %q", out.String(), want)
 	}
 }
+
+func TestDalVersionClosedStdoutPipeDoesNotReportSuccess(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SIGPIPE is Unix-specific")
+	}
+	e := newDalEnv(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd, _, stderr := e.command(ctx, "--version")
+	readEnd, writeEnd, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := readEnd.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdout = writeEnd
+	runErr := cmd.Run()
+	_ = writeEnd.Close()
+	if runErr == nil {
+		t.Fatalf("dal --version succeeded with a closed stdout pipe; stderr=%q", stderr.String())
+	}
+}
