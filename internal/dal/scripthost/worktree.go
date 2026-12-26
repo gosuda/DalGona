@@ -153,7 +153,11 @@ func prepareSnapshotIndexEntries(ctx context.Context, repoDir string, env []stri
 	if len(stageZero) == 0 {
 		return nil
 	}
-	_, err = gitRunInput(ctx, repoDir, env, joinGitZ(stageZero), "update-index", "--no-assume-unchanged", "-z", "--stdin")
+	paths := joinGitZ(stageZero)
+	if _, err = gitRunInput(ctx, repoDir, env, paths, "update-index", "--no-assume-unchanged", "-z", "--stdin"); err != nil {
+		return err
+	}
+	_, err = gitRunInput(ctx, repoDir, env, paths, "update-index", "--no-skip-worktree", "-z", "--stdin")
 	return err
 }
 
