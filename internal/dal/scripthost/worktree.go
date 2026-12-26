@@ -90,8 +90,9 @@ func SnapshotTreeCommit(ctx context.Context, repoDir, tmpDir string) (string, er
 		return "", fmt.Errorf("%w: %w", ErrNotGitRepo, err)
 	}
 	headSHA := strings.TrimSpace(string(headRaw))
-	env := snapshotEnv(filepath.Join(tmpDir, "snapshot.index"))
-	if _, err = gitRun(ctx, repoDir, env, "read-tree", "HEAD"); err != nil {
+	snapshotIndex := filepath.Join(tmpDir, "snapshot.index")
+	env := snapshotEnv(snapshotIndex)
+	if err = seedSnapshotIndex(ctx, repoDir, snapshotIndex, env); err != nil {
 		return "", err
 	}
 	if _, err = gitRun(ctx, repoDir, env, "add", "-A"); err != nil {
@@ -106,6 +107,29 @@ func SnapshotTreeCommit(ctx context.Context, repoDir, tmpDir string) (string, er
 		return "", err
 	}
 	return strings.TrimSpace(string(commitRaw)), nil
+}
+
+func seedSnapshotIndex(ctx context.Context, repoDir, snapshotIndex string, env []string) error {
+	indexRaw, err := gitRun(ctx, repoDir, nil, "rev-parse", "--git-path", "index")
+	if err != nil {
+		return err
+	}
+	realIndex := strings.TrimSpace(string(indexRaw))
+	if !filepath.IsAbs(realIndex) {
+		realIndex = filepath.Join(repoDir, realIndex)
+	}
+	data, err := os.ReadFile(realIndex)
+	if errors.Is(err, fs.ErrNotExist) {
+		_, err = gitRun(ctx, repoDir, env, "read-tree", "HEAD")
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("scripthost: read git index: %w", err)
+	}
+	if err := os.WriteFile(snapshotIndex, data, 0o600); err != nil {
+		return fmt.Errorf("scripthost: write snapshot index: %w", err)
+	}
+	return nil
 }
 
 func CreateWorktree(ctx context.Context, repoDir, wtDir, commitSHA string) error {
@@ -279,10 +303,10 @@ func applyCombinedPatch(ctx context.Context, repoDir, tmpDir string, combined []
 	if err := os.WriteFile(finalFile, combined, 0o600); err != nil {
 		return fmt.Errorf("scripthost: write combined patch: %w", err)
 	}
-	if _, err := gitRun(ctx, repoDir, nil, "apply", "--check", finalFile); err != nil {
+	if _, err := gitRun(ctx, repoDir, nil, "apply", "--check", "--whitespace=nowarn", finalFile); err != nil {
 		return fmt.Errorf("%w: %w", ErrMergeConflict, err)
 	}
-	if _, err := gitRun(ctx, repoDir, nil, "apply", finalFile); err != nil {
+	if _, err := gitRun(ctx, repoDir, nil, "apply", "--whitespace=nowarn", finalFile); err != nil {
 		return fmt.Errorf("%w: %w", ErrMergeConflict, err)
 	}
 	return nil
@@ -309,7 +333,7 @@ func stageApplyPatches(ctx context.Context, repoDir, tmpDir, stageCommit string,
 		if err := os.WriteFile(patchFile, patch, 0o600); err != nil {
 			return nil, fmt.Errorf("scripthost: write patch: %w", err)
 		}
-		if _, err := gitRun(ctx, stageWT, nil, "apply", "--3way", patchFile); err != nil {
+		if _, err := gitRun(ctx, stageWT, nil, "apply", "--3way", "--whitespace=nowarn", patchFile); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrMergeConflict, err)
 		}
 	}
