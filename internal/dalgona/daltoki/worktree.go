@@ -61,13 +61,14 @@ type WorktreeManager interface {
 }
 
 type Worktrees struct {
-	root       string
-	remoteBase string
-	credential github.Credential
-	mu         sync.Mutex
-	closed     bool
-	repoLocks  map[github.Repository]*sync.Mutex
-	bases      map[string]string
+	root           string
+	remoteBase     string
+	credential     github.Credential
+	afterHeadCheck func(PushIntent)
+	mu             sync.Mutex
+	closed         bool
+	repoLocks      map[github.Repository]*sync.Mutex
+	bases          map[string]string
 }
 
 func NewWorktrees(home, remoteBase string, credential github.Credential) *Worktrees {
@@ -368,12 +369,17 @@ func (w *Worktrees) Push(ctx context.Context, intent PushIntent) error {
 		return err
 	}
 	mirror := w.mirror(intent.Repository)
-	if casErr := w.verifyRemoteHeadCAS(ctx, mirror, auth, intent); casErr != nil {
+	if err := w.verifyFastForward(ctx, mirror, auth, intent); err != nil {
+		return err
+	}
+	settled, casErr := w.verifyRemoteHeadCAS(ctx, mirror, auth, intent)
+	if casErr != nil || settled {
 		return casErr
 	}
-	refspec := intent.Commit + ":refs/heads/" + intent.Branch
-	_, err = runGit(ctx, mirror, auth, "push", "--quiet", w.remote(intent.Repository), refspec)
-	return err
+	if w.afterHeadCheck != nil {
+		w.afterHeadCheck(intent)
+	}
+	return w.pushWithLease(ctx, mirror, auth, intent)
 }
 
 func validatePushIntent(ctx context.Context, intent PushIntent) error {
@@ -386,21 +392,57 @@ func validatePushIntent(ctx context.Context, intent PushIntent) error {
 	return checkBranchNames(ctx, intent.Branch)
 }
 
-func (w *Worktrees) verifyRemoteHeadCAS(ctx context.Context, mirror string, auth [][2]string, intent PushIntent) error {
+func (w *Worktrees) verifyFastForward(ctx context.Context, mirror string, auth [][2]string, intent PushIntent) error {
+	if intent.ExpectedHeadSHA == "" || intent.ExpectedHeadSHA == intent.Commit {
+		return nil
+	}
+	if _, err := runGit(ctx, mirror, nil, "cat-file", "-e", intent.ExpectedHeadSHA+"^{commit}"); err != nil {
+		ref := "refs/heads/" + intent.Branch
+		_, _ = runGit(ctx, mirror, auth, "fetch", "--quiet", "--no-tags", w.remote(intent.Repository), ref)
+	}
+	if _, err := runGit(ctx, mirror, nil, "merge-base", "--is-ancestor", intent.ExpectedHeadSHA, intent.Commit); err != nil {
+		return fmt.Errorf("daltoki: push refuses non-fast-forward from %s to %s: %w", intent.ExpectedHeadSHA, intent.Commit, err)
+	}
+	return nil
+}
+
+func (w *Worktrees) verifyRemoteHeadCAS(ctx context.Context, mirror string, auth [][2]string, intent PushIntent) (bool, error) {
 	currentHead, err := w.remoteBranchHead(ctx, mirror, auth, intent)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if currentHead == intent.Commit {
+		return true, nil
 	}
 	if intent.ExpectedHeadSHA != "" {
 		if currentHead != intent.ExpectedHeadSHA {
-			return &StaleDraftError{Expected: intent.ExpectedHeadSHA, Current: currentHead}
+			return false, &StaleDraftError{Expected: intent.ExpectedHeadSHA, Current: currentHead}
 		}
+		return false, nil
+	}
+	if currentHead != "" {
+		return false, &StaleDraftError{Expected: "", Current: currentHead}
+	}
+	return false, nil
+}
+
+func (w *Worktrees) pushWithLease(ctx context.Context, mirror string, auth [][2]string, intent PushIntent) error {
+	lease := "--force-with-lease=refs/heads/" + intent.Branch + ":" + intent.ExpectedHeadSHA
+	refspec := intent.Commit + ":refs/heads/" + intent.Branch
+	_, pushErr := runGit(ctx, mirror, auth, "push", "--quiet", lease, w.remote(intent.Repository), refspec)
+	if pushErr == nil {
 		return nil
 	}
-	if currentHead != "" && currentHead != intent.Commit {
-		return &StaleDraftError{Expected: "", Current: currentHead}
+	currentHead, headErr := w.remoteBranchHead(ctx, mirror, auth, intent)
+	if headErr == nil {
+		if currentHead == intent.Commit {
+			return nil
+		}
+		if currentHead != intent.ExpectedHeadSHA {
+			return &StaleDraftError{Expected: intent.ExpectedHeadSHA, Current: currentHead}
+		}
 	}
-	return nil
+	return pushErr
 }
 
 func (w *Worktrees) remoteBranchHead(ctx context.Context, mirror string, auth [][2]string, intent PushIntent) (string, error) {
