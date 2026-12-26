@@ -100,7 +100,7 @@ If that wait expires, the caller MUST receive an error and the starter MUST stop
 While that launch or its cleanup remains pending, a later close MUST report the unresolved state.
 Shutdown MUST reject new background starts and keep the empty job list available.
 
-A tool that signals a run MUST poll `Read` until `Exit` exists before the tool returns. The poll MUST stop at a bounded deadline. `AwaitExit` MUST advance through output using bounded `ReadProcessPage` requests rather than rereading from offset zero. The tool MUST report a deadline timeout as an error. A `Read` error that the tool deadline causes MUST surface as the deadline timeout. A `Read` error from caller cancellation or I/O failure MUST surface unchanged.
+A tool that signals a run MUST poll `Read` until `Exit` exists before the tool returns. The poll MUST stop at a bounded deadline. `AwaitExit` and `exec` interruption waits MUST advance through output using bounded `ReadProcessPage` requests from the latest offset without duplicating pages. The tool MUST report a deadline timeout as an error. A `Read` error that the tool deadline causes MUST surface as the deadline timeout. A `Read` error from caller cancellation or I/O failure MUST surface unchanged.
 
 The poll MUST end when the caller's context ends, and it MUST return that context's cause. A tool's own timeout MUST NOT end the poll. On caller cancellation `exec` MUST bound its `TERM` grace and `KILL` exit wait before returning the caller context cause.
 

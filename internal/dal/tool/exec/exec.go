@@ -389,8 +389,12 @@ func (s *waitState) appendOutput(data []byte) {
 
 func (s *waitState) take(out runner.Output) {
 	s.appendOutput(out.Data)
-	s.offset = out.Next
-	s.path = out.Path
+	if out.Next > s.offset {
+		s.offset = out.Next
+	}
+	if out.Path != "" {
+		s.path = out.Path
+	}
 }
 
 func projectBounded(tail []byte, total int64, spill string) string {
@@ -486,64 +490,83 @@ const (
 
 func (t *Tool) terminate(ctx context.Context, run runner.Runner, id string, state waitState, cause error) (tool.Result, error) {
 	termErr := signalProcess(ctx, run, id, runner.SignalTerm)
-	current, waitErr := t.awaitExit(ctx, run, id, state.offset, termErr)
-	if current.Path != "" {
-		waitErr = errors.Join(waitErr, state.drainExit(ctx, run, id, current))
+	exit, more, waitErr := t.awaitExit(ctx, run, id, &state, termErr)
+	if exit != nil && more {
+		waitErr = errors.Join(waitErr, state.drainExit(ctx, run, id))
 	}
 	if ctxErr := context.Cause(ctx); ctxErr != nil && !errors.Is(cause, ctxErr) {
 		cause = errors.Join(cause, ctxErr)
 	}
-	result := projectedResult(state, current.Exit)
+	result := projectedResult(state, exit)
 	result.OK = false
 	return result, errors.Join(cause, termErr, waitErr)
 }
 
-func (s *waitState) drainExit(ctx context.Context, run runner.Runner, id string, out runner.Output) error {
+func (s *waitState) drainExit(ctx context.Context, run runner.Runner, id string) error {
 	drainCtx, cancel := exitWaitContext(ctx, 5*time.Second, cancelKillWait)
 	defer cancel()
 	for {
-		more := out.Exit != nil && len(out.Data) == runner.MaxProcessPageBytes && out.Next > s.offset
-		s.take(out)
-		if !more {
-			return nil
-		}
-		next, err := readOnce(drainCtx, run, id, s.offset)
+		_, more, err := readStep(drainCtx, run, id, s)
 		if err != nil {
 			return err
 		}
-		out = next
+		if !more {
+			return nil
+		}
 	}
+}
+
+func readStep(ctx context.Context, run runner.Runner, id string, state *waitState) (runner.Output, bool, error) {
+	current, err := readOnce(ctx, run, id, state.offset)
+	if err != nil {
+		return runner.Output{}, false, err
+	}
+	more := len(current.Data) == runner.MaxProcessPageBytes && current.Next > state.offset
+	state.take(current)
+	return current, more, nil
 }
 
 var errNoExit = errors.New("exec: process did not report an exit after SIGKILL")
 
-func (t *Tool) awaitExit(ctx context.Context, run runner.Runner, id string, offset int64, termErr error) (runner.Output, error) {
+func (t *Tool) awaitExit(ctx context.Context, run runner.Runner, id string, state *waitState, termErr error) (*runner.Exit, bool, error) {
 	grace := cmp.Or(t.grace, 5*time.Second)
 	waitCtx, cancel := exitWaitContext(ctx, grace, cancelTermGrace)
 	defer cancel()
 	for {
-		current, readErr := readOnce(waitCtx, run, id, offset)
+		current, more, readErr := readStep(waitCtx, run, id, state)
 		if readErr == nil && current.Exit != nil {
-			return current, nil
+			return current.Exit, more, nil
 		}
-		if termErr != nil || waitCtx.Err() != nil || sleep(waitCtx, exitPollDelay) != nil {
-			return t.killAndAwait(ctx, run, id, offset)
+		if termErr != nil || waitCtx.Err() != nil {
+			return t.killAndAwait(ctx, run, id, state)
+		}
+		if readErr == nil && more {
+			continue
+		}
+		if sleep(waitCtx, exitPollDelay) != nil {
+			return t.killAndAwait(ctx, run, id, state)
 		}
 	}
 }
 
-func (t *Tool) killAndAwait(ctx context.Context, run runner.Runner, id string, offset int64) (runner.Output, error) {
+func (t *Tool) killAndAwait(ctx context.Context, run runner.Runner, id string, state *waitState) (*runner.Exit, bool, error) {
 	killErr := signalProcess(context.WithoutCancel(ctx), run, id, runner.SignalKill)
 	killWait := cmp.Or(t.killWait, 5*time.Second)
 	waitCtx, cancel := exitWaitContext(ctx, killWait, cancelKillWait)
 	defer cancel()
 	for {
-		current, readErr := readOnce(waitCtx, run, id, offset)
+		current, more, readErr := readStep(waitCtx, run, id, state)
 		if readErr == nil && current.Exit != nil {
-			return current, killErr
+			return current.Exit, more, killErr
 		}
-		if waitCtx.Err() != nil || sleep(waitCtx, exitPollDelay) != nil {
-			return current, errors.Join(killErr, readErr, exitWaitFailure(ctx))
+		if waitCtx.Err() != nil {
+			return nil, false, errors.Join(killErr, readErr, exitWaitFailure(ctx))
+		}
+		if readErr == nil && more {
+			continue
+		}
+		if sleep(waitCtx, exitPollDelay) != nil {
+			return nil, false, errors.Join(killErr, readErr, exitWaitFailure(ctx))
 		}
 	}
 }
