@@ -11,17 +11,23 @@ import (
 	model "github.com/gosuda/dalgona/llm"
 )
 
+var errTerminalEvent = errors.New("chatcompat: terminal response event")
+
 type responseState struct {
-	stream     *model.EventStream
-	calls      map[int]*model.ToolCall
-	order      []int
-	idIndexes  map[string]int
-	nextIndex  int
-	freeform   map[string]bool
-	sawTool    bool
-	sawContent bool
-	done       bool
-	errorBody  []byte
+	stream          *model.EventStream
+	calls           map[int]*model.ToolCall
+	order           []int
+	idIndexes       map[string]int
+	nextIndex       int
+	freeform        map[string]bool
+	pendingUsage    model.Usage
+	hasPendingUsage bool
+	usageCommitted  bool
+	sawTool         bool
+	sawContent      bool
+	done            bool
+	stopReason      string
+	errorBody       []byte
 }
 
 type responseEvent struct {
@@ -75,6 +81,9 @@ type usage struct {
 
 func (s *responseState) consume(ctx context.Context, gate *model.StartGate, body io.ReadCloser, options model.RetryOptions) model.AttemptResult {
 	err := gate.ConsumeSSE(ctx, body, s.stream.Timers(), options.IdleTimeout, s.handle)
+	if errors.Is(err, errTerminalEvent) {
+		err = nil
+	}
 	if err == nil {
 		err = s.finish()
 	}
@@ -83,7 +92,10 @@ func (s *responseState) consume(ctx context.Context, gate *model.StartGate, body
 
 func (s *responseState) handle(_, data []byte) error {
 	if bytes.Equal(data, []byte("[DONE]")) {
-		return nil
+		if err := s.validateComplete(); err != nil {
+			return s.fail(data, err)
+		}
+		return errTerminalEvent
 	}
 	value, err := decodeResponseEvent(data)
 	if err == nil {
@@ -100,9 +112,9 @@ func (s *responseState) dispatch(value responseEvent) error {
 		return errors.New("chatcompat: " + value.Error.Code + ": " + value.Error.Message)
 	}
 	if value.HasUsage {
-		s.stream.Emit(value.Usage.normalized())
+		s.recordUsage(value.Usage.normalized())
 	} else if len(value.Choices) != 0 && value.Choices[0].HasUsage {
-		s.stream.Emit(value.Choices[0].Usage.normalized())
+		s.recordUsage(value.Choices[0].Usage.normalized())
 	}
 	if len(value.Choices) == 0 {
 		return nil
@@ -110,17 +122,42 @@ func (s *responseState) dispatch(value responseEvent) error {
 	return s.handleChoice(value.Choices[0])
 }
 
+func (s *responseState) recordUsage(u model.Usage) {
+	if s.usageCommitted {
+		s.stream.Emit(u)
+		return
+	}
+	s.pendingUsage = u
+	s.hasPendingUsage = true
+}
+
+func (s *responseState) flushPendingUsage() {
+	if s.hasPendingUsage {
+		s.hasPendingUsage = false
+		s.stream.Emit(s.pendingUsage)
+	}
+}
+
+func (s *responseState) commitUsage() {
+	s.usageCommitted = true
+	s.flushPendingUsage()
+}
+
 func (s *responseState) handleChoice(choice choice) error {
 	if choice.Delta.Content != "" {
+		s.commitUsage()
 		s.sawContent = true
 		s.stream.Emit(model.TextDelta{Text: choice.Delta.Content})
 	}
 	if reasoning := choice.Delta.reasoning(); reasoning != "" {
+		s.commitUsage()
 		s.sawContent = true
 		s.stream.Emit(model.ReasoningDelta{Text: reasoning})
 	}
 	for _, call := range choice.Delta.ToolCalls {
-		s.applyToolDelta(call)
+		if err := s.applyToolDelta(call); err != nil {
+			return err
+		}
 	}
 	if choice.Finish == "" {
 		return nil
@@ -133,7 +170,7 @@ func (s *responseState) handleChoice(choice choice) error {
 		return err
 	}
 	s.done = true
-	s.stream.Emit(model.Done{StopReason: reason})
+	s.stopReason = reason
 	return nil
 }
 
@@ -160,47 +197,92 @@ func chatcompatStopReason(reason string) (string, error) {
 	}
 }
 
-func (s *responseState) applyToolDelta(value toolDelta) {
-	call := s.tool(value)
-	name := value.Function.Name
-	if name == "" {
-		name = value.Custom.Name
+func deltaToolName(value toolDelta) (string, error) {
+	if !sameOrEmpty(value.Function.Name, value.Custom.Name) {
+		return "", fmt.Errorf("chatcompat: conflicting tool names %q and %q", value.Function.Name, value.Custom.Name)
 	}
-	if call.Name == "" {
+	if value.Function.Name != "" {
+		return value.Function.Name, nil
+	}
+	return value.Custom.Name, nil
+}
+
+func sameOrEmpty(existing, next string) bool {
+	return existing == "" || next == "" || existing == next
+}
+
+func (s *responseState) checkToolSlot(index int, id, name string) error {
+	if index < 0 {
+		return fmt.Errorf("chatcompat: invalid tool call index %d", index)
+	}
+	if id != "" {
+		if bound, ok := s.idIndexes[id]; ok && bound != index {
+			return fmt.Errorf("chatcompat: tool call id %q moved from index %d to %d", id, bound, index)
+		}
+	}
+	return checkSlotMatch(index, s.calls[index], id, name)
+}
+
+func checkSlotMatch(index int, call *model.ToolCall, id, name string) error {
+	if call == nil {
+		return nil
+	}
+	if !sameOrEmpty(call.ID, id) {
+		return fmt.Errorf("chatcompat: tool call index %d conflicting ids %q and %q", index, call.ID, id)
+	}
+	if !sameOrEmpty(call.Name, name) {
+		return fmt.Errorf("chatcompat: tool call index %d conflicting names %q and %q", index, call.Name, name)
+	}
+	return nil
+}
+
+func (s *responseState) bindToolSlot(index int, id, name string) *model.ToolCall {
+	if s.calls == nil {
+		s.calls = make(map[int]*model.ToolCall)
+	}
+	call := s.calls[index]
+	if call == nil {
+		call = &model.ToolCall{}
+		s.calls[index] = call
+		s.order = append(s.order, index)
+	}
+	if id != "" {
+		if s.idIndexes == nil {
+			s.idIndexes = make(map[string]int)
+		}
+		s.idIndexes[id] = index
+		call.ID = id
+	}
+	if name != "" {
 		call.Name = name
 	}
-	if value.ID != "" {
-		call.ID = value.ID
+	return call
+}
+
+func (s *responseState) applyToolDelta(value toolDelta) error {
+	name, err := deltaToolName(value)
+	if err != nil {
+		return err
 	}
+	index := s.toolIndex(value)
+	if err := s.checkToolSlot(index, value.ID, name); err != nil {
+		return err
+	}
+	call := s.bindToolSlot(index, value.ID, name)
 	call.Args = append(call.Args, value.Function.Arguments...)
 	if value.Custom.Input != "" {
 		call.Freeform = true
 		call.Args = append(call.Args, value.Custom.Input...)
 	}
 	s.sawTool = true
-}
-
-func (s *responseState) tool(value toolDelta) *model.ToolCall {
-	index := s.toolIndex(value)
-	if s.calls == nil {
-		s.calls = make(map[int]*model.ToolCall)
-	}
-	if s.calls[index] == nil {
-		s.calls[index] = &model.ToolCall{}
-		s.order = append(s.order, index)
-	}
-	if value.ID != "" {
-		if s.idIndexes == nil {
-			s.idIndexes = make(map[string]int)
-		}
-		s.idIndexes[value.ID] = index
-	}
-	return s.calls[index]
+	return nil
 }
 
 func (s *responseState) toolIndex(value toolDelta) int {
 	if value.HasIndex {
-		s.nextIndex = max(s.nextIndex, value.Index+1)
+		if value.Index >= 0 {
+			s.nextIndex = max(s.nextIndex, value.Index+1)
+		}
 		return value.Index
 	}
 	if index, ok := s.idIndexes[value.ID]; ok {
@@ -213,18 +295,27 @@ func (s *responseState) toolIndex(value toolDelta) int {
 
 func (s *responseState) emitCalls() error {
 	for _, index := range s.order {
-		call := s.calls[index]
-		if err := s.finishCall(call); err != nil {
+		if err := s.finishCall(s.calls[index]); err != nil {
 			return err
 		}
-		s.stream.Emit(*call)
+	}
+	if len(s.order) != 0 {
+		s.commitUsage()
+	}
+	for _, index := range s.order {
+		s.stream.Emit(*s.calls[index])
 	}
 	s.calls = nil
 	s.order = nil
+	s.idIndexes = nil
+	s.nextIndex = 0
 	return nil
 }
 
 func (s *responseState) finishCall(call *model.ToolCall) error {
+	if call.Name == "" {
+		return errors.New("chatcompat: tool call missing name")
+	}
 	if s.freeform[call.Name] || call.Freeform {
 		input, err := model.DecodeFreeformInput(call.Args)
 		if err != nil && !call.Freeform {
@@ -250,13 +341,22 @@ func (s *responseState) fail(data []byte, err error) error {
 	return err
 }
 
-func (s *responseState) finish() error {
+func (s *responseState) validateComplete() error {
 	if !s.done {
 		return errors.New("chatcompat: stream ended without a finish reason")
 	}
 	if len(s.calls) != 0 {
 		return errors.New("chatcompat: stream completed with unfinished tool calls")
 	}
+	return nil
+}
+
+func (s *responseState) finish() error {
+	if err := s.validateComplete(); err != nil {
+		return err
+	}
+	s.flushPendingUsage()
+	s.stream.Emit(model.Done{StopReason: s.stopReason})
 	return nil
 }
 
@@ -278,8 +378,7 @@ func decodeResponseEvent(data []byte) (responseEvent, error) {
 		case "choices":
 			err = readChoices(decoder, &value.Choices)
 		case "usage":
-			value.HasUsage = true
-			err = readUsage(decoder, &value.Usage)
+			err = readOptionalUsage(decoder, &value.Usage, &value.HasUsage)
 		case "error":
 			value.Error, err = model.ReadProviderError(decoder)
 		default:
@@ -294,6 +393,17 @@ func decodeResponseEvent(data []byte) (responseEvent, error) {
 		return value, err
 	}
 	return value, nil
+}
+
+func readOptionalUsage(decoder *jsontext.Decoder, target *usage, present *bool) error {
+	if decoder.PeekKind() == 'n' {
+		return decoder.SkipValue()
+	}
+	err := readUsage(decoder, target)
+	if err == nil {
+		*present = true
+	}
+	return err
 }
 
 func readChoices(decoder *jsontext.Decoder, choices *[]choice) error {
@@ -321,8 +431,7 @@ func readChoice(decoder *jsontext.Decoder, choice *choice) error {
 		case "finish_reason":
 			err = model.ReadNullableString(decoder, &choice.Finish)
 		case "usage":
-			choice.HasUsage = true
-			err = readUsage(decoder, &choice.Usage)
+			err = readOptionalUsage(decoder, &choice.Usage, &choice.HasUsage)
 		default:
 			err = decoder.SkipValue()
 		}

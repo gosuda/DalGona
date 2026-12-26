@@ -497,9 +497,11 @@ func notifyHop(onNotice func(string), target Candidate, isTier2 bool) {
 }
 
 type attemptResult struct {
-	outcome   Outcome
-	failure   model.Error
-	postDelta bool
+	outcome         Outcome
+	failure         model.Error
+	postDelta       bool
+	pendingUsage    model.Usage
+	hasPendingUsage bool
 }
 
 type candidateOutcome struct {
@@ -661,6 +663,7 @@ func consumeAttempt(ctx context.Context, target Candidate, lease pool.Lease, req
 	for {
 		event, nextErr := stream.Next(ctx)
 		if errors.Is(nextErr, io.EOF) {
+			flushPendingUsage(&state, cb.Emit)
 			return state, nil
 		}
 		if nextErr != nil {
@@ -681,9 +684,30 @@ func dispatchStreamEvent(event model.Event, state *attemptResult, emit func(mode
 		}
 		return fail, true
 	}
+	if usage, ok := event.(model.Usage); ok && !state.postDelta {
+		state.pendingUsage = usage
+		state.hasPendingUsage = true
+		return model.Error{}, false
+	}
+	wasPostDelta := state.postDelta
 	applyStreamEvent(event, state)
+	if (!wasPostDelta && state.postDelta) || isDoneEvent(event) {
+		flushPendingUsage(state, emit)
+	}
 	emitEvent(emit, event)
 	return model.Error{}, false
+}
+
+func isDoneEvent(event model.Event) bool {
+	_, ok := event.(model.Done)
+	return ok
+}
+
+func flushPendingUsage(state *attemptResult, emit func(model.Event)) {
+	if state.hasPendingUsage {
+		state.hasPendingUsage = false
+		emitEvent(emit, state.pendingUsage)
+	}
 }
 
 func applyStreamEvent(event model.Event, state *attemptResult) {

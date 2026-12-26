@@ -154,13 +154,15 @@ Declarative providers configured under `[providers.<id>]` or `[[providers]]` MUS
 
 The stream MUST report text deltas, reasoning deltas, complete tool calls, usage, a stop reason, or an error. Tool arguments MUST preserve raw JSON when the provider supplies JSON. A decoder MUST NOT emit partial tool calls. Interleaved calls MUST retain separate ids, names, and argument buffers. Invalid complete JSON arguments MUST fail the stream.
 
+Chat-compatible decoders MUST bind each tool-call index to one consistent id and name. Continuation fragments MAY omit the id or name, and conflicting reassignments or unnamed calls MUST fail the stream.
+
 OpenAI reasoning summaries and reasoning text MUST produce reasoning deltas. Anthropic `thinking_delta` blocks MUST produce reasoning deltas. Chat-compatible decoders MUST accept `reasoning_content`, `reasoning`, and `reasoning_text`, in that precedence order. A decoder MUST skip a reasoning field that is not a string and use the next field. Google parts with `thought:true` MUST produce reasoning deltas. An Anthropic `redacted_thinking` block MUST keep its `data` string on every tool call of that response. When thinking is enabled, the encoder MUST replay each one unchanged as `{"type":"redacted_thinking","data":...}` after the thinking block and before text and `tool_use`.
 
 For text-only OpenAI Responses turns, the adapter MUST replay cached reasoning items before the assistant message that produced them. Identical replies, even without a reasoning summary, MUST retain their own reasoning IDs and encrypted content. A cache miss MUST NOT substitute reasoning from a different conversation history.
 
-Usage MUST separate uncached input, cached reads, and cache writes. OpenAI and chat-compatible usage MUST subtract cache reads and writes from total prompt tokens. Chat-compatible cache reads MUST prefer `prompt_tokens_details.cached_tokens`, then `prompt_cache_hit_tokens`, then top-level `cached_tokens`, in any key order. Anthropic usage MUST merge non-null fields from `message_start` and `message_delta`. A null field MUST keep the earlier value. Google usage MUST subtract cached content from input and add thought tokens to output.
+Usage MUST separate uncached input, cached reads, and cache writes. OpenAI and chat-compatible usage MUST subtract cache reads and writes from total prompt tokens. Chat-compatible cache reads MUST prefer `prompt_tokens_details.cached_tokens`, then `prompt_cache_hit_tokens`, then top-level `cached_tokens`, in any key order. Chat-compatible decoders MUST treat null usage as absent and MUST preserve explicit zero counts. A decoded top-level usage object MUST take precedence over choice usage. Anthropic usage MUST merge non-null fields from `message_start` and `message_delta`. A null field MUST keep the earlier value. Google usage MUST subtract cached content from input and add thought tokens to output.
 
-Stop reasons MUST use `stop`, `length`, or `toolUse`. Provider safety, refusal, unknown, and terminal error reasons MUST fail the stream. OpenAI refusal events and Google `promptFeedback.blockReason` MUST fail the stream. A stream without its required terminal event MUST fail. A stream that emitted a tool call, text, or reasoning MUST NOT retry, because the retry would re-emit the partial content after the failed attempt. A stream failure MUST retain the raw event that caused it.
+Stop reasons MUST use `stop`, `length`, or `toolUse`. Provider safety, refusal, unknown, and terminal error reasons MUST fail the stream. OpenAI refusal events and Google `promptFeedback.blockReason` MUST fail the stream. A stream without its required terminal event MUST fail. Chat-compatible streams MUST stop reading on `[DONE]` and run final validation without waiting for EOF. Anthropic streams MUST stop reading on `message_stop` and run final validation without waiting for EOF. A stream that emitted a tool call, text, or reasoning MUST NOT retry, because the retry would re-emit the partial content after the failed attempt. A stream failure MUST retain the raw event that caused it.
 
 Google SSE data MAY contain one response object or an array of response objects. Only the first candidate MUST produce events.
 
@@ -229,7 +231,7 @@ A request MUST retry at most three times. Delays MUST be one, two, and four seco
 
 A client that shows a rate-limit wait MUST show `rate limited · retrying in <m>m <ss>s · esc stops` for the remaining time. `<m>` is a whole number of minutes, and `<ss>` is the remaining seconds in two digits. Esc MUST send `turn/interrupt`, which ends the wait. A client that honours reduced motion MUST show the countdown as static text.
 
-The first-event deadline MUST cover connection, response headers, and the first SSE event. It MUST stop after the first event. The idle deadline MUST measure received bytes. An idle value of zero MUST disable the idle deadline. The idle controller MUST support pause and resume for in-band tool execution. Timeout failures MUST be retryable. Errors MUST retain HTTP status and raw provider error bodies when available.
+The first-event deadline MUST cover connection, response headers, and the first SSE event. It MUST stop after the first event. `StartGate.Error` MUST return `context.Cause` only when the gate context carries a cause. Otherwise it MUST preserve the wrapped transport error. The idle deadline MUST measure received bytes. An idle value of zero MUST disable the idle deadline. The idle controller MUST support pause and resume for in-band tool execution. Timeout failures MUST be retryable. Errors MUST retain HTTP status and raw provider error bodies when available.
 
 For Claude Code, a system, assistant, result, or decoded stream event MUST stop the first-event deadline. Malformed lines and unknown line types MUST NOT stop it. The host MUST drain standard error while retaining only the first 1 MiB. If the reader fails, the host MUST stop and reap the child process and return the original stream error. An inherited diagnostic pipe MUST NOT turn a completed result and successful process exit into a failure. An unrelated late interruption MUST NOT replace an exit error. On Windows, a stop request followed by exit code 1 MUST retain both the interruption cause and the exit diagnostics.
 
@@ -250,7 +252,7 @@ Anthropic streams MUST handle `content_block_start` events with type `fallback`.
 
 When switching to a different wire or model, the router MUST clamp requested effort to the target model's ceiling. Switching to a fallback target model with no declared effort tiers MUST clear requested effort. Cross-wire projection MUST leave the caller's journal slice unmodified. It MUST strip foreign reasoning signatures and redacted thinking blocks when changing wire families. It MUST biject tool-call and tool-result ids onto `[a-zA-Z0-9_-]{1,64}` without collisions.
 
-The router MUST honor `cooldown-expiry` as the default revert mode and MAY disable revert with `never`. `FallbackCircuitBreaker` MUST track open, half-open, and closed states per provider and report the remaining cooldown ETA. Fallback MUST NOT switch accounts, providers, or models after any stream delta emits. Post-delta failures MUST return terminal errors immediately and MUST NOT replay side effects.
+The router MUST honor `cooldown-expiry` as the default revert mode and MAY disable revert with `never`. `FallbackCircuitBreaker` MUST track open, half-open, and closed states per provider and report the remaining cooldown ETA. Fallback MUST NOT switch accounts, providers, or models after any stream delta emits. Post-delta failures MUST return terminal errors immediately and MUST NOT replay side effects. Pre-content usage MUST stay scoped to the active attempt until that attempt emits content, a tool call, or completion. Failed pre-content attempts MUST NOT leak token counts to retries or fallback models.
 
 Tier 1 and Tier 2 fallback selection MUST enforce `usage_reserve_pct` (default `10`). Subagents and background roles MUST skip slots whose cached remaining quota is at or below the reserve slice. Interactive user turns MUST stay prioritized and MAY consume the reserve slice.
 
@@ -270,6 +272,9 @@ The spend ledger in `internal/dal/agent` MUST aggregate journal `assistant.messa
 Spend pricing MUST use `config.ModelPrice` overrides before built-in model prices.
 USD totals MUST use exact integer micro-USD arithmetic formatted to four decimal places.
 The usage RPC MUST report the selected thread's cost and the total without counting inherited fork usage twice.
+Cross-thread spend totals MUST count the union of active message identities once within each fork lineage.
+Selected-thread spend MUST remain independent.
+This aggregate measures retained active history rather than raw provider billing.
 
 For a nonzero thread head, usage MUST include only events through that sequence.
 The cache MUST NOT publish an incomplete read or replace a newer head with an older one.
