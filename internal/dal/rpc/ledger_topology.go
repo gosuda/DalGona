@@ -33,10 +33,13 @@ type (
 	UndoFilesParams struct {
 		ThreadID string `json:"threadId"`
 		DryRun   bool   `json:"dryRun,omitzero"`
+		TurnID   string `json:"turnId,omitzero"`
 	}
 	UndoFileEntry struct {
-		Path        string `json:"path"`
-		RestoredSHA string `json:"restoredSha"`
+		Path         string `json:"path"`
+		RestoredSHA  string `json:"restoredSha"`
+		RestoredMode string `json:"restoredMode,omitzero"`
+		ModeFallback bool   `json:"modeFallback,omitzero"`
 	}
 	UndoFilesResult struct {
 		TurnID string          `json:"turnId"`
@@ -163,6 +166,7 @@ func (p UndoFilesParams) Encode(o *Writer) {
 	o.Open()
 	o.Str("threadId", p.ThreadID)
 	encodeOptBool(o, "dryRun", p.DryRun)
+	o.OptStr("turnId", p.TurnID)
 	o.Close()
 }
 
@@ -172,6 +176,8 @@ func (e UndoFileEntry) Encode(o *Writer) {
 	o.Open()
 	o.Str("path", e.Path)
 	o.Str("restoredSha", e.RestoredSHA)
+	o.OptStr("restoredMode", e.RestoredMode)
+	encodeOptBool(o, "modeFallback", e.ModeFallback)
 	o.Close()
 }
 

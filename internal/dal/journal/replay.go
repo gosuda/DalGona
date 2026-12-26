@@ -10,6 +10,8 @@ import (
 	"slices"
 )
 
+var errLineTooLong = errors.New("journal: line exceeds 16 MiB")
+
 func (s *Store) Replay(session string, fn func(seq uint64, ev []byte) error) error {
 	snap, err := s.beginReplay(session)
 	if err != nil {
@@ -114,6 +116,9 @@ func replayFile(file *os.File, limit int64, cursor *replayCursor) error {
 }
 
 func (s *replayScanner) chunk(line []byte, hadNL bool, readErr error) (bool, error) {
+	if errors.Is(readErr, errLineTooLong) {
+		return true, &DamageError{Session: s.cursor.session, Seq: s.cursor.seq}
+	}
 	if line != nil && (hadNL || !s.cursor.openTail) {
 		if s.cutShort(hadNL, readErr) {
 			return true, nil
@@ -169,15 +174,27 @@ func readJournalLine(reader *bufio.Reader, scratch *[]byte) ([]byte, bool, error
 	acc := (*scratch)[:0]
 	for {
 		frag, err := reader.ReadSlice('\n')
-		acc = append(acc, frag...)
-		if len(acc) > maxLine {
-			return nil, false, errors.New("journal: line exceeds 16 MiB")
+		if len(acc)+len(frag) > maxLine {
+			*scratch = acc[:0]
+			return drainOverlongLine(reader, frag, err)
 		}
+		acc = append(acc, frag...)
 		if !errors.Is(err, bufio.ErrBufferFull) {
 			*scratch = acc
 			return finishJournalLine(acc, err)
 		}
 	}
+}
+
+func drainOverlongLine(reader *bufio.Reader, frag []byte, err error) ([]byte, bool, error) {
+	for errors.Is(err, bufio.ErrBufferFull) {
+		frag, err = reader.ReadSlice('\n')
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil, false, err
+	}
+	hadNL := len(frag) > 0 && frag[len(frag)-1] == '\n'
+	return nil, hadNL, errLineTooLong
 }
 
 func finishJournalLine(line []byte, err error) ([]byte, bool, error) {
