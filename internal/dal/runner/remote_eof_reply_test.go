@@ -64,133 +64,140 @@ func initReplyLine() string {
 
 func TestRemoteDeliversDecodedReplyWhenEOFFollowsImmediately(t *testing.T) {
 	t.Parallel()
-	t.Run("success reply before EOF", func(t *testing.T) {
-		t.Parallel()
-		tr := newHoldWriteTransport(2, func(id int64, w *io.PipeWriter) {
-			if id == 1 {
-				_, _ = w.Write([]byte(initReplyLine()))
-				return
-			}
-			if id == 2 {
-				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{}}` + "\n"))
-				_ = w.Close()
-			}
-		})
-		remote, err := NewRemote(t.Context(), "box-eof-ok", tr)
-		if err != nil {
-			t.Fatalf("NewRemote: %v", err)
-		}
-		tr.waitReader = remote.readerDone
-		defer func() { _ = remote.Close() }()
+	t.Run("success reply before EOF", testRemoteSuccessReplyBeforeEOF)
+	t.Run("typed remote error before EOF", testRemoteTypedErrorBeforeEOF)
+}
 
-		if err := remote.Remove(t.Context(), "/workspace/file.txt"); err != nil {
-			t.Fatalf("Remove error = %v, want decoded nil success", err)
-		}
-	})
+func testRemoteSuccessReplyBeforeEOF(t *testing.T) {
+	t.Parallel()
+	tr := newSingleReplyEOFTransport(`{"jsonrpc":"2.0","id":2,"result":{}}` + "\n")
+	remote := mustNewEOFRemote(t, "box-eof-ok", tr)
+	defer func() { _ = remote.Close() }()
 
-	t.Run("typed remote error before EOF", func(t *testing.T) {
-		t.Parallel()
-		tr := newHoldWriteTransport(2, func(id int64, w *io.PipeWriter) {
-			if id == 1 {
-				_, _ = w.Write([]byte(initReplyLine()))
-				return
-			}
-			if id == 2 {
-				reply := `{"jsonrpc":"2.0","id":2,"error":{"code":-32002,"message":"file does not exist"}}` + "\n"
-				_, _ = w.Write([]byte(reply))
-				_ = w.Close()
-			}
-		})
-		remote, err := NewRemote(t.Context(), "box-eof-err", tr)
-		if err != nil {
-			t.Fatalf("NewRemote: %v", err)
-		}
-		tr.waitReader = remote.readerDone
-		defer func() { _ = remote.Close() }()
+	if err := remote.Remove(t.Context(), "/workspace/file.txt"); err != nil {
+		t.Fatalf("Remove error = %v, want decoded nil success", err)
+	}
+}
 
-		if err := remote.Remove(t.Context(), "/workspace/missing.txt"); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("Remove error = %v, want fs.ErrNotExist", err)
+func testRemoteTypedErrorBeforeEOF(t *testing.T) {
+	t.Parallel()
+	reply := `{"jsonrpc":"2.0","id":2,"error":{"code":-32002,"message":"file does not exist"}}` + "\n"
+	tr := newSingleReplyEOFTransport(reply)
+	remote := mustNewEOFRemote(t, "box-eof-err", tr)
+	defer func() { _ = remote.Close() }()
+
+	if err := remote.Remove(t.Context(), "/workspace/missing.txt"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("Remove error = %v, want fs.ErrNotExist", err)
+	}
+}
+
+func newSingleReplyEOFTransport(reply string) *holdWriteUntilEOFTransport {
+	return newHoldWriteTransport(2, func(id int64, w *io.PipeWriter) {
+		if id == 1 {
+			_, _ = w.Write([]byte(initReplyLine()))
+			return
+		}
+		if id == 2 {
+			_, _ = w.Write([]byte(reply))
+			_ = w.Close()
 		}
 	})
 }
 
+func mustNewEOFRemote(t *testing.T, name string, tr *holdWriteUntilEOFTransport) *Remote {
+	t.Helper()
+	remote, err := NewRemote(t.Context(), name, tr)
+	if err != nil {
+		t.Fatalf("NewRemote: %v", err)
+	}
+	tr.waitReader = remote.readerDone
+	return remote
+}
+
 func TestRemoteSettlesUnansweredIDsOnEOFAndCoversIdleShutdown(t *testing.T) {
 	t.Parallel()
-	t.Run("answered ID gets reply while unanswered ID gets close error", func(t *testing.T) {
-		t.Parallel()
-		unansweredReady := make(chan struct{})
-		tr := newHoldWriteTransport(2, func(id int64, w *io.PipeWriter) {
-			if id == 1 {
-				_, _ = w.Write([]byte(initReplyLine()))
-				return
-			}
-			if id == 2 {
-				<-unansweredReady
-				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"ok":true}}` + "\n"))
-				_ = w.Close()
-			}
-		})
-		remote, err := NewRemote(t.Context(), "box-pair", tr)
-		if err != nil {
-			t.Fatalf("NewRemote: %v", err)
-		}
-		tr.waitReader = remote.readerDone
-		defer func() { _ = remote.Close() }()
+	t.Run("answered ID gets reply while unanswered ID gets close error", testRemoteAnsweredVersusUnansweredEOF)
+	t.Run("empty pending map and caller cancellation during shutdown", testRemoteIdleShutdownAndCancel)
+}
 
-		idAnswered, chAnswered, err := remote.begin()
-		if err != nil || idAnswered != 2 {
-			t.Fatalf("begin answered = (%d, %v)", idAnswered, err)
+func testRemoteAnsweredVersusUnansweredEOF(t *testing.T) {
+	t.Parallel()
+	unansweredReady := make(chan struct{})
+	tr := newHoldWriteTransport(2, func(id int64, w *io.PipeWriter) {
+		if id == 1 {
+			_, _ = w.Write([]byte(initReplyLine()))
+			return
 		}
-		idUnanswered, chUnanswered, err := remote.begin()
-		if err != nil || idUnanswered != 3 {
-			t.Fatalf("begin unanswered = (%d, %v)", idUnanswered, err)
-		}
-		close(unansweredReady)
-
-		params, err := pathParams("/workspace/a")
-		if err != nil {
-			t.Fatal(err)
-		}
-		payload, err := encodeRequest(idAnswered, "fs/remove", params)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := remote.writePayload(t.Context(), payload); err != nil {
-			t.Fatalf("writePayload: %v", err)
-		}
-		val, err := remote.wait(t.Context(), idAnswered, chAnswered)
-		if err != nil || string(val) != `{"ok":true}` {
-			t.Fatalf("answered wait = (%s, %v), want ok result", val, err)
-		}
-		if _, err2 := remote.wait(t.Context(), idUnanswered, chUnanswered); !errors.Is(err2, errRemoteClosed) {
-			t.Fatalf("unanswered wait err = %v, want errRemoteClosed", err2)
+		if id == 2 {
+			<-unansweredReady
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":2,"result":{"ok":true}}` + "\n"))
+			_ = w.Close()
 		}
 	})
+	remote := mustNewEOFRemote(t, "box-pair", tr)
+	defer func() { _ = remote.Close() }()
 
-	t.Run("empty pending map and caller cancellation during shutdown", func(t *testing.T) {
-		t.Parallel()
-		tr := newHoldWriteTransport(0, func(id int64, w *io.PipeWriter) {
-			if id == 1 {
-				_, _ = w.Write([]byte(initReplyLine()))
-			}
-		})
-		remote, err := NewRemote(t.Context(), "box-idle", tr)
-		if err != nil {
-			t.Fatalf("NewRemote: %v", err)
+	idAnswered, chAnswered := mustBeginID(t, remote, 2)
+	idUnanswered, chUnanswered := mustBeginID(t, remote, 3)
+	close(unansweredReady)
+
+	mustSendRemovePayload(t, remote, idAnswered, "/workspace/a")
+	val, waitErr := remote.wait(t.Context(), idAnswered, chAnswered)
+	if waitErr != nil || string(val) != `{"ok":true}` {
+		t.Fatalf("answered wait = (%s, %v), want ok result", val, waitErr)
+	}
+	if _, closedErr := remote.wait(t.Context(), idUnanswered, chUnanswered); !errors.Is(closedErr, errRemoteClosed) {
+		t.Fatalf("unanswered wait err = %v, want errRemoteClosed", closedErr)
+	}
+}
+
+func mustBeginID(t *testing.T, remote *Remote, wantID int64) (int64, chan rpcResult) {
+	t.Helper()
+	id, ch, err := remote.begin()
+	if err != nil || id != wantID {
+		t.Fatalf("begin = (%d, %v), want %d", id, err, wantID)
+	}
+	return id, ch
+}
+
+func mustSendRemovePayload(t *testing.T, remote *Remote, id int64, path string) {
+	t.Helper()
+	params, err := pathParams(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := encodeRequest(id, "fs/remove", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if writeErr := remote.writePayload(t.Context(), payload); writeErr != nil {
+		t.Fatalf("writePayload: %v", writeErr)
+	}
+}
+
+func testRemoteIdleShutdownAndCancel(t *testing.T) {
+	t.Parallel()
+	tr := newHoldWriteTransport(0, func(id int64, w *io.PipeWriter) {
+		if id == 1 {
+			_, _ = w.Write([]byte(initReplyLine()))
 		}
-		_ = tr.writer.Close()
-		select {
-		case <-remote.readerDone:
-		case <-time.After(2 * time.Second):
-			t.Fatal("readerDone blocked on empty pending EOF")
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		cancel()
-		ch := make(chan rpcResult, 1)
-		if _, err := remote.wait(ctx, 99, ch); !errors.Is(err, context.Canceled) && !errors.Is(err, errRemoteClosed) {
-			t.Fatalf("canceled wait during shutdown err = %v, want Canceled or errRemoteClosed", err)
-		}
-		_ = jsontext.Value(nil)
-		_ = remote.Close()
 	})
+	remote, err := NewRemote(t.Context(), "box-idle", tr)
+	if err != nil {
+		t.Fatalf("NewRemote: %v", err)
+	}
+	_ = tr.writer.Close()
+	select {
+	case <-remote.readerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("readerDone blocked on empty pending EOF")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ch := make(chan rpcResult, 1)
+	if _, waitErr := remote.wait(ctx, 99, ch); !errors.Is(waitErr, context.Canceled) && !errors.Is(waitErr, errRemoteClosed) {
+		t.Fatalf("canceled wait during shutdown err = %v, want Canceled or errRemoteClosed", waitErr)
+	}
+	_ = jsontext.Value(nil)
+	_ = remote.Close()
 }

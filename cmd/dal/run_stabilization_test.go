@@ -38,21 +38,25 @@ func TestDalRunEmptyStarFilesNeverFallbackToBuiltins(t *testing.T) {
 
 	for _, name := range []string{"boost.star", "teamwork.star", "swarm.star"} {
 		for _, content := range []string{"", "   \n\t  "} {
-			if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			var out, errOut bytes.Buffer
-			code := runRecipe(t.Context(), home, []string{name, "ship"}, &out, &errOut)
-			if code == 0 {
-				t.Fatalf("%s (%q) succeeded unexpectedly", name, content)
-			}
+			assertEmptyStarFileRefused(t, home, work, name, content)
 			if calls != 0 {
 				t.Fatalf("%s invoked worker %d times, want 0", name, calls)
 			}
-			if !strings.Contains(errOut.String(), name) {
-				t.Fatalf("%s stderr = %q, want path diagnostic", name, errOut.String())
-			}
 		}
+	}
+}
+
+func assertEmptyStarFileRefused(t *testing.T, home, work, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := runRecipe(t.Context(), home, []string{name, "ship"}, &out, &errOut); code == 0 {
+		t.Fatalf("%s (%q) succeeded unexpectedly", name, content)
+	}
+	if !strings.Contains(errOut.String(), name) {
+		t.Fatalf("%s stderr = %q, want path diagnostic", name, errOut.String())
 	}
 }
 
@@ -79,20 +83,25 @@ func TestDalRunBareBuiltinsVersusSameNamedCustomFiles(t *testing.T) {
 	}
 
 	for _, builtin := range []string{"boost", "teamwork", "swarm"} {
-		file := builtin + ".star"
-		customID := "custom_" + builtin
-		src := "def build(spec):\n    return {\"recipe\": \"" + builtin + "\", \"nodes\": [{\"id\": \"" + customID + "\", \"prompt\": \"hi\"}]}\n"
-		if err := os.WriteFile(filepath.Join(work, file), []byte(src), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		executed = nil
-		var out, errOut bytes.Buffer
-		if code := runRecipe(t.Context(), home, []string{file, "audit"}, &out, &errOut); code != 0 {
-			t.Fatalf("custom %s exit = %d, stderr = %q", file, code, errOut.String())
-		}
-		if !slices.Equal(executed, []string{customID}) {
-			t.Fatalf("custom %s executed %v, want [%s]", file, executed, customID)
-		}
+		assertCustomNamedStarRuns(t, home, work, builtin, &executed)
+	}
+}
+
+func assertCustomNamedStarRuns(t *testing.T, home, work, builtin string, executed *[]string) {
+	t.Helper()
+	file := builtin + ".star"
+	customID := "custom_" + builtin
+	src := "def build(spec):\n    return {\"recipe\": \"" + builtin + "\", \"nodes\": [{\"id\": \"" + customID + "\", \"prompt\": \"hi\"}]}\n"
+	if err := os.WriteFile(filepath.Join(work, file), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := runRecipe(t.Context(), home, []string{file, "audit"}, &out, &errOut); code != 0 {
+		t.Fatalf("custom %s exit = %d, stderr = %q", file, code, errOut.String())
+	}
+	if !slices.Equal(*executed, []string{customID}) {
+		t.Fatalf("custom %s executed %v, want [%s]", file, *executed, customID)
 	}
 }
 

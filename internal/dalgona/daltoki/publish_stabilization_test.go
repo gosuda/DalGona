@@ -95,6 +95,14 @@ func TestWorktreesPushLeaseRetryAndNoHistoryRewrite(t *testing.T) {
 	trees := NewWorktrees(t.TempDir(), remoteBase, nil)
 	a1, a2, b := commitChain(t, ctx, trees, repo)
 
+	assertInitialAndRetryPush(t, ctx, trees, bare, a1)
+	assertCompetingAncestorRejected(t, ctx, trees, bare, [3]string{a1, a2, b})
+	assertFastForwardAndNoRewrite(t, ctx, trees, bare, [3]string{a1, a2, b})
+}
+
+func assertInitialAndRetryPush(t *testing.T, ctx context.Context, trees *Worktrees, bare, a1 string) {
+	t.Helper()
+	repo := github.Repository{Owner: "octo", Name: "repo"}
 	if err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: a1}); err != nil {
 		t.Fatalf("initial Push: %v", err)
 	}
@@ -104,7 +112,12 @@ func TestWorktreesPushLeaseRetryAndNoHistoryRewrite(t *testing.T) {
 	if err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: a1}); err != nil {
 		t.Fatalf("identical retry Push: %v", err)
 	}
+}
 
+func assertCompetingAncestorRejected(t *testing.T, ctx context.Context, trees *Worktrees, bare string, shas [3]string) {
+	t.Helper()
+	repo := github.Repository{Owner: "octo", Name: "repo"}
+	a1, a2, b := shas[0], shas[1], shas[2]
 	mirror := trees.mirror(repo)
 	trees.afterHeadCheck = func(intent PushIntent) {
 		_, _ = runGit(ctx, mirror, nil, "push", "--quiet", bare, a2+":refs/heads/"+intent.Branch)
@@ -118,7 +131,12 @@ func TestWorktreesPushLeaseRetryAndNoHistoryRewrite(t *testing.T) {
 	if got := remoteRefSHA(t, ctx, bare, "daltoki/fresh"); got != a2 {
 		t.Fatalf("head after rejected update = %s, want %s", got, a2)
 	}
+}
 
+func assertFastForwardAndNoRewrite(t *testing.T, ctx context.Context, trees *Worktrees, bare string, shas [3]string) {
+	t.Helper()
+	repo := github.Repository{Owner: "octo", Name: "repo"}
+	a1, a2, b := shas[0], shas[1], shas[2]
 	if err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: b, ExpectedHeadSHA: a2}); err != nil {
 		t.Fatalf("valid fast-forward Push: %v", err)
 	}
@@ -178,42 +196,13 @@ func (s *publishProbeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"slug":"daltoki"}`))
 		return
 	}
-	s.mu.Lock()
-	failComments, failPulls := s.failGetComments, s.failGetPulls
-	hook := s.onLookup
-	comments, pulls := s.comments, s.pulls
-	if strings.HasSuffix(r.URL.Path, "/comments") && r.Method == http.MethodPost {
-		s.postComments++
-	}
-	if strings.HasSuffix(r.URL.Path, "/pulls") && r.Method == http.MethodPost {
-		s.postPulls++
-	}
-	s.mu.Unlock()
-
-	if strings.HasSuffix(r.URL.Path, "/comments") && r.Method == http.MethodGet {
-		if hook != nil {
-			hook()
-		}
-		if failComments {
-			w.WriteHeader(http.StatusBadGateway)
-			_, _ = w.Write([]byte(`{"message":"upstream lookup failure"}`))
-			return
-		}
-		raw, _ := json.Marshal(comments)
-		_, _ = w.Write(raw)
+	snap := s.recordAndSnap(r)
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/comments") {
+		writeLookupReply(w, snap.hook, snap.failComments, snap.comments)
 		return
 	}
-	if strings.HasSuffix(r.URL.Path, "/pulls") && r.Method == http.MethodGet {
-		if hook != nil {
-			hook()
-		}
-		if failPulls {
-			w.WriteHeader(http.StatusBadGateway)
-			_, _ = w.Write([]byte(`{"message":"upstream pulls failure"}`))
-			return
-		}
-		raw, _ := json.Marshal(pulls)
-		_, _ = w.Write(raw)
+	if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/pulls") {
+		writeLookupReply(w, snap.hook, snap.failPulls, snap.pulls)
 		return
 	}
 	if r.Method == http.MethodPost {
@@ -222,6 +211,45 @@ func (s *publishProbeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write([]byte(`[]`))
+}
+
+type probeSnap struct {
+	failComments bool
+	failPulls    bool
+	hook         func()
+	comments     []map[string]any
+	pulls        []map[string]any
+}
+
+func (s *publishProbeServer) recordAndSnap(r *http.Request) probeSnap {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/comments") {
+		s.postComments++
+	}
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/pulls") {
+		s.postPulls++
+	}
+	return probeSnap{
+		failComments: s.failGetComments,
+		failPulls:    s.failGetPulls,
+		hook:         s.onLookup,
+		comments:     s.comments,
+		pulls:        s.pulls,
+	}
+}
+
+func writeLookupReply(w http.ResponseWriter, hook func(), fail bool, items []map[string]any) {
+	if hook != nil {
+		hook()
+	}
+	if fail {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"message":"upstream lookup failure"}`))
+		return
+	}
+	raw, _ := json.Marshal(items)
+	_, _ = w.Write(raw)
 }
 
 func setupWaitingFixDraftWithCommit(t *testing.T, svc *Service, repo github.Repository, commit, expectedHeadSHA string) Draft {
@@ -278,132 +306,156 @@ func setupWaitingCommentDraft(t *testing.T, svc *Service, repo github.Repository
 }
 
 func TestPublishPostAdmissionReceiptLookupFailureSettlesUncertainAndReconciles(t *testing.T) {
+	t.Run("comment lookup failure settles uncertain and reconciles matching receipt on restart", testCommentLookupUncertainReconcile)
+	t.Run("PR lookup failure without match requires explicit decision before retry", testPRLookupUncertainRequiresDecision)
+	t.Run("cancellation during lookup with injected store error preserves both causes", testLookupCancelPreservesStoreError)
+}
+
+func testCommentLookupUncertainReconcile(t *testing.T) {
 	ctx := context.Background()
 	repo := github.Repository{Owner: "octo", Name: "repo"}
+	home := t.TempDir()
+	srv, client := newPublishProbeServer(t)
+	srv.failGetComments = true
+	deps := fakeDeps(t, home)
+	deps.Client = client
+	svc := newService(t, enabledConfig(), deps)
+	svc.publishing = true
+	draft := setupWaitingCommentDraft(t, svc, repo)
 
-	t.Run("comment lookup failure settles uncertain and reconciles matching receipt on restart", func(t *testing.T) {
-		home := t.TempDir()
-		srv, client := newPublishProbeServer(t)
-		srv.failGetComments = true
-		deps := fakeDeps(t, home)
-		deps.Client = client
-		svc := newService(t, enabledConfig(), deps)
-		svc.publishing = true
-		draft := setupWaitingCommentDraft(t, svc, repo)
+	if err := svc.publish(ctx, draft); err == nil {
+		t.Fatal("expected post-admission comment lookup error")
+	}
+	assertUncertainCommentHeld(t, ctx, svc, srv)
+	_ = svc.Close(ctx)
 
-		if err := svc.publish(ctx, draft); err == nil {
-			t.Fatal("expected post-admission comment lookup error")
-		}
-		if srv.createdComments() != 0 {
-			t.Fatalf("created comments = %d, want 0", srv.createdComments())
-		}
-		got := svc.Drafts()[0]
-		if got.State != DraftUncertain || got.Reason == "" {
-			t.Fatalf("draft state = %s (reason=%q), want uncertain with reason", got.State, got.Reason)
-		}
-		srv.mu.Lock()
-		srv.failGetComments = false
-		srv.mu.Unlock()
-		svc.publishApproved(ctx)
-		if srv.createdComments() != 0 {
-			t.Fatalf("next pass sent %d comments without decision, want 0", srv.createdComments())
-		}
-		_ = svc.Close(ctx)
+	seedMatchingCommentReceipt(srv, draft.publishedBody())
+	assertCommentReconciledOnRestart(t, ctx, home, client, srv)
+}
 
-		srv.mu.Lock()
-		srv.comments = []map[string]any{{
-			"id":       301,
-			"html_url": "https://github.test/c/301",
-			"body":     draft.publishedBody(),
-			"user":     map[string]any{"login": testBotLogin},
-		}}
-		srv.mu.Unlock()
+func assertUncertainCommentHeld(t *testing.T, ctx context.Context, svc *Service, srv *publishProbeServer) {
+	t.Helper()
+	if srv.createdComments() != 0 {
+		t.Fatalf("created comments = %d, want 0", srv.createdComments())
+	}
+	got := svc.Drafts()[0]
+	if got.State != DraftUncertain || got.Reason == "" {
+		t.Fatalf("draft state = %s (reason=%q), want uncertain with reason", got.State, got.Reason)
+	}
+	srv.mu.Lock()
+	srv.failGetComments = false
+	srv.mu.Unlock()
+	svc.publishApproved(ctx)
+	if srv.createdComments() != 0 {
+		t.Fatalf("next pass sent %d comments without decision, want 0", srv.createdComments())
+	}
+}
 
-		restartedDeps := fakeDeps(t, home)
-		restartedDeps.Client = client
-		restarted := newService(t, enabledConfig(), restartedDeps)
-		defer func() { _ = restarted.Close(ctx) }()
-		if err := restarted.recoverState(ctx); err != nil {
-			t.Fatalf("recover: %v", err)
-		}
-		settled := restarted.Drafts()[0]
-		if settled.State != DraftPosted || settled.ReceiptID != 301 || srv.createdComments() != 0 {
-			t.Fatalf("restarted draft = %+v, posts=%d, want posted receipt 301 with 0 sends", settled, srv.createdComments())
-		}
-		_ = restarted.Close(ctx)
-		if receipts := recordsOfKind(t, home, kindDraftReceipt); len(receipts) != 1 {
-			t.Fatalf("receipt records = %d, want 1", len(receipts))
-		}
-	})
+func seedMatchingCommentReceipt(srv *publishProbeServer, body string) {
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	srv.comments = []map[string]any{{
+		"id":       301,
+		"html_url": "https://github.test/c/301",
+		"body":     body,
+		"user":     map[string]any{"login": testBotLogin},
+	}}
+}
 
-	t.Run("PR lookup failure without match requires explicit decision before retry", func(t *testing.T) {
-		home := t.TempDir()
-		srv, client := newPublishProbeServer(t)
-		srv.failGetPulls = true
-		deps := fakeDeps(t, home)
-		deps.Client = client
-		svc := newService(t, enabledConfig(), deps)
-		svc.publishing = true
-		draft := setupWaitingFixDraftWithCommit(t, svc, repo, strings.Repeat("c", 40), "")
+func assertCommentReconciledOnRestart(t *testing.T, ctx context.Context, home string, client *github.Client, srv *publishProbeServer) {
+	t.Helper()
+	restartedDeps := fakeDeps(t, home)
+	restartedDeps.Client = client
+	restarted := newService(t, enabledConfig(), restartedDeps)
+	defer func() { _ = restarted.Close(ctx) }()
+	if err := restarted.recoverState(ctx); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	settled := restarted.Drafts()[0]
+	if settled.State != DraftPosted || settled.ReceiptID != 301 || srv.createdComments() != 0 {
+		t.Fatalf("restarted draft = %+v, posts=%d, want posted receipt 301 with 0 sends", settled, srv.createdComments())
+	}
+	_ = restarted.Close(ctx)
+	if receipts := recordsOfKind(t, home, kindDraftReceipt); len(receipts) != 1 {
+		t.Fatalf("receipt records = %d, want 1", len(receipts))
+	}
+}
 
-		if err := svc.publish(ctx, draft); err == nil {
-			t.Fatal("expected post-admission PR lookup error")
-		}
-		if srv.createdPRs() != 0 {
-			t.Fatalf("created PRs = %d, want 0", srv.createdPRs())
-		}
-		_ = svc.Close(ctx)
+func testPRLookupUncertainRequiresDecision(t *testing.T) {
+	ctx := context.Background()
+	repo := github.Repository{Owner: "octo", Name: "repo"}
+	home := t.TempDir()
+	srv, client := newPublishProbeServer(t)
+	srv.failGetPulls = true
+	deps := fakeDeps(t, home)
+	deps.Client = client
+	svc := newService(t, enabledConfig(), deps)
+	svc.publishing = true
+	draft := setupWaitingFixDraftWithCommit(t, svc, repo, strings.Repeat("c", 40), "")
 
-		srv.mu.Lock()
-		srv.failGetPulls = false
-		srv.mu.Unlock()
+	if err := svc.publish(ctx, draft); err == nil {
+		t.Fatal("expected post-admission PR lookup error")
+	}
+	if srv.createdPRs() != 0 {
+		t.Fatalf("created PRs = %d, want 0", srv.createdPRs())
+	}
+	_ = svc.Close(ctx)
 
-		restartedDeps := fakeDeps(t, home)
-		restartedDeps.Client = client
-		restarted := newService(t, enabledConfig(), restartedDeps)
-		defer func() { _ = restarted.Close(ctx) }()
-		restarted.running = true
-		if err := restarted.Resume(ctx); err != nil {
-			t.Fatalf("Resume: %v", err)
-		}
-		if err := restarted.recoverState(ctx); err != nil {
-			t.Fatalf("recover: %v", err)
-		}
-		restarted.publishApproved(ctx)
-		if restarted.Drafts()[0].State != DraftUncertain || srv.createdPRs() != 0 {
-			t.Fatalf("without operator decision: draft=%+v, prs=%d", restarted.Drafts()[0], srv.createdPRs())
-		}
-		rev := restarted.Drafts()[0].Revision()
-		if err := restarted.DecideDraft(ctx, draft.ID, rev, true); err != nil {
-			t.Fatalf("DecideDraft: %v", err)
-		}
-		restarted.publishApproved(ctx)
-		if restarted.Drafts()[0].State != DraftPosted || srv.createdPRs() != 1 {
-			t.Fatalf("after explicit re-approval: draft=%+v, prs=%d", restarted.Drafts()[0], srv.createdPRs())
-		}
-	})
+	srv.mu.Lock()
+	srv.failGetPulls = false
+	srv.mu.Unlock()
+	assertPRRequiresDecisionOnRestart(t, ctx, home, client, srv)
+}
 
-	t.Run("cancellation during lookup with injected store error preserves both causes", func(t *testing.T) {
-		srv, client := newPublishProbeServer(t)
-		deps := fakeDeps(t, t.TempDir())
-		deps.Client = client
-		svc := newService(t, enabledConfig(), deps)
-		defer func() { _ = svc.Close(ctx) }()
-		svc.publishing = true
-		draft := setupWaitingCommentDraft(t, svc, repo)
+func assertPRRequiresDecisionOnRestart(t *testing.T, ctx context.Context, home string, client *github.Client, srv *publishProbeServer) {
+	t.Helper()
+	restartedDeps := fakeDeps(t, home)
+	restartedDeps.Client = client
+	restarted := newService(t, enabledConfig(), restartedDeps)
+	defer func() { _ = restarted.Close(ctx) }()
+	restarted.running = true
+	if err := restarted.Resume(ctx); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	if err := restarted.recoverState(ctx); err != nil {
+		t.Fatalf("recover: %v", err)
+	}
+	restarted.publishApproved(ctx)
+	cur := restarted.Drafts()[0]
+	if cur.State != DraftUncertain || srv.createdPRs() != 0 {
+		t.Fatalf("without operator decision: draft=%+v, prs=%d", cur, srv.createdPRs())
+	}
+	if err := restarted.DecideDraft(ctx, cur.ID, cur.Revision(), true); err != nil {
+		t.Fatalf("DecideDraft: %v", err)
+	}
+	restarted.publishApproved(ctx)
+	if restarted.Drafts()[0].State != DraftPosted || srv.createdPRs() != 1 {
+		t.Fatalf("after explicit re-approval: draft=%+v, prs=%d", restarted.Drafts()[0], srv.createdPRs())
+	}
+}
 
-		lookupCtx, cancel := context.WithCancel(ctx)
-		injectedStoreErr := errors.New("injected journal append failure")
-		srv.onLookup = func() {
-			cancel()
-			svc.store.mu.Lock()
-			svc.store.damaged = injectedStoreErr
-			svc.store.mu.Unlock()
-		}
+func testLookupCancelPreservesStoreError(t *testing.T) {
+	ctx := context.Background()
+	repo := github.Repository{Owner: "octo", Name: "repo"}
+	srv, client := newPublishProbeServer(t)
+	deps := fakeDeps(t, t.TempDir())
+	deps.Client = client
+	svc := newService(t, enabledConfig(), deps)
+	defer func() { _ = svc.Close(ctx) }()
+	svc.publishing = true
+	draft := setupWaitingCommentDraft(t, svc, repo)
 
-		err := svc.publish(lookupCtx, draft)
-		if !errors.Is(err, context.Canceled) || !errors.Is(err, injectedStoreErr) {
-			t.Fatalf("err = %v, want both context.Canceled and injectedStoreErr", err)
-		}
-	})
+	lookupCtx, cancel := context.WithCancel(ctx)
+	injectedStoreErr := errors.New("injected journal append failure")
+	srv.onLookup = func() {
+		cancel()
+		svc.store.mu.Lock()
+		svc.store.damaged = injectedStoreErr
+		svc.store.mu.Unlock()
+	}
+
+	err := svc.publish(lookupCtx, draft)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, injectedStoreErr) {
+		t.Fatalf("err = %v, want both context.Canceled and injectedStoreErr", err)
+	}
 }
