@@ -668,7 +668,7 @@ func (w *worker) started(p *prepared, files []tool.FileChange) (event.ToolStarte
 }
 
 func repairArgs(spec tool.Spec, raw jsontext.Value) (jsontext.Value, int, string) {
-	if spec.Freeform || len(spec.Schema) == 0 || spec.Name == asktool.Name {
+	if spec.Freeform || len(spec.Schema) == 0 || spec.Name == asktool.Name || spec.Name == "rewrite" {
 		return raw, 0, ""
 	}
 	repaired, count, err := tool.Repair(spec.Schema, raw)

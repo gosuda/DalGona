@@ -75,7 +75,7 @@ This exception MUST NOT permit directory listings, mutations, or access to other
 
   The client MUST preserve each runner error through `errors.Is` or `errors.As`.
 
-The server MUST preserve the runner operation semantics. The client MUST preserve `ErrProcessNotFound` and `fs.ErrNotExist` through `errors.Is`.
+The server MUST preserve the runner operation semantics. The client MUST preserve `ErrProcessNotFound` and `fs.ErrNotExist` through `errors.Is`. When a decoded reply arrives right before transport EOF, the client MUST deliver that reply instead of replacing it with a close error.
 
 ## Server command
 

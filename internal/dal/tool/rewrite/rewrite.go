@@ -59,6 +59,33 @@ type args struct {
 	Glob    string `json:"glob"`
 }
 
+type wireArgs struct {
+	Lang    string  `json:"lang"`
+	Pattern string  `json:"pattern"`
+	Target  string  `json:"target"`
+	Replace *string `json:"replace"`
+	Path    string  `json:"path"`
+	Glob    string  `json:"glob"`
+}
+
+func parseArgs(raw jsontext.Value) (args, error) {
+	var w wireArgs
+	if err := json.Unmarshal(raw, &w, json.RejectUnknownMembers(true)); err != nil {
+		return args{}, fmt.Errorf("rewrite: invalid arguments: %w", err)
+	}
+	if w.Replace == nil {
+		return args{}, errors.New("rewrite: invalid arguments: replace is required")
+	}
+	return args{
+		Lang:    w.Lang,
+		Pattern: w.Pattern,
+		Target:  w.Target,
+		Replace: *w.Replace,
+		Path:    w.Path,
+		Glob:    w.Glob,
+	}, nil
+}
+
 type query struct {
 	lang  syntax.Language
 	query *syntax.Query
@@ -97,9 +124,9 @@ func (c *collection) add(item changed) {
 }
 
 func (e Editor) Plan(ctx context.Context, call tool.Call, env tool.Env) (tool.Plan, error) {
-	var a args
-	if err := json.Unmarshal(call.Args, &a, json.RejectUnknownMembers(true)); err != nil {
-		return tool.Plan{}, fmt.Errorf("rewrite: invalid arguments: %w", err)
+	a, err := parseArgs(call.Args)
+	if err != nil {
+		return tool.Plan{}, err
 	}
 	pattern, replace, err := unmaskArgs(env, a.Pattern, a.Replace)
 	if err != nil {

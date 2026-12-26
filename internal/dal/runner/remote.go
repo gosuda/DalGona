@@ -520,12 +520,24 @@ func (r *Remote) call(ctx context.Context, method string, params jsontext.Value)
 }
 
 func (r *Remote) wait(ctx context.Context, id int64, ch chan rpcResult) (jsontext.Value, error) {
+	if ctx.Err() == nil {
+		select {
+		case res := <-ch:
+			return res.value, res.err
+		default:
+		}
+	}
 	select {
 	case <-ctx.Done():
 		r.cancel(id)
 		return nil, ctx.Err()
 	case <-r.done:
-		return nil, errRemoteClosed
+		select {
+		case res := <-ch:
+			return res.value, res.err
+		default:
+			return nil, errRemoteClosed
+		}
 	case res := <-ch:
 		return res.value, res.err
 	}

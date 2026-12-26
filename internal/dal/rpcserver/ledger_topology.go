@@ -428,6 +428,7 @@ func compileStandaloneRecipe(req recipeStandaloneReq) (scripthost.CompiledPlan, 
 	}
 	input.Recipe = name
 	input.Source = src
+	input.ExplicitSource = true
 	return scripthost.Compile(input)
 }
 
