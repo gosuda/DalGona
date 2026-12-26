@@ -108,7 +108,9 @@ func (g *StartGate) Error(ctx context.Context, err error) error {
 		return nil
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return context.Cause(ctx)
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
 	}
 	return err
 }
