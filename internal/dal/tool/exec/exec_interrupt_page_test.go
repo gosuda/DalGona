@@ -79,42 +79,47 @@ func (r *pagedInterruptRunner) Read(_ context.Context, _ string, offset int64) (
 }
 
 func (r *pagedInterruptRunner) readBufferedPage(offset int64) (runner.Output, error) {
-	if r.mode == modeExitAfterKill && !r.killed && offset >= int64(runner.MaxProcessPageBytes) {
+	if r.holdForKill(offset) {
 		return runner.Output{Alive: true, Next: offset, Path: "runs/paged/out"}, nil
 	}
 	if r.mode == modeReadFailure && offset >= int64(2*runner.MaxProcessPageBytes) {
 		return runner.Output{}, r.readErr
 	}
 	end := min(int(offset)+runner.MaxProcessPageBytes, len(r.stream))
-	var data []byte
-	if int(offset) < end {
-		data = r.stream[offset:end]
-	}
 	out := runner.Output{
-		Data:  data,
+		Data:  sliceFrom(r.stream, int(offset), end),
 		Next:  int64(end),
 		Alive: true,
 		Path:  "runs/paged/out",
 	}
-	if exit := r.terminalExit(end); exit != nil {
-		out.Alive = false
-		out.Exit = exit
-	}
+	r.applyStreamExit(&out, end)
 	return out, nil
 }
 
-func (r *pagedInterruptRunner) terminalExit(end int) *runner.Exit {
+func (r *pagedInterruptRunner) holdForKill(offset int64) bool {
+	return r.mode == modeExitAfterKill && !r.killed && offset >= int64(runner.MaxProcessPageBytes)
+}
+
+func (r *pagedInterruptRunner) applyStreamExit(out *runner.Output, end int) {
 	if end != len(r.stream) {
-		return nil
+		return
 	}
 	if r.mode != modeExitDuringTerm && (r.mode != modeExitAfterKill || !r.killed) {
-		return nil
+		return
 	}
 	code := 143
 	if r.killed {
 		code = 137
 	}
-	return &runner.Exit{Code: code}
+	out.Alive = false
+	out.Exit = &runner.Exit{Code: code}
+}
+
+func sliceFrom(buf []byte, start, end int) []byte {
+	if start >= end {
+		return nil
+	}
+	return buf[start:end]
 }
 
 func buildTwoPagesAndTail() ([]byte, string) {
@@ -127,26 +132,14 @@ func buildTwoPagesAndTail() ([]byte, string) {
 
 func TestExecInterruptedProcessAdvancesPagesDuringExitWaits(t *testing.T) {
 	t.Parallel()
-	t.Run("exit during SIGTERM grace", func(t *testing.T) {
-		t.Parallel()
-		testExecExitDuringTerm(t)
-	})
-	t.Run("exit after SIGKILL escalation", func(t *testing.T) {
-		t.Parallel()
-		testExecExitAfterKill(t)
-	})
-	t.Run("no exit stops polling at deadline despite endless output", func(t *testing.T) {
-		t.Parallel()
-		testExecNoExitEndlessOutput(t)
-	})
-	t.Run("read failure surfaces cause and retains prior pages without duplicates", func(t *testing.T) {
-		t.Parallel()
-		testExecReadFailureRetainsPages(t)
-	})
+	t.Run("exit during SIGTERM grace", testInterruptExitDuringTerm)
+	t.Run("exit after SIGKILL escalation", testInterruptExitAfterKill)
+	t.Run("no exit stops polling at deadline despite endless output", testInterruptNoExitEndless)
+	t.Run("read failure surfaces cause and retains prior pages without duplicates", testInterruptReadFailure)
 }
 
-func testExecExitDuringTerm(t *testing.T) {
-	t.Helper()
+func testInterruptExitDuringTerm(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		stream, tail := buildTwoPagesAndTail()
 		fake := newPagedInterruptRunner(modeExitDuringTerm, stream)
@@ -154,14 +147,12 @@ func testExecExitDuringTerm(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "timed out") {
 			t.Fatalf("err = %v, want timeout cause", err)
 		}
-		assertExactPagedProjection(t, fake, res, pagedProjectionExpectation{
-			total: int64(len(stream)), tail: tail, exitCode: 143,
-		})
+		assertExactPagedProjection(t, fake, res, pagedExpectation{total: int64(len(stream)), tail: tail, code: 143})
 	})
 }
 
-func testExecExitAfterKill(t *testing.T) {
-	t.Helper()
+func testInterruptExitAfterKill(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		stream, tail := buildTwoPagesAndTail()
 		fake := newPagedInterruptRunner(modeExitAfterKill, stream)
@@ -169,15 +160,13 @@ func testExecExitAfterKill(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "timed out") {
 			t.Fatalf("err = %v, want timeout cause", err)
 		}
-		assertExactPagedProjection(t, fake, res, pagedProjectionExpectation{
-			total: int64(len(stream)), tail: tail, exitCode: 137,
-		})
+		assertExactPagedProjection(t, fake, res, pagedExpectation{total: int64(len(stream)), tail: tail, code: 137})
 		requireTermThenKill(t, fake.signals)
 	})
 }
 
-func testExecNoExitEndlessOutput(t *testing.T) {
-	t.Helper()
+func testInterruptNoExitEndless(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		fake := newPagedInterruptRunner(modeNoExitEndless, nil)
 		res, err := runTimedOutExec(t, fake)
@@ -191,8 +180,8 @@ func testExecNoExitEndlessOutput(t *testing.T) {
 	})
 }
 
-func testExecReadFailureRetainsPages(t *testing.T) {
-	t.Helper()
+func testInterruptReadFailure(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		stream, _ := buildTwoPagesAndTail()
 		fake := newPagedInterruptRunner(modeReadFailure, stream)
@@ -222,22 +211,16 @@ func runTimedOutExec(t *testing.T, fake *pagedInterruptRunner) (tool.Result, err
 	return toolExec.Run(t.Context(), call, env)
 }
 
-type pagedProjectionExpectation struct {
-	total    int64
-	tail     string
-	exitCode int
+type pagedExpectation struct {
+	total int64
+	tail  string
+	code  int
 }
 
-func assertExactPagedProjection(t *testing.T, fake *pagedInterruptRunner, res tool.Result, want pagedProjectionExpectation) {
+func assertExactPagedProjection(t *testing.T, fake *pagedInterruptRunner, res tool.Result, want pagedExpectation) {
 	t.Helper()
-	assertPagedProjectionResult(t, res, want)
-	assertMonotonicPagedOffsets(t, fake.offsets)
-}
-
-func assertPagedProjectionResult(t *testing.T, res tool.Result, want pagedProjectionExpectation) {
-	t.Helper()
-	if res.ExitCode == nil || *res.ExitCode != want.exitCode {
-		t.Fatalf("exit code = %v, want %d", res.ExitCode, want.exitCode)
+	if res.ExitCode == nil || *res.ExitCode != want.code {
+		t.Fatalf("exit code = %v, want %d", res.ExitCode, want.code)
 	}
 	if res.ObservedOutputBytes != want.total || !res.OutputTruncated {
 		t.Fatalf("observed=%d truncated=%v, want %d and true", res.ObservedOutputBytes, res.OutputTruncated, want.total)
@@ -246,9 +229,10 @@ func assertPagedProjectionResult(t *testing.T, res tool.Result, want pagedProjec
 	if strings.Count(outText, strings.TrimSpace(want.tail)) != 1 {
 		t.Fatalf("tail count in %q != 1", outText)
 	}
+	assertMonotonicPostTermOffsets(t, fake.offsets)
 }
 
-func assertMonotonicPagedOffsets(t *testing.T, offsets []int64) {
+func assertMonotonicPostTermOffsets(t *testing.T, offsets []int64) {
 	t.Helper()
 	var postTerm []int64
 	for _, off := range offsets {
