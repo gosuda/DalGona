@@ -391,8 +391,8 @@ github.com/gostaticanalysis/testutil v0.5.0 h1:Dq4wT1DdTwTGCQQv3rl3IvD5Ld0E6HiY+
 github.com/gostaticanalysis/testutil v0.5.0/go.mod h1:OLQSbuM6zw2EvCcXTz1lVq5unyoNft372msDY0nY5Hs=
 github.com/gosuda/elegant-mermaid v0.1.0 h1:QLiMjDtD/gQFTl19DmAIiaD+0H5suy5TTb+nMNcJUgI=
 github.com/gosuda/elegant-mermaid v0.1.0/go.mod h1:nHS4mAndIDqBdrBYNM6qNlT2bxsuILg/ctk0Y/jqyDQ=
-github.com/gosuda/marksani v0.1.0 h1:utWA2vvmJeULe09sItBljtZ0ehw+HfrbFLYw3Atvce8=
-github.com/gosuda/marksani v0.1.0/go.mod h1:nSZS6XJIAdkp7l+o7p+iHAcCtZgONIe3QSmdWgggeFI=
+github.com/gosuda/marksani v0.1.1 h1:Y5HH/LoSqDzRyiHCPmvqd77hwWXzbERaczyWFL9xbRg=
+github.com/gosuda/marksani v0.1.1/go.mod h1:nSZS6XJIAdkp7l+o7p+iHAcCtZgONIe3QSmdWgggeFI=
 github.com/gosuda/marksani/diagram/d2 v0.1.2 h1:/2aljs4GgrrofDyLGKZYwuGkKBz3dRkDdN6NK5m5w4s=
 github.com/gosuda/marksani/diagram/d2 v0.1.2/go.mod h1:RdaGBkTZWmfDECTXa+Xh+qtP3V5i4el4YjB8FlxQNRM=
 github.com/gosuda/marksani/diagram/mermaid v0.1.1 h1:Le8m0jgCztzo24M0EpCeHnFB5qCNd8PLdcpnwfuzhLE=

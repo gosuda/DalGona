@@ -34,7 +34,7 @@ require (
 	github.com/godbus/dbus/v5 v5.2.4
 	github.com/google/codesearch v1.2.0
 	github.com/gosuda/elegant-mermaid v0.1.0
-	github.com/gosuda/marksani v0.1.0
+	github.com/gosuda/marksani v0.1.1
 	github.com/gosuda/marksani/diagram/d2 v0.1.2
 	github.com/gosuda/marksani/diagram/mermaid v0.1.1
 	github.com/landlock-lsm/go-landlock v0.11.2
