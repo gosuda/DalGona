@@ -58,9 +58,16 @@ func HardenedGitEnv(base, extraEnv []string, extraConfig ...[2]string) []string 
 }
 
 func gitRun(ctx context.Context, dir string, extraEnv []string, args ...string) ([]byte, error) {
+	return gitRunInput(ctx, dir, extraEnv, nil, args...)
+}
+
+func gitRunInput(ctx context.Context, dir string, extraEnv []string, input []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = HardenedGitEnv(os.Environ(), extraEnv)
+	if input != nil {
+		cmd.Stdin = bytes.NewReader(input)
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -126,10 +133,18 @@ func seedSnapshotIndex(ctx context.Context, repoDir, snapshotIndex string, env [
 	if err != nil {
 		return fmt.Errorf("scripthost: read git index: %w", err)
 	}
-	if err := os.WriteFile(snapshotIndex, data, 0o600); err != nil {
-		return fmt.Errorf("scripthost: write snapshot index: %w", err)
+	if writeErr := os.WriteFile(snapshotIndex, data, 0o600); writeErr != nil {
+		return fmt.Errorf("scripthost: write snapshot index: %w", writeErr)
 	}
-	return nil
+	entries, err := gitRun(ctx, repoDir, env, "ls-files", "-z")
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	_, err = gitRunInput(ctx, repoDir, env, entries, "update-index", "--no-assume-unchanged", "-z", "--stdin")
+	return err
 }
 
 func CreateWorktree(ctx context.Context, repoDir, wtDir, commitSHA string) error {

@@ -5,10 +5,13 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/scripthost"
 )
@@ -37,21 +40,26 @@ func TestDalRunEmptyStarFilesNeverFallbackToBuiltins(t *testing.T) {
 	})
 
 	for _, name := range []string{"boost.star", "teamwork.star", "swarm.star"} {
-		for _, content := range []string{"", "   \n\t  "} {
-			if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			var out, errOut bytes.Buffer
-			code := runRecipe(t.Context(), home, []string{name, "ship"}, &out, &errOut)
-			if code == 0 {
-				t.Fatalf("%s (%q) succeeded unexpectedly", name, content)
-			}
-			if calls != 0 {
-				t.Fatalf("%s invoked worker %d times, want 0", name, calls)
-			}
-			if !strings.Contains(errOut.String(), name) {
-				t.Fatalf("%s stderr = %q, want path diagnostic", name, errOut.String())
-			}
+		assertDalEmptyStarRejected(t, home, work, name, &calls)
+	}
+}
+
+func assertDalEmptyStarRejected(t *testing.T, home, work, name string, calls *int) {
+	t.Helper()
+	for _, content := range []string{"", "   \n\t  "} {
+		if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out, errOut bytes.Buffer
+		code := runRecipe(t.Context(), home, []string{name, "ship"}, &out, &errOut)
+		if code == 0 {
+			t.Fatalf("%s (%q) succeeded unexpectedly", name, content)
+		}
+		if *calls != 0 {
+			t.Fatalf("%s invoked worker %d times, want 0", name, *calls)
+		}
+		if !strings.Contains(errOut.String(), name) {
+			t.Fatalf("%s stderr = %q, want path diagnostic", name, errOut.String())
 		}
 	}
 }
@@ -144,6 +152,45 @@ func TestDalRunReportsOutputDeliveryFailuresWithoutRerunning(t *testing.T) {
 	}
 	if calls != 1 || cw.calls != 0 {
 		t.Fatalf("empty final worker calls = %d, write calls = %d, want 1 and 0", calls, cw.calls)
+	}
+}
+
+func TestDalRunClosedStdoutPipeReportsCompletionDiagnostic(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("SIGPIPE is Unix-specific")
+	}
+	e := newDalEnv(t, sseText("done"))
+	e.writeConfig("model = \"openai/gpt-test\"\napproval = \"yolo\"\n")
+	src := "def build(spec):\n    return {\"recipe\": \"solo\", \"nodes\": [{\"id\": \"only\", \"prompt\": \"say done\"}]}\n"
+	if err := os.WriteFile(filepath.Join(e.cwd, "solo.star"), []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd, _, stderr := e.command(ctx, "run", "solo.star")
+	cmd.Dir = e.cwd
+	readEnd, writeEnd, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := readEnd.Close(); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdout = writeEnd
+	runErr := cmd.Run()
+	_ = writeEnd.Close()
+	if runErr == nil {
+		t.Fatalf("dal run succeeded with a closed stdout pipe; stderr=%q", stderr.String())
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(runErr, &exitErr) {
+		t.Fatalf("dal run error = %T %v, want process exit", runErr, runErr)
+	}
+	if exitErr.ExitCode() != 1 {
+		t.Fatalf("dal run exit = %d, want 1; stderr=%q", exitErr.ExitCode(), stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "recipe completed, failed to write output") {
+		t.Fatalf("stderr = %q, want output completion diagnostic", stderr.String())
 	}
 }
 

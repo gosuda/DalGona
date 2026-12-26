@@ -59,6 +59,30 @@ func TestSnapshotTreeCommitIncludesNewlyStagedIgnoredWithLiveBytes(t *testing.T)
 	}
 }
 
+func TestSnapshotTreeCommitCapturesAssumeUnchangedLiveBytes(t *testing.T) {
+	t.Parallel()
+	dir := initIgnoredTrackedRepo(t)
+	writeWorktreeFile(t, dir, "README.md", "indexed\n")
+	runTestGit(t, dir, "add", "README.md")
+	runTestGit(t, dir, "update-index", "--assume-unchanged", "README.md")
+	writeWorktreeFile(t, dir, "README.md", "live-edit\n")
+	indexBefore := readGitIndexBytes(t, dir)
+
+	commitSHA, err := SnapshotTreeCommit(t.Context(), dir, t.TempDir())
+	if err != nil {
+		t.Fatalf("SnapshotTreeCommit: %v", err)
+	}
+	if got := runTestGit(t, dir, "show", commitSHA+":README.md"); got != "live-edit\n" {
+		t.Fatalf("snapshot README.md = %q, want live edit", got)
+	}
+	if !bytes.Equal(readGitIndexBytes(t, dir), indexBefore) {
+		t.Fatal("SnapshotTreeCommit modified parent .git/index bytes")
+	}
+	if flags := strings.TrimSpace(runTestGit(t, dir, "ls-files", "-v", "README.md")); !strings.HasPrefix(flags, "h ") {
+		t.Fatalf("parent index flags = %q, want assume-unchanged", flags)
+	}
+}
+
 func TestSnapshotTreeCommitCoversStagedDeletionLaterEditAndFailedSnapshot(t *testing.T) {
 	t.Parallel()
 	dir := initIgnoredTrackedRepo(t)

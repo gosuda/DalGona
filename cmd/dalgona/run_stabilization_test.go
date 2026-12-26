@@ -7,13 +7,48 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dal/agent"
 	"github.com/gosuda/dalgona/internal/dalgona/orchestrate"
 )
 
-func TestDalgonaRunEmptyAndMissingStarParity(t *testing.T) {
+type recordedRecipeNodes struct {
+	mu  sync.Mutex
+	ids []string
+}
+
+func (r *recordedRecipeNodes) add(id string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ids = append(r.ids, id)
+}
+
+func (r *recordedRecipeNodes) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ids = nil
+}
+
+func (r *recordedRecipeNodes) snapshot() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.ids)
+}
+
+func recipeProbeWorker(record *recordedRecipeNodes) orchestrate.WorkerFunc {
+	return func(_ context.Context, in orchestrate.WorkerInput) (orchestrate.WorkerOutput, error) {
+		record.add(in.Node.ID)
+		if in.Node.ID == "plan" {
+			return orchestrate.WorkerOutput{Text: `{"slices":[{"id":"s1","prompt":"do s1"}]}`}, nil
+		}
+		return orchestrate.WorkerOutput{Text: "ok:" + in.Node.ID}, nil
+	}
+}
+
+func setupDalgonaRecipeHome(t *testing.T) (string, string) {
+	t.Helper()
 	home, work := shortDaemonHome(t), t.TempDir()
 	userHome := t.TempDir()
 	t.Setenv("HOME", userHome)
@@ -25,24 +60,22 @@ func TestDalgonaRunEmptyAndMissingStarParity(t *testing.T) {
 	}
 	initRecipeRepository(t, work)
 	t.Chdir(work)
+	return home, work
+}
 
-	var executed []string
+func TestDalgonaRunEmptyAndMissingStarParity(t *testing.T) {
+	home, work := setupDalgonaRecipeHome(t)
+	executed := &recordedRecipeNodes{}
 	withTestRecipeWorker(t, func(_ *agent.Thread) orchestrate.WorkerFunc {
-		return func(_ context.Context, in orchestrate.WorkerInput) (orchestrate.WorkerOutput, error) {
-			executed = append(executed, in.Node.ID)
-			if in.Node.ID == "plan" {
-				return orchestrate.WorkerOutput{Text: `{"slices":[{"id":"s1","prompt":"do s1"}]}`}, nil
-			}
-			return orchestrate.WorkerOutput{Text: "ok:" + in.Node.ID}, nil
-		}
+		return recipeProbeWorker(executed)
 	})
 	startDaemon(t, home)
 
-	assertDalgonaRejectsMissingAndEmpty(t, work, &executed)
-	assertDalgonaRunsBuiltinsAndCustomSameNamed(t, work, &executed)
+	assertDalgonaRejectsMissingAndEmpty(t, work, executed)
+	assertDalgonaRunsBuiltinsAndCustomSameNamed(t, work, executed)
 }
 
-func assertDalgonaRejectsMissingAndEmpty(t *testing.T, work string, executed *[]string) {
+func assertDalgonaRejectsMissingAndEmpty(t *testing.T, work string, executed *recordedRecipeNodes) {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	if code := run(t.Context(), []string{"run", "missing.star"}, stdio{in: strings.NewReader(""), out: &out, errOut: &errOut}); code != 1 {
@@ -64,20 +97,20 @@ func assertDalgonaRejectsMissingAndEmpty(t *testing.T, work string, executed *[]
 			t.Fatalf("compileScriptRun accepted whitespace source for %s", name)
 		}
 	}
-	if len(*executed) != 0 {
-		t.Fatalf("worker ran %v on missing/empty files, want none", *executed)
+	if len(executed.snapshot()) != 0 {
+		t.Fatalf("worker ran %v on missing/empty files, want none", executed.snapshot())
 	}
 }
 
-func assertDalgonaRunsBuiltinsAndCustomSameNamed(t *testing.T, work string, executed *[]string) {
+func assertDalgonaRunsBuiltinsAndCustomSameNamed(t *testing.T, work string, executed *recordedRecipeNodes) {
 	t.Helper()
 	for _, builtin := range []string{"boost", "teamwork", "swarm"} {
-		*executed = nil
+		executed.reset()
 		var out, errOut bytes.Buffer
 		if code := run(t.Context(), []string{"run", builtin, "goal"}, stdio{in: strings.NewReader(""), out: &out, errOut: &errOut}); code != 0 {
 			t.Fatalf("bare %s exit = %d, stderr = %q", builtin, code, errOut.String())
 		}
-		if len(*executed) == 0 {
+		if len(executed.snapshot()) == 0 {
 			t.Fatalf("bare %s executed no nodes", builtin)
 		}
 	}
@@ -88,13 +121,13 @@ func assertDalgonaRunsBuiltinsAndCustomSameNamed(t *testing.T, work string, exec
 		if err := os.WriteFile(filepath.Join(work, file), []byte(src), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		*executed = nil
+		executed.reset()
 		var out, errOut bytes.Buffer
 		if code := run(t.Context(), []string{"run", file, "goal"}, stdio{in: strings.NewReader(""), out: &out, errOut: &errOut}); code != 0 {
 			t.Fatalf("custom %s exit = %d, stderr = %q", file, code, errOut.String())
 		}
-		if !slices.Equal(*executed, []string{customID}) {
-			t.Fatalf("custom %s executed %v, want [%s]", file, *executed, customID)
+		if !slices.Equal(executed.snapshot(), []string{customID}) {
+			t.Fatalf("custom %s executed %v, want [%s]", file, executed.snapshot(), customID)
 		}
 	}
 }

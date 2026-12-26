@@ -33,9 +33,12 @@ import (
 const binary = "dal"
 
 func main() {
+	sigpipe := make(chan os.Signal, 1)
+	signal.Notify(sigpipe, syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	stop()
+	signal.Stop(sigpipe)
 	os.Exit(code)
 }
 
