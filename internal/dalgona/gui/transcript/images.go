@@ -30,7 +30,6 @@ var (
 	errImageDigest       = errors.New("the image bytes do not match their recorded digest; choose Retry")
 	errImageSize         = errors.New("the stored image is larger than the 5 MiB attachment limit")
 	errImageSourceBudget = errors.New("the window source budget cannot hold another image transfer; finish other transfers and try again")
-	errFigureCopySize    = errors.New("the figure image is larger than the 5 MiB clipboard limit; choose Save PNG")
 )
 
 type userImage struct {
@@ -62,30 +61,12 @@ type userImage struct {
 }
 
 type pendingImageCopy struct {
-	row    *row
-	image  *userImage
-	meta   attachment
-	figure *figureState
-	list   *figure.List
-	raster chan figureRaster
-	job    uint64
-}
-
-type figureRaster struct {
-	png []byte
-	err error
-}
-
-type figureCopyWriter struct {
-	png []byte
-}
-
-func (w *figureCopyWriter) Write(p []byte) (int, error) {
-	if len(w.png)+len(p) > figure.ImageEncodedLimit {
-		return 0, errFigureCopySize
-	}
-	w.png = append(w.png, p...)
-	return len(p), nil
+	row     *row
+	image   *userImage
+	meta    attachment
+	figure  *figureState
+	texture *figureTexture
+	job     uint64
 }
 
 func (t *Transcript) imagesOf(r *row) []*userImage {
@@ -454,59 +435,48 @@ func (t *Transcript) startImageCopy(r *row, meta attachment, img *userImage) {
 	t.notice = preparingImageCopy
 }
 
-func (t *Transcript) startFigureCopy(s *figureState, scale float32) {
-	if s.pngData == nil {
+func (t *Transcript) startFigureCopy(s *figureState) {
+	texture, ok := s.png.(*figureTexture)
+	if !ok || texture.raster.Load() == nil {
 		t.notice = messages.ReaderImageCopyFailed(errNoFaces.Error())
 		return
 	}
-	wake := t.deps.Wake
-	raster := make(chan figureRaster, 1)
-	data := s.pngData
-	go func() {
-		raster <- figureRaster{png: data}
-		if wake != nil {
-			wake()
-		}
-	}()
-	t.pendingImageCopy = &pendingImageCopy{figure: s, raster: raster}
+	t.pendingImageCopy = &pendingImageCopy{figure: s, texture: texture}
 	t.notice = preparingImageCopy
 }
 
 func (t *Transcript) submitFigureCopy(pending *pendingImageCopy) bool {
-	var done figureRaster
-	select {
-	case done = <-pending.raster:
-	default:
+	raster := pending.texture.raster.Load()
+	if raster == nil {
+		t.cancelImageCopy()
 		return false
 	}
-	err := done.err
-	if err == nil {
-		err = t.exportFigureCopy(pending, done.png)
-	}
-	if err != nil {
+	release, ok := t.leaseImageSource(raster.data)
+	if !ok {
 		t.pendingImageCopy = nil
-		t.notice = messages.ReaderImageCopyFailed(err.Error())
+		t.notice = messages.ReaderImageCopyFailed(errImageSourceBudget.Error())
 		return false
 	}
-	return true
-}
-
-func (t *Transcript) exportFigureCopy(pending *pendingImageCopy, data []byte) error {
 	offer, err := t.deps.CopyImage()
-	if err != nil {
-		return err
-	}
-	pending.job, err = t.deps.Figures.Supervisor.ExportClipboardImage(figure.ImagePNG, data, offer, nil)
-	if err != nil {
+	if err == nil {
+		pending.job, err = t.deps.Figures.Supervisor.ExportClipboardImage(figure.ImagePNG, raster.data, offer, release)
+		if err == nil {
+			return true
+		}
 		offer.Close()
 	}
-	return err
+	release()
+	t.pendingImageCopy = nil
+	t.notice = messages.ReaderImageCopyFailed(err.Error())
+	return false
 }
 
 func (t *Transcript) cancelImageCopy() {
 	if pending := t.pendingImageCopy; pending != nil {
 		t.pendingImageCopy = nil
-		t.deps.Figures.Supervisor.Cancel(pending.job)
+		if pending.job != 0 {
+			t.deps.Figures.Supervisor.Cancel(pending.job)
+		}
 		if t.notice == preparingImageCopy {
 			t.notice = ""
 		}
@@ -550,7 +520,7 @@ func (c *pendingImageCopy) name() string {
 
 func (c *pendingImageCopy) matches(p *pane) bool {
 	if c.figure != nil {
-		return c.figure.png != nil
+		return c.figure.png == c.texture && c.texture.raster.Load() != nil
 	}
 	r, i := c.row, c.image.index
 	return p.rows[r.id] == r && i < len(r.sheet.images) && r.sheet.images[i] == c.meta && i < len(r.images) && r.images[i] == c.image && c.image.loaded

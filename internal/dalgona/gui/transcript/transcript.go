@@ -23,6 +23,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
@@ -63,7 +64,9 @@ type Transcript struct {
 	observed          map[document.Identity]callFact
 	figures           map[document.Key]*figureState
 	formulas          map[formulaKey]*gmath.Layout
-	figureFetches     map[string]chan figureReply
+	figureFetches     map[string]*figureFetch
+	figurePixels      *figure.PixelLedger
+	figureRecency     uint64
 	figureResults     map[string]figureReply
 	exports           exporter
 	linkMu            sync.Mutex
@@ -90,6 +93,8 @@ func New(deps Deps) *Transcript {
 }
 
 func (t *Transcript) Close() {
+	t.cancelImageCopy()
+	t.releaseFigures()
 	t.cancelSourceCopy()
 	t.exports.cancel()
 	for _, p := range t.panes {
@@ -216,6 +221,7 @@ func (t *Transcript) RestoreReader(key state.ThreadKey) {
 func (t *Transcript) leaveReaderThread() {
 	t.find.open, t.find.status = false, ""
 	t.cancelImageCopy()
+	t.releaseFigures()
 	t.cancelSourceCopy()
 	if previous := t.panes[t.env.Thread]; previous != nil {
 		if t.copyNeedsCachedRows(previous) {
@@ -294,6 +300,7 @@ func (t *Transcript) layoutLoading(gtx layout.Context, env shell.Env, tv *state.
 	defer t.drawFocusRing(gtx)
 	event.Op(gtx.Ops, &t.focus)
 	t.cancelImageCopy()
+	t.releaseFigures()
 	t.cancelSourceCopy()
 	if p != nil {
 		if t.restoreReader != p.key {

@@ -60,8 +60,7 @@ type figureState struct {
 	waiting        bool
 	seen           uint64
 	reservedHeight int
-	png            image.Image
-	pngData        []byte
+	png            figureCanvas
 	baseline       int
 	accessible     string
 	params         figureReadParams
@@ -128,8 +127,9 @@ func applyPendingFigureReply(s *figureState) { s.err = nil }
 
 func applySettledFigureReply(s *figureState, reply figureReply) {
 	if reply.err == nil && reply.img != nil {
-		s.png, s.pngData, s.baseline, s.accessible, s.err = reply.img, reply.data, reply.baseline, reply.accessible, nil
+		s.png, s.baseline, s.accessible, s.err = reply.img, reply.baseline, reply.accessible, nil
 	} else if reply.err != nil {
+		s.drop()
 		s.err = reply.err
 	}
 }
@@ -164,15 +164,6 @@ func (t *Transcript) figure(f *frame, b document.Block) (layout.Dimensions, bool
 		return layout.Dimensions{}, false
 	}
 	return t.drawFigurePlaceholder(f, s, kind, source), true
-}
-
-func (t *Transcript) settledFigureDims(f *frame, s *figureState, kind figure.Kind, source string) (layout.Dimensions, bool) {
-	if s.png == nil || s.source {
-		return layout.Dimensions{}, false
-	}
-	dims := t.drawFigure(f, s, kind, source)
-	s.reservedHeight = dims.Size.Y
-	return dims, true
 }
 
 func (t *Transcript) drawFigurePlaceholder(f *frame, s *figureState, kind figure.Kind, source string) layout.Dimensions {
@@ -296,6 +287,24 @@ func parsePositivePair(ws, hs string) (float32, float32, bool) {
 
 func (t *Transcript) sweepFigures() {
 	t.pollFigures()
+	t.releaseUnheldFigures()
+	if p := t.panes[t.bound]; p != nil {
+		t.sweepHighlights(p)
+	}
+	t.trimTextures(figureTextureLimit)
+	for len(t.figures) > figureStateLimit {
+		oldest, s := t.oldestFigure()
+		s.drop()
+		delete(t.figures, oldest)
+	}
+}
+
+func (t *Transcript) releaseUnheldFigures() {
+	for key, reply := range t.figureResults {
+		if reply.err == nil && rasterOf(reply.img).img == nil {
+			t.forgetFigure(key)
+		}
+	}
 	for _, s := range t.figures {
 		if s.seen != t.figureClock && s.png != nil {
 			if _, held := t.figureResults[s.key]; !held {
@@ -303,25 +312,17 @@ func (t *Transcript) sweepFigures() {
 			}
 		}
 	}
-	if p := t.panes[t.bound]; p != nil {
-		t.sweepHighlights(p)
-	}
-	t.trimTextures(figureTextureLimit)
-	for len(t.figures) > figureStateLimit {
-		oldest, _ := t.oldestFigure()
-		delete(t.figures, oldest)
-	}
 }
 
 func (s *figureState) textureBytes() int {
-	if s.png == nil {
+	if _, shared := s.png.(*figureTexture); shared || s.png == nil {
 		return 0
 	}
 	b := s.png.Bounds()
 	return b.Dx() * b.Dy() * 4
 }
 
-func (s *figureState) drop() { s.png, s.pngData = nil, nil }
+func (s *figureState) drop() { s.png, s.accessible, s.baseline = nil, "", 0 }
 
 func (t *Transcript) trimTextures(limit int) {
 	total := 0
@@ -385,7 +386,8 @@ func (t *Transcript) figureStatus(f *frame, s *figureState, kind figure.Kind, so
 
 func (t *Transcript) figureStatusClicks(f *frame, s *figureState, kind figure.Kind, source string) {
 	if s.retry.Clicked(f.gtx) {
-		s.err, s.png, s.pngData, s.waiting = nil, nil, nil, false
+		s.err, s.waiting = nil, false
+		s.drop()
 		t.retryFigure(s.key)
 	}
 }
@@ -410,27 +412,35 @@ func (t *Transcript) figureToggle(gtx layout.Context, s *figureState, name strin
 	})
 }
 
-func (t *Transcript) drawFigure(f *frame, s *figureState, kind figure.Kind, source string) layout.Dimensions {
-	gtx := f.gtx
-	bounds := s.png.Bounds()
+func (s *figureState) scaledRasterSize(bounds image.Rectangle, column int) (image.Point, float32) {
 	wPx, hPx := float32(bounds.Dx()), float32(bounds.Dy())
 	fit := float32(1)
-	if wPx > float32(f.column) && wPx > 0 {
-		fit = float32(f.column) / wPx
+	if wPx > float32(column) && wPx > 0 {
+		fit = float32(column) / wPx
 	}
 	scale := fit * float32(s.zoom.factor())
 	size := image.Pt(int(wPx*scale+0.5), int(hPx*scale+0.5))
+	return size, scale
+}
+
+func (t *Transcript) settledFigureDims(f *frame, s *figureState, kind figure.Kind, source string) (layout.Dimensions, bool) {
+	raster := rasterOf(s.png)
+	if raster.img == nil || s.source {
+		return layout.Dimensions{}, false
+	}
+	gtx := f.gtx
+	size, scale := s.scaledRasterSize(raster.img.Bounds(), f.column)
 	stack := op.Offset(image.Pt(0, f.y)).Push(gtx.Ops)
+	description := s.accessible
+	if description == "" {
+		description = firstLine(source)
+	}
 	dims := s.zoom.clipped(gtx, f.column, func(gtx layout.Context) layout.Dimensions {
 		semantic.LabelOp(messages.ReaderFigure(kind.String())).Add(gtx.Ops)
-		if s.accessible != "" {
-			semantic.DescriptionOp(s.accessible).Add(gtx.Ops)
-		} else {
-			semantic.DescriptionOp(firstLine(source)).Add(gtx.Ops)
-		}
+		semantic.DescriptionOp(description).Add(gtx.Ops)
 		defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
 		tr := op.Affine(f32.AffineId().Scale(f32.Point{}, f32.Pt(scale, scale))).Push(gtx.Ops)
-		paint.NewImageOp(s.png).Add(gtx.Ops)
+		paint.NewImageOp(raster.img).Add(gtx.Ops)
 		paint.PaintOp{}.Add(gtx.Ops)
 		tr.Pop()
 		return layout.Dimensions{Size: size}
@@ -453,10 +463,10 @@ func (t *Transcript) drawFigure(f *frame, s *figureState, kind figure.Kind, sour
 				})
 			}),
 		}
-		if t.deps.CopyImage != nil && s.pngData != nil {
+		if t.deps.CopyImage != nil && raster.data != nil {
 			children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				if s.image.Clicked(gtx) && t.pendingImageCopy == nil {
-					t.startFigureCopy(s, gtx.Metric.PxPerDp)
+					t.startFigureCopy(s)
 				}
 				return layout.Inset{Left: unit.Dp(theme.Space2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					return t.ctrl.formButton(gtx, &s.image, "Copy image", t.pendingImageCopy != nil)
@@ -478,7 +488,8 @@ func (t *Transcript) drawFigure(f *frame, s *figureState, kind figure.Kind, sour
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions { return t.zoomControls(gtx, &s.zoom, "", true) }),
 		)
 	})
-	return layout.Dimensions{Size: image.Pt(f.column, dims.Size.Y+actions)}
+	s.reservedHeight = dims.Size.Y + actions
+	return layout.Dimensions{Size: image.Pt(f.column, s.reservedHeight)}, true
 }
 
 func (z *zoomView) factor() int { return 1 << z.level }
@@ -704,9 +715,9 @@ func (t *Transcript) formulaFigureAsset(f *frame, b document.Block, s *figureSta
 	}
 	reply, settled := t.figureAsset(f, b, s, "math")
 	s.waiting = !settled
-	if settled && reply.err == nil && reply.img != nil {
-		s.png, s.pngData, s.baseline, s.accessible, s.err = reply.img, reply.data, reply.baseline, reply.accessible, nil
-		return t.drawFormulaPNG(f, s, source), true
+	if raster := rasterOf(reply.img); settled && raster.img != nil {
+		applySettledFigureReply(s, reply)
+		return t.drawFormulaPNG(f, s, source, raster.img), true
 	}
 	if !settled {
 		dims := f.stack(func(gtx layout.Context) layout.Dimensions {
@@ -764,9 +775,9 @@ func (t *Transcript) drawFormulaVector(f *frame, s *figureState, source string) 
 	return layout.Dimensions{Size: image.Pt(f.column, size.Y+actions)}
 }
 
-func (t *Transcript) drawFormulaPNG(f *frame, s *figureState, source string) layout.Dimensions {
+func (t *Transcript) drawFormulaPNG(f *frame, s *figureState, source string, img image.Image) layout.Dimensions {
 	gtx := f.gtx
-	bounds := s.png.Bounds()
+	bounds := img.Bounds()
 	wPx, hPx := float32(bounds.Dx()), float32(bounds.Dy())
 	fit := float32(1)
 	if wPx > float32(f.column) && wPx > 0 {
@@ -782,7 +793,7 @@ func (t *Transcript) drawFormulaPNG(f *frame, s *figureState, source string) lay
 		}
 		defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
 		tr := op.Affine(f32.AffineId().Scale(f32.Point{}, f32.Pt(scale, scale))).Push(gtx.Ops)
-		paint.NewImageOp(s.png).Add(gtx.Ops)
+		paint.NewImageOp(img).Add(gtx.Ops)
 		paint.PaintOp{}.Add(gtx.Ops)
 		tr.Pop()
 		return layout.Dimensions{Size: size}
