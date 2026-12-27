@@ -52,12 +52,17 @@ func TestDeclinedCommandNeverRuns(t *testing.T) {
 func answerMarkerRequest(t *testing.T, s *ptySession, prompt, key, reply string) {
 	t.Helper()
 	s.sendInput(t, prompt+"\r")
-	s.waitUntil(t, "armed marker command", ptyWaitTimeout, func(_, screen, _ string) bool {
-		return containsAll(screen, "Approval · Run command", "echo ran >> marker", "y accept · a accept for thread", "n decline")
+	s.waitUntil(t, "armed marker command for "+prompt, ptyWaitTimeout, func(_, screen, _ string) bool {
+		_, turn, submitted := strings.Cut(screen, "› "+prompt)
+		return submitted && !strings.Contains(turn, "Please wait") &&
+			containsAll(turn, "Approval · Run command", "echo ran >> marker", "y accept · a accept for thread", "n decline")
 	})
 	s.sendInput(t, key)
-	s.waitUntil(t, reply, ptyWaitTimeout, func(history, screen, _ string) bool {
-		return (strings.Contains(history, reply) || strings.Contains(screen, reply)) && !strings.Contains(screen, "Working")
+	// A partial repaint can show the reply before the old approval dock is cleared.
+	s.waitUntil(t, reply+" and idle prompt", ptyWaitTimeout, func(_, screen, _ string) bool {
+		_, dock, answered := strings.Cut(screen, reply)
+		return answered && containsAll(dock, "› Send a prompt", "+ Done") &&
+			!strings.Contains(screen, "Approval · Run command") && !strings.Contains(screen, "Working")
 	})
 }
 
