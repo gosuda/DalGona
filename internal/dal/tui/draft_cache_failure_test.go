@@ -114,7 +114,9 @@ func TestDraftEraseReportsCacheLostAfterSave(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", cache)
 	t.Setenv("LOCALAPPDATA", cache)
 	t.Setenv("HOME", cache)
-	m := humaneModel(t, new(humaneCaller), t.TempDir())
+	ws := t.TempDir()
+	assertAbsentDraftEraseQuiet(t, ws)
+	m := humaneModel(t, new(humaneCaller), ws)
 	m = typeKeys(t, m, "x")
 	if err := os.Rename(cache, cache+".saved"); err != nil {
 		t.Fatal(err)
@@ -129,6 +131,26 @@ func TestDraftEraseReportsCacheLostAfterSave(t *testing.T) {
 			assertContains(t, stripANSI(cleared.View().Content), "Ctrl+C again to exit")
 			cleared, _ = drive(t, cleared, hintExpiredMsg{id: cleared.hint.id})
 		}
+		assertContains(t, stripANSI(cleared.View().Content), "Draft removal failed")
 		assertContains(t, stripANSI(cleared.View().Content), cache)
+	}
+}
+
+func assertAbsentDraftEraseQuiet(t *testing.T, ws string) {
+	t.Helper()
+	m := humaneModel(t, new(humaneCaller), ws)
+	m = typeKeys(t, m, "x")
+	draftPath, ok := workspaceDraftPath("", ws)
+	if !ok {
+		t.Fatal("expected workspaceDraftPath")
+	}
+	if err := os.Remove(draftPath); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []tea.KeyPressMsg{press(tea.KeyBackspace, 0, ""), press('c', tea.ModCtrl, "")} {
+		quiet, _ := drive(t, m, key)
+		if quiet.noticeError {
+			t.Fatalf("absent draft under valid cache parent reported error %q", quiet.notice)
+		}
 	}
 }

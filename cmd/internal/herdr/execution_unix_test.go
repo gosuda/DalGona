@@ -5,6 +5,7 @@ package herdr
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"os/exec"
@@ -14,6 +15,23 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+const fifoAssertWindow = 1500 * time.Millisecond
+
+type fifoObservation struct {
+	data     []byte
+	revents  int16
+	cleanEOF bool
+}
+
+type fifoHooks struct {
+	read func(int, []byte) (int, error)
+	poll func([]unix.PollFd, int) (int, error)
+}
+
+func defaultFIFOHooks() fifoHooks {
+	return fifoHooks{read: unix.Read, poll: unix.Poll}
+}
 
 func TestBareExecutableDoesNotSearchPath(t *testing.T) {
 	local, _ := fakeExecutable(t, "printf local\n")
@@ -65,9 +83,140 @@ func TestWaitDelayStopsDescendantAfterLeaderExits(t *testing.T) {
 	if !errors.Is(err, exec.ErrWaitDelay) {
 		t.Fatalf("expected inherited stdout timeout: %v", err)
 	}
-	data, err := readFIFOUntilEOF(t, result)
-	if err != nil || len(data) != 0 {
-		t.Fatalf("descendant survived inherited stdout timeout: %q, %v", data, err)
+	obs, err := readFIFOUntilEOF(t, result, fifoAssertWindow)
+	if err != nil || !obs.cleanEOF || len(obs.data) != 0 {
+		t.Fatalf("descendant survived inherited stdout timeout: bytes=%q revents=%#x cleanEOF=%t err=%v", obs.data, obs.revents, obs.cleanEOF, err)
+	}
+}
+
+func TestFIFODrainControlsAndCleanup(t *testing.T) {
+	t.Parallel()
+	t.Run("closed_writer_before_polling", testFIFOClosedWriterControl)
+	t.Run("surviving_writer_emits_marker", testFIFOSurvivingWriterControl)
+	t.Run("silent_open_writer_times_out_and_cleans_up", testFIFOSilentWriterControl)
+	t.Run("interrupted_reads_and_polls_recompute_deadline", testFIFOInterruptedReadAndPollControl)
+}
+
+func testFIFOClosedWriterControl(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "closed.fifo")
+	reader := openFIFO(t, path, os.O_RDONLY|unix.O_NONBLOCK)
+	writer, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closeErr := writer.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	obs, err := readFIFOUntilEOF(t, reader, 300*time.Millisecond)
+	if err != nil || !obs.cleanEOF || len(obs.data) != 0 {
+		t.Fatalf("closed writer control: bytes=%q revents=%#x cleanEOF=%t err=%v", obs.data, obs.revents, obs.cleanEOF, err)
+	}
+}
+
+func testFIFOSurvivingWriterControl(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "marker.fifo")
+	reader := openFIFO(t, path, os.O_RDONLY|unix.O_NONBLOCK)
+	writer, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		_, _ = writer.WriteString("survived\n")
+		_ = writer.Close()
+	}()
+	obs, err := readFIFOUntilEOF(t, reader, 500*time.Millisecond)
+	if err != nil || string(obs.data) != "survived\n" {
+		t.Fatalf("surviving writer control: bytes=%q revents=%#x err=%v", obs.data, obs.revents, err)
+	}
+}
+
+func testFIFOSilentWriterControl(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "silent.fifo")
+	reader := openFIFO(t, path, os.O_RDONLY|unix.O_NONBLOCK)
+	cmd, cleanup := startSilentFIFOHolder(t, path)
+	pid := cmd.Process.Pid
+
+	start := time.Now()
+	obs, err := readFIFOUntilEOF(t, reader, 180*time.Millisecond)
+	elapsed := time.Since(start)
+	if !errors.Is(err, os.ErrDeadlineExceeded) || obs.cleanEOF {
+		t.Fatalf("silent writer control: cleanEOF=%t bytes=%q revents=%#x err=%v, want deadline exceeded", obs.cleanEOF, obs.data, obs.revents, err)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("silent writer control exceeded short deadline: %v", elapsed)
+	}
+	cleanup()
+	if err := reader.Close(); err != nil {
+		t.Fatalf("close reader: %v", err)
+	}
+	if killErr := unix.Kill(pid, 0); !errors.Is(killErr, unix.ESRCH) {
+		t.Fatalf("fixture process %d still present after cleanup: %v", pid, killErr)
+	}
+}
+
+func startSilentFIFOHolder(t *testing.T, fifoPath string) (*exec.Cmd, func()) {
+	t.Helper()
+	writer, err := os.OpenFile(fifoPath, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", "sleep 30")
+	cmd.ExtraFiles = []*os.File{writer}
+	if err := cmd.Start(); err != nil {
+		_ = writer.Close()
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	var cleaned bool
+	cleanup := func() {
+		if cleaned {
+			return
+		}
+		cleaned = true
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
+	t.Cleanup(cleanup)
+	return cmd, cleanup
+}
+
+func testFIFOInterruptedReadAndPollControl(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "eintr.fifo")
+	reader := openFIFO(t, path, os.O_RDONLY|unix.O_NONBLOCK)
+	writer, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(40 * time.Millisecond)
+		_ = writer.Close()
+	}()
+	var readCalls, pollCalls int
+	hooks := fifoHooks{
+		read: func(fd int, buf []byte) (int, error) {
+			readCalls++
+			if readCalls == 1 {
+				return 0, unix.EINTR
+			}
+			return unix.Read(fd, buf)
+		},
+		poll: func(fds []unix.PollFd, ms int) (int, error) {
+			pollCalls++
+			if pollCalls == 1 {
+				time.Sleep(15 * time.Millisecond)
+				return 0, unix.EINTR
+			}
+			return unix.Poll(fds, ms)
+		},
+	}
+	obs, err := readFIFOWithHooks(t, reader, 600*time.Millisecond, hooks)
+	if err != nil || !obs.cleanEOF || len(obs.data) != 0 || pollCalls < 1 {
+		t.Fatalf("EINTR control: bytes=%q cleanEOF=%t polls=%d err=%v", obs.data, obs.cleanEOF, pollCalls, err)
 	}
 }
 
@@ -84,48 +233,90 @@ func openFIFO(t *testing.T, path string, flags int) *os.File {
 	return file
 }
 
-func readFIFOUntilEOF(t *testing.T, file *os.File) ([]byte, error) {
+func readFIFOUntilEOF(t *testing.T, file *os.File, window time.Duration) (fifoObservation, error) {
+	t.Helper()
+	return readFIFOWithHooks(t, file, window, defaultFIFOHooks())
+}
+
+func readFIFOWithHooks(t *testing.T, file *os.File, window time.Duration, hooks fifoHooks) (fifoObservation, error) {
 	t.Helper()
 	conn, err := file.SyscallConn()
 	if err != nil {
-		return nil, err
+		return fifoObservation{}, err
 	}
-	var data []byte
-	var readErr error
-	if err := conn.Control(func(fd uintptr) { data, readErr = drainFD(fdInt32(fd), pollTimeout(t)) }); err != nil {
-		return nil, err
+	deadline := fifoDeadline(t, window)
+	var obs fifoObservation
+	var drainErr error
+	if err := conn.Control(func(fd uintptr) {
+		obs, drainErr = drainFIFO(fdInt32(fd), deadline, hooks)
+	}); err != nil {
+		return fifoObservation{}, err
 	}
-	return data, readErr
+	return obs, drainErr
 }
 
-func drainFD(fd int32, timeout int) ([]byte, error) {
-	var data []byte
+func drainFIFO(fd int32, deadline time.Time, hooks fifoHooks) (fifoObservation, error) {
+	var obs fifoObservation
 	buf := make([]byte, 512)
 	for {
-		ready, err := unix.Poll([]unix.PollFd{{Fd: fd, Events: unix.POLLIN}}, timeout)
+		done, err := readAvailableFIFO(int(fd), buf, &obs, hooks.read)
+		if done || err != nil {
+			return obs, err
+		}
+		if err := waitFIFOReady(fd, deadline, &obs, hooks.poll); err != nil {
+			return obs, err
+		}
+	}
+}
+
+func readAvailableFIFO(fd int, buf []byte, obs *fifoObservation, readFn func(int, []byte) (int, error)) (bool, error) {
+	for {
+		n, err := readFn(fd, buf)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
-		if err != nil || ready == 0 {
-			return data, errors.Join(err, os.ErrDeadlineExceeded)
+		if errors.Is(err, unix.EAGAIN) {
+			return false, nil
 		}
-		n, err := unix.Read(int(fd), buf)
-		if errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.EINTR) {
-			continue
+		if err != nil {
+			return true, fmt.Errorf("fifo read (bytes=%d, revents=%#x): %w", len(obs.data), obs.revents, err)
 		}
-		if err != nil || n == 0 {
-			return data, err
+		if n == 0 {
+			obs.cleanEOF = true
+			return true, nil
 		}
-		data = append(data, buf[:n]...)
+		obs.data = append(obs.data, buf[:n]...)
 	}
 }
 
-func pollTimeout(t *testing.T) int {
-	deadline, ok := t.Deadline()
-	if !ok {
-		return -1
+func waitFIFOReady(fd int32, deadline time.Time, obs *fifoObservation, pollFn func([]unix.PollFd, int) (int, error)) error {
+	for {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return fmt.Errorf("fifo deadline reached (bytes=%d, revents=%#x): %w", len(obs.data), obs.revents, os.ErrDeadlineExceeded)
+		}
+		fds := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
+		ready, err := pollFn(fds, int(max(rem.Milliseconds(), 1)))
+		obs.revents = fds[0].Revents
+		if errors.Is(err, unix.EINTR) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("fifo poll (bytes=%d, revents=%#x): %w", len(obs.data), obs.revents, err)
+		}
+		if ready == 0 {
+			return fmt.Errorf("fifo poll timed out (bytes=%d, revents=%#x): %w", len(obs.data), obs.revents, os.ErrDeadlineExceeded)
+		}
+		return nil
 	}
-	return int(max(time.Until(deadline).Milliseconds(), 1))
+}
+
+func fifoDeadline(t *testing.T, window time.Duration) time.Time {
+	target := time.Now().Add(window)
+	if pkgDeadline, ok := t.Deadline(); ok && pkgDeadline.Before(target) {
+		return pkgDeadline
+	}
+	return target
 }
 
 func fdInt32(fd uintptr) int32 {

@@ -169,14 +169,20 @@ func TestToolSummaryLinksLiteralButNotSynthesizedFileName(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(m.thread.cwd, original), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	host, err := os.Hostname()
-	if err != nil {
-		t.Fatal(err)
-	}
-	target := url.URL{Scheme: "file", Host: host, Path: filepath.ToSlash(filepath.Join(m.thread.cwd, literal))}
+	targetURI := resolvedLiteralFileURL(t, m.thread.cwd, literal)
 	m = notifyItem(t, m, "item/completed", `{"type":"commandExecution","id":"c","command":"`+command+`","status":"completed"}`)
-	want := "cat " + ansi.SetHyperlink(target.String()) + literal + ansi.ResetHyperlink() + " " + literal
-	checkToolLinkRow(t, &m, "Done", want)
+	m.screen.profile = colorprofile.TrueColor
+	chunk, ok := m.nextChunk(10)
+	cells := toolCells(t, chunk, m.screen.width, 12)
+	const wantDisplay = "cat " + literal + " " + literal
+	if !ok || len(m.out.pending) != 0 || strings.Contains(cells, "\n") || !strings.HasSuffix(cells, wantDisplay) {
+		t.Fatalf("displayed row = %q, want single closed row ending in %q", cells, wantDisplay)
+	}
+	assertContains(t, cells, "Done")
+	wantSpan := "cat " + ansi.SetHyperlink(targetURI) + literal + ansi.ResetHyperlink() + " " + literal
+	if !strings.Contains(chunk, wantSpan) || strings.Count(chunk, "\x1b]8;") != 2 {
+		t.Fatalf("hyperlink spans in %q did not match single literal link %q", chunk, wantSpan)
+	}
 	assertContains(t, entryText(t, m, fixtureItemKey("c")), command)
 }
 
@@ -411,4 +417,22 @@ func TestAskToolReviewUsesOnlyMatchingOfferFacts(t *testing.T) {
 	if len(itemCopyTargets(rpc.Item{Type: rpc.KindDynamic, Tool: "ask", Output: "private-answer"})) != 0 {
 		t.Fatal("private answer became a copy target")
 	}
+}
+
+func resolvedLiteralFileURL(t *testing.T, root, rel string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(filepath.Join(root, rel))
+	if err != nil {
+		t.Fatalf("resolve literal fixture: %v", err)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("resolved literal target %q missing or non-regular: %v", resolved, err)
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := url.URL{Scheme: "file", Host: host, Path: filepath.ToSlash(resolved)}
+	return u.String()
 }

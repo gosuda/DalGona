@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -631,7 +632,11 @@ func newBrowserCapture(method LoginMethod, onURL func(string)) (*browserCapture,
 		return nil, fmt.Errorf("claudesub: chmod browser dir: %w", err)
 	}
 	sink := filepath.Join(dir, "urls")
-	helper := filepath.Join(dir, "browser")
+	helperName := "browser"
+	if runtime.GOOS == "windows" {
+		helperName = "browser.cmd"
+	}
+	helper := filepath.Join(dir, helperName)
 	if err := writeBrowserHelper(helper, method, sink); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
@@ -642,15 +647,25 @@ func newBrowserCapture(method LoginMethod, onURL func(string)) (*browserCapture,
 }
 
 func writeBrowserHelper(helper string, method LoginMethod, sink string) error {
-	script := "#!/bin/sh\nexit 0\n"
-	if method == LoginMethodBrowser {
-		quoted := "'" + strings.ReplaceAll(sink, "'", "'\\''") + "'"
-		script = fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$1\" >> %s\n", quoted)
-	}
+	script := browserHelperScript(method, sink)
 	if err := os.WriteFile(helper, []byte(script), 0o700); err != nil { //nolint:gosec // G306: executable helper script requires owner exec bit
 		return fmt.Errorf("claudesub: write browser helper: %w", err)
 	}
 	return nil
+}
+
+func browserHelperScript(method LoginMethod, sink string) string {
+	if runtime.GOOS == "windows" {
+		if method == LoginMethodBrowser {
+			return "@echo off\r\n>>\"%~dp0urls\" echo(%~1\r\n"
+		}
+		return "@echo off\r\nexit /b 0\r\n"
+	}
+	if method == LoginMethodBrowser {
+		quoted := "'" + strings.ReplaceAll(sink, "'", "'\\''") + "'"
+		return fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$1\" >> %s\n", quoted)
+	}
+	return "#!/bin/sh\nexit 0\n"
 }
 
 func (c *browserCapture) startPoll(method LoginMethod) {

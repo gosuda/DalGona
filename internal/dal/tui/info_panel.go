@@ -170,12 +170,35 @@ func (m *model) infoScrollKey(key string) bool {
 	if p.cursor >= 0 {
 		return m.moveInfoCursor(key)
 	}
-	delta := reviewKeyRows(key, helpPage)
+	switch key {
+	case "home", "g":
+		p.scroll = 0
+		return true
+	case "end", "G":
+		p.scroll = m.screen.scrolled(m.infoView(), max(len(p.body), 1))
+		return true
+	}
+	delta := infoScrollDelta(key, helpPage)
 	if delta == 0 {
 		return false
 	}
 	p.scroll = m.screen.scrolled(m.infoView(), delta)
 	return true
+}
+
+func infoScrollDelta(key string, page int) int {
+	switch key {
+	case "ctrl+p":
+		return -1
+	case "ctrl+n":
+		return 1
+	case "ctrl+u":
+		return -max(page/2, 1)
+	case "ctrl+d":
+		return max(page/2, 1)
+	default:
+		return reviewKeyRows(key, page)
+	}
 }
 
 func (m *model) moveInfoCursor(key string) bool {
@@ -187,16 +210,30 @@ func (m *model) moveInfoCursor(key string) bool {
 	switch key {
 	case "up", "ctrl+p", "k":
 		p.cursor = (p.cursor - 1 + count) % count
-		return true
 	case "down", "ctrl+n", "j":
 		p.cursor = (p.cursor + 1) % count
-		return true
+	case "home", "g":
+		p.cursor = 0
+	case "end", "G":
+		p.cursor = count - 1
+	default:
+		return false
 	}
-	return false
+	return true
 }
 
 func (m *model) wheelInfo(msg tea.MouseWheelMsg) {
 	if m.info == nil || (msg.Button != tea.MouseWheelUp && msg.Button != tea.MouseWheelDown) {
+		return
+	}
+	if m.info.cursor >= 0 {
+		step := 1
+		if msg.Button == tea.MouseWheelUp {
+			step = -1
+		}
+		if count := len(m.info.body); count > 0 {
+			m.info.cursor = min(max(m.info.cursor+step, 0), count-1)
+		}
 		return
 	}
 	delta := listWheelRows

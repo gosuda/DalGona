@@ -204,11 +204,32 @@ func (m *model) removeWorkspaceDraft(path string) {
 	if m.thread.id == "" && m.input.draftRestored != m.workDir() {
 		return
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := os.Remove(path); err != nil && !isGenuineMissingDraft(path, err) {
 		m.errorf("Draft removal failed: %s. Check cache permissions.", failureCause(err))
 		return
 	}
 	m.input.draftFailure = ""
+}
+
+func isGenuineMissingDraft(path string, removeErr error) bool {
+	if !errors.Is(removeErr, os.ErrNotExist) {
+		return false
+	}
+	dir := filepath.Dir(path)
+	for {
+		info, err := os.Lstat(dir)
+		if err == nil {
+			return info.IsDir()
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return true
+		}
+		dir = parent
+	}
 }
 
 func (m *model) restoreWorkspaceDraft() {
