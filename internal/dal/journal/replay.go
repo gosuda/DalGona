@@ -61,7 +61,7 @@ func (s *Store) beginReplay(session string) (replaySnapshot, error) {
 }
 
 func (s *Store) openReplay(session string, known bool, snap replaySnapshot) (replaySnapshot, error) {
-	rc, file, size, err := s.openJournalStream(s.journalPath(session))
+	stream, err := s.openJournalStream(s.journalPath(session))
 	if errors.Is(err, fs.ErrNotExist) {
 		if !known {
 			return replaySnapshot{}, nil
@@ -71,24 +71,30 @@ func (s *Store) openReplay(session string, known bool, snap replaySnapshot) (rep
 	if err != nil {
 		return replaySnapshot{}, err
 	}
-	snap.reader, snap.file, snap.limit = rc, file, size
+	snap.reader, snap.file, snap.limit = stream.rc, stream.file, stream.size
 	return snap, nil
 }
 
-func (s *Store) openJournalStream(path string) (io.ReadCloser, *os.File, int64, error) {
+type journalStream struct {
+	rc   io.ReadCloser
+	file *os.File
+	size int64
+}
+
+func (s *Store) openJournalStream(path string) (journalStream, error) {
 	if s != nil && s.openJournalRead != nil {
 		rc, size, err := s.openJournalRead(path)
-		return rc, nil, size, err
+		return journalStream{rc: rc, size: size}, err
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, nil, 0, err
+		return journalStream{}, err
 	}
 	info, err := file.Stat()
 	if err != nil {
-		return nil, nil, 0, errors.Join(err, file.Close())
+		return journalStream{}, errors.Join(err, file.Close())
 	}
-	return file, file, info.Size(), nil
+	return journalStream{rc: file, file: file, size: info.Size()}, nil
 }
 
 type replayCursor struct {
@@ -195,11 +201,17 @@ func (c *replayCursor) replayLine(line []byte, hadNL bool) error {
 }
 
 func readJournalLine(reader *bufio.Reader, scratch *[]byte) ([]byte, bool, error) {
-	_, line, hadNL, err := readJournalLineCounted(reader, scratch)
-	return line, hadNL, err
+	counted, err := readJournalLineCounted(reader, scratch)
+	return counted.line, counted.hadNL, err
 }
 
-func readJournalLineCounted(reader *bufio.Reader, scratch *[]byte) (int64, []byte, bool, error) {
+type countedJournalLine struct {
+	count int64
+	line  []byte
+	hadNL bool
+}
+
+func readJournalLineCounted(reader *bufio.Reader, scratch *[]byte) (countedJournalLine, error) {
 	acc := (*scratch)[:0]
 	var total int64
 	for {
@@ -209,15 +221,15 @@ func readJournalLineCounted(reader *bufio.Reader, scratch *[]byte) (int64, []byt
 			drained, hadNL, drainErr := drainOverlongLine(reader, frag, err)
 			total += drained
 			if drainErr != nil && !errors.Is(drainErr, io.EOF) {
-				return total, nil, false, drainErr
+				return countedJournalLine{count: total}, drainErr
 			}
-			return total, nil, hadNL, errLineTooLong
+			return countedJournalLine{count: total, hadNL: hadNL}, errLineTooLong
 		}
 		acc = append(acc, frag...)
 		if !errors.Is(err, bufio.ErrBufferFull) {
 			*scratch = acc
 			line, hadNL, ferr := finishJournalLine(acc, err)
-			return total, line, hadNL, ferr
+			return countedJournalLine{count: total, line: line, hadNL: hadNL}, ferr
 		}
 	}
 }

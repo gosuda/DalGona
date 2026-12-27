@@ -1,11 +1,12 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 	"slices"
@@ -287,32 +288,149 @@ type parsedCommitMeta struct {
 	pathStates map[string]string
 }
 
-type hashlineMetaEnvelope struct {
-	Hashline *struct {
-		CommitState string `json:"commit_state"`
-		PathStates  []struct {
-			Path  string `json:"path"`
-			State string `json:"state"`
-		} `json:"path_states"`
-	} `json:"hashline"`
-}
-
-func parseCommitMeta(raw jsontext.Value) (parsedCommitMeta, bool) {
+func parseCommitMeta(raw jsontext.Value) (parsedCommitMeta, bool) { //nolint:cyclop,gocognit // streaming JSON member validation is one state machine
 	if len(raw) == 0 {
 		return parsedCommitMeta{}, false
 	}
-	var env hashlineMetaEnvelope
-	if json.Unmarshal(raw, &env) != nil || env.Hashline == nil {
+	decoder := jsontext.NewDecoder(bytes.NewReader(raw))
+	if decoder.PeekKind() != jsontext.KindBeginObject {
 		return parsedCommitMeta{}, false
 	}
-	states := make(map[string]string, len(env.Hashline.PathStates))
-	for _, entry := range env.Hashline.PathStates {
-		states[entry.Path] = entry.State
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != jsontext.KindBeginObject {
+		return parsedCommitMeta{}, false
 	}
-	return parsedCommitMeta{
-		commit:     tool.CommitState(env.Hashline.CommitState),
-		pathStates: states,
-	}, true
+	var meta parsedCommitMeta
+	found := false
+	for decoder.PeekKind() != jsontext.KindEndObject {
+		member, err := decoder.ReadToken()
+		if err != nil {
+			return parsedCommitMeta{}, false
+		}
+		if member.String() != "hashline" {
+			if decoder.SkipValue() != nil {
+				return parsedCommitMeta{}, false
+			}
+			continue
+		}
+		if !decodeHashlineCommitMeta(decoder, &meta) {
+			return parsedCommitMeta{}, false
+		}
+		found = true
+	}
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != jsontext.KindEndObject || !found {
+		return parsedCommitMeta{}, false
+	}
+	if _, err := decoder.ReadToken(); !errors.Is(err, io.EOF) {
+		return parsedCommitMeta{}, false
+	}
+	return meta, true
+}
+
+func decodeHashlineCommitMeta(decoder *jsontext.Decoder, meta *parsedCommitMeta) bool { //nolint:cyclop,gocognit // streaming JSON member validation is one state machine
+	if decoder.PeekKind() != jsontext.KindBeginObject {
+		return false
+	}
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != jsontext.KindBeginObject {
+		return false
+	}
+	states := make(map[string]string)
+	for decoder.PeekKind() != jsontext.KindEndObject {
+		member, err := decoder.ReadToken()
+		if err != nil {
+			return false
+		}
+		switch member.String() {
+		case "commit_state":
+			commit, ok := readJSONString(decoder)
+			if !ok {
+				return false
+			}
+			meta.commit = tool.CommitState(commit)
+		case "path_states":
+			if !decodePathStates(decoder, states) {
+				return false
+			}
+		default:
+			if decoder.SkipValue() != nil {
+				return false
+			}
+		}
+	}
+	token, err := decoder.ReadToken()
+	if err != nil || token.Kind() != jsontext.KindEndObject {
+		return false
+	}
+	meta.pathStates = states
+	return true
+}
+
+func decodePathStates(decoder *jsontext.Decoder, states map[string]string) bool {
+	if decoder.PeekKind() == jsontext.KindNull {
+		_, err := decoder.ReadToken()
+		return err == nil
+	}
+	if decoder.PeekKind() != jsontext.KindBeginArray {
+		return false
+	}
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != jsontext.KindBeginArray {
+		return false
+	}
+	for decoder.PeekKind() != jsontext.KindEndArray {
+		path, state, ok := decodePathState(decoder)
+		if !ok {
+			return false
+		}
+		states[path] = state
+	}
+	token, err := decoder.ReadToken()
+	return err == nil && token.Kind() == jsontext.KindEndArray
+}
+
+func decodePathState(decoder *jsontext.Decoder) (string, string, bool) { //nolint:cyclop,gocognit // streaming JSON object validation is one state machine
+	if decoder.PeekKind() != jsontext.KindBeginObject {
+		return "", "", false
+	}
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != jsontext.KindBeginObject {
+		return "", "", false
+	}
+	var path, state string
+	for decoder.PeekKind() != jsontext.KindEndObject {
+		member, err := decoder.ReadToken()
+		if err != nil {
+			return "", "", false
+		}
+		switch member.String() {
+		case "path":
+			value, ok := readJSONString(decoder)
+			if !ok {
+				return "", "", false
+			}
+			path = value
+		case "state":
+			value, ok := readJSONString(decoder)
+			if !ok {
+				return "", "", false
+			}
+			state = value
+		default:
+			if decoder.SkipValue() != nil {
+				return "", "", false
+			}
+		}
+	}
+	token, err := decoder.ReadToken()
+	if err != nil || token.Kind() != jsontext.KindEndObject {
+		return "", "", false
+	}
+	return path, state, true
+}
+
+func readJSONString(decoder *jsontext.Decoder) (string, bool) {
+	token, err := decoder.ReadToken()
+	if err != nil || token.Kind() != jsontext.KindString {
+		return "", false
+	}
+	return token.String(), true
 }
 
 func foldCallFileChanges(byPath map[string]*undoTarget, started event.ToolStarted, completions map[string]event.ToolCompleted) error {
@@ -343,7 +461,7 @@ func verifyEmptyEditCall(started event.ToolStarted, done event.ToolCompleted) er
 	return fmt.Errorf("%w: %s failed without verified no-op outcome", ErrUndoUncertainOutcome, started.CallID)
 }
 
-func foldFailedEditCall(byPath map[string]*undoTarget, started event.ToolStarted, done event.ToolCompleted) error {
+func foldFailedEditCall(byPath map[string]*undoTarget, started event.ToolStarted, done event.ToolCompleted) error { //nolint:cyclop // commit outcomes and chain validation are one ordered decision tree
 	meta, ok := parseCommitMeta(done.Meta)
 	if !ok {
 		return fmt.Errorf("%w: %s failed without commit metadata", ErrUndoUncertainOutcome, started.CallID)
@@ -364,6 +482,8 @@ func foldFailedEditCall(byPath map[string]*undoTarget, started event.ToolStarted
 			return fmt.Errorf("%w: %s completion lacked verified after states", ErrUndoUncertainOutcome, started.CallID)
 		}
 		return applyChainChanges(byPath, started.Files)
+	case tool.CommitPartial, tool.CommitUnknown:
+		return fmt.Errorf("%w: %s commit state %q", ErrUndoUncertainOutcome, started.CallID, meta.commit)
 	default:
 		return fmt.Errorf("%w: %s commit state %q", ErrUndoUncertainOutcome, started.CallID, meta.commit)
 	}
@@ -557,7 +677,7 @@ func restoredUndoMode(target undoTarget, live liveUndoState) (fs.FileMode, bool)
 	return 0o644, true
 }
 
-func (t *Thread) verifyLivePostSHA(ctx context.Context, absPath, relPath, wantPostSHA string) (liveUndoState, error) {
+func (t *Thread) verifyLivePostSHA(ctx context.Context, absPath, relPath, wantPostSHA string) (liveUndoState, error) { //nolint:cyclop // live file state classification is one ordered decision tree
 	if wantPostSHA == "" {
 		_, statErr := t.runner.Stat(ctx, absPath)
 		if errors.Is(statErr, fs.ErrNotExist) {

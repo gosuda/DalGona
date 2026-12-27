@@ -268,7 +268,8 @@ func testUndoShutdownDuringAdmission(t *testing.T) {
 	close(release)
 
 	select {
-	case <-undoDone:
+	case undoErr := <-undoDone:
+		_ = undoErr
 	case <-time.After(3 * time.Second):
 		t.Fatal("UndoFiles hung during thread shutdown")
 	}
@@ -357,7 +358,7 @@ func testUndoRefusesHistoryGap(t *testing.T) {
 	assertDiskContent(t, filepath.Join(h.cwd, "b.txt"), "Y\n")
 }
 
-func testUndoHandlesRecordedCommitOutcomes(t *testing.T) {
+func testUndoHandlesRecordedCommitOutcomes(t *testing.T) { //nolint:cyclop // recorded commit outcomes form one ordered regression matrix
 	t.Helper()
 	h, _ := newLoggedUndoHarness(t, nil)
 	shaA, blobA := putPreBlob(t, h, "A\n")
@@ -533,7 +534,7 @@ func TestRecoverEditVerifiesAllPreImagesBeforeMutation(t *testing.T) {
 	})
 }
 
-func testRecoverCorruptedSecondPreImage(t *testing.T) {
+func testRecoverCorruptedSecondPreImage(t *testing.T) { //nolint:cyclop // corrupted preimage recovery requires ordered multi-file assertions
 	t.Helper()
 	h, lr := newLoggedUndoHarness(t, nil)
 	sha1, blob1 := putPreBlob(t, h, "orig-one\n")
@@ -589,14 +590,14 @@ func testRecoverCorruptedSecondPreImage(t *testing.T) {
 	}
 }
 
-func testRecoverPreImageVariants(t *testing.T) {
+func testRecoverPreImageVariants(t *testing.T) { //nolint:cyclop,gocognit // preimage recovery variants share one corruption matrix
 	t.Helper()
 	t.Run("placeholder-and-creation-roundtrip", func(t *testing.T) {
 		store, err := auth.Load(t.Context(), t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
-		const secretVal = "sk-live-secret-value-123456"
+		const secretVal = "sk-live-secret-value-123456" //nolint:gosec // synthetic test-only secret
 		if err = store.SetAPIKey("openai", secretVal); err != nil {
 			t.Fatal(err)
 		}
@@ -700,7 +701,7 @@ func TestUndoFilesAndRecoveryPreserveFileModes(t *testing.T) {
 	})
 }
 
-func testUndoDeletedFileModesAndLegacyFallback(t *testing.T) {
+func testUndoDeletedFileModesAndLegacyFallback(t *testing.T) { //nolint:cyclop // mode restoration regression requires ordered fixture and legacy assertions
 	t.Helper()
 	h := newHarness(t, withApproval(config.ApprovalYolo))
 	execPath := filepath.Join(h.cwd, "run.sh")
@@ -709,7 +710,7 @@ func testUndoDeletedFileModesAndLegacyFallback(t *testing.T) {
 	if err := os.WriteFile(execPath, []byte("#!/bin/sh\necho hi\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(execPath, 0o755); err != nil {
+	if err := os.Chmod(execPath, 0o755); err != nil { //nolint:gosec // executable fixture mode is the behavior under test
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(privPath, []byte("private\n"), 0o600); err != nil {
@@ -721,7 +722,7 @@ func testUndoDeletedFileModesAndLegacyFallback(t *testing.T) {
 	if err := os.WriteFile(keepPath, []byte("old\n"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(keepPath, 0o750); err != nil {
+	if err := os.Chmod(keepPath, 0o750); err != nil { //nolint:gosec // executable fixture mode is the behavior under test
 		t.Fatal(err)
 	}
 	h.model.push(
@@ -732,7 +733,7 @@ func testUndoDeletedFileModesAndLegacyFallback(t *testing.T) {
 	thread := h.start()
 	h.submit(thread, "delete scripts and edit keep")
 	h.waitIdle(thread)
-	if err := os.Chmod(keepPath, 0o700); err != nil {
+	if err := os.Chmod(keepPath, 0o700); err != nil { //nolint:gosec // executable fixture mode is the behavior under test
 		t.Fatal(err)
 	}
 
@@ -910,7 +911,7 @@ func testUndoLateWriteSyncFailureRollsBackBoth(t *testing.T) {
 	h.submit(thread, "edit both")
 	h.waitIdle(thread)
 	if runtime.GOOS != "windows" {
-		_ = os.Chmod(aPath, 0o750)
+		_ = os.Chmod(aPath, 0o750) //nolint:gosec // executable fixture mode is the behavior under test
 		_ = os.Chmod(bPath, 0o600)
 	}
 	turnID := lastTurnID(t, thread)
@@ -1003,7 +1004,7 @@ func testUndoLateRemoveFailureRestoresFile(t *testing.T) {
 	h.waitIdle(thread)
 	createdPath := filepath.Join(h.cwd, "created.sh")
 	if runtime.GOOS != "windows" {
-		_ = os.Chmod(createdPath, 0o755)
+		_ = os.Chmod(createdPath, 0o755) //nolint:gosec // executable fixture mode is the behavior under test
 	}
 	turnID := lastTurnID(t, thread)
 

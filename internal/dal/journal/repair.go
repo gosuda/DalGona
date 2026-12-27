@@ -35,7 +35,6 @@ type scanState struct {
 	rebuilt    []byte
 	emits      []emitRec
 	lastHash   string
-	lines      []record
 	tail       []tailLine
 	endsNL     bool
 	stopOff    int64
@@ -150,39 +149,45 @@ func (s *Store) verifyCleanJournal(sid string, si *sessIndex) (reconcileResult, 
 }
 
 func (s *Store) verifyCleanJournalInfo(sid string, si *sessIndex) (cleanJournal, error) {
-	rc, info, skip, err := s.openCleanJournal(sid)
-	if err != nil || skip {
+	opened, err := s.openCleanJournal(sid)
+	if err != nil || opened.skip {
 		return cleanJournal{}, err
 	}
-	defer func() { _ = rc.Close() }()
-	result, ok, err := scanCleanJournal(sid, rc, si)
+	defer func() { _ = opened.rc.Close() }()
+	result, ok, err := scanCleanJournal(sid, opened.rc, si)
 	if err != nil || !ok {
 		return cleanJournal{}, err
 	}
-	return cleanJournal{result: result, info: info, ok: true}, nil
+	return cleanJournal{result: result, info: opened.info, ok: true}, nil
 }
 
-func (s *Store) openCleanJournal(sid string) (io.ReadCloser, fs.FileInfo, bool, error) {
+type openedCleanJournal struct {
+	rc   io.ReadCloser
+	info fs.FileInfo
+	skip bool
+}
+
+func (s *Store) openCleanJournal(sid string) (openedCleanJournal, error) {
 	_, marked, err := readMarker(s.sessionDir(sid))
 	if err != nil {
-		return nil, nil, false, err
+		return openedCleanJournal{}, err
 	}
 	if marked {
-		return nil, nil, true, nil
+		return openedCleanJournal{skip: true}, nil
 	}
 	path := s.journalPath(sid)
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, nil, false, err
+		return openedCleanJournal{}, err
 	}
-	rc, _, _, err := s.openJournalStream(path)
+	stream, err := s.openJournalStream(path)
 	if err != nil {
-		return nil, nil, false, err
+		return openedCleanJournal{}, err
 	}
-	return rc, info, false, nil
+	return openedCleanJournal{rc: stream.rc, info: info}, nil
 }
 
-func scanCleanJournal(sid string, rc io.Reader, si *sessIndex) (reconcileResult, bool, error) {
+func scanCleanJournal(sid string, rc io.Reader, si *sessIndex) (reconcileResult, bool, error) { //nolint:gocognit // journal corruption classes must stay in one ordered scanner
 	empty := reconcileResult{}
 	reader := bufio.NewReaderSize(rc, 64*1024)
 	var scratch []byte
@@ -287,12 +292,12 @@ func (s *Store) reconcileSession(sid string, mirror *sessIndex) (reconcileResult
 }
 
 func (s *Store) scanJournalFile(sid string) (scanState, uint64, error) {
-	rc, _, size, err := s.openJournalStream(s.journalPath(sid))
+	stream, err := s.openJournalStream(s.journalPath(sid))
 	if err != nil {
 		return scanState{}, 0, fmt.Errorf("journal: read %s: %w", sid, err)
 	}
-	defer func() { _ = rc.Close() }()
-	scan, badSeq, scanErr := scanJournalReader(rc, size)
+	defer func() { _ = stream.rc.Close() }()
+	scan, badSeq, scanErr := scanJournalReader(stream.rc, stream.size)
 	if scanErr != nil {
 		return scanState{}, 0, fmt.Errorf("journal: read %s: %w", sid, scanErr)
 	}
@@ -316,8 +321,8 @@ func scanJournalReader(rc io.Reader, size int64) (scanState, uint64, error) {
 	var offset int64
 	var seq uint64
 	for {
-		n, line, hadNL, readErr := readJournalLineCounted(reader, &scratch)
-		if n == 0 && errors.Is(readErr, io.EOF) {
+		counted, readErr := readJournalLineCounted(reader, &scratch)
+		if counted.count == 0 && errors.Is(readErr, io.EOF) {
 			scan.endsNL = offset > 0
 			return scan, 0, nil
 		}
@@ -327,7 +332,7 @@ func scanJournalReader(rc io.Reader, size int64) (scanState, uint64, error) {
 			return scanState{}, 0, peekErr
 		}
 		badSeq, stop, err := consumeScannedLine(&scan, reader, &scratch, scannedChunk{
-			offset: offset, seq: seq, line: line, hadNL: hadNL, atEOF: atEOF, readErr: readErr,
+			offset: offset, seq: seq, line: counted.line, hadNL: counted.hadNL, atEOF: atEOF, readErr: readErr,
 		})
 		if err != nil {
 			return scanState{}, 0, err
@@ -335,7 +340,7 @@ func scanJournalReader(rc io.Reader, size int64) (scanState, uint64, error) {
 		if stop {
 			return scan, badSeq, nil
 		}
-		offset += n
+		offset += counted.count
 	}
 }
 
@@ -365,7 +370,7 @@ func readerAtEOF(reader *bufio.Reader, readErr error) (bool, error) {
 	return false, err
 }
 
-func consumeScannedLine(scan *scanState, reader *bufio.Reader, scratch *[]byte, chunk scannedChunk) (uint64, bool, error) {
+func consumeScannedLine(scan *scanState, reader *bufio.Reader, scratch *[]byte, chunk scannedChunk) (uint64, bool, error) { //nolint:cyclop // journal corruption classes must stay in one ordered scanner
 	if chunk.readErr != nil && !errors.Is(chunk.readErr, io.EOF) && !errors.Is(chunk.readErr, errLineTooLong) {
 		return 0, true, chunk.readErr
 	}
@@ -401,17 +406,17 @@ func consumeScannedLine(scan *scanState, reader *bufio.Reader, scratch *[]byte, 
 
 func collectRemainingTail(scan *scanState, reader *bufio.Reader, scratch *[]byte) error {
 	for {
-		n, line, hadNL, readErr := readJournalLineCounted(reader, scratch)
-		if n == 0 && errors.Is(readErr, io.EOF) {
+		counted, readErr := readJournalLineCounted(reader, scratch)
+		if counted.count == 0 && errors.Is(readErr, io.EOF) {
 			return nil
 		}
 		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, errLineTooLong) {
 			return readErr
 		}
 		overlong := errors.Is(readErr, errLineTooLong)
-		item := tailLine{complete: hadNL, overlong: overlong}
+		item := tailLine{complete: counted.hadNL, overlong: overlong}
 		if !overlong {
-			item.raw = slices.Clone(line)
+			item.raw = slices.Clone(counted.line)
 		}
 		scan.tail = append(scan.tail, item)
 		if errors.Is(readErr, io.EOF) {
@@ -614,7 +619,7 @@ func (r *tailReconciler) step(item tailLine, start uint64) bool {
 		r.inTail = true
 		return true
 	}
-	if env.seq >= uint64(r.baseEmits)+1 && env.seq <= uint64(len(r.scan.emits)) {
+	if env.seq >= uint64(r.baseEmits)+1 && env.seq <= uint64(len(r.scan.emits)) && verifyRecord(item.raw, env.seq, env.prev).kind == lineOK { //nolint:gosec // nonnegative int lengths cannot overflow uint64
 		r.rollbackAmbiguous(env.seq)
 		return false
 	}
@@ -639,7 +644,7 @@ func (r *tailReconciler) consumeKnown(seq, start uint64) bool {
 		return false
 	}
 	r.minSeq = seq
-	if seq >= start && seq <= uint64(r.baseEmits) && !r.mirroredSeen[seq] {
+	if seq >= start && seq <= uint64(r.baseEmits) && !r.mirroredSeen[seq] { //nolint:gosec // baseEmits is a nonnegative int length
 		r.mirroredSeen[seq] = true
 		if uint64(len(r.mirroredSeen))+r.corruptUsed > r.corruptBudget {
 			r.failCurrent()
@@ -663,12 +668,12 @@ func (r *tailReconciler) failCurrent() {
 }
 
 func (r *tailReconciler) rollbackAmbiguous(conflictSeq uint64) {
-	keep := int(conflictSeq - 1)
+	keep := int(conflictSeq - 1) //nolint:gosec // conflictSeq is bounded by the in-memory emits length at the sole call site
 	if keep <= r.baseEmits {
 		r.scan.emits = r.scan.emits[:r.baseEmits]
 		r.scan.rebuilt = r.scan.rebuilt[:r.baseRebuilt]
 		r.scan.lastHash = r.baseHash
-		r.scan.damagedSeq = uint64(r.baseEmits) + 1
+		r.scan.damagedSeq = uint64(r.baseEmits) + 1 //nolint:gosec // baseEmits is a nonnegative int length
 		return
 	}
 	r.scan.emits = r.scan.emits[:keep]

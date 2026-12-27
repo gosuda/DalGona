@@ -360,7 +360,7 @@ func (w *worker) restoreEdit(ctx context.Context, callID string, files []event.F
 	return w.completeRecovered(ctx, callID, output, recoveredStopped)
 }
 
-func (w *worker) preImage(file event.FileChange) ([]byte, error) {
+func (w *worker) preImage(file event.FileChange) ([]byte, error) { //nolint:cyclop // blob, inline, masked, creation, and absent preimages are ordered recovery states
 	if file.PreSHA == "" && file.PreBlob == nil {
 		return nil, nil
 	}

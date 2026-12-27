@@ -99,7 +99,7 @@ func TestUndoFilesBindsExpectedTurnAcrossConcurrentClients(t *testing.T) {
 	assertUndoDriftAndApply(t, clientA, threadID, previewT1.TurnID, [2]string{aFile, bFile}, &writes)
 }
 
-func assertUndoDriftAndApply(t *testing.T, clientA *wireClient, threadID, turn1ID string, files [2]string, writes *atomic.Int32) {
+func assertUndoDriftAndApply(t *testing.T, clientA *wireClient, threadID, turn1ID string, files [2]string, writes *atomic.Int32) { //nolint:revive // the helper wires one RPC regression fixture together
 	t.Helper()
 	var previewT2 rpc.UndoFilesResult
 	clientA.ok(rpc.MethodUndoFiles, map[string]any{"threadId": threadID, "dryRun": true}, &previewT2)

@@ -110,7 +110,45 @@ func TestRepairDuplicatedLineAndAmbiguousContinuation(t *testing.T) {
 	})
 }
 
-func TestOversizedRecordIsolatedToOwnThread(t *testing.T) {
+func TestRepairCorruptDuplicateKeepsVerifiedContinuation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := mustOpen(t, dir)
+	want := [][]byte{event(0), event(1)}
+	for i, ev := range want {
+		requireAppend(t, store, uint64(i+1), ev)
+	}
+	if err := store.mirror.Close(); err != nil {
+		t.Fatalf("close mirror: %v", err)
+	}
+	requireAppendFails(t, store, 3, errMirrorClosed, event(2))
+	want = append(want, event(2))
+	_ = store.Close()
+
+	lines := splitPhysicalLines(readFile(t, journalFile(dir)))
+	if len(lines) != 3 {
+		t.Fatalf("lines = %d, want 3", len(lines))
+	}
+	corrupt := slices.Clone(lines[2])
+	marker := []byte(`,"crc":"`)
+	at := bytes.Index(corrupt, marker)
+	if at < 0 {
+		t.Fatal("record has no crc field")
+	}
+	at += len(marker)
+	if corrupt[at] == '0' {
+		corrupt[at] = '1'
+	} else {
+		corrupt[at] = '0'
+	}
+	writeFile(t, journalFile(dir), slices.Concat(lines[0], lines[2], corrupt))
+
+	reopened := mustOpen(t, dir)
+	assertDamagedPrefix(t, reopened, "s", want, 4)
+	closeStore(t, reopened)
+}
+
+func TestOversizedRecordIsolatedToOwnThread(t *testing.T) { //nolint:cyclop,gocognit // serialized corruption scenarios share one journal fixture narrative
 	t.Parallel()
 	t.Run("full-mirror-recovers-and-sibling-stays-writable", func(t *testing.T) {
 		t.Parallel()
@@ -205,7 +243,7 @@ func TestJournalReadErrorRemainsVisibleWithoutRewrite(t *testing.T) {
 	}
 }
 
-func TestSharedStatusConsistentAfterMirrorPublishFailure(t *testing.T) {
+func TestSharedStatusConsistentAfterMirrorPublishFailure(t *testing.T) { //nolint:cyclop // shared-status regression requires ordered mirror failure and peer checks
 	t.Parallel()
 	dir := t.TempDir()
 	writer := mustOpenShared(t, dir)
@@ -251,7 +289,7 @@ func TestSharedStatusConsistentAfterMirrorPublishFailure(t *testing.T) {
 	}
 }
 
-func TestSharedStatusPreservesLaterPeerHeadAndDamage(t *testing.T) {
+func TestSharedStatusPreservesLaterPeerHeadAndDamage(t *testing.T) { //nolint:cyclop // shared-status regression requires ordered peer and damage checks
 	t.Parallel()
 	dir := t.TempDir()
 	storeA := mustOpenShared(t, dir)
@@ -278,11 +316,11 @@ func TestSharedStatusPreservesLaterPeerHeadAndDamage(t *testing.T) {
 		t.Fatalf("storeA Status = %+v, %v; want HeadSeq=3 ok", headA, err)
 	}
 
-	if err := writeMarker(storeB.sessionDir("s"), 4); err != nil {
-		t.Fatalf("writeMarker: %v", err)
+	if markerErr := writeMarker(storeB.sessionDir("s"), 4); markerErr != nil {
+		t.Fatalf("writeMarker: %v", markerErr)
 	}
-	if err := upsertSession(storeB.mirror, "s", string(SessionDamaged), 3); err != nil {
-		t.Fatalf("upsertSession: %v", err)
+	if upsertErr := upsertSession(storeB.mirror, "s", string(SessionDamaged), 3); upsertErr != nil {
+		t.Fatalf("upsertSession: %v", upsertErr)
 	}
 	damagedHead, err := storeA.Status("s")
 	if err != nil || damagedHead.Status != SessionDamaged || damagedHead.HeadSeq != 3 || damagedHead.DamagedSeq != 4 {

@@ -454,6 +454,14 @@ func PanelRestoreFailed(cause string) string {
 	return strings.Replace("Could not restore files: {cause}", "{cause}", cause, 1)
 }
 
+func PanelUndoFileLine(path, sha string, defaultMode bool) string {
+	replacer := strings.NewReplacer("{path}", path, "{sha}", sha)
+	if defaultMode {
+		return replacer.Replace("{path} · {sha} · mode 0644 (default)")
+	}
+	return replacer.Replace("{path} · {sha}")
+}
+
 func PanelFilesRestored(files int) string {
 	return counted(files, "Restored 1 file", "Restored {count} files")
 }

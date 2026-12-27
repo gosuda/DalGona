@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"io/fs"
 	"os"
@@ -16,6 +17,31 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool/snapshot"
 )
+
+func TestParseCommitMeta(t *testing.T) { //nolint:cyclop // parser acceptance and rejection cases form one compact matrix
+	t.Parallel()
+	valid := jsontext.Value(`{"hashline":{"commit_state":"partial","path_states":[{"path":"a.txt","state":"before"},{"path":"b.txt","state":"after"}],"ignored":{"x":1}},"outer":true}`)
+	meta, ok := parseCommitMeta(valid)
+	if !ok || meta.commit != "partial" || len(meta.pathStates) != 2 || meta.pathStates["a.txt"] != "before" || meta.pathStates["b.txt"] != "after" {
+		t.Fatalf("parseCommitMeta(valid) = %+v, %v", meta, ok)
+	}
+	nullStates := jsontext.Value(`{"hashline":{"commit_state":"none","path_states":null}}`)
+	meta, ok = parseCommitMeta(nullStates)
+	if !ok || meta.commit != "none" || len(meta.pathStates) != 0 {
+		t.Fatalf("parseCommitMeta(null path states) = %+v, %v", meta, ok)
+	}
+	invalid := []jsontext.Value{
+		jsontext.Value(`{"hashline":{"commit_state":"none","path_states":[]}} trailing`),
+		jsontext.Value(`{"hashline":null}`),
+		jsontext.Value(`{"hashline":{"commit_state":"none","path_states":[{"path":"a.txt","state":1}]}}`),
+		jsontext.Value(`{"other":{}}`),
+	}
+	for _, raw := range invalid {
+		if meta, ok = parseCommitMeta(raw); ok {
+			t.Fatalf("parseCommitMeta(%s) = %+v, true; want false", raw, meta)
+		}
+	}
+}
 
 func TestUndoFilesRestoresPurePatchTurnAndSupportsDryRun(t *testing.T) {
 	t.Parallel()

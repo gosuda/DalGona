@@ -3,7 +3,6 @@
 package panel
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
@@ -146,11 +145,7 @@ func (u *undoFilesPanel) body(s *scene) []layout.Widget {
 	}
 	out = append(out, s.legend(heading))
 	for _, f := range u.data.Files {
-		line := fmt.Sprintf("%s · %s", f.Path, shortSHA(f.RestoredSHA))
-		if f.DefaultMode {
-			line += " · mode 0644 (default)"
-		}
-		out = append(out, s.code(line))
+		out = append(out, s.code(messages.PanelUndoFileLine(f.Path, shortSHA(f.RestoredSHA), f.DefaultMode)))
 	}
 	return out
 }
