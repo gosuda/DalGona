@@ -606,7 +606,10 @@ func (w *worker) maskStartedArgs(p *prepared) (jsontext.Value, error) {
 }
 
 func (w *worker) startedFileChange(file tool.FileChange) (event.FileChange, error) {
-	change := event.FileChange{Path: file.Path, PreSHA: file.PreSHA, PostSHA: file.PostSHA, PreMode: uint32(file.PreMode.Perm())}
+	change := event.FileChange{Path: file.Path, PreSHA: file.PreSHA, PostSHA: file.PostSHA}
+	if file.PreModeKnown {
+		change.PreMode = fmt.Sprintf("%04o", file.PreMode)
+	}
 	if file.PreSHA != "" {
 		ref, err := w.t.host.maskedBlob(file.Pre)
 		if err != nil {

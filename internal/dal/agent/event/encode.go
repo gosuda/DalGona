@@ -395,9 +395,7 @@ func fileChangeValue(e FileChange) jsontext.Value {
 		field("path", stringValue(e.Path)), field("pre_sha", stringValue(e.PreSHA)),
 		field("post_sha", stringValue(e.PostSHA)),
 	}
-	if e.PreMode != 0 {
-		fields = append(fields, field("pre_mode", uint64Value(uint64(e.PreMode))))
-	}
+	fields = optionalString(fields, "pre_mode", e.PreMode)
 	if e.PreBlob != nil {
 		fields = append(fields, field("pre_blob", blobValue(e.PreBlob)))
 	}

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
@@ -360,43 +361,34 @@ func (w *worker) restoreEdit(ctx context.Context, callID string, files []event.F
 	return w.completeRecovered(ctx, callID, output, recoveredStopped)
 }
 
-func (w *worker) preImage(file event.FileChange) ([]byte, error) { //nolint:cyclop // blob, inline, masked, creation, and absent preimages are ordered recovery states
-	if file.PreSHA == "" && file.PreBlob == nil {
+func (w *worker) preImage(file event.FileChange) ([]byte, error) {
+	if file.PreBlob == nil {
 		return nil, nil
-	}
-	if file.PreSHA == "" || file.PreBlob == nil {
-		return nil, fmt.Errorf("agent: missing pre-image reference for %s", file.Path)
 	}
 	data, err := w.t.host.journal.Blob(file.PreBlob.Blob)
 	if err != nil {
 		return nil, fmt.Errorf("agent: load pre-image of %s: %w", file.Path, err)
 	}
-	if int64(len(data)) != file.PreBlob.Bytes || snapshot.Digest(data) != file.PreBlob.Blob {
-		return nil, fmt.Errorf("agent: pre-image blob mismatch for %s", file.Path)
-	}
 	raw, err := w.t.host.unmaskStrict(string(data))
 	if err != nil {
-		return nil, fmt.Errorf("agent: restore pre-image placeholder for %s", file.Path)
+		return nil, fmt.Errorf("agent: restore %s: %w", file.Path, err)
 	}
-	out := []byte(raw)
-	if snapshot.Digest(out) != file.PreSHA {
-		return nil, fmt.Errorf("agent: pre-image digest mismatch for %s", file.Path)
-	}
-	return out, nil
+	return []byte(raw), nil
 }
 
 func (w *worker) writeRestored(ctx context.Context, file event.FileChange, data []byte) error {
 	path := absPath(w.t.created.Cwd, file.Path)
-	defer w.t.snapshots.Invalidate(file.Path)
-	if file.PreSHA == "" {
+	if file.PreBlob == nil {
 		if err := w.t.runner.Remove(ctx, path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("agent: restore %s: %w", file.Path, err)
 		}
 		return nil
 	}
 	mode := fs.FileMode(0o644)
-	if file.PreMode != 0 {
-		mode = fs.FileMode(file.PreMode).Perm()
+	if file.PreMode != "" {
+		if value, err := strconv.ParseUint(file.PreMode, 8, 32); err == nil {
+			mode = fs.FileMode(value)
+		}
 	}
 	if info, statErr := w.t.runner.Stat(ctx, path); statErr == nil {
 		mode = info.Mode.Perm()
