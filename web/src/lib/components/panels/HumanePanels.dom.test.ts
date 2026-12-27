@@ -401,7 +401,9 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 				],
 			})
 			.mockRejectedValueOnce(
-				new Error("undo-files: preview turn no longer matches latest completed turn"),
+				new Error(
+					"undo-files: preview turn no longer matches latest completed turn",
+				),
 			)
 			.mockResolvedValueOnce({
 				turnId: "turn-8",
