@@ -165,6 +165,11 @@ func compactDock(gtx layout.Context, env frame) bool {
 		env.ComposerHeight > 0 && env.ComposerHeight <= chrome.Dp(gtx, theme.SmallZoomDockHeight)
 }
 
+type metadataSegment struct {
+	text  string
+	style chrome.TextStyle
+}
+
 func (d *Dock) metadata(env frame, look dockLook) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		help, keywords := d.help(gtx, env), d.keywordLine(env)
@@ -179,39 +184,41 @@ func (d *Dock) metadata(env frame, look dockLook) layout.Widget {
 			if keywords == "" && !unsaved {
 				return chrome.PaintText(gtx, look.shaper, st, help)
 			}
-			children := d.metadataChildren(env, help, keywords, unsaved, metadataStyles{normal: st, warning: warn})
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
+			parts := metadataSegments(help, keywords, unsaved, st, warn)
+			return d.layoutMetadataSegments(gtx, env, parts)
 		})
 	}
 }
 
-type metadataStyles struct {
-	normal  chrome.TextStyle
-	warning chrome.TextStyle
-}
-
-func (d *Dock) metadataChildren(env frame, help, keywords string, unsaved bool, styles metadataStyles) []layout.FlexChild {
-	var children []layout.FlexChild
-	addPart := func(txt string, style chrome.TextStyle) {
-		if txt == "" {
-			return
+func metadataSegments(help, keywords string, unsaved bool, dim, warn chrome.TextStyle) []metadataSegment {
+	var parts []metadataSegment
+	add := func(txt string, style chrome.TextStyle) {
+		if txt != "" {
+			parts = append(parts, metadataSegment{text: txt, style: style})
 		}
-		if len(children) > 0 {
-			children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(theme.Space3)}.Layout))
-		}
-		children = append(children, layout.Rigid(d.textPart(env, txt, style)))
 	}
 	if unsaved {
-		addPart(labelUnsaved, styles.warning)
+		add(labelUnsaved, warn)
 	}
 	if help == helpIdle && keywords != "" {
-		addPart(keywords, styles.normal)
-		addPart(help, styles.normal)
-		return children
+		add(keywords, dim)
+		add(help, dim)
+		return parts
 	}
-	addPart(help, styles.normal)
-	addPart(keywords, styles.normal)
-	return children
+	add(help, dim)
+	add(keywords, dim)
+	return parts
+}
+
+func (d *Dock) layoutMetadataSegments(gtx layout.Context, env frame, parts []metadataSegment) layout.Dimensions {
+	children := make([]layout.FlexChild, 0, len(parts)*2)
+	for i, part := range parts {
+		if i > 0 {
+			children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(theme.Space3)}.Layout))
+		}
+		children = append(children, layout.Rigid(d.textPart(env, part.text, part.style)))
+	}
+	return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
 }
 
 func (d *Dock) composerCard(gtx layout.Context, env frame, look dockLook) layout.Dimensions {

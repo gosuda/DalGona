@@ -294,46 +294,6 @@ func requireCommittedWithCleanupDiagnostic(t *testing.T, v *View) {
 	}
 }
 
-func TestReconnectWaitsForPagedFailureBeforeReleasingFollowUps(t *testing.T) {
-	withOwner(t, func(t *testing.T, p *fakePort) {
-		p.handle(methodTurnStart, turnStarted)
-		p.handle(methodPage, func(context.Context, portCall) (any, error) {
-			return rpc.HistoryPage{Turns: []rpc.HistoryTurn{{TurnID: "turn-old", TurnRevision: "rev-old", Status: "failed", ItemsComplete: true}}, PathRevision: "path"}, nil
-		})
-		openStreaming(p, localThread, "working")
-		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "hold me", Revision: 1}})
-		p.lose("local", client.PhaseReconnecting)
-		if err := p.Connect("local"); err != nil {
-			t.Fatal(err)
-		}
-		v := settled(p)
-		if len(p.calls(methodTurnStart)) != 0 || !v.FollowUpsHeld(localDraft) || !slices.Equal(queued(v, localDraft), []string{"hold me"}) {
-			t.Fatalf("reconnect starts=%d held=%t queue=%q, want none, held, [hold me]", len(p.calls(methodTurnStart)), v.FollowUpsHeld(localDraft), queued(v, localDraft))
-		}
-	})
-}
-
-func TestReleaseFollowUpsAfterCompletionWithoutStatus(t *testing.T) {
-	withOwner(t, func(t *testing.T, p *fakePort) {
-		p.handle(methodTurnStart, turnStarted)
-		p.owner.Submit(OpenView{Window: "w1", Thread: localThread})
-		synctest.Wait()
-		p.owner.Submit(Send{Key: localDraft, Draft: Draft{Text: "first", Revision: 1}})
-		synctest.Wait()
-		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "second", Revision: 2}})
-		p.event(p.link("local"), "t1", "turn/completed", turnNote{Turn: liveTurn{ID: "turn-9"}})
-		v := settled(p)
-		if !v.FollowUpsHeld(localDraft) || len(p.calls(methodTurnStart)) != 1 {
-			t.Fatalf("empty completion: starts=%d held=%t, want one initial start and a held queue", len(p.calls(methodTurnStart)), v.FollowUpsHeld(localDraft))
-		}
-		p.owner.Submit(ReleaseFollowUps{Key: localDraft})
-		v = settled(p)
-		if len(p.calls(methodTurnStart)) != 2 || len(v.FollowUps(localDraft)) != 0 || v.FollowUpsHeld(localDraft) {
-			t.Fatalf("explicit release: starts=%d queue=%v held=%t, want two starts, empty queue, unheld", len(p.calls(methodTurnStart)), v.FollowUps(localDraft), v.FollowUpsHeld(localDraft))
-		}
-	})
-}
-
 func TestLateSaveAcknowledgmentClearsOnlyItsCommittedRevision(t *testing.T) {
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
@@ -579,4 +539,90 @@ func checkLimitAndOver(t *testing.T, dir string, fits, over Draft) {
 			}
 		})
 	})
+}
+
+func TestBlankStatusCompletionHoldsFollowUpsAndAllowsExplicitRelease(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		var starts int
+		p.handle(methodTurnStart, func(context.Context, portCall) (any, error) {
+			starts++
+			return map[string]any{"turn": map[string]string{"id": fmt.Sprintf("gui-turn-%d", starts), "status": turnInProgress}}, nil
+		})
+		p.owner.Submit(OpenView{Window: "w1", Thread: localThread})
+		settled(p)
+		p.owner.Submit(Send{Key: localDraft, Draft: Draft{Text: "initial", Revision: 1}})
+		synctest.Wait()
+		p.event(p.link("local"), "t1", "turn/started", turnNote{Turn: liveTurn{ID: "gui-turn-1", Status: turnInProgress}})
+		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "after-blank", Revision: 2}})
+		synctest.Wait()
+		p.event(p.link("local"), "t1", "turn/completed", turnNote{Turn: liveTurn{ID: "gui-turn-1", Status: ""}})
+		v := settled(p)
+		if !v.FollowUpsHeld(localDraft) || starts != 1 {
+			t.Fatalf("after blank-status completion: held=%t starts=%d, want true and 1", v.FollowUpsHeld(localDraft), starts)
+		}
+		p.owner.Submit(ReleaseFollowUps{Key: localDraft})
+		v = settled(p)
+		if starts != 2 || v.FollowUpsHeld(localDraft) || len(v.FollowUps(localDraft)) != 0 {
+			t.Fatalf("release after blank-status completion: starts=%d held=%t queue=%v, want 2, false, empty", starts, v.FollowUpsHeld(localDraft), queued(v, localDraft))
+		}
+	})
+}
+
+func TestReconnectHoldsFollowUpsFromPagedFailedTurn(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		var starts int
+		p.handle(methodTurnStart, func(context.Context, portCall) (any, error) {
+			starts++
+			return map[string]any{"turn": map[string]string{"id": fmt.Sprintf("gui-turn-%d", starts), "status": turnInProgress}}, nil
+		})
+		openStreaming(p, localThread, "working")
+		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "after-drop", Revision: 1}})
+		synctest.Wait()
+		p.handle(methodPage, func(context.Context, portCall) (any, error) {
+			return rpc.HistoryPage{
+				PathRevision: "path",
+				Turns: []rpc.HistoryTurn{{
+					TurnID: "turn-1", TurnRevision: "r1", Status: "failed",
+					FirstItemIndex: 0, NextItemIndex: 0, ItemsComplete: true,
+				}},
+			}, nil
+		})
+		p.lose("local", client.PhaseReconnecting)
+		if err := p.Connect("local"); err != nil {
+			t.Fatal(err)
+		}
+		v := settled(p)
+		if starts != 0 || !v.FollowUpsHeld(localDraft) || !slices.Equal(queued(v, localDraft), []string{"after-drop"}) {
+			t.Fatalf("after reconnect with paged failed turn: starts=%d held=%t queue=%v, want 0, true, [after-drop]", starts, v.FollowUpsHeld(localDraft), queued(v, localDraft))
+		}
+	})
+}
+
+func TestSaveRewritesSameSizeCorruptedBlobBeforeAcknowledgingDraft(t *testing.T) {
+	dir := t.TempDir()
+	imgURL, _ := sampleImageDataURL(64, 0x3c)
+	att := Attachment{ID: "img1", Kind: AttachmentImage, Name: "a.png", URL: imgURL}
+	synctest.Test(t, func(t *testing.T) {
+		runOwner(t, dir, func(t *testing.T, p *fakePort) {
+			p.owner.Submit(OpenView{Window: "w1", Thread: localThread})
+			p.owner.Submit(PutDraft{Key: localDraft, Draft: Draft{Text: "v1", Attachments: []Attachment{att}, Revision: 1}})
+			if v := settled(p); v.Unsaved(localDraft) {
+				t.Fatal("initial draft unexpectedly unsaved")
+			}
+			_, payload := attachmentPayload(att)
+			bpath := filepath.Join(dir, blobFile(payload))
+			corrupt := bytes.Repeat([]byte{'X'}, len(payload))
+			if err := os.WriteFile(bpath, corrupt, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			p.owner.Submit(PutDraft{Key: localDraft, Draft: Draft{Text: "v2", Attachments: []Attachment{att}, Revision: 2}})
+			if v := settled(p); v.Unsaved(localDraft) {
+				t.Fatal("updated draft unexpectedly unsaved")
+			}
+		})
+	})
+	v, _ := restoredView(t, dir)
+	if v.Draft(localDraft).Text != "v2" || len(v.Draft(localDraft).Attachments) != 1 || v.Draft(localDraft).Attachments[0].URL != imgURL {
+		t.Fatalf("restored draft after same-size blob corruption = %+v, want v2 with attachment intact", v.Draft(localDraft))
+	}
 }

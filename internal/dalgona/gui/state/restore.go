@@ -424,6 +424,8 @@ func compareDraftKeys(a, b DraftKey) int {
 }
 
 type draftWritePlan struct {
+	dir       string
+	written   map[string]draftDigest
 	committed map[DraftKey]uint64
 	keptBlobs map[string]bool
 	draftLeft int
@@ -436,70 +438,63 @@ type stagedBlob struct {
 }
 
 type stagedDraft struct {
-	draft savedDraft
-	blobs []stagedBlob
-	bytes int64
-	fits  bool
-}
-
-type draftWriteContext struct {
-	dir     string
-	written map[string]draftDigest
-	plan    *draftWritePlan
-	saved   *manifest
+	saved     savedDraft
+	blobs     []stagedBlob
+	blobBytes int64
 }
 
 func writeDrafts(dir string, drafts map[DraftKey]Draft, written map[string]draftDigest, saved *manifest) (draftWritePlan, error) {
 	plan := draftWritePlan{
+		dir:       dir,
+		written:   written,
 		committed: map[DraftKey]uint64{},
 		keptBlobs: map[string]bool{},
 		draftLeft: draftBudget,
 		blobLeft:  attachmentBudget,
 	}
-	ctx := draftWriteContext{dir: dir, written: written, plan: &plan, saved: saved}
 	for _, key := range slices.SortedFunc(maps.Keys(drafts), compareDraftKeys) {
 		if len(saved.Drafts) == draftRefLimit {
 			continue
 		}
-		if err := persistSingleDraft(&ctx, key, drafts[key]); err != nil {
+		if err := plan.persist(key, drafts[key], saved); err != nil {
 			return plan, err
 		}
 	}
 	return plan, nil
 }
 
-func persistSingleDraft(ctx *draftWriteContext, key DraftKey, d Draft) error {
-	staged := stageSavedDraft(key, d, ctx.plan.keptBlobs, ctx.plan.blobLeft)
-	if !staged.fits {
+func (plan *draftWritePlan) persist(key DraftKey, d Draft, saved *manifest) error {
+	staged, fits := stageSavedDraft(key, d, plan.keptBlobs, plan.blobLeft)
+	if !fits {
 		return nil
 	}
-	data, err := json.Marshal(staged.draft)
+	data, err := json.Marshal(staged.saved)
 	if err != nil {
 		return err
 	}
-	if len(data) > draftFileLimit || len(data) > ctx.plan.draftLeft {
+	if len(data) > draftFileLimit || len(data) > plan.draftLeft {
 		return nil
 	}
 	for _, b := range staged.blobs {
-		if err := ensureBlob(ctx.dir, b.name, b.data); err != nil {
+		if err := ensureBlob(plan.dir, b.name, b.data); err != nil {
 			return err
 		}
 	}
 	name := draftFile(key)
-	if err := ensureDraft(ctx.dir, name, data, ctx.written); err != nil {
+	if err := ensureDraft(plan.dir, name, data, plan.written); err != nil {
 		return err
 	}
 	for _, b := range staged.blobs {
-		ctx.plan.keptBlobs[b.name] = true
+		plan.keptBlobs[b.name] = true
 	}
-	ctx.plan.blobLeft -= staged.bytes
-	ctx.plan.draftLeft -= len(data)
-	ctx.plan.committed[key] = d.Revision
-	ctx.saved.Drafts = append(ctx.saved.Drafts, manifestDraft{Endpoint: string(key.Endpoint), Window: string(key.Window), Thread: key.Thread, File: name})
+	plan.blobLeft -= staged.blobBytes
+	plan.draftLeft -= len(data)
+	plan.committed[key] = d.Revision
+	saved.Drafts = append(saved.Drafts, manifestDraft{Endpoint: string(key.Endpoint), Window: string(key.Window), Thread: key.Thread, File: name})
 	return nil
 }
 
-func stageSavedDraft(key DraftKey, d Draft, kept map[string]bool, blobLeft int64) stagedDraft {
+func stageSavedDraft(key DraftKey, d Draft, kept map[string]bool, blobLeft int64) (stagedDraft, bool) {
 	sd := savedDraft{
 		Endpoint: string(key.Endpoint), Window: string(key.Window), Thread: key.Thread,
 		Text: d.Text, Attachments: make([]savedAttachment, 0, len(d.Attachments)),
@@ -516,7 +511,7 @@ func stageSavedDraft(key DraftKey, d Draft, kept map[string]bool, blobLeft int64
 		bname := blobFile(payload)
 		if !kept[bname] && !pending[bname] {
 			if int64(len(payload)) > blobLeft-added {
-				return stagedDraft{}
+				return stagedDraft{}, false
 			}
 			pending[bname] = true
 			added += int64(len(payload))
@@ -524,15 +519,14 @@ func stageSavedDraft(key DraftKey, d Draft, kept map[string]bool, blobLeft int64
 		}
 		sd.Attachments = append(sd.Attachments, savedAttachment{ID: a.ID, Kind: uint8(a.Kind), Name: a.Name, Media: media, Blob: bname})
 	}
-	return stagedDraft{draft: sd, blobs: blobs, bytes: added, fits: true}
+	return stagedDraft{saved: sd, blobs: blobs, blobBytes: added}, true
 }
 
 func ensureBlob(dir, name string, data []byte) error {
 	path := filepath.Join(dir, name)
 	info, err := os.Stat(path)
 	if err == nil && info.Mode().IsRegular() && info.Size() == int64(len(data)) {
-		existing, readErr := os.ReadFile(path)
-		if readErr == nil && bytes.Equal(existing, data) {
+		if existing, readErr := os.ReadFile(path); readErr == nil && bytes.Equal(existing, data) {
 			return nil
 		}
 	}

@@ -171,7 +171,7 @@ func (m *machine) busy(key ThreadKey) bool {
 }
 
 func (m *machine) progress(ep *endpointState, ts *threadState) {
-	if !m.ready(ep, ts) {
+	if ts.awaitingInitialPage || !m.ready(ep, ts) {
 		return
 	}
 	keys := slices.SortedFunc(maps.Keys(m.queues), func(a, b DraftKey) int { return cmp.Compare(a.Window, b.Window) })

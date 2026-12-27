@@ -97,22 +97,22 @@ type projection struct {
 }
 
 type turnState struct {
-	id       string
-	meta     liveTurn
-	retry    *rpc.TurnError
-	live     bool
-	ended    bool
-	paged    bool
-	revision string
-	plan     []rpc.TurnPlanStep
-	effort   string
-	review   *Review
-	waitFor  time.Duration
-	waitAt   time.Time
-	complete bool
-	base     int
-	items    []*itemState
-	byID     map[string]*itemState
+	id        string
+	meta      liveTurn
+	retry     *rpc.TurnError
+	live      bool
+	paged     bool
+	revision  string
+	plan      []rpc.TurnPlanStep
+	effort    string
+	review    *Review
+	waitFor   time.Duration
+	waitAt    time.Time
+	completed bool
+	complete  bool
+	base      int
+	items     []*itemState
+	byID      map[string]*itemState
 }
 
 type itemState struct {
@@ -232,7 +232,7 @@ func (p *projection) turn(id string) *turnState {
 
 func (p *projection) finished(id string) bool {
 	t, ok := p.turnByID[id]
-	return ok && t.final()
+	return ok && (t.completed || t.final())
 }
 
 func (t *turnState) item(id string) *itemState {
@@ -245,12 +245,7 @@ func (t *turnState) item(id string) *itemState {
 	return it
 }
 
-func (t *turnState) final() bool {
-	if t.ended {
-		return true
-	}
-	return t.paged && t.meta.Status != turnInProgress
-}
+func (t *turnState) final() bool { return t.meta.Status != "" && t.meta.Status != turnInProgress }
 
 func (p *projection) applyTurn(raw jsontext.Value, completed bool) error {
 	note, err := decode[turnNote](raw)
@@ -269,7 +264,7 @@ func (p *projection) applyTurn(raw jsontext.Value, completed bool) error {
 		p.activeTurn, p.turnEffort = "", nil
 	}
 	if completed {
-		t.ended = true
+		t.completed = true
 		t.waitFor, t.waitAt = 0, time.Time{}
 	}
 	return nil
