@@ -113,7 +113,7 @@ spec-style:
     trap 'exit 143' TERM
     command -v uv >/dev/null || { echo "spec-style: uv is required to run the specification checks with Python 3.15" >&2; exit 1; }
     uv run --no-project --python 3.15 docs/dal/spec/check_style.py docs/dal/spec
-    uv run --no-project --python 3.15 docs/dalgona/spec
+    uv run --no-project --python 3.15 docs/dal/spec/check_style.py docs/dalgona/spec
     uv run --no-project --python 3.15 docs/dal/spec/check_style_test.py
 
 docs-links:
