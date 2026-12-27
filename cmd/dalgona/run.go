@@ -109,6 +109,9 @@ func loadWorkflowSource(entry string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("cannot read workflow: %w; check the path and file permissions", err)
 	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return "", fmt.Errorf("recipe file %q is empty", entry)
+	}
 	return string(raw), nil
 }
 
@@ -246,11 +249,12 @@ func compileScriptRun(run scriptRun) (scripthost.CompiledPlan, error) {
 		input.Recipe = run.Entry
 		return scripthost.Compile(input)
 	}
-	if run.Source == "" {
-		return scripthost.CompiledPlan{}, fmt.Errorf("recipe %q requires source", run.Entry)
+	if strings.TrimSpace(run.Source) == "" {
+		return scripthost.CompiledPlan{}, fmt.Errorf("recipe file %q is empty", run.Entry)
 	}
 	input.Recipe = strings.TrimSuffix(filepath.Base(run.Entry), ".star")
 	input.Source = []byte(run.Source)
+	input.ExplicitSource = true
 	return scripthost.Compile(input)
 }
 

@@ -1,6 +1,7 @@
 package scripthost
 
 import (
+	"bytes"
 	"cmp"
 	"embed"
 	"encoding/json/jsontext"
@@ -50,12 +51,13 @@ type SliceSpec struct {
 }
 
 type CompileInput struct {
-	Recipe    string
-	Source    []byte
-	Graph     *Graph
-	Goal      string
-	Slices    []SliceSpec
-	ExtraArgs map[string]any
+	Recipe         string
+	Source         []byte
+	ExplicitSource bool
+	Graph          *Graph
+	Goal           string
+	Slices         []SliceSpec
+	ExtraArgs      map[string]any
 }
 
 type CompiledPlan struct {
@@ -92,7 +94,7 @@ func Compile(input CompileInput) (CompiledPlan, error) {
 	if err != nil {
 		return CompiledPlan{}, err
 	}
-	if len(input.Source) == 0 && name == "boost" {
+	if !input.ExplicitSource && len(input.Source) == 0 && name == "boost" {
 		markScratchNode(plan.Graph.Nodes, boostScratchNode)
 	}
 	return plan, nil
@@ -126,7 +128,10 @@ func cloneGraph(g Graph) Graph {
 }
 
 func resolveRecipeSource(input CompileInput) ([]byte, string, error) {
-	if len(input.Source) > 0 {
+	if input.ExplicitSource || len(input.Source) > 0 {
+		if len(bytes.TrimSpace(input.Source)) == 0 {
+			return nil, "", fmt.Errorf("scripthost: recipe %q is empty", cmp.Or(input.Recipe, "custom"))
+		}
 		return input.Source, cmp.Or(input.Recipe, "custom"), nil
 	}
 	if input.Recipe == "" {
