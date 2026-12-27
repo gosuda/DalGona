@@ -14,9 +14,6 @@
     },
     "dryRun": {
       "type": "boolean"
-    },
-    "turnId": {
-      "type": "string"
     }
   }
 }

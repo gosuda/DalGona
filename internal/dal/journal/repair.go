@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"hash/crc32"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -26,7 +25,6 @@ type reconcileResult struct {
 
 type tailLine struct {
 	raw      []byte
-	lineOff  int64
 	complete bool
 	overlong bool
 }
@@ -34,11 +32,9 @@ type tailLine struct {
 type scanState struct {
 	orig       []byte
 	origSize   int64
-	streamed   bool
 	rebuilt    []byte
 	emits      []emitRec
 	lastHash   string
-	lines      []record
 	tail       []tailLine
 	endsNL     bool
 	stopOff    int64
@@ -46,24 +42,6 @@ type scanState struct {
 	torn       bool
 	changed    bool
 	rebuild    bool
-}
-
-func (sc *scanState) unchanged() bool {
-	if sc.streamed {
-		return !sc.changed && sc.stopOff < 0 && int64(len(sc.rebuilt)) == sc.origSize
-	}
-	return bytes.Equal(sc.orig, sc.rebuilt)
-}
-
-func (sc *scanState) tailLen() int64 {
-	if sc.streamed {
-		return max(0, sc.origSize-sc.stopOff)
-	}
-	return max(0, int64(len(sc.orig))-sc.stopOff)
-}
-
-var journalOpenHook = func(path string) (io.ReadCloser, error) {
-	return os.Open(path)
 }
 
 func (s *Store) missingFromReconciliation(sid string, row sessionRow) bool {
@@ -171,54 +149,55 @@ func (s *Store) verifyCleanJournal(sid string, si *sessIndex) (reconcileResult, 
 }
 
 func (s *Store) verifyCleanJournalInfo(sid string, si *sessIndex) (cleanJournal, error) {
-	file, skip, err := s.openCleanJournal(sid)
-	if err != nil || skip {
+	opened, err := s.openCleanJournal(sid)
+	if err != nil || opened.skip {
 		return cleanJournal{}, err
 	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return cleanJournal{}, err
-	}
-	result, ok, err := scanCleanJournal(sid, file, si)
+	defer func() { _ = opened.rc.Close() }()
+	result, ok, err := scanCleanJournal(sid, opened.rc, si)
 	if err != nil || !ok {
 		return cleanJournal{}, err
 	}
-	return cleanJournal{result: result, info: info, ok: true}, nil
+	return cleanJournal{result: result, info: opened.info, ok: true}, nil
 }
 
-func (s *Store) openCleanJournal(sid string) (*os.File, bool, error) {
+type openedCleanJournal struct {
+	rc   io.ReadCloser
+	info fs.FileInfo
+	skip bool
+}
+
+func (s *Store) openCleanJournal(sid string) (openedCleanJournal, error) {
 	_, marked, err := readMarker(s.sessionDir(sid))
 	if err != nil {
-		return nil, false, err
+		return openedCleanJournal{}, err
 	}
 	if marked {
-		return nil, true, nil
+		return openedCleanJournal{skip: true}, nil
 	}
-	file, err := os.Open(s.journalPath(sid))
+	path := s.journalPath(sid)
+	info, err := os.Stat(path)
 	if err != nil {
-		return nil, false, err
+		return openedCleanJournal{}, err
 	}
-	return file, false, nil
+	stream, err := s.openJournalStream(path)
+	if err != nil {
+		return openedCleanJournal{}, err
+	}
+	return openedCleanJournal{rc: stream.rc, info: info}, nil
 }
 
-func scanCleanJournal(sid string, file *os.File, si *sessIndex) (reconcileResult, bool, error) {
-	rc, err := journalOpenHook(file.Name())
-	if err != nil {
-		return reconcileResult{}, false, err
-	}
-	defer func() { _ = rc.Close() }()
-	return scanCleanReader(sid, rc, si)
-}
-
-func scanCleanReader(sid string, r io.Reader, si *sessIndex) (reconcileResult, bool, error) {
+func scanCleanJournal(sid string, rc io.Reader, si *sessIndex) (reconcileResult, bool, error) { //nolint:gocognit // journal corruption classes must stay in one ordered scanner
 	empty := reconcileResult{}
-	reader := bufio.NewReaderSize(r, 64*1024)
+	reader := bufio.NewReaderSize(rc, 64*1024)
 	var scratch []byte
 	prev := genesisPrev
 	var seq uint64
 	for {
 		line, hadNL, readErr := readJournalLine(reader, &scratch)
+		if errors.Is(readErr, errLineTooLong) {
+			return empty, false, nil
+		}
 		if line != nil {
 			if !hadNL {
 				return empty, false, nil
@@ -230,28 +209,15 @@ func scanCleanReader(sid string, r io.Reader, si *sessIndex) (reconcileResult, b
 			}
 			prev = next
 		}
-		done, clean, err := scanCleanReadResult(readErr)
-		if !clean {
-			return empty, false, err
+		if readErr == nil {
+			continue
 		}
-		if done {
+		if errors.Is(readErr, io.EOF) {
 			break
 		}
+		return empty, false, readErr
 	}
 	return cleanResult(sid, si, seq, prev)
-}
-
-func scanCleanReadResult(readErr error) (bool, bool, error) {
-	if readErr == nil {
-		return false, true, nil
-	}
-	if errors.Is(readErr, io.EOF) {
-		return true, true, nil
-	}
-	if errors.Is(readErr, errLineTooLong) {
-		return true, false, nil
-	}
-	return true, false, readErr
 }
 
 func cleanResult(sid string, si *sessIndex, seq uint64, prev string) (reconcileResult, bool, error) {
@@ -296,9 +262,9 @@ func fileExists(path string) (bool, error) {
 }
 
 func (s *Store) reconcileSession(sid string, mirror *sessIndex) (reconcileResult, error) {
-	scan, badSeq, err := readJournalScan(s.journalPath(sid))
+	scan, badSeq, err := s.scanJournalFile(sid)
 	if err != nil {
-		return reconcileResult{}, fmt.Errorf("journal: read %s: %w", sid, err)
+		return reconcileResult{}, err
 	}
 	markerSeq, hasMarker, err := readMarker(s.sessionDir(sid))
 	if err != nil {
@@ -323,6 +289,140 @@ func (s *Store) reconcileSession(sid string, mirror *sessIndex) (reconcileResult
 		}
 	}
 	return reconcileResult{head: step.head, lastHash: scan.lastHash, rebuild: rebuild}, nil
+}
+
+func (s *Store) scanJournalFile(sid string) (scanState, uint64, error) {
+	stream, err := s.openJournalStream(s.journalPath(sid))
+	if err != nil {
+		return scanState{}, 0, fmt.Errorf("journal: read %s: %w", sid, err)
+	}
+	defer func() { _ = stream.rc.Close() }()
+	scan, badSeq, scanErr := scanJournalReader(stream.rc, stream.size)
+	if scanErr != nil {
+		return scanState{}, 0, fmt.Errorf("journal: read %s: %w", sid, scanErr)
+	}
+	return scan, badSeq, nil
+}
+
+func scanJournalReader(rc io.Reader, size int64) (scanState, uint64, error) {
+	capHint := int(min(size, maxLine))
+	if capHint < 0 {
+		capHint = 0
+	}
+	scan := scanState{
+		origSize: size,
+		rebuilt:  make([]byte, 0, capHint),
+		emits:    make([]emitRec, 0),
+		lastHash: genesisPrev,
+		stopOff:  -1,
+	}
+	reader := bufio.NewReaderSize(rc, 64*1024)
+	var scratch []byte
+	var offset int64
+	var seq uint64
+	for {
+		counted, readErr := readJournalLineCounted(reader, &scratch)
+		if counted.count == 0 && errors.Is(readErr, io.EOF) {
+			scan.endsNL = offset > 0
+			return scan, 0, nil
+		}
+		seq++
+		atEOF, peekErr := readerAtEOF(reader, readErr)
+		if peekErr != nil {
+			return scanState{}, 0, peekErr
+		}
+		badSeq, stop, err := consumeScannedLine(&scan, reader, &scratch, scannedChunk{
+			offset: offset, seq: seq, line: counted.line, hadNL: counted.hadNL, atEOF: atEOF, readErr: readErr,
+		})
+		if err != nil {
+			return scanState{}, 0, err
+		}
+		if stop {
+			return scan, badSeq, nil
+		}
+		offset += counted.count
+	}
+}
+
+type scannedChunk struct {
+	offset  int64
+	seq     uint64
+	line    []byte
+	hadNL   bool
+	atEOF   bool
+	readErr error
+}
+
+func readerAtEOF(reader *bufio.Reader, readErr error) (bool, error) {
+	if errors.Is(readErr, io.EOF) {
+		return true, nil
+	}
+	if readErr != nil && !errors.Is(readErr, errLineTooLong) {
+		return false, readErr
+	}
+	_, err := reader.Peek(1)
+	if err == nil {
+		return false, nil
+	}
+	if errors.Is(err, io.EOF) {
+		return true, nil
+	}
+	return false, err
+}
+
+func consumeScannedLine(scan *scanState, reader *bufio.Reader, scratch *[]byte, chunk scannedChunk) (uint64, bool, error) { //nolint:cyclop // journal corruption classes must stay in one ordered scanner
+	if chunk.readErr != nil && !errors.Is(chunk.readErr, io.EOF) && !errors.Is(chunk.readErr, errLineTooLong) {
+		return 0, true, chunk.readErr
+	}
+	overlong := errors.Is(chunk.readErr, errLineTooLong)
+	kind := lineParse
+	var verified record
+	if !overlong {
+		verified = verifyRecord(chunk.line, chunk.seq, scan.lastHash)
+		kind = verified.kind
+	}
+	if !overlong && kind == lineOK && chunk.hadNL {
+		appendScannedRecord(scan, chunk.line, verified)
+		return 0, chunk.atEOF, nil
+	}
+	scan.stopOff = chunk.offset
+	if tornTail(chunk.atEOF, chunk.hadNL, kind) {
+		scan.torn = true
+		scan.changed = true
+		return 0, true, nil
+	}
+	first := tailLine{complete: chunk.hadNL, overlong: overlong}
+	if !overlong {
+		first.raw = slices.Clone(chunk.line)
+	}
+	scan.tail = append(scan.tail, first)
+	if !chunk.atEOF {
+		if err := collectRemainingTail(scan, reader, scratch); err != nil {
+			return 0, true, err
+		}
+	}
+	return chunk.seq, true, nil
+}
+
+func collectRemainingTail(scan *scanState, reader *bufio.Reader, scratch *[]byte) error {
+	for {
+		counted, readErr := readJournalLineCounted(reader, scratch)
+		if counted.count == 0 && errors.Is(readErr, io.EOF) {
+			return nil
+		}
+		if readErr != nil && !errors.Is(readErr, io.EOF) && !errors.Is(readErr, errLineTooLong) {
+			return readErr
+		}
+		overlong := errors.Is(readErr, errLineTooLong)
+		item := tailLine{complete: counted.hadNL, overlong: overlong}
+		if !overlong {
+			item.raw = slices.Clone(counted.line)
+		}
+		scan.tail = append(scan.tail, item)
+		if errors.Is(readErr, io.EOF) {
+			return nil
+		}
+	}
 }
 
 type sessionStepResult struct {
@@ -377,7 +477,14 @@ func persistRepairNeeded(scan *scanState, hasMarker bool) bool {
 	if scan.stopOff >= 0 || (scan.damagedSeq > 0 && !hasMarker) {
 		return true
 	}
-	return (scan.changed || scan.damagedSeq > 0) && !scan.unchanged()
+	return (scan.changed || scan.damagedSeq > 0) && !scanMatchesOrig(scan)
+}
+
+func scanMatchesOrig(scan *scanState) bool {
+	if scan.orig != nil {
+		return bytes.Equal(scan.orig, scan.rebuilt)
+	}
+	return scan.stopOff < 0 && !scan.changed && int64(len(scan.rebuilt)) == scan.origSize
 }
 
 func sessionHeadFromScan(sid string, scan *scanState) SessionHead {
@@ -389,255 +496,10 @@ func sessionHeadFromScan(sid string, scan *scanState) SessionHead {
 	return head
 }
 
-type streamedLine struct {
-	raw      []byte
-	consumed int64
-	hadNL    bool
-	overlong bool
-	eof      bool
-}
-
-func readJournalScan(path string) (scanState, uint64, error) {
-	rc, err := journalOpenHook(path)
-	if err != nil {
-		return scanState{}, 0, err
-	}
-	defer func() { _ = rc.Close() }()
-	return streamJournalScan(rc)
-}
-
-func streamJournalScan(r io.Reader) (scanState, uint64, error) {
-	scan := scanState{
-		streamed: true,
-		rebuilt:  make([]byte, 0, 4096),
-		emits:    make([]emitRec, 0),
-		lastHash: genesisPrev,
-		stopOff:  -1,
-	}
-	reader := bufio.NewReaderSize(r, 64*1024)
-	var scratch []byte
-	cursor := streamedScanCursor{seq: 1}
-	for {
-		done, next, err := advanceStreamedScan(reader, &scratch, &scan, cursor)
-		if err != nil {
-			return scanState{}, 0, err
-		}
-		cursor = next
-		if done {
-			break
-		}
-	}
-	return scan, cursor.badSeq, nil
-}
-
-type streamedScanCursor struct {
-	seq    uint64
-	badSeq uint64
-}
-
-type streamedScanStep struct {
-	item    streamedLine
-	lineOff int64
-	seq     uint64
-	atEnd   bool
-}
-
-func advanceStreamedScan(reader *bufio.Reader, scratch *[]byte, scan *scanState, cursor streamedScanCursor) (bool, streamedScanCursor, error) {
-	item, err := nextStreamedLine(reader, scratch)
-	if err != nil {
-		return true, cursor, err
-	}
-	if item.consumed == 0 && item.eof {
-		return true, cursor, nil
-	}
-	lineOff := scan.origSize
-	scan.origSize += item.consumed
-	atEnd, err := readerAtEOF(reader, item.eof)
-	if err != nil {
-		return true, cursor, err
-	}
-	cursor.badSeq = stepStreamedScan(scan, streamedScanStep{
-		item:    item,
-		lineOff: lineOff,
-		seq:     cursor.seq,
-		atEnd:   atEnd,
-	}, cursor.badSeq)
-	if scan.stopOff < 0 {
-		cursor.seq++
-	}
-	return scan.torn || item.eof, cursor, nil
-}
-
-func stepStreamedScan(scan *scanState, step streamedScanStep, badSeq uint64) uint64 {
-	if scan.stopOff >= 0 {
-		scan.tail = append(scan.tail, makeTailLine(step.item, step.lineOff))
-		return badSeq
-	}
-	if step.item.overlong && step.atEnd {
-		scan.stopOff = step.lineOff
-		scan.torn = true
-		scan.changed = true
-		return 0
-	}
-	if !step.item.overlong {
-		verified := verifyRecord(step.item.raw, step.seq, scan.lastHash)
-		if verified.kind == lineOK && step.item.hadNL {
-			appendScannedRecord(scan, step.item.raw, verified)
-			return 0
-		}
-		if tornTail(step.atEnd, step.item.hadNL, verified.kind) {
-			scan.stopOff = step.lineOff
-			scan.torn = true
-			scan.changed = true
-			return 0
-		}
-	}
-	scan.stopOff = step.lineOff
-	scan.tail = append(scan.tail, makeTailLine(step.item, step.lineOff))
-	return step.seq
-}
-
-func makeTailLine(item streamedLine, lineOff int64) tailLine {
-	var raw []byte
-	if !item.overlong {
-		raw = slices.Clone(item.raw)
-	}
-	return tailLine{raw: raw, lineOff: lineOff, complete: item.hadNL, overlong: item.overlong}
-}
-
-func readerAtEOF(reader *bufio.Reader, sawEOF bool) (bool, error) {
-	if sawEOF {
-		return true, nil
-	}
-	_, err := reader.Peek(1)
-	if err == nil {
-		return false, nil
-	}
-	if errors.Is(err, io.EOF) {
-		return true, nil
-	}
-	return false, err
-}
-
-func nextStreamedLine(reader *bufio.Reader, scratch *[]byte) (streamedLine, error) {
-	acc := (*scratch)[:0]
-	var consumed int64
-	for {
-		frag, err := reader.ReadSlice('\n')
-		consumed += int64(len(frag))
-		if len(acc)+len(frag) > maxLine {
-			*scratch = acc[:0]
-			return finishOverlongStreamed(reader, frag, consumed, err)
-		}
-		acc = append(acc, frag...)
-		if !errors.Is(err, bufio.ErrBufferFull) {
-			*scratch = acc
-			return finishBoundedStreamed(acc, consumed, err)
-		}
-	}
-}
-
-func finishOverlongStreamed(reader *bufio.Reader, frag []byte, consumed int64, err error) (streamedLine, error) {
-	for errors.Is(err, bufio.ErrBufferFull) {
-		frag, err = reader.ReadSlice('\n')
-		consumed += int64(len(frag))
-	}
-	if err != nil && !errors.Is(err, io.EOF) {
-		return streamedLine{}, err
-	}
-	hadNL := len(frag) > 0 && frag[len(frag)-1] == '\n'
-	return streamedLine{consumed: consumed, hadNL: hadNL, overlong: true, eof: errors.Is(err, io.EOF)}, nil
-}
-
-func finishBoundedStreamed(acc []byte, consumed int64, err error) (streamedLine, error) {
-	if err != nil && !errors.Is(err, io.EOF) {
-		return streamedLine{}, err
-	}
-	hadNL := len(acc) > 0 && acc[len(acc)-1] == '\n'
-	raw := acc
-	if hadNL {
-		raw = acc[:len(acc)-1]
-	}
-	return streamedLine{raw: raw, consumed: consumed, hadNL: hadNL, eof: errors.Is(err, io.EOF)}, nil
-}
-
 func scanJournalPrefix(data []byte) (scanState, uint64) {
-	scan := scanState{
-		orig:     data,
-		origSize: int64(len(data)),
-		rebuilt:  make([]byte, 0, len(data)),
-		emits:    make([]emitRec, 0),
-		lastHash: genesisPrev,
-		stopOff:  -1,
-	}
-	lines := splitLines(data)
-	endsNL := len(data) > 0 && data[len(data)-1] == '\n'
-	scan.lines = lines
-	scan.endsNL = endsNL
-	for i := range lines {
-		badSeq, stop := scanPrefixLine(&scan, i, uint64(i)+1)
-		if badSeq > 0 {
-			populateBytesTail(&scan, i)
-			return scan, badSeq
-		}
-		if stop {
-			break
-		}
-	}
-	return scan, 0
-}
-
-func populateBytesTail(scan *scanState, from int) {
-	for j := from; j < len(scan.lines); j++ {
-		rec := scan.lines[j]
-		rawLen := rec.lineEnd - rec.lineOff
-		overlong := rawLen+1 > maxLine
-		var raw []byte
-		if !overlong {
-			raw = scan.orig[rec.lineOff:rec.lineEnd]
-		}
-		complete := j < len(scan.lines)-1 || scan.endsNL
-		scan.tail = append(scan.tail, tailLine{raw: raw, lineOff: rec.lineOff, complete: complete, overlong: overlong})
-	}
-}
-
-type linePosition struct {
-	record   record
-	seq      uint64
-	last     bool
-	complete bool
-}
-
-func scanPrefixLine(scan *scanState, idx int, seq uint64) (uint64, bool) {
-	line := linePosition{
-		record:   scan.lines[idx],
-		seq:      seq,
-		last:     idx == len(scan.lines)-1,
-		complete: idx < len(scan.lines)-1 || scan.endsNL,
-	}
-	rawLen := line.record.lineEnd - line.record.lineOff
-	if rawLen+1 > maxLine {
-		scan.stopOff = line.record.lineOff
-		if line.last {
-			scan.torn = true
-			scan.changed = true
-			return 0, true
-		}
-		return seq, true
-	}
-	raw := scan.orig[line.record.lineOff:line.record.lineEnd]
-	verified := verifyRecord(raw, line.seq, scan.lastHash)
-	if verified.kind == lineOK && line.complete {
-		appendScannedRecord(scan, raw, verified)
-		return 0, false
-	}
-	scan.stopOff = line.record.lineOff
-	if tornTail(line.last, line.complete, verified.kind) {
-		scan.torn = true
-		scan.changed = true
-		return 0, true
-	}
-	return seq, true
+	scan, badSeq, _ := scanJournalReader(bytes.NewReader(data), int64(len(data)))
+	scan.orig = data
+	return scan, badSeq
 }
 
 func tornTail(last, complete bool, kind lineKind) bool {
@@ -701,105 +563,129 @@ func repairDamagedLineWith(scan *scanState, start uint64, si *sessIndex, fetch r
 		scan.damagedSeq = start
 		return nil
 	}
-	appendValidTail(scan, start, si.head)
+	reconcileTail(scan, start, si.head-start+1)
 	return nil
 }
 
-type tailResumeCursor struct {
-	start       uint64
-	resume      uint64
-	lastCovered uint64
-	wantSeq     uint64
-	continuing  bool
+type tailReconciler struct {
+	scan          *scanState
+	baseEmits     int
+	baseRebuilt   int
+	baseHash      string
+	corruptBudget uint64
+	corruptUsed   uint64
+	mirroredSeen  map[uint64]bool
+	minSeq        uint64
+	inTail        bool
 }
 
-func appendValidTail(scan *scanState, start, resume uint64) {
-	cur := tailResumeCursor{
-		start:       start,
-		resume:      resume,
-		lastCovered: start - 1,
-		wantSeq:     resume + 1,
+func reconcileTail(scan *scanState, start, corruptBudget uint64) {
+	rec := tailReconciler{
+		scan:          scan,
+		baseEmits:     len(scan.emits),
+		baseRebuilt:   len(scan.rebuilt),
+		baseHash:      scan.lastHash,
+		corruptBudget: corruptBudget,
+		mirroredSeen:  make(map[uint64]bool),
+		minSeq:        1,
 	}
-	for idx, tl := range scan.tail {
-		if idx == 0 && replacedByMirror(tl, start) {
-			cur.lastCovered = start
-			continue
-		}
-		if !stepValidTail(scan, tl, &cur) {
-			scan.damagedSeq = cur.wantSeq
+	if start > 1 {
+		rec.minSeq = start - 1
+	}
+	for _, item := range scan.tail {
+		if !rec.step(item, start) {
 			return
 		}
 	}
+	scan.changed = true
 }
 
-func stepValidTail(scan *scanState, tl tailLine, cur *tailResumeCursor) bool {
-	if tl.overlong || !tl.complete {
-		return false
+func (r *tailReconciler) step(item tailLine, start uint64) bool {
+	if item.overlong || !item.complete {
+		return r.consumeCorrupt()
 	}
-	parsed, ok := parseEnvelope(tl.raw)
+	env, ok := parseEnvelope(item.raw)
 	if !ok {
-		return false
+		return r.consumeCorrupt()
 	}
-	if !cur.continuing && parsed.seq <= cur.resume {
-		if !matchesCoveredMirror(scan, tl.raw, parsed, cur.start, cur.lastCovered) {
-			return false
-		}
-		cur.lastCovered = parsed.seq
+	if r.matchesKnownEmit(item.raw, env) {
+		return r.consumeKnown(env.seq, start)
+	}
+	wantSeq := uint64(len(r.scan.emits)) + 1
+	verified := verifyRecord(item.raw, wantSeq, r.scan.lastHash)
+	if verified.kind == lineOK {
+		appendScannedRecord(r.scan, item.raw, verified)
+		r.minSeq = wantSeq
+		r.inTail = true
 		return true
 	}
-	if validEventJSON(parsed.ev) != nil {
+	if env.seq >= uint64(r.baseEmits)+1 && env.seq <= uint64(len(r.scan.emits)) && verifyRecord(item.raw, env.seq, env.prev).kind == lineOK { //nolint:gosec // nonnegative int lengths cannot overflow uint64
+		r.rollbackAmbiguous(env.seq)
 		return false
 	}
-	cur.continuing = true
-	verified := verifyRecord(tl.raw, cur.wantSeq, scan.lastHash)
-	if verified.kind != lineOK {
-		return false
-	}
-	appendScannedRecord(scan, tl.raw, verified)
-	cur.wantSeq++
-	return true
+	return r.consumeCorrupt()
 }
 
-func matchesCoveredMirror(scan *scanState, raw []byte, parsed parsedEnvelope, start, lastCovered uint64) bool {
-	if parsed.seq < start || parsed.seq <= lastCovered || parsed.seq > uint64(len(scan.emits)) {
+func (r *tailReconciler) matchesKnownEmit(raw []byte, env parsedEnvelope) bool {
+	if env.seq == 0 || env.seq > uint64(len(r.scan.emits)) {
 		return false
 	}
 	prev := genesisPrev
-	if parsed.seq > 1 {
-		prev = scan.emits[parsed.seq-2].hash
+	if env.seq > 1 {
+		prev = r.scan.emits[env.seq-2].hash
 	}
-	verified := verifyRecord(raw, parsed.seq, prev)
-	if verified.kind == lineOK && verified.hash == scan.emits[parsed.seq-1].hash {
-		return true
-	}
-	if parsed.seq != lastCovered+1 {
-		return false
-	}
-	declared, ok := parseHex32(parsed.hash)
-	if !ok {
-		return true
-	}
-	computed := hashRecord(parsed.prev, parsed.seq, parsed.ev)
-	return !bytes.Equal(declared[:], computed[:])
+	verified := verifyRecord(raw, env.seq, prev)
+	return verified.kind == lineOK && verified.hash == r.scan.emits[env.seq-1].hash
 }
 
-func replacedByMirror(tl tailLine, start uint64) bool {
-	if tl.overlong || !tl.complete {
+func (r *tailReconciler) consumeKnown(seq, start uint64) bool {
+	if seq < r.minSeq {
+		r.failCurrent()
+		return false
+	}
+	r.minSeq = seq
+	if seq >= start && seq <= uint64(r.baseEmits) && !r.mirroredSeen[seq] { //nolint:gosec // baseEmits is a nonnegative int length
+		r.mirroredSeen[seq] = true
+		if uint64(len(r.mirroredSeen))+r.corruptUsed > r.corruptBudget {
+			r.failCurrent()
+			return false
+		}
+	}
+	return true
+}
+
+func (r *tailReconciler) consumeCorrupt() bool {
+	if !r.inTail && r.corruptUsed+uint64(len(r.mirroredSeen)) < r.corruptBudget {
+		r.corruptUsed++
 		return true
 	}
-	parsed, ok := parseEnvelope(tl.raw)
-	if !ok || validEventJSON(parsed.ev) != nil {
-		return true
+	r.failCurrent()
+	return false
+}
+
+func (r *tailReconciler) failCurrent() {
+	r.scan.damagedSeq = uint64(len(r.scan.emits)) + 1
+}
+
+func (r *tailReconciler) rollbackAmbiguous(conflictSeq uint64) {
+	keep := int(conflictSeq - 1) //nolint:gosec // conflictSeq is bounded by the in-memory emits length at the sole call site
+	if keep <= r.baseEmits {
+		r.scan.emits = r.scan.emits[:r.baseEmits]
+		r.scan.rebuilt = r.scan.rebuilt[:r.baseRebuilt]
+		r.scan.lastHash = r.baseHash
+		r.scan.damagedSeq = uint64(r.baseEmits) + 1 //nolint:gosec // baseEmits is a nonnegative int length
+		return
 	}
-	if crc32.Checksum(parsed.ev, castagnoli) != parsed.crc {
-		return true
+	r.scan.emits = r.scan.emits[:keep]
+	r.scan.lastHash = r.scan.emits[keep-1].hash
+	rebuilt := r.scan.rebuilt[:r.baseRebuilt]
+	prev := r.baseHash
+	for _, rec := range r.scan.emits[r.baseEmits:] {
+		rebuilt = encodeLine(rebuilt, rec.seq, prev, rec.hash, rec.ev)
+		prev = rec.hash
 	}
-	sum := hashRecord(parsed.prev, parsed.seq, parsed.ev)
-	want, ok := parseHex32(parsed.hash)
-	if !ok || !bytes.Equal(want[:], sum[:]) {
-		return true
-	}
-	return parsed.seq == start
+	r.scan.rebuilt = rebuilt
+	r.scan.damagedSeq = conflictSeq
 }
 
 func restoreTailWith(scan *scanState, si *sessIndex, fetch rowFetcher) error {
@@ -888,9 +774,9 @@ func (s *Store) quarantineSuffix(sid string, scan *scanState) error {
 		if attempt > 0 {
 			candidate = fmt.Sprintf("%s-%d.bin", base, quarantineSeq.Add(1))
 		}
-		writeErr := s.writeQuarantineSource(dir, candidate, sid, scan)
+		quarantinedBytes, writeErr := s.writeQuarantineSource(sid, dir, candidate, scan)
 		if writeErr == nil {
-			if message := quarantineMessage(sid, scan, candidate); message != "" {
+			if message := quarantineMessage(sid, scan, candidate, quarantinedBytes); message != "" {
 				slog.Warn(strings.ReplaceAll(strings.ReplaceAll(message, "\r", `\r`), "\n", `\n`))
 			}
 			return nil
@@ -902,42 +788,25 @@ func (s *Store) quarantineSuffix(sid string, scan *scanState) error {
 	return fmt.Errorf("journal: quarantine %s: names exhausted", sid)
 }
 
-func (s *Store) writeQuarantineSource(dir, name, sid string, scan *scanState) error {
-	if !scan.streamed {
-		return writeQuarantine(dir, name, scan.orig[scan.stopOff:])
+func (s *Store) writeQuarantineSource(sid, dir, name string, scan *scanState) (int64, error) {
+	if scan.orig != nil {
+		data := scan.orig[scan.stopOff:]
+		return int64(len(data)), writeQuarantine(dir, name, data)
 	}
 	src, err := os.Open(s.journalPath(sid))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = src.Close() }()
 	if _, err := src.Seek(scan.stopOff, io.SeekStart); err != nil {
-		return err
+		return 0, err
 	}
-	return streamQuarantine(dir, name, src)
+	return writeQuarantineReader(dir, name, src)
 }
 
-func streamQuarantine(dir, name string, src io.Reader) (retErr error) {
-	path := filepath.Join(dir, name)
-	file, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if openErr != nil {
-		return openErr
-	}
-	defer func() {
-		retErr = errors.Join(retErr, file.Close())
-	}()
-	if _, copyErr := io.Copy(file, src); copyErr != nil {
-		return copyErr
-	}
-	if syncErr := file.Sync(); syncErr != nil {
-		return syncErr
-	}
-	return syncDir(dir)
-}
-
-func quarantineMessage(sid string, scan *scanState, name string) string {
+func quarantineMessage(sid string, scan *scanState, name string, quarantinedBytes int64) string {
 	if scan.torn {
-		return fmt.Sprintf("journal: %s: torn tail of %d bytes quarantined", sid, scan.tailLen())
+		return fmt.Sprintf("journal: %s: torn tail of %d bytes quarantined", sid, quarantinedBytes)
 	}
 	if scan.damagedSeq > 0 {
 		return fmt.Sprintf("journal: %s: damaged at seq %d; quarantined at quarantine/%s", sid, scan.damagedSeq, name)
@@ -959,7 +828,7 @@ func mirrorHashMismatch(si *sessIndex, emits []emitRec) bool {
 }
 
 func persistRebuiltJournal(dir string, scan *scanState) error {
-	if (!scan.changed && scan.damagedSeq == 0) || scan.unchanged() {
+	if (!scan.changed && scan.damagedSeq == 0) || scanMatchesOrig(scan) {
 		return nil
 	}
 	if scan.torn {
@@ -1063,24 +932,29 @@ func truncateJournal(path string, size int) (retErr error) {
 	return syncDir(filepath.Dir(path))
 }
 
-func writeQuarantine(dir, name string, data []byte) (retErr error) {
+func writeQuarantine(dir, name string, data []byte) error {
+	_, err := writeQuarantineReader(dir, name, bytes.NewReader(data))
+	return err
+}
+
+func writeQuarantineReader(dir, name string, src io.Reader) (_ int64, retErr error) {
 	path := filepath.Join(dir, name)
 	file, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if openErr != nil {
-		return openErr
+		return 0, openErr
 	}
 	defer func() {
 		retErr = errors.Join(retErr, file.Close())
 	}()
-	written, writeErr := file.Write(data)
-	if writeErr != nil {
-		return writeErr
-	}
-	if written != len(data) {
-		return ioShortWrite(path, written, len(data))
+	written, copyErr := io.Copy(file, src)
+	if copyErr != nil {
+		return written, copyErr
 	}
 	if syncErr := file.Sync(); syncErr != nil {
-		return syncErr
+		return written, syncErr
 	}
-	return syncDir(dir)
+	if dirErr := syncDir(dir); dirErr != nil {
+		return written, dirErr
+	}
+	return written, nil
 }

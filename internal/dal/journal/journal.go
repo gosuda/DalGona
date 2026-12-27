@@ -37,9 +37,8 @@ type SessionHead struct {
 }
 
 type DamageError struct {
-	Session     string
-	Seq         uint64
-	LineTooLong bool
+	Session string
+	Seq     uint64
 }
 
 func (e *DamageError) Error() string {
