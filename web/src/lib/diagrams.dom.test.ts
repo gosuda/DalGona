@@ -187,6 +187,23 @@ describe("renderDiagram svg sanitization", () => {
 		}
 	});
 
+	test("gives viewBox-only diagrams a size without resizing explicit SVGs", async () => {
+		for (const [dimensions, width, height] of [
+			["", "216", "56"],
+			[`width="108" height="28"`, "108", "28"],
+		] as const) {
+			const svg = await renderDiagram(
+				"svg",
+				`<svg viewBox="-5 12 216 56" ${dimensions}><rect width="10" height="10"/></svg>`,
+			);
+			const parsed = new DOMParser()
+				.parseFromString(svg, "text/html")
+				.querySelector("svg");
+			expect(parsed?.getAttribute("width")).toBe(width);
+			expect(parsed?.getAttribute("height")).toBe(height);
+		}
+	});
+
 	test("preserves d2 layout classes in SVG sanitization", async () => {
 		const svg = await renderDiagram(
 			"svg",

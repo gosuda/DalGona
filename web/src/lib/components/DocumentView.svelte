@@ -1,6 +1,7 @@
 <script lang="ts">
+import DiagramViewer from "#lib/components/DiagramViewer.svelte";
 import DocumentFigure from "#lib/components/DocumentFigure.svelte";
-import { activeConcreteTheme } from "#lib/diagrams.ts";
+import { activeConcreteTheme, renderDiagram } from "#lib/diagrams.ts";
 import { documentBlockText, isSafeHttpUrl } from "#lib/document.svelte.ts";
 import type { ConcreteTheme } from "#lib/theme/palette.ts";
 import type {
@@ -34,6 +35,7 @@ let {
 	onCopySpan,
 }: Props = $props();
 let copiedBlockId = $state<string | null>(null);
+let viewedBlock = $state.raw<DocBlock | null>(null);
 const sealedCount = $derived(document?.sealed.length ?? 0);
 const generation = $derived(document?.generation);
 const dialectRevision = $derived(document?.dialectRevision);
@@ -69,6 +71,19 @@ const figureInputs = $derived<FigureInputs>({
 	maxRows: 0,
 	display: true,
 });
+
+async function localDiagram(language: "svg" | "nomnoml", source: string) {
+	if (typeof window === "undefined") return null;
+	const svg = await renderDiagram(language, source);
+	// The sanitizer returns an HTML fragment. Serialize its SVG root with
+	// the namespace required by a standalone image, even for bare <svg>.
+	const root = new DOMParser()
+		.parseFromString(svg, "text/html")
+		.querySelector("svg");
+	if (root === null) return null;
+	const image = new XMLSerializer().serializeToString(root);
+	return { svg, src: `data:image/svg+xml,${encodeURIComponent(image)}` };
+}
 
 function blockFigureKind(block: DocBlock): FigureKind | null {
 	if (block.kind === "formula") {
@@ -187,6 +202,10 @@ async function copyBlock(block: DocBlock): Promise<void> {
 	{@render runsOf(cell, top)}
 {/snippet}
 
+{#snippet codeSource(block: DocBlock, top: DocBlock | null, busy = false)}
+	<pre aria-busy={busy ? "true" : undefined}><code>{@render runsOf(block, top)}</code></pre>
+{/snippet}
+
 {#snippet blockNode(block: DocBlock, top: DocBlock | null)}
 	{#if block.kind === "paragraph"}
 		<p>{@render runsOf(block, top)}</p>
@@ -220,7 +239,44 @@ async function copyBlock(block: DocBlock): Promise<void> {
 			{/if}{@render runsOf(block, top)}{#each block.children ?? [] as child, index (index)}{@render blockNode(child, top)}{/each}
 		</li>
 	{:else if block.kind === "code_block"}
-		<pre><code>{@render runsOf(block, top)}</code></pre>
+		{@const language = block.language}
+		{#if top !== null && (language === "svg" || language === "nomnoml")}
+			{@const source = documentBlockText(block)}
+			{#await localDiagram(language, source)}
+				{@render codeSource(block, top, true)}
+			{:then preview}
+				{#if preview !== null}
+					<figure class="doc-diagram">
+						<button
+							type="button"
+							class="quiet doc-preview"
+							aria-label={`Enlarge ${language} diagram`}
+							onclick={() => (viewedBlock = block)}
+						>
+							<img class="doc-figure-image" src={preview.src} alt={source} />
+						</button>
+						<details>
+							<summary>Source</summary>
+							{@render codeSource(block, top)}
+						</details>
+					</figure>
+					{#if viewedBlock === block}
+						<DiagramViewer
+							open
+							svg={preview.svg}
+							label={language}
+							onClose={() => (viewedBlock = null)}
+						/>
+					{/if}
+				{:else}
+					{@render codeSource(block, top)}
+				{/if}
+			{:catch}
+				{@render codeSource(block, top)}
+			{/await}
+		{:else}
+			{@render codeSource(block, top)}
+		{/if}
 	{:else if block.kind === "formula" || block.kind === "diagram"}
 		{@const ownerId = top?.id}
 		{@const runStart = block === top ? undefined : block.span.start}
@@ -320,6 +376,11 @@ async function copyBlock(block: DocBlock): Promise<void> {
 	.doc-formula,
 	.doc-diagram {
 		margin: 0 0 var(--space-3);
+	}
+
+	.doc-preview {
+		max-width: 100%;
+		cursor: zoom-in;
 	}
 
 	.document :global(.doc-figure-image) {

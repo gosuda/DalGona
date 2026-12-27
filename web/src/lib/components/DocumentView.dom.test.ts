@@ -276,6 +276,90 @@ describe("DocumentView", () => {
 		);
 	});
 
+	test.each([
+		{
+			language: "svg",
+			source: '<svg viewBox="0 0 80 30"><text x="2" y="15">Start</text></svg>',
+		},
+		{ language: "nomnoml", source: "[Start] -> [Finish]" },
+	])(
+		"renders sealed $language locally and copies the original fence",
+		async ({ language, source }) => {
+			const { writeText } = stubClipboard();
+			const fence = `\`\`\`${language}\n${source}\n\`\`\``;
+			const code = block("code_block", 0, fence, {
+				language,
+				runs: [run(source, language.length + 4)],
+			});
+			const onCopySpan = vi.fn(async () => fence);
+			const onReadFigure = vi.fn();
+			const { container, rerender } = render(DocumentView, {
+				props: {
+					threadId: THREAD,
+					itemId: ITEM,
+					document: view([], [code], false),
+					fallbackText: "raw",
+					onCopySpan,
+					onReadFigure,
+				},
+			});
+			expect(container.querySelector("pre code")?.textContent).toBe(source);
+			expect(
+				container.querySelector("figure, img, svg, [aria-busy=true]"),
+			).toBeNull();
+
+			await rerender({ document: view([code], [], false) });
+			const preview = await screen.findByRole("img");
+			expect(preview.getAttribute("src")).toMatch(/^data:image\/svg\+xml/);
+			await fireEvent.click(preview);
+			const dialog = await screen.findByRole("dialog");
+			expect(dialog.querySelector("svg")?.textContent).toContain("Start");
+			if (language === "nomnoml") {
+				expect(dialog.querySelector("svg")?.textContent).toContain("Finish");
+			}
+			await fireEvent.click(screen.getByRole("button", { name: "Close" }));
+			await fireEvent.click(screen.getByText("Source"));
+			expect(container.querySelector("pre code")?.textContent).toBe(source);
+			await fireEvent.click(
+				screen.getByRole("button", {
+					name: "Copy source for code_block block",
+				}),
+			);
+			expect(onCopySpan).toHaveBeenCalledWith(code.span);
+			expect(writeText).toHaveBeenCalledWith(fence);
+			expect(onReadFigure).not.toHaveBeenCalled();
+		},
+	);
+
+	test("keeps unsupported code and unrenderable local diagrams as source without figure reads", async () => {
+		const xml = '<svg viewBox="0 0 10 10"><circle r="3" /></svg>';
+		const caption = "Diagram to be drawn";
+		const onReadFigure = vi.fn();
+		const { container } = render(DocumentView, {
+			props: {
+				threadId: THREAD,
+				itemId: ITEM,
+				document: view([
+					block("code_block", 0, xml, { language: "xml" }),
+					block("code_block", 80, caption, { language: "svg" }),
+				]),
+				fallbackText: "raw",
+				onReadFigure,
+			},
+		});
+		await waitFor(() => {
+			expect(container.querySelector("[aria-busy=true]")).toBeNull();
+		});
+		expect(
+			Array.from(
+				container.querySelectorAll("pre code"),
+				(code) => code.textContent,
+			),
+		).toEqual([xml, caption]);
+		expect(container.querySelector("img, svg")).toBeNull();
+		expect(onReadFigure).not.toHaveBeenCalled();
+	});
+
 	test("requests a sealed figure and shows its image, then falls back to source on failure", async () => {
 		const requests: FigureReadParams[] = [];
 		const onReadFigure = vi.fn(async (params: FigureReadParams) => {
