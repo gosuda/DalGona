@@ -1,5 +1,6 @@
 <script lang="ts">
 import { untrack } from "svelte";
+import DiagramViewer from "#lib/components/DiagramViewer.svelte";
 import { figureCacheKey } from "#lib/document.svelte.ts";
 import type { FigureReadParams, FigureReadResult } from "#lib/types.ts";
 
@@ -19,12 +20,14 @@ let result = $state<FigureReadResult | null>(null);
 let failed = $state(false);
 let imageEl = $state<HTMLImageElement | undefined>(undefined);
 let renderedHeight = $state(0);
+let viewing = $state(false);
 
 $effect(() => {
 	const current = requestKey === null ? null : untrack(() => request);
 	const read = reader;
 	result = null;
 	failed = false;
+	viewing = false;
 	if (current === null || read === undefined) {
 		return;
 	}
@@ -104,17 +107,46 @@ const inlineDescent = $derived.by<number | undefined>(() => {
 </script>
 
 {#if result !== null && result.png !== ""}
-	<img
-		bind:this={imageEl}
-		class="doc-figure-image"
-		style:vertical-align={inlineDescent === undefined
-			? undefined
-			: `-${inlineDescent}px`}
-		src={`data:image/png;base64,${result.png}`}
-		alt={result.accessibleText || sourceText}
-		width={result.width > 0 ? result.width : undefined}
-		height={result.height > 0 ? result.height : undefined}
-	/>
+	{#if !inline && request?.kind !== "math"}
+		<button
+			type="button"
+			class="quiet doc-preview"
+			aria-label={`Enlarge ${request?.kind ?? "rendered"} diagram`}
+			onclick={() => (viewing = true)}
+		>
+			<img
+				bind:this={imageEl}
+				class="doc-figure-image"
+				src={`data:image/png;base64,${result.png}`}
+				alt={result.accessibleText || sourceText}
+				width={result.width > 0 ? result.width : undefined}
+				height={result.height > 0 ? result.height : undefined}
+			/>
+		</button>
+		{#if viewing}
+			<DiagramViewer
+				open
+				png={result.png}
+				width={result.width}
+				height={result.height}
+				alt={result.accessibleText || sourceText}
+				label={request?.kind ?? "rendered"}
+				onClose={() => (viewing = false)}
+			/>
+		{/if}
+	{:else}
+		<img
+			bind:this={imageEl}
+			class="doc-figure-image"
+			style:vertical-align={inlineDescent === undefined
+				? undefined
+				: `-${inlineDescent}px`}
+			src={`data:image/png;base64,${result.png}`}
+			alt={result.accessibleText || sourceText}
+			width={result.width > 0 ? result.width : undefined}
+			height={result.height > 0 ? result.height : undefined}
+		/>
+	{/if}
 {:else}
 	<code
 		class="doc-figure-source"
@@ -122,3 +154,11 @@ const inlineDescent = $derived.by<number | undefined>(() => {
 		title={failed ? "Figure unavailable" : undefined}>{sourceText}</code
 	>
 {/if}
+
+<style>
+	.doc-preview {
+		max-width: 100%;
+		padding: 0;
+		cursor: zoom-in;
+	}
+</style>

@@ -331,6 +331,46 @@ describe("DocumentView", () => {
 		},
 	);
 
+	test("opens RPC-rendered diagrams in the pan-zoom viewer", async () => {
+		const onReadFigure = vi.fn(async (params: FigureReadParams) => ({
+			kind: params.kind,
+			png: "iVBORw0KGgo=",
+			width: 640,
+			height: 120,
+			baseline: 0,
+			nodes: 0,
+			edges: 0,
+			accessibleText: "wide graph",
+			source: "",
+			reason: "",
+			detail: "",
+		}));
+		const { container } = render(DocumentView, {
+			props: {
+				threadId: THREAD,
+				itemId: ITEM,
+				document: view([
+					block("diagram", 0, "a --> b", { language: "mermaid" }),
+				]),
+				fallbackText: "raw",
+				onReadFigure,
+			},
+		});
+		await waitFor(() => {
+			expect(container.querySelector("img.doc-figure-image")).not.toBeNull();
+		});
+		const enlarge = screen.getByRole("button", {
+			name: "Enlarge mermaid diagram",
+		});
+		await fireEvent.click(enlarge);
+		const dialog = await screen.findByRole("dialog", {
+			name: "Diagram · mermaid",
+		});
+		expect(dialog.querySelector("img")?.getAttribute("src")).toBe(
+			"data:image/png;base64,iVBORw0KGgo=",
+		);
+	});
+
 	test("keeps unsupported code and unrenderable local diagrams as source without figure reads", async () => {
 		const xml = '<svg viewBox="0 0 10 10"><circle r="3" /></svg>';
 		const caption = "Diagram to be drawn";

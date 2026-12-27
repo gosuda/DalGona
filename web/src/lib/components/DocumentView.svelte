@@ -75,8 +75,6 @@ const figureInputs = $derived<FigureInputs>({
 async function localDiagram(language: "svg" | "nomnoml", source: string) {
 	if (typeof window === "undefined") return null;
 	const svg = await renderDiagram(language, source);
-	// The sanitizer returns an HTML fragment. Serialize its SVG root with
-	// the namespace required by a standalone image, even for bare <svg>.
 	const root = new DOMParser()
 		.parseFromString(svg, "text/html")
 		.querySelector("svg");

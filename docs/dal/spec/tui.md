@@ -501,6 +501,7 @@ Committed transcript rows MUST remain immutable after they enter scrollback.
 When the window narrows between prints, the client MUST refit a pending collapsed tool summary to one line.
 Other unprinted text MUST wrap at the new width and keep its original link targets within the byte limit.
 Printed transcript rows MUST enclose each complete http or https URL in an OSC 8 hyperlink.
+A Markdown link with a validated HTTP or HTTPS destination MUST enclose its visible label in that hyperlink.
 A collapsed tool summary MUST keep each complete link target when it first prints or fits a narrower window.
 A clipped URL or path MUST stay plain, even when the visible prefix names another valid target.
 A printed path MUST link only to a regular file inside the workspace of the thread that produced the row.

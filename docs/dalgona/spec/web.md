@@ -350,6 +350,7 @@ Each expanded file change MUST show its edit review as one line under its diff c
 - A patch MUST follow its base revision exactly.
 - A mismatched patch MUST request a fresh snapshot.
 - Fragments MUST feed the replica in transaction order until complete.
+- Snapshot paging MUST assemble independently from live patch fragments.
 - Completed, resumed, and live messages MUST use the same typed view.
 - A missing replica MUST show the plain message text as fallback.
 - A failed snapshot MUST show the plain message text without interrupting the transcript.
@@ -377,6 +378,7 @@ Each expanded file change MUST show its edit review as one line under its diff c
 - A pending figure MUST show its source text.
 - A failed figure MUST show its source text.
 - A returned PNG MUST show as an image with its accessible text.
+- A returned Mermaid or D2 PNG MUST offer enlargement with pan and zoom controls.
 - Figure results MUST reuse a bounded cache keyed by the request inputs.
 - Figure labels and connectors MUST remain visible in each theme.
 

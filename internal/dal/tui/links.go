@@ -116,14 +116,43 @@ type linkCandidate struct {
 	web        bool
 }
 
+var osc8Sequence = regexp.MustCompile(`\x1b\]8;[^;\x07\x1b]*;([^\x07\x1b]*)(?:\x07|\x1b\\)`)
+
+func explicitHyperlinkRanges(line string) []linkSpan {
+	var spans []linkSpan
+	active := -1
+	for _, match := range osc8Sequence.FindAllStringSubmatchIndex(line, -1) {
+		uri := line[match[2]:match[3]]
+		if uri != "" {
+			active = match[1]
+			continue
+		}
+		if active >= 0 {
+			spans = append(spans, linkSpan{start: active, end: match[0]})
+			active = -1
+		}
+	}
+	return spans
+}
+
+func insideExplicitHyperlink(start int, spans []linkSpan) bool {
+	for _, span := range spans {
+		if start >= span.start && start < span.end {
+			return true
+		}
+	}
+	return false
+}
+
 func linkCandidates(line string, cuts ...linkCut) []linkCandidate {
 	if !strings.ContainsAny(line, `/\`) {
 		return nil
 	}
+	linked := explicitHyperlinkRanges(line)
 	var found []linkCandidate
 	for _, match := range linkToken.FindAllStringSubmatchIndex(line, -1) {
 		start, end := match[2], tokenEnd(match[2], match[3], cuts)
-		if start == end {
+		if start == end || insideExplicitHyperlink(start, linked) {
 			continue
 		}
 		if c, ok := classifyToken(line[start:end]); ok {

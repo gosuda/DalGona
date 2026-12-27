@@ -332,9 +332,12 @@ func TestDocumentLiveProjectsControlRunes(t *testing.T) {
 	a := r.connectNative(ServeOptions{})
 	threadID := a.startThread(r)
 	const text = "LiveWitness\x1b]52;c;UFRZUE9JU09O\aAfterOSC\x1b[987;654HAfterCSI\u202eRTL\u202c界𐐷"
-	r.llm.push(llmReply{body: sseText(text)})
+	gate := make(chan struct{})
+	r.llm.push(llmReply{prefix: sseDeltaEvent(text), gate: gate, body: sseCompleted()})
 	a.ok("turn/start", prompt(threadID, "hi"), nil)
 	var log []rpc.Event
+	takeUntilEvent(t, a, &log, func(event rpc.Event) bool { return event.Method == rpc.MethodDocumentSnapshot })
+	close(gate)
 	takeThroughCompletion(t, a, &log)
 	view := applyDocumentMessages(t, documentMessages(t, log))
 	rendered := documentBlockText(view.Sealed) + documentBlockText(view.Tail)

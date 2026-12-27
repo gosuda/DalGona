@@ -244,11 +244,15 @@ function fragmentResync(reason: string): FragmentFeedResult {
 	return { kind: "resync", reason };
 }
 
+function fragmentPendingKeyId(fragment: DocFragment): string {
+	return JSON.stringify([fragment.threadId, fragment.itemId, fragment.method]);
+}
+
 export class FragmentAssembler {
 	private readonly pending = new Map<string, PendingFragment>();
 
 	feed(fragment: DocFragment): FragmentFeedResult {
-		const keyId = messageKeyId(fragment);
+		const keyId = fragmentPendingKeyId(fragment);
 		const existing = this.pending.get(keyId);
 		if (existing === undefined) {
 			if (fragment.index !== 0) {
@@ -313,7 +317,12 @@ export class FragmentAssembler {
 	}
 
 	discard(key: MessageKey): void {
-		this.pending.delete(messageKeyId(key));
+		for (const method of [
+			"dalgona/document/patch",
+			"dalgona/document/snapshot",
+		] as const) {
+			this.pending.delete(JSON.stringify([key.threadId, key.itemId, method]));
+		}
 	}
 
 	clear(): void {

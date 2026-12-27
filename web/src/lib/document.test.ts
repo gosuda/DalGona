@@ -491,6 +491,29 @@ describe("document fragments", () => {
 		expect(resyncs).toEqual([]);
 	});
 
+	test("keeps patch and snapshot fragment transactions independent", () => {
+		const resyncs: MessageKey[] = [];
+		const store = new DocumentStore({
+			onResync: (key) => resyncs.push(key),
+		});
+		const snapshots = fragmentsFor(
+			snapshotRecord(),
+			"dalgona/document/snapshot",
+			2,
+		);
+		const patches = fragmentsFor(patchRecord(), "dalgona/document/patch", 2);
+		expect(store.feedFragment(snapshots[0] as DocFragment).kind).toBe(
+			"pending",
+		);
+		expect(store.feedFragment(patches[0] as DocFragment).kind).toBe("pending");
+		expect(store.feedFragment(snapshots[1] as DocFragment).kind).toBe(
+			"complete",
+		);
+		expect(store.feedFragment(patches[1] as DocFragment).kind).toBe("complete");
+		expect(store.get(THREAD, ITEM)?.revision).toBe("2");
+		expect(resyncs).toEqual([]);
+	});
+
 	test("discards on duplicate, gap, changed transaction, and bad total", () => {
 		const resyncs: MessageKey[] = [];
 		const store = new DocumentStore({

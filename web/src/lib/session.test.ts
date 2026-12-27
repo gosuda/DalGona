@@ -3015,6 +3015,44 @@ function documentSnapshotRecord(
 	};
 }
 
+function documentFragmentsFor(
+	itemId: string,
+	revision: string,
+	record: JsonValue,
+	method: "dalgona/document/patch" | "dalgona/document/snapshot",
+	parts: number,
+): JsonValue[] {
+	const encoded = Buffer.from(JSON.stringify(record), "utf8");
+	const size = Math.ceil(encoded.length / parts);
+	const fragments: JsonValue[] = [];
+	for (let index = 0; index < parts; index += 1) {
+		const slice = encoded.subarray(index * size, (index + 1) * size);
+		fragments.push({
+			schemaVersion: 1,
+			threadId: "t1",
+			itemId,
+			generation: itemId,
+			dialectRevision: 1,
+			transaction: `${itemId}:${revision}`,
+			method,
+			index,
+			count: parts,
+			total: encoded.length,
+			payload: slice.toString("base64"),
+		});
+	}
+	return fragments;
+}
+
+function documentFragmentNotice(fragment: JsonValue): AppNotification {
+	const parsed = parseNotification({
+		method: "dalgona/document/fragment",
+		params: fragment,
+	});
+	if (parsed === null) throw new Error("document fragment did not parse");
+	return parsed;
+}
+
 function turnStarted(threadId: string, turnId: string): AppNotification {
 	const parsed = parseNotification({
 		method: "turn/started",
@@ -4665,6 +4703,62 @@ describe("offer dispatch", () => {
 		expect(session.documents.get("t1", "answer")?.through).toBe(
 			String(secondText.length),
 		);
+		session.stop();
+	});
+
+	test("snapshot paging survives an interleaved live patch fragment", async () => {
+		const snapshot = documentSnapshotRecord(
+			"answer",
+			"1",
+			"paged snapshot",
+			true,
+		);
+		const pages = documentFragmentsFor(
+			"answer",
+			"1",
+			snapshot,
+			"dalgona/document/snapshot",
+			2,
+		);
+		const live = {
+			schemaVersion: 1,
+			threadId: "t1",
+			itemId: "answer",
+			generation: "answer",
+			dialectRevision: 1,
+			transaction: "answer:2",
+			method: "dalgona/document/patch",
+			index: 0,
+			count: 2,
+			total: 2,
+			payload: "QQ==",
+		};
+		let injected = false;
+		const { dial, ports } = fakeDial("t1", {
+			"dalgona/document/snapshot": (params) => {
+				const index =
+					asObject<{ readonly index?: JsonValue }>(params) &&
+					typeof params.index === "number"
+						? params.index
+						: 0;
+				if (index === 1 && !injected) {
+					injected = true;
+					ports[0]?.deliver(documentFragmentNotice(live));
+				}
+				return pages[index] ?? {};
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+
+		await session.requestDocumentSnapshot("t1", "answer");
+
+		expect(injected).toBe(true);
+		expect(session.documents.get("t1", "answer")?.revision).toBe("1");
+		expect(
+			ports[0]?.calls.filter((call) => call === "dalgona/document/snapshot"),
+		).toHaveLength(2);
 		session.stop();
 	});
 

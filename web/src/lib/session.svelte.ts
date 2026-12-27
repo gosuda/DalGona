@@ -21,6 +21,7 @@ import {
 	copyDocumentSource as copyDocumentSourceText,
 	DocumentStore,
 	FigureCache,
+	FragmentAssembler,
 	type MessageKey,
 	messageKeyId,
 } from "./document.svelte";
@@ -3909,6 +3910,22 @@ export class Session {
 			return;
 		}
 		this.documentFlights.add(flightId);
+		const paging = new FragmentAssembler();
+		const accept = (result: ReturnType<FragmentAssembler["feed"]>): boolean => {
+			if (result.kind === "complete") {
+				if (result.method === "dalgona/document/patch") {
+					this.documents.applyPatch(result.patch);
+				} else {
+					this.documents.applySnapshot(result.snapshot);
+				}
+				return false;
+			}
+			if (result.kind === "resync") {
+				this.documentSnapshotRepeats.add(flightId);
+				return false;
+			}
+			return true;
+		};
 		const selection = this.selectionGeneration;
 		const generation = this.conn.generation;
 		const current = (): boolean =>
@@ -3928,7 +3945,7 @@ export class Session {
 				this.documents.applySnapshot(first);
 				return;
 			}
-			if (this.documents.feedFragment(first).kind !== "pending") return;
+			if (!accept(paging.feed(first))) return;
 			for (let index = 1; index < first.count; index += 1) {
 				const page = await this.conn
 					.requireClient()
@@ -3939,8 +3956,7 @@ export class Session {
 					);
 				if (!current()) return;
 				if (!("transaction" in page)) return;
-				const step = this.documents.feedFragment(page);
-				if (step.kind !== "pending") return;
+				if (!accept(paging.feed(page))) return;
 			}
 		} catch {
 		} finally {

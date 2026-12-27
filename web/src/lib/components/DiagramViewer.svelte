@@ -27,13 +27,27 @@ import { isImeKey } from "#lib/ime.ts";
 
 interface Props {
 	readonly open: boolean;
-	readonly svg: string;
+	readonly svg?: string;
+	readonly png?: string;
+	readonly width?: number;
+	readonly height?: number;
+	readonly alt?: string;
 	readonly label?: string;
 	readonly origin?: string;
 	readonly onClose: () => void;
 }
 
-let { open, svg, label = "", origin = "center", onClose }: Props = $props();
+let {
+	open,
+	svg = "",
+	png = "",
+	width,
+	height,
+	alt = "",
+	label = "",
+	origin = "center",
+	onClose,
+}: Props = $props();
 
 const titleId = $props.id();
 let dialogEl = $state<HTMLDialogElement>();
@@ -103,7 +117,7 @@ function refreshStageRect(): void {
 
 function measureBounds(): DiagramBounds {
 	refreshStageRect();
-	const svgNode = canvasEl?.querySelector("svg") ?? canvasEl;
+	const svgNode = canvasEl?.querySelector("svg,img") ?? canvasEl;
 	const rect = svgNode?.getBoundingClientRect();
 	const currentScale = transform.scale > 0 ? transform.scale : 1;
 	const contentWidth = rect !== undefined ? rect.width / currentScale : 0;
@@ -440,7 +454,11 @@ $effect(() => {
 	>
 		<div bind:this={canvasEl} class="diagram-canvas">
 			{#if open}
-				{@html svg}
+				{#if png !== ""}
+					<img src={`data:image/png;base64,${png}`} {width} {height} {alt} draggable="false" />
+				{:else}
+					{@html svg}
+				{/if}
 			{/if}
 		</div>
 	</div>
@@ -519,6 +537,12 @@ $effect(() => {
 
 	.diagram-stage:active {
 		cursor: grabbing;
+	}
+
+	.diagram-canvas img {
+		display: block;
+		max-width: none;
+		user-select: none;
 	}
 
 	.diagram-canvas {

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/charmbracelet/x/ansi"
 	"github.com/gosuda/marksani"
 	marksanimath "github.com/gosuda/marksani/math"
 	"github.com/gosuda/marksani/termmath"
@@ -699,15 +700,46 @@ func (m *model) renderInlineLineMode(line []inlineSegment, width int, forceBold 
 		return []string{""}
 	}
 	var styled strings.Builder
+	var links []linkSpan
 	for _, segment := range line {
-		styled.WriteString(m.styledSegmentMode(segment, forceBold))
+		start := styled.Len()
+		rendered := m.styledSegmentMode(segment, forceBold)
+		styled.WriteString(rendered)
+		if rendered != "" && segment.run.Link != "" {
+			links = append(links, linkSpan{start: start, end: styled.Len(), open: ansi.SetHyperlink(segment.run.Link)})
+		}
 	}
 	if styled.Len() == 0 {
 		return []string{""}
 	}
+	text := styled.String()
+	rows := m.screen.wrap(text, width)
+	links = mergeInlineLinks(links)
+	if len(links) != 0 {
+		starts := m.screen.rowStarts(text, rows, 0)
+		links = budgetLinks(starts, links, 4096)
+		for i, row := range rows {
+			rows[i], links = annotateRow(row, starts[i], links)
+		}
+	}
 	var out []string
-	for _, row := range m.screen.wrap(styled.String(), width) {
+	for _, row := range rows {
 		out = append(out, trimRowEnd(row))
+	}
+	return out
+}
+
+func mergeInlineLinks(links []linkSpan) []linkSpan {
+	out := links[:0]
+	for _, span := range links {
+		if len(out) != 0 {
+			last := &out[len(out)-1]
+			if last.end == span.start && last.open == span.open {
+				last.end = span.end
+				continue
+			}
+		}
+		out = append(out, span)
 	}
 	return out
 }

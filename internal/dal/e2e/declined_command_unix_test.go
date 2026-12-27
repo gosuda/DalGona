@@ -58,7 +58,6 @@ func answerMarkerRequest(t *testing.T, s *ptySession, prompt, key, reply string)
 			containsAll(turn, "Approval · Run command", "echo ran >> marker", "y accept · a accept for thread", "n decline")
 	})
 	s.sendInput(t, key)
-	// A partial repaint can show the reply before the old approval dock is cleared.
 	s.waitUntil(t, reply+" and idle prompt", ptyWaitTimeout, func(_, screen, _ string) bool {
 		_, dock, answered := strings.Cut(screen, reply)
 		return answered && containsAll(dock, "› Send a prompt", "+ Done") &&

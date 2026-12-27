@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/gosuda/marksani"
 )
 
 func TestAnswerBlockRowsStartAtTheGutter(t *testing.T) {
@@ -68,6 +69,72 @@ func assertGutterBlock(t *testing.T, label string, rows []string, word string, w
 		if strings.TrimSpace(plain) != "" && !strings.HasPrefix(plain, "  ") {
 			t.Fatalf("%s: row %q leaves the gutter", label, plain)
 		}
+	}
+}
+
+func TestAnswerMarkdownLinkPreservesDestination(t *testing.T) {
+	t.Parallel()
+	blocks := answerBlocks(t, "See [docs](https://example.org/docs).", false, 80)
+	if len(blocks) != 1 {
+		t.Fatalf("expected one answer block, got %d", len(blocks))
+	}
+	var rendered strings.Builder
+	for _, row := range blocks[0] {
+		rendered.WriteString(row)
+		rendered.WriteString("\n")
+	}
+	out := rendered.String()
+	open := ansi.SetHyperlink("https://example.org/docs")
+	if !strings.Contains(out, open) {
+		t.Fatalf("markdown link destination missing OSC 8 target: %q", out)
+	}
+	label := strings.Index(out, "docs")
+	if label < 0 || label < strings.Index(out, open) || !strings.Contains(out[label:], ansi.ResetHyperlink()) {
+		t.Fatalf("markdown label is not enclosed in its hyperlink: %q", out)
+	}
+}
+
+func TestAnswerMarkdownLinkRowsSealTheirHyperlinks(t *testing.T) {
+	t.Parallel()
+	blocks := answerBlocks(t, "See [ZYXWVUTRQPON](https://example.org/docs).", false, 12)
+	if len(blocks) != 1 {
+		t.Fatalf("expected one answer block, got %d", len(blocks))
+	}
+	open := ansi.SetHyperlink("https://example.org/docs")
+	linkedRows := 0
+	for _, row := range blocks[0] {
+		plain := strings.TrimSpace(ansi.Strip(row))
+		if plain == "" || !strings.ContainsAny(plain, "ZYXWVUTRQPON") {
+			continue
+		}
+		if !strings.Contains(row, open) || !strings.Contains(row, ansi.ResetHyperlink()) {
+			t.Fatalf("wrapped row does not open and close its hyperlink: %q in %q", row, blocks[0])
+		}
+		linkedRows++
+	}
+	if linkedRows < 2 {
+		t.Fatalf("test width did not wrap the link: %q", blocks[0])
+	}
+}
+
+func TestMarkdownURLLabelKeepsMarkdownDestination(t *testing.T) {
+	t.Parallel()
+	var m model
+	m.screen.width = 100
+	m.screen.env = []string{"TERM=xterm"}
+	rows := m.documentBlockRows(marksani.Block{Kind: marksani.Paragraph, Runs: []marksani.Run{
+		{Kind: marksani.Text, Text: "See "},
+		{Kind: marksani.Text, Text: "https://visible.example", Link: "https://destination.example"},
+	}})
+	if len(rows) == 0 {
+		t.Fatal("markdown link rendered no rows")
+	}
+	got := printLinks(&m, rows[0])
+	if strings.Contains(got, ansi.SetHyperlink("https://visible.example")) {
+		t.Fatalf("visible label target replaced the markdown destination: %q", got)
+	}
+	if strings.Count(got, ansi.SetHyperlink("https://destination.example")) != 1 {
+		t.Fatalf("markdown destination did not survive output linking exactly once: %q", got)
 	}
 }
 
