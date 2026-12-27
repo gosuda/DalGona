@@ -313,6 +313,75 @@ func TestReconnectWaitsForPagedFailureBeforeReleasingFollowUps(t *testing.T) {
 	})
 }
 
+func TestSettledSteerDoesNotSendFollowUpBeforePagedOutcome(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		openStreaming(p, localThread, "working")
+		pageGate := make(chan struct{})
+		p.handle(methodPage, func(ctx context.Context, _ portCall) (any, error) {
+			select {
+			case <-pageGate:
+				return rpc.HistoryPage{Turns: []rpc.HistoryTurn{{TurnID: "turn-old", TurnRevision: "rev-old", Status: "failed", ItemsComplete: true}}, PathRevision: "path"}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+		p.handle(methodTurnSteer, func(ctx context.Context, call portCall) (any, error) {
+			<-ctx.Done()
+			return nil, &rpc.UnknownOutcomeError{Method: call.op.Method, OperationID: call.op.OperationID, Cause: ctx.Err()}
+		})
+		p.handle(methodOperationRead, func(context.Context, portCall) (any, error) {
+			return rpc.OperationRecord{State: "succeeded", Method: methodTurnSteer, Result: mustJSON(t, map[string]string{"turnId": "turn-1"})}, nil
+		})
+		p.owner.Submit(Steer{Key: localDraft, Draft: Draft{Text: "adjust", Revision: 1}, Turn: "turn-1"})
+		synctest.Wait()
+		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "hold me", Revision: 2}})
+		p.lose("local", client.PhaseReconnecting)
+		if err := p.Connect("local"); err != nil {
+			t.Fatal(err)
+		}
+		settled(p)
+		if len(p.calls(methodTurnStart)) != 0 {
+			t.Fatalf("settled steer sent %d follow-up starts before paged outcome recovery", len(p.calls(methodTurnStart)))
+		}
+		close(pageGate)
+		v := settled(p)
+		if len(p.calls(methodTurnStart)) != 0 || !v.FollowUpsHeld(localDraft) {
+			t.Fatalf("after paged failure: starts=%d held=%t, want none and held", len(p.calls(methodTurnStart)), v.FollowUpsHeld(localDraft))
+		}
+	})
+}
+
+func TestDismissedFailedReleaseKeepsFollowUpsHeld(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		starts := 0
+		p.handle(methodTurnStart, func(ctx context.Context, call portCall) (any, error) {
+			starts++
+			if starts == 1 {
+				return turnStarted(ctx, call)
+			}
+			return nil, rpc.NativeKind(rpc.ErrorInvalidParams)
+		})
+		p.owner.Submit(OpenView{Window: "w1", Thread: localThread})
+		synctest.Wait()
+		p.owner.Submit(Send{Key: localDraft, Draft: Draft{Text: "first", Revision: 1}})
+		synctest.Wait()
+		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "second", Revision: 2}})
+		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "third", Revision: 3}})
+		p.event(p.link("local"), "t1", "turn/completed", turnNote{Turn: liveTurn{ID: "turn-9"}})
+		p.owner.Submit(ReleaseFollowUps{Key: localDraft})
+		v := settled(p)
+		mu := expectMutation(t, v, MutationFailed)
+		if len(p.calls(methodTurnStart)) != 2 {
+			t.Fatalf("release sent %d starts, want initial plus rejected head", len(p.calls(methodTurnStart)))
+		}
+		p.owner.Submit(Dismiss{OperationID: mu.OperationID})
+		v = settled(p)
+		if len(p.calls(methodTurnStart)) != 2 || !v.FollowUpsHeld(localDraft) || !slices.Equal(queued(v, localDraft), []string{"third"}) {
+			t.Fatalf("dismissed release: starts=%d held=%t queue=%q, want two, held, [third]", len(p.calls(methodTurnStart)), v.FollowUpsHeld(localDraft), queued(v, localDraft))
+		}
+	})
+}
+
 func TestReleaseFollowUpsAfterCompletionWithoutStatus(t *testing.T) {
 	withOwner(t, func(t *testing.T, p *fakePort) {
 		p.handle(methodTurnStart, turnStarted)

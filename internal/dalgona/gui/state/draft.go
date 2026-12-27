@@ -190,7 +190,7 @@ func (m *machine) sendFollowUpFrom(ep *endpointState, key DraftKey) bool {
 	head := queue[0]
 	payload := Draft{Text: head.Text, Attachments: head.Attachments}
 	params := rpc.TurnStartParams{ThreadID: key.Thread, Input: payload.input(), SandboxPolicy: m.sandboxPolicyFor(key.thread())}
-	mu := &mutation{key: key, method: methodTurnStart, params: params, payload: payload}
+	mu := &mutation{key: key, method: methodTurnStart, params: params, payload: payload, holdOnFailure: m.heldQueues[key]}
 	if !m.admit(ep, mu) {
 		return false
 	}
@@ -202,7 +202,7 @@ func (m *machine) ready(ep *endpointState, ts *threadState) bool {
 	if ts.proj != nil && ts.proj.finished(ts.starting) {
 		ts.starting = ""
 	}
-	return ep.live && ts.proj != nil && ts.proj.activeTurn == "" && ts.starting == "" && !m.busy(ts.key)
+	return ep.live && ts.proj != nil && ts.proj.activeTurn == "" && ts.starting == "" && !ts.awaitingOutcome && !m.busy(ts.key)
 }
 
 func (m *machine) dropFollowUp(key DraftKey, id uint64) {

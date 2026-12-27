@@ -34,18 +34,19 @@ var (
 )
 
 type mutation struct {
-	id           string
-	key          DraftKey
-	method       string
-	params       any
-	payload      Draft
-	startSandbox string
-	receipt      bool
-	state        MutationState
-	link         client.Link
-	ticket       uint64
-	err          error
-	progress     string
+	id            string
+	key           DraftKey
+	method        string
+	params        any
+	payload       Draft
+	startSandbox  string
+	receipt       bool
+	holdOnFailure bool
+	state         MutationState
+	link          client.Link
+	ticket        uint64
+	err           error
+	progress      string
 }
 
 type (
@@ -195,6 +196,9 @@ func (m *machine) succeed(mu *mutation, raw jsontext.Value) {
 	if ts == nil {
 		return
 	}
+	if mu.holdOnFailure {
+		delete(m.heldQueues, mu.key)
+	}
 	if mu.method == methodTurnStart && ts.proj != nil {
 		m.startedTurn(ts, raw)
 	}
@@ -215,6 +219,9 @@ func (m *machine) startedTurn(ts *threadState, raw jsontext.Value) {
 
 func (m *machine) fail(mu *mutation, err error) {
 	mu.state, mu.err = MutationFailed, err
+	if mu.holdOnFailure {
+		m.heldQueues[mu.key] = true
+	}
 	if _, ts := m.thread(mu.key.thread()); ts != nil {
 		m.touch(ts)
 	}

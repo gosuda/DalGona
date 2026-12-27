@@ -328,7 +328,6 @@ func (i ReleaseFollowUps) apply(m *machine) {
 		return
 	}
 	if m.sendFollowUpFrom(ep, i.Key) {
-		delete(m.heldQueues, i.Key)
 		m.touch(ts)
 	}
 }
@@ -425,7 +424,7 @@ func (i Retry) apply(m *machine) {
 		return
 	}
 	m.mutations = slices.DeleteFunc(m.mutations, func(x *mutation) bool { return x == mu })
-	retried := &mutation{key: mu.key, method: mu.method, params: mu.params, payload: mu.payload}
+	retried := &mutation{key: mu.key, method: mu.method, params: mu.params, payload: mu.payload, holdOnFailure: mu.holdOnFailure}
 	if !m.admit(m.endpoint(mu.endpoint()), retried) {
 		m.mutations = append(m.mutations, mu)
 	}

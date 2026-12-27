@@ -714,6 +714,7 @@ When the completion notice is lost, the resumed client MUST derive the latest ou
 Explicit release MUST send one head item while keeping other windows and endpoints independent.
 It MUST remove that item from the queue when admitted.
 A failed send MUST retain the payload in an actionable failure notice.
+A failed explicit release MUST restore the hold before any later automatic advance.
 An explicit safe retry MUST send that payload once.
 An uncertain result MUST require reconciliation before any repeat.
 Reconnect of one endpoint MUST retain the remaining queue for the same `(EndpointID, windowId, threadId)`.
