@@ -171,7 +171,7 @@ func (m *machine) busy(key ThreadKey) bool {
 }
 
 func (m *machine) progress(ep *endpointState, ts *threadState) {
-	if !m.ready(ep, ts) {
+	if ts.awaitingInitialPage || !m.ready(ep, ts) {
 		return
 	}
 	keys := slices.SortedFunc(maps.Keys(m.queues), func(a, b DraftKey) int { return cmp.Compare(a.Window, b.Window) })
@@ -202,7 +202,7 @@ func (m *machine) ready(ep *endpointState, ts *threadState) bool {
 	if ts.proj != nil && ts.proj.finished(ts.starting) {
 		ts.starting = ""
 	}
-	return ep.live && ts.proj != nil && ts.proj.activeTurn == "" && ts.starting == "" && !ts.awaitingOutcome && !m.busy(ts.key)
+	return ep.live && ts.proj != nil && ts.proj.activeTurn == "" && ts.starting == "" && !m.busy(ts.key)
 }
 
 func (m *machine) dropFollowUp(key DraftKey, id uint64) {

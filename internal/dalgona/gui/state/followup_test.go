@@ -110,16 +110,16 @@ func TestReconnectKeepsItsEndpointQueueSendsTheHeadOnceAndLeavesTheOtherEndpoint
 	withOwner(t, func(t *testing.T, p *fakePort) {
 		p.handle(methodTurnStart, turnStarted)
 		boxThread := ThreadKey{Endpoint: "box", Thread: "t1"}
-		boxFollowUp := DraftKey{Endpoint: "box", Window: "w1", Thread: "t1"}
+		remoteDraft := DraftKey{Endpoint: "box", Window: "w1", Thread: "t1"}
 		openStreaming(p, localThread, "busy")
 		openStreaming(p, boxThread, "busy")
 		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "a1", Revision: 1}})
 		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "a2", Revision: 2}})
-		p.owner.Submit(Enqueue{Key: boxFollowUp, Draft: Draft{Text: "b1", Revision: 1}})
+		p.owner.Submit(Enqueue{Key: remoteDraft, Draft: Draft{Text: "b1", Revision: 1}})
 		p.lose("local", client.PhaseReconnecting)
 		v := settled(p)
-		if !slices.Equal(queued(v, localDraft), []string{"a1", "a2"}) || !slices.Equal(queued(v, boxFollowUp), []string{"b1"}) || len(p.calls(methodTurnStart)) != 0 {
-			t.Fatalf("after the loss: queues %q %q with %d sends", queued(v, localDraft), queued(v, boxFollowUp), len(p.calls(methodTurnStart)))
+		if !slices.Equal(queued(v, localDraft), []string{"a1", "a2"}) || !slices.Equal(queued(v, remoteDraft), []string{"b1"}) || len(p.calls(methodTurnStart)) != 0 {
+			t.Fatalf("after the loss: queues %q %q with %d sends", queued(v, localDraft), queued(v, remoteDraft), len(p.calls(methodTurnStart)))
 		}
 		if err := p.Connect("local"); err != nil {
 			t.Fatal(err)
@@ -129,8 +129,8 @@ func TestReconnectKeepsItsEndpointQueueSendsTheHeadOnceAndLeavesTheOtherEndpoint
 		if !slices.Equal(startTexts(p, "local"), []string{"a1"}) || !slices.Equal(queued(v, localDraft), []string{"a2"}) {
 			t.Fatalf("after the reconnect local sent %q and queues %q, want [a1] sent once and [a2] queued", startTexts(p, "local"), queued(v, localDraft))
 		}
-		if len(startTexts(p, "box")) != 0 || !slices.Equal(queued(v, boxFollowUp), []string{"b1"}) {
-			t.Fatalf("the reconnect of local made box send %q and queue %q", startTexts(p, "box"), queued(v, boxFollowUp))
+		if len(startTexts(p, "box")) != 0 || !slices.Equal(queued(v, remoteDraft), []string{"b1"}) {
+			t.Fatalf("the reconnect of local made box send %q and queue %q", startTexts(p, "box"), queued(v, remoteDraft))
 		}
 	})
 }

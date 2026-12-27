@@ -81,25 +81,25 @@ type attachment struct {
 }
 
 type threadState struct {
-	key             ThreadKey
-	interest        map[WindowID]int
-	subscribedAt    time.Time
-	childSince      map[string]time.Time
-	cut             threadCut
-	proj            *projection
-	opening         uint64
-	refresh         bool
-	paging          uint64
-	queue           []envelope
-	fetching        uint64
-	err             error
-	pageErr         error
-	missing         bool
-	awaitingOutcome bool
-	starting        string
-	sandbox         uint64
-	pages           pageStore
-	version         uint64
+	key                 ThreadKey
+	interest            map[WindowID]int
+	subscribedAt        time.Time
+	childSince          map[string]time.Time
+	cut                 threadCut
+	proj                *projection
+	opening             uint64
+	refresh             bool
+	paging              uint64
+	queue               []envelope
+	fetching            uint64
+	err                 error
+	pageErr             error
+	missing             bool
+	starting            string
+	awaitingInitialPage bool
+	sandbox             uint64
+	pages               pageStore
+	version             uint64
 }
 
 func newMachine() *machine {
@@ -511,6 +511,9 @@ func (m *machine) applyProjection(ep *endpointState, ts *threadState, e envelope
 	case e.method == methodResolved:
 		m.announceResolution(ep, ts)
 	case e.method == "turn/completed":
+		if note, decErr := decode[turnNote](e.params); decErr == nil && ts.starting == note.Turn.ID {
+			ts.starting = ""
+		}
 		if turnCompletedSuccessfully(e.params) {
 			m.progress(ep, ts)
 		} else {
