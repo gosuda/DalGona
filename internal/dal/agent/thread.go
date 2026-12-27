@@ -74,9 +74,9 @@ type Thread struct {
 	effortSlot     chan struct{}
 	mailMu         sync.Mutex
 	output         outputRelay
+	onUndoAdmit    func()
 	skipped        *skippedCompaction
 	images         verifiedImages
-	undoAdmitHook  func()
 }
 
 type actor struct {
@@ -89,6 +89,7 @@ type actor struct {
 	seededSubs         map[chan Update]*atomic.Bool
 	activeDeltas       activeDeltas
 	busy               bool
+	undoing            bool
 	undoOwner          uint64
 	undoSeq            uint64
 	closing            bool
@@ -510,7 +511,7 @@ func (t *Thread) restoreSnapshots(state event.State) error {
 	}
 	slices.SortFunc(snapshots, func(a, b event.Snapshot) int {
 		return cmp.Or(cmp.Compare(a.Epoch, b.Epoch), cmp.Compare(a.Revision, b.Revision), cmp.Compare(a.Ref, b.Ref))
-	})
+	} )
 	restored := make(map[string]struct{}, len(snapshots))
 	for _, item := range snapshots {
 		masked, err := t.host.journal.Blob(item.Blob)

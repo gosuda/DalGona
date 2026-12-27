@@ -192,7 +192,7 @@ func TestRecoverDeletedEditRestoresPreMode(t *testing.T) {
 	change := event.FileChange{
 		Path:    "script.sh",
 		PreSHA:  snapshot.Digest(pre),
-		PreMode: "0755",
+		PreMode: 0o755,
 		PreBlob: &event.BlobRef{Blob: sha, Bytes: int64(len(pre))},
 	}
 	other := h.fileChange("b.txt", "b-old\n", "b-new\n")

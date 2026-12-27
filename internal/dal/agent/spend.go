@@ -328,8 +328,7 @@ func replayJournalSessionEvents(store *journal.Store, sessionID string) ([]event
 		return nil
 	})
 	if err != nil {
-		damage, damaged := errors.AsType[*journal.DamageError](err)
-		if !damaged || damage.LineTooLong {
+		if _, damaged := errors.AsType[*journal.DamageError](err); !damaged {
 			return nil, fmt.Errorf("usage: replay %s: %w", sessionID, err)
 		}
 	}
