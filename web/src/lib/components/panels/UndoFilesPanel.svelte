@@ -38,19 +38,35 @@ $effect(() => {
 	};
 });
 
+async function refreshPreviewAfterStaleTurn(): Promise<void> {
+	loading = true;
+	try {
+		preview = await session.undoFiles(true);
+	} catch {
+		preview = null;
+	} finally {
+		loading = false;
+	}
+}
+
 async function confirmRestore(): Promise<void> {
 	if (applying || preview === null || preview.files.length === 0) return;
+	const expectedTurnId = preview.turnId;
 	applying = true;
 	error = "";
 	try {
-		const restored = await session.undoFiles(false);
+		const restored = await session.undoFiles(false, expectedTurnId);
 		session.notify(
 			"info",
 			`Restored ${countLabel(restored.files.length, "file", "files")}`,
 		);
 		session.closePanel();
 	} catch (failure) {
-		error = errorMessage(failure);
+		const msg = errorMessage(failure);
+		error = msg;
+		if (msg.includes("preview turn no longer matches")) {
+			await refreshPreviewAfterStaleTurn();
+		}
 	} finally {
 		applying = false;
 	}
@@ -74,7 +90,12 @@ async function confirmRestore(): Promise<void> {
 						{#each preview.files as entry (entry.path)}
 							<li>
 								<span class="file-path">{entry.path}</span>
-								<code class="sha">{entry.restoredSha.slice(0, 10)}</code>
+								<span class="file-meta">
+									{#if entry.defaultMode}
+										<span class="mode-note">mode 0644 (default)</span>
+									{/if}
+									<code class="sha">{entry.restoredSha.slice(0, 10)}</code>
+								</span>
 							</li>
 						{/each}
 					</ul>
@@ -123,6 +144,17 @@ async function confirmRestore(): Promise<void> {
 
 	.file-path {
 		overflow-wrap: anywhere;
+	}
+
+	.file-meta {
+		display: inline-flex;
+		align-items: baseline;
+		gap: var(--space-2);
+	}
+
+	.mode-note {
+		font-size: var(--size-caption);
+		color: var(--dim);
 	}
 
 	.sha {
