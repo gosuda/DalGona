@@ -4,17 +4,132 @@ package transcript
 
 import (
 	"context"
+	"encoding/json/jsontext"
+	json "encoding/json/v2"
+	"errors"
 	"image"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
+	"gioui.org/layout"
+	"gioui.org/op"
+	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
+	"github.com/gosuda/marksani"
 )
 
 const zoomFigureTurn = "```svg\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"40\"><rect width=\"400\" height=\"40\" fill=\"#204060\"/></svg>\n```"
+
+func figureReplicaRow(t *testing.T) *row {
+	t.Helper()
+	r := testFigureRow(t)
+	diagram := func(start int) marksani.Block {
+		return marksani.Block{
+			Kind: marksani.Diagram, Language: "svg", Span: marksani.Span{Start: start, End: start + 20},
+			Runs: []marksani.Run{{Kind: marksani.Text, Span: marksani.Span{Start: start + 7, End: start + 13}, Text: "<svg/>"}},
+		}
+	}
+	formula := func(start int) marksani.Block {
+		return marksani.Block{
+			Kind: marksani.Formula, Span: marksani.Span{Start: start, End: start + 8},
+			Runs: []marksani.Run{{Kind: marksani.Text, Span: marksani.Span{Start: start + 2, End: start + 5}, Text: "x+1"}},
+		}
+	}
+	topDiagram, topFormula := diagram(70), formula(92)
+	topDiagram.ID, topFormula.ID = "plain", "display"
+	item := marksani.Block{Kind: marksani.ListItem, Span: marksani.Span{Start: 50, End: 68}, Children: []marksani.Block{formula(54)}}
+	rep := document.Replica{
+		Generation: r.id.Item, DialectRevision: marksani.DialectRevision, Revision: 1, Through: 140,
+		Sealed: []marksani.Block{
+			{ID: "quoted", Kind: marksani.Quote, Span: marksani.Span{End: 48}, Children: []marksani.Block{diagram(0), diagram(24)}},
+			{ID: "list", Kind: marksani.UnorderedList, Span: item.Span, Children: []marksani.Block{item}},
+			topDiagram, topFormula,
+		},
+		Tail: []marksani.Block{
+			{ID: "pending", Kind: marksani.Quote, Span: marksani.Span{Start: 102, End: 140}, Children: []marksani.Block{diagram(104), formula(128)}},
+		},
+	}
+	doc, _, err := document.NewReplica(document.Header{Identity: r.id, Format: document.FormatReplica, Open: true}, nil, rep)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.doc = doc
+	return r
+}
+
+type figureTarget struct {
+	block, kind, start string
+}
+
+func checkFigureTarget(t *testing.T, request any, want figureTarget) {
+	t.Helper()
+	data, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]jsontext.Value
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if string(fields["block"]) != strconv.Quote(want.block) || string(fields["kind"]) != strconv.Quote(want.kind) || string(fields["runStart"]) != want.start {
+		t.Fatalf("figure request %s, want owner %q, kind %q, runStart %q (empty means absent)", data, want.block, want.kind, want.start)
+	}
+}
+
+func TestNativeFigureSelectorsSurviveRetryAndExport(t *testing.T) {
+	withTranscript(t, assistantTurn("Before."), func(t *testing.T, h *harness) {
+		r := figureReplicaRow(t)
+		r.entry.Thread = h.key
+		tr := &Transcript{env: h.tr.env, palette: h.tr.palette}
+		tr.env.View = h.d.owner.View()
+		f := &frame{gtx: layout.Context{Ops: new(op.Ops), Metric: h.metric}, env: tr.env, row: r, column: 600}
+		var request any
+		tr.deps.Call = func(_ context.Context, _ client.Link, method string, params, _ any) error {
+			if method != rpc.MethodFigureRead {
+				t.Errorf("unexpected method %q", method)
+			}
+			request = params
+			return errNoDocumentRPC
+		}
+		render := func(b document.Block) any {
+			request = nil
+			tr.special(f, b)
+			h.wait()
+			tr.pollFigures()
+			return request
+		}
+		for i, want := range []figureTarget{
+			{"quoted", "svg", "0"},
+			{"quoted", "svg", "24"},
+			{"list", "math", "54"},
+			{"plain", "svg", ""},
+			{"display", "math", ""},
+		} {
+			b := r.doc.Block(i)
+			checkFigureTarget(t, render(b), want)
+			s := tr.figures[b.Key]
+			tr.retryFigure(s.key)
+			checkFigureTarget(t, render(b), want)
+			request = nil
+			export := figureRasterAt(tr.deps.Call, client.Link{}, s.params)
+			if err := export(io.Discard, 2); !errors.Is(err, errNoDocumentRPC) {
+				t.Fatalf("export error = %v", err)
+			}
+			checkFigureTarget(t, request, want)
+		}
+		for _, i := range []int{5, 6} {
+			if got := render(r.doc.Block(i)); got != nil {
+				t.Fatalf("unsealed leaf %d sent a figure request: %+v", i, got)
+			}
+		}
+	})
+}
 
 func figureDeps(t *testing.T, write func([]byte) error) Deps {
 	t.Helper()

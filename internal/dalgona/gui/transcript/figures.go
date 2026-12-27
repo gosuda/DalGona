@@ -144,9 +144,7 @@ func (t *Transcript) figure(f *frame, b document.Block) (layout.Dimensions, bool
 	if f.ref.Row > 0 {
 		return layout.Dimensions{}, s.png != nil && !s.showSource()
 	}
-	key, reply, settled := t.figureAsset(f, b, kind.String(), nil, false)
-	_, s.params = t.figureFetchKey(f, b, kind.String(), nil, false)
-	s.key = key
+	reply, settled := t.figureAsset(f, b, s, kind.String())
 	s.waiting = !settled
 	if settled {
 		applySettledFigureReply(s, reply)
@@ -614,9 +612,7 @@ func (t *Transcript) formulaFigureAsset(f *frame, b document.Block, s *figureSta
 	if b.Key.BlockID == "" {
 		return layout.Dimensions{}, false
 	}
-	key, reply, settled := t.figureAsset(f, b, "math", nil, true)
-	_, s.params = t.figureFetchKey(f, b, "math", nil, true)
-	s.key = key
+	reply, settled := t.figureAsset(f, b, s, "math")
 	s.waiting = !settled
 	if settled && reply.err == nil && reply.img != nil {
 		s.png, s.pngData, s.baseline, s.accessible, s.err = reply.img, reply.data, reply.baseline, reply.accessible, nil

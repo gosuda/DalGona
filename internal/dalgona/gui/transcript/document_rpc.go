@@ -139,11 +139,14 @@ func (t *Transcript) figureDark() bool {
 	return lum < 128
 }
 
-func (t *Transcript) figureFetchKey(f *frame, b document.Block, kind string, runStart *int, display bool) (string, figureReadParams) {
+func (t *Transcript) figureFetchKey(f *frame, b document.Block, kind string) (string, figureReadParams) {
+	display := b.Kind == document.KindMath
 	item := b.Key.Document.Item
 	at := -1
-	if runStart != nil {
-		at = *runStart
+	var runStart *int
+	if len(b.Containers) != 0 {
+		at = b.Key.Span.Start
+		runStart = new(at)
 	}
 	scale := f.gtx.Metric.PxPerDp
 	if scale <= 0 {
@@ -161,25 +164,24 @@ func (t *Transcript) figureFetchKey(f *frame, b document.Block, kind string, run
 	return key, params
 }
 
-func (t *Transcript) figureAsset(f *frame, b document.Block, kind string, runStart *int, display bool) (string, figureReply, bool) {
-	key, params := t.figureFetchKey(f, b, kind, runStart, display)
-	if t.figureResults != nil {
-		if reply, ok := t.figureResults[key]; ok {
-			return key, reply, true
-		}
+func (t *Transcript) figureAsset(f *frame, b document.Block, s *figureState, kind string) (figureReply, bool) {
+	key, params := t.figureFetchKey(f, b, kind)
+	s.key, s.params = key, params
+	if reply, ok := t.figureResults[key]; ok {
+		return reply, true
 	}
 	if t.deps.Call == nil {
-		return key, figureReply{err: errNoDocumentRPC}, true
+		return figureReply{err: errNoDocumentRPC}, true
 	}
 	link := t.linkFor(f.row.entry.Thread)
 	if link.Endpoint == "" {
-		return key, figureReply{}, false
+		return figureReply{}, false
 	}
 	if t.figureFetches == nil {
 		t.figureFetches = map[string]chan figureReply{}
 	}
 	if _, flying := t.figureFetches[key]; flying {
-		return key, figureReply{}, false
+		return figureReply{}, false
 	}
 	ch := make(chan figureReply, 1)
 	t.figureFetches[key] = ch
@@ -199,7 +201,7 @@ func (t *Transcript) figureAsset(f *frame, b document.Block, kind string, runSta
 			wake()
 		}
 	}()
-	return key, figureReply{}, false
+	return figureReply{}, false
 }
 
 func decodeFigurePNG(result figureReadResult) figureReply {
