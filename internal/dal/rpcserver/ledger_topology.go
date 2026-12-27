@@ -70,7 +70,7 @@ func (s *server) undoFiles(ctx context.Context, params jsontext.Value) (jsontext
 	if err != nil {
 		return nil, err
 	}
-	res, err := thread.UndoFiles(ctx, p.DryRun)
+	res, err := thread.UndoFiles(ctx, p.ExpectedTurnID, p.DryRun)
 	if err != nil {
 		coded, ok := errors.AsType[*rpc.RPCError](undoFilesError(err, p.ThreadID))
 		if !ok {
@@ -88,7 +88,7 @@ func (s *server) undoFiles(ctx context.Context, params jsontext.Value) (jsontext
 		if maskErr != nil {
 			path = "[redacted]"
 		}
-		entries = append(entries, rpc.UndoFileEntry{Path: path, RestoredSHA: entry.RestoredSHA})
+		entries = append(entries, rpc.UndoFileEntry{Path: path, RestoredSHA: entry.RestoredSHA, DefaultMode: entry.DefaultMode})
 	}
 	return rpc.Marshal(rpc.UndoFilesResult{TurnID: res.TurnID, Files: entries})
 }
@@ -100,6 +100,8 @@ func decodeUndoFilesParams(params jsontext.Value) (rpc.UndoFilesParams, error) {
 		switch name {
 		case "threadId":
 			p.ThreadID, readErr = rpc.ReadString(d)
+		case "expectedTurnId":
+			p.ExpectedTurnID, readErr = rpc.ReadString(d)
 		case "dryRun":
 			p.DryRun, readErr = rpc.ReadBool(d)
 		default:
@@ -116,7 +118,10 @@ func undoFilesError(err error, threadID string) error {
 		errors.Is(err, agent.ErrUndoExecRan),
 		errors.Is(err, agent.ErrUndoFileDrift),
 		errors.Is(err, agent.ErrUndoMissingPreImage),
-		errors.Is(err, agent.ErrUndoUnsafePath):
+		errors.Is(err, agent.ErrUndoUnsafePath),
+		errors.Is(err, agent.ErrUndoTurnMismatch),
+		errors.Is(err, agent.ErrUndoHistoryGap),
+		errors.Is(err, agent.ErrUndoUncertainOutcome):
 		return invalidRequest(err.Error())
 	}
 	return hostError(err, threadID, "")
@@ -428,6 +433,7 @@ func compileStandaloneRecipe(req recipeStandaloneReq) (scripthost.CompiledPlan, 
 	}
 	input.Recipe = name
 	input.Source = src
+	input.ExplicitSource = true
 	return scripthost.Compile(input)
 }
 

@@ -74,6 +74,7 @@ type Thread struct {
 	effortSlot     chan struct{}
 	mailMu         sync.Mutex
 	output         outputRelay
+	onUndoAdmit    func()
 	skipped        *skippedCompaction
 	images         verifiedImages
 }
@@ -89,6 +90,8 @@ type actor struct {
 	activeDeltas       activeDeltas
 	busy               bool
 	undoing            bool
+	undoOwner          uint64
+	undoSeq            uint64
 	closing            bool
 	cancel             context.CancelCauseFunc
 	approvals          map[string]*pendingApproval

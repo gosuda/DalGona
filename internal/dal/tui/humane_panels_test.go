@@ -483,7 +483,7 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	caller := &humaneCaller{
 		undoDry: rpc.UndoFilesResult{
 			TurnID: "turn-7",
-			Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456"}},
+			Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456", DefaultMode: true}},
 		},
 		undoRun: rpc.UndoFilesResult{
 			TurnID: "turn-7",
@@ -497,7 +497,7 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	if m.confirm == nil || m.confirm.kind != confirmUndoFiles {
 		t.Fatalf("expected undo-files confirm panel, got %#v", m.confirm)
 	}
-	assertContains(t, dockText(m), "Restore 1 file from last turn?", "main.go · deadbeef")
+	assertContains(t, dockText(m), "Restore 1 file from last turn?", "main.go · deadbeef · mode 0644 (default)")
 
 	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
 	if m.confirm == nil || cmd != nil {
@@ -511,6 +511,9 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	}
 	if !strings.Contains(m.notice, "Restored 1 file from turn turn-7") {
 		t.Fatalf("notice = %q, want Restored 1 file from turn turn-7", m.notice)
+	}
+	if got := caller.calls[len(caller.calls)-1].params.(rpc.UndoFilesParams); got.ExpectedTurnID != "turn-7" || got.DryRun {
+		t.Fatalf("undo apply params = %+v, want ExpectedTurnID=turn-7 DryRun=false", got)
 	}
 }
 

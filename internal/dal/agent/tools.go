@@ -606,7 +606,7 @@ func (w *worker) maskStartedArgs(p *prepared) (jsontext.Value, error) {
 }
 
 func (w *worker) startedFileChange(file tool.FileChange) (event.FileChange, error) {
-	change := event.FileChange{Path: file.Path, PreSHA: file.PreSHA, PostSHA: file.PostSHA}
+	change := event.FileChange{Path: file.Path, PreSHA: file.PreSHA, PostSHA: file.PostSHA, PreMode: uint32(file.PreMode.Perm())}
 	if file.PreSHA != "" {
 		ref, err := w.t.host.maskedBlob(file.Pre)
 		if err != nil {
@@ -668,7 +668,7 @@ func (w *worker) started(p *prepared, files []tool.FileChange) (event.ToolStarte
 }
 
 func repairArgs(spec tool.Spec, raw jsontext.Value) (jsontext.Value, int, string) {
-	if spec.Freeform || len(spec.Schema) == 0 || spec.Name == asktool.Name {
+	if spec.Freeform || len(spec.Schema) == 0 || spec.Name == asktool.Name || spec.Name == "rewrite" {
 		return raw, 0, ""
 	}
 	repaired, count, err := tool.Repair(spec.Schema, raw)
