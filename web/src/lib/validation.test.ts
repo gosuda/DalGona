@@ -1110,6 +1110,29 @@ describe("humane panel response parsers", () => {
 			turnId: "",
 			files: [{ path: "a.go", restoredSha: "deadbeef" }],
 		});
+		expect(
+			parseUndoFilesResponse({
+				turnId: "turn-1",
+				files: [
+					{
+						path: "a.go",
+						restoredSha: "deadbeef",
+						restoredMode: "0600",
+						modeFallback: true,
+					},
+				],
+			}),
+		).toEqual({
+			turnId: "turn-1",
+			files: [
+				{
+					path: "a.go",
+					restoredSha: "deadbeef",
+					restoredMode: "0600",
+					modeFallback: true,
+				},
+			],
+		});
 
 		expect(
 			parseHandoffResponse({ newThreadId: "t-2", brief: "Carry on" }),

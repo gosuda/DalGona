@@ -110,7 +110,41 @@ func TestUndoFilesNegativeControl4RefusesWhenExecRan(t *testing.T) {
 	}
 }
 
-func TestUndoFilesFailsClosedWhenPreBlobWasSecretMasked(t *testing.T) {
+func TestUndoFilesRestoresDeletedExecutableMode(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, withApproval(config.ApprovalYolo))
+	path := filepath.Join(h.cwd, "script.sh")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h.model.push(
+		calls(call{id: "p1", name: "patch", args: `{"changes":[{"path":"script.sh","delete":true}]}`}),
+		text("deleted"),
+	)
+	thread := h.start()
+	h.submit(thread, "delete script")
+	h.waitIdle(thread)
+
+	preview, err := thread.UndoFiles(t.Context(), true)
+	if err != nil {
+		t.Fatalf("UndoFiles preview: %v", err)
+	}
+	if len(preview.Files) != 1 || preview.Files[0].RestoredMode != "0755" || preview.Files[0].ModeFallback {
+		t.Fatalf("preview mode = %+v, want 0755 without fallback", preview.Files)
+	}
+	if _, applyErr := thread.UndoFiles(t.Context(), false); applyErr != nil {
+		t.Fatalf("UndoFiles: %v", applyErr)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("restored script: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o755 {
+		t.Fatalf("restored mode = %o, want 755", got)
+	}
+}
+
+func TestUndoFilesRestoresAvailableMaskedPreBlob(t *testing.T) {
 	t.Parallel()
 	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`secret-[a-z0-9]{8}`})
 	if err != nil {
@@ -125,6 +159,39 @@ func TestUndoFilesFailsClosedWhenPreBlobWasSecretMasked(t *testing.T) {
 	thread := h.start()
 	h.submit(thread, "edit secret file")
 	h.waitIdle(thread)
+
+	if _, err = thread.UndoFiles(t.Context(), false); err != nil {
+		t.Fatalf("UndoFiles: %v", err)
+	}
+	if got := mustReadDisk(t, filepath.Join(h.cwd, "cfg.txt")); got != "token=secret-abcd1234\nline=old\n" {
+		t.Fatalf("cfg.txt restored content = %q", got)
+	}
+}
+
+func TestUndoFilesFailsClosedWhenMaskedPreBlobMappingIsMissing(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{`secret-[a-z0-9]{8}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, withApproval(config.ApprovalYolo), func(h *harness) { h.cfg.Auth = store })
+	h.write("cfg.txt", "token=secret-abcd1234\nline=old\n")
+	h.model.push(
+		calls(call{id: "p1", name: "patch", args: patchArgs("cfg.txt", [2]string{"line=old", "line=new"})}),
+		text("updated"),
+	)
+	thread := h.start()
+	h.submit(thread, "edit secret file")
+	h.waitIdle(thread)
+	if removeErr := os.Remove(filepath.Join(home, "secrets.json")); removeErr != nil {
+		t.Fatalf("remove secrets.json: %v", removeErr)
+	}
+	reloaded, err := auth.NewWithPatterns(t.Context(), home, []string{`secret-[a-z0-9]{8}`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.host.cfg.Auth = reloaded
 
 	_, err = thread.UndoFiles(t.Context(), false)
 	if !errors.Is(err, ErrUndoMissingPreImage) {

@@ -1123,10 +1123,14 @@ describe("Session humane-harness RPC integration", () => {
 		const resumeBeforeApply = called.filter(
 			(entry) => entry.method === "thread/resume",
 		).length;
-		await session.undoFiles(false);
+		await session.undoFiles(false, dryRun.turnId);
 		expect(
 			called.filter((entry) => entry.method === "thread/resume").length,
 		).toBe(resumeBeforeApply + 1);
+		expect(
+			called.findLast((entry) => entry.method === "dalgona/thread/undoFiles")
+				?.params,
+		).toEqual({ threadId: "t1", turnId: "turn-0" });
 
 		failUndo = true;
 		await expect(session.undoFiles(true)).rejects.toThrow("undo failed");

@@ -51,6 +51,30 @@ function sessionWithRequestElsewhere(): Session {
 	return session;
 }
 
+describe("focus and comfort integration", () => {
+	afterEach(() => {
+		cleanup();
+		localStorage.clear();
+		document.documentElement.removeAttribute("data-high-contrast");
+		document.documentElement.removeAttribute("data-reading-scale");
+	});
+
+	test("mounts the comfort controls and applies sensory root attributes", async () => {
+		render(App, { props: { session: sessionWithRequestElsewhere() } });
+		expect(
+			screen.getByRole("button", { name: "Focus & comfort" }),
+		).toBeDefined();
+		expect(document.documentElement.getAttribute("data-reading-scale")).toBe(
+			"standard",
+		);
+		const user = userEvent.setup();
+		await user.click(screen.getByRole("button", { name: "High contrast" }));
+		expect(document.documentElement.getAttribute("data-high-contrast")).toBe(
+			"true",
+		);
+	});
+});
+
 describe("requests elsewhere", () => {
 	afterEach(() => {
 		cleanup();
@@ -2881,6 +2905,30 @@ describe("collapsible sidebar, mobile drawer, and subagent attention bubbling", 
 		expect(actions.textContent).toContain("Online.");
 		expect(dock?.querySelector(".notices[role=alert]")).toBe(alert);
 		expect(dock?.querySelector(".notices[role=status]")).toBe(status);
+		session.stop();
+	});
+
+	test("keeps compact focus controls inside More and out of reading flow", async () => {
+		vi.stubGlobal("matchMedia", (query: string) => ({
+			matches: query === "(max-width: 52rem)",
+			media: query,
+			addEventListener: () => undefined,
+			removeEventListener: () => undefined,
+		}));
+		const { session } = connectedSession();
+		const { container } = render(App, { props: { session } });
+		const more = screen.getByRole("button", { name: "More" });
+		const actions = document.getElementById(
+			more.getAttribute("popovertarget") ?? "",
+		);
+		if (!actions) throw new Error("Missing More popover");
+		expect(
+			within(actions).getByRole("button", { name: "Focus & comfort" }),
+		).toBeDefined();
+		const docks = [...container.querySelectorAll(".focus-dock")];
+		expect(docks).toHaveLength(1);
+		expect(actions.contains(docks[0] ?? null)).toBe(true);
+		expect(container.querySelector("main > .focus-dock")).toBeNull();
 		session.stop();
 	});
 

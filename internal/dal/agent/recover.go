@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
@@ -384,6 +385,11 @@ func (w *worker) writeRestored(ctx context.Context, file event.FileChange, data 
 		return nil
 	}
 	mode := fs.FileMode(0o644)
+	if file.PreMode != "" {
+		if value, err := strconv.ParseUint(file.PreMode, 8, 32); err == nil {
+			mode = fs.FileMode(value)
+		}
+	}
 	if info, statErr := w.t.runner.Stat(ctx, path); statErr == nil {
 		mode = info.Mode.Perm()
 	} else if !errors.Is(statErr, fs.ErrNotExist) {

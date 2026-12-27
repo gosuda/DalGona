@@ -390,18 +390,26 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 		const session = fakeSession();
 		const undoSpy = vi.spyOn(session, "undoFiles").mockResolvedValue({
 			turnId: "turn-7",
-			files: [{ path: "src/main.go", restoredSha: "1234567890abcdef" }],
+			files: [
+				{
+					path: "src/main.go",
+					restoredSha: "1234567890abcdef",
+					restoredMode: "0600",
+					modeFallback: true,
+				},
+			],
 		});
 
 		render(UndoFilesPanel, { props: { session, open: true } });
 		expect(await screen.findByText("src/main.go")).toBeTruthy();
 		expect(undoSpy).toHaveBeenCalledExactlyOnceWith(true);
+		expect(screen.getByText("mode 0600 (original mode missing)")).toBeTruthy();
 
 		await fireEvent.click(
 			screen.getByRole("button", { name: "Restore files" }),
 		);
 		await waitFor(() => {
-			expect(undoSpy).toHaveBeenCalledWith(false);
+			expect(undoSpy).toHaveBeenCalledWith(false, "turn-7");
 		});
 	});
 
