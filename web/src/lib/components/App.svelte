@@ -996,6 +996,13 @@ function onWindowKeydown(event: KeyboardEvent): void {
 		{/if}
 	{/snippet}
 
+	{#snippet focusComfort()}
+		<FocusComfortBar
+			{comfort}
+			onPromoteThought={(text) => session.insertIntoComposer(text)}
+		/>
+	{/snippet}
+
 	<main id="main-content" class="workspace" inert={drawerOpen}>
 		<header class="thread-head frosted-chrome" bind:offsetHeight={headerHeight}>
 			{#snippet heading()}
@@ -1072,6 +1079,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 						{@render noticeStack(true)}
 					{/if}
 					{@render actions()}
+					{@render focusComfort()}
 					{@render parentNavigation()}
 					{@render agents()}
 					{#if shortViewport.current}
@@ -1104,10 +1112,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 
 		{#if fileReturn}<button type="button" class="quiet" onclick={backToFiles}>Back to changed files</button>{/if}
 		{#if !narrowViewport.current}{@render parentNavigation()}{/if}
-		<FocusComfortBar
-			{comfort}
-			onPromoteThought={(text) => session.insertIntoComposer(text)}
-		/>
+		{#if !narrowViewport.current}{@render focusComfort()}{/if}
 
 		<div class="workspace-body" class:files-open={filesPresented}>
 			<Transcript

@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,8 +67,11 @@ func assertEmptyStarFileRefused(t *testing.T, home, work, name, content string) 
 func TestDalRunBareBuiltinsVersusSameNamedCustomFiles(t *testing.T) {
 	home, work := setupDalRecipeEnv(t)
 	var executed []string
+	var executedMu sync.Mutex
 	withDalRunWorker(t, func(_ context.Context, in scripthost.WorkerInput) (scripthost.WorkerOutput, error) {
+		executedMu.Lock()
 		executed = append(executed, in.Node.ID)
+		executedMu.Unlock()
 		if in.Node.ID == "plan" {
 			return scripthost.WorkerOutput{Text: `{"slices":[{"id":"s1","prompt":"do s1"}]}`}, nil
 		}
