@@ -2499,12 +2499,11 @@ export function parseUndoFilesResponse(value: unknown): UndoFilesResult {
 	if (!Array.isArray(rawFiles)) fail(label);
 	const files: UndoFileEntry[] = rawFiles.map((entry) => {
 		const row = object(entry, label);
-		const restoredMode = optStrictString(row, "restoredMode", label);
+		const defaultMode = optBool(row, "defaultMode", label);
 		return {
 			path: requiredString(row, "path", label),
 			restoredSha: requiredString(row, "restoredSha", label),
-			...(restoredMode === undefined ? {} : { restoredMode }),
-			...(row["modeFallback"] === true ? { modeFallback: true } : {}),
+			...(defaultMode === undefined ? {} : { defaultMode }),
 		};
 	});
 	return {
