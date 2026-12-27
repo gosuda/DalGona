@@ -14,12 +14,14 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gioui.org/layout"
 	"gioui.org/op"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/marksani"
 )
@@ -128,6 +130,150 @@ func TestNativeFigureSelectorsSurviveRetryAndExport(t *testing.T) {
 				t.Fatalf("unsealed leaf %d sent a figure request: %+v", i, got)
 			}
 		}
+	})
+}
+
+func blockFigureSource(t *testing.T, h *harness, button string) (context.Context, func()) {
+	t.Helper()
+	gate := make(chan struct{})
+	entered := make(chan context.Context, 1)
+	call := h.tr.deps.Call
+	h.tr.deps.Call = func(ctx context.Context, link client.Link, method string, params, result any) error {
+		if method == rpc.MethodDocumentSource {
+			select {
+			case entered <- ctx:
+			default:
+			}
+			guard, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			if err := awaitTranscriptGate(guard, gate); err != nil {
+				return err
+			}
+		}
+		return call(ctx, link, method, params, result)
+	}
+	h.click(button)
+	h.wait()
+	select {
+	case ctx := <-entered:
+		if _, ok := ctx.Deadline(); !ok || ctx.Err() != nil {
+			t.Fatalf("%s did not return with a live, deadline-bound source request: %v", button, ctx.Err())
+		}
+		return ctx, func() { close(gate) }
+	default:
+		t.Fatalf("%s did not start source paging", button)
+		return nil, nil
+	}
+}
+
+func expectNoFigureSource(t *testing.T, h *harness) {
+	t.Helper()
+	if mime, data, ok := h.router.WriteClipboard(); ok {
+		t.Fatalf("unexpected clipboard write of %q as %q", data, mime)
+	}
+}
+
+func TestFigureSourceCopyReturnsBeforePagingAndWritesOnceOnNextFrame(t *testing.T) {
+	for _, tc := range []struct {
+		button, turn, want, what string
+	}{
+		{"Copy source", zoomFigureTurn, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"40\"><rect width=\"400\" height=\"40\" fill=\"#204060\"/></svg>\n", messages.ReaderFigureSource("svg")},
+		{"Copy TeX", "$$\\frac{x}{2}  $$\n", "\\frac{x}{2}  ", "TeX source"},
+	} {
+		t.Run(tc.button, func(t *testing.T) {
+			withTranscriptDeps(t, "", mathDeps(t), assistantTurn(tc.turn), func(t *testing.T, h *harness) {
+				defer h.tr.Close()
+				woke := make(chan struct{}, 1)
+				h.tr.deps.Wake = func() {
+					select {
+					case woke <- struct{}{}:
+					default:
+					}
+				}
+				_, release := blockFigureSource(t, h, tc.button)
+				h.frame()
+				expectNoFigureSource(t, h)
+				release()
+				h.wait()
+				select {
+				case <-woke:
+				default:
+					t.Fatal("the completed source did not request a frame")
+				}
+				expectNoFigureSource(t, h)
+				h.frame()
+				assertActionClipboard(t, h, tc.want)
+				if h.tr.notice != messages.ReaderCopiedSource(tc.what) {
+					t.Fatalf("copy notice = %q", h.tr.notice)
+				}
+				h.frame()
+				expectNoFigureSource(t, h)
+			})
+		})
+	}
+}
+
+func TestFigureSourceCopyCancelsOnRevisionChangeOrClose(t *testing.T) {
+	for _, action := range []string{"revision", "close"} {
+		t.Run(action, func(t *testing.T) {
+			withTranscript(t, assistantTurn(zoomFigureTurn), func(t *testing.T, h *harness) {
+				defer h.tr.Close()
+				ctx, release := blockFigureSource(t, h, "Copy source")
+				if action == "close" {
+					h.tr.Close()
+				} else {
+					turn := h.d.turns[0]
+					item := turn.Items[0]
+					item.ItemRevision += "-updated"
+					h.d.event(h.key.Thread, "item/completed", map[string]any{"turnId": turn.TurnID, "item": item})
+					h.frame()
+				}
+				if !errors.Is(ctx.Err(), context.Canceled) {
+					t.Fatalf("%s left source paging active: %v", action, ctx.Err())
+				}
+				release()
+				h.wait()
+				if action != "close" {
+					h.frame()
+				}
+				expectNoFigureSource(t, h)
+			})
+		})
+	}
+}
+
+func TestFigureSourceCopyDiscardsCompletedSourceAfterThreadSwitch(t *testing.T) {
+	withTranscript(t, assistantTurn(zoomFigureTurn), func(t *testing.T, h *harness) {
+		defer h.tr.Close()
+		_, release := blockFigureSource(t, h, "Copy source")
+		release()
+		h.wait()
+		original := h.key
+		h.key.Thread = "closed-thread"
+		h.frame()
+		h.key = original
+		h.frame()
+		expectNoFigureSource(t, h)
+	})
+}
+
+func TestFailedFigureSourceCopyReportsErrorWithoutWriting(t *testing.T) {
+	withTranscript(t, assistantTurn(zoomFigureTurn), func(t *testing.T, h *harness) {
+		defer h.tr.Close()
+		call := h.tr.deps.Call
+		h.tr.deps.Call = func(ctx context.Context, link client.Link, method string, params, result any) error {
+			if method == rpc.MethodDocumentSource {
+				return errNoDocumentRPC
+			}
+			return call(ctx, link, method, params, result)
+		}
+		_, release := blockFigureSource(t, h, "Copy source")
+		release()
+		h.frame()
+		if h.tr.notice != messages.ReaderCopyFailed(errNoDocumentRPC.Error()) {
+			t.Fatalf("source read failure reported %q", h.tr.notice)
+		}
+		expectNoFigureSource(t, h)
 	})
 }
 

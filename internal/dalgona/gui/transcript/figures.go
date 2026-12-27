@@ -9,6 +9,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	"gioui.org/f32"
 	"gioui.org/io/semantic"
@@ -532,19 +533,108 @@ func (t *Transcript) zoomButton(click *form.Control, name string, disabled bool,
 	})
 }
 
-func (t *Transcript) copySource(gtx layout.Context, f *frame, what string) {
-	doc := f.row.doc
-	var err error
-	if _, typed := doc.Typed(); typed {
-		err = doc.CopySourcePaged(context.Background(), t.pagerFor(f.row.entry.Thread), gtx.Source, f.ref.Block)
-	} else {
-		err = doc.CopySource(gtx.Source, f.ref.Block)
+const loadingFigureSource = "Loading source for copy."
+
+type pendingSourceCopy struct {
+	doc      *document.Document
+	revision string
+	link     client.Link
+	what     string
+	cancel   context.CancelFunc
+	done     <-chan sourceCopyResult
+}
+
+type sourceCopyResult struct {
+	text string
+	err  error
+}
+
+type sourceCopyBuffer struct {
+	text strings.Builder
+}
+
+func (b *sourceCopyBuffer) Write(data []byte) (int, error) {
+	return b.WriteString(string(data))
+}
+
+func (b *sourceCopyBuffer) WriteString(text string) (int, error) {
+	if len(text) > document.MaxCopyBytes-b.text.Len() {
+		return 0, platform.ErrTransferTooLarge
 	}
-	if err != nil {
-		t.notice = messages.ReaderCopyFailed(err.Error())
+	return b.text.WriteString(text)
+}
+
+func (t *Transcript) copySource(gtx layout.Context, f *frame, what string) {
+	t.cancelSourceCopy()
+	doc, block := f.row.doc, f.ref.Block
+	if _, typed := doc.Typed(); !typed {
+		if err := doc.CopySource(gtx.Source, block); err != nil {
+			t.notice = messages.ReaderCopyFailed(err.Error())
+			return
+		}
+		t.notice = messages.ReaderCopiedSource(what)
 		return
 	}
-	t.notice = messages.ReaderCopiedSource(what)
+	pager, ok := t.pagerFor(f.row.entry.Thread).(sourcePager)
+	if !ok {
+		t.notice = messages.ReaderCopyFailed(errResident.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	done := make(chan sourceCopyResult, 1)
+	t.pendingSourceCopy = &pendingSourceCopy{
+		doc: doc, revision: f.row.entry.Item.Header.ItemRevision, link: pager.link,
+		what: what, cancel: cancel, done: done,
+	}
+	t.notice = loadingFigureSource
+	wake := t.deps.Wake
+	go func() {
+		defer cancel()
+		var source sourceCopyBuffer
+		err := doc.WriteSourcePaged(ctx, pager, block, &source)
+		if ctx.Err() == context.Canceled {
+			return
+		}
+		if err == nil {
+			err = ctx.Err()
+		}
+		done <- sourceCopyResult{text: source.text.String(), err: err}
+		if wake != nil {
+			wake()
+		}
+	}()
+}
+
+func (t *Transcript) cancelSourceCopy() {
+	if pending := t.pendingSourceCopy; pending != nil {
+		t.pendingSourceCopy = nil
+		pending.cancel()
+		if t.notice == loadingFigureSource {
+			t.notice = ""
+		}
+	}
+}
+
+func (t *Transcript) finishSourceCopy(gtx layout.Context, p *pane) {
+	pending := t.pendingSourceCopy
+	if pending == nil {
+		return
+	}
+	r := p.rows[pending.doc.Identity()]
+	if r == nil || r.doc != pending.doc || r.entry.Item.Header.ItemRevision != pending.revision || t.linkFor(p.key) != pending.link {
+		t.cancelSourceCopy()
+		return
+	}
+	select {
+	case result := <-pending.done:
+		t.cancelSourceCopy()
+		if result.err != nil {
+			t.notice = messages.ReaderCopyFailed(result.err.Error())
+			return
+		}
+		t.copyExact(gtx, result.text, pending.what)
+	default:
+	}
 }
 
 func (t *Transcript) saveSource(f *frame, what, name string) {

@@ -43,37 +43,38 @@ type factKey struct {
 }
 
 type Transcript struct {
-	deps             Deps
-	loader           *loader
-	panes            map[state.ThreadKey]*pane
-	bound            state.ThreadKey
-	restoreReader    state.ThreadKey
-	facts            map[factKey]facts
-	geometry         *document.Cache[*document.RowLayout]
-	level            Level
-	focus            struct{ _ byte }
-	jump             form.Control
-	review           *reviewer
-	notice           string
-	feedback         noticeViewport
-	env              shell.Env
-	palette          theme.Palette
-	ctrl             control
-	waiting          map[document.Identity]bool
-	observed         map[document.Identity]callFact
-	figures          map[document.Key]*figureState
-	formulas         map[formulaKey]*gmath.Layout
-	figureFetches    map[string]chan figureReply
-	figureResults    map[string]figureReply
-	exports          exporter
-	linkMu           sync.Mutex
-	linkGen          uint64
-	pendingImageCopy *pendingImageCopy
-	linkPending      *linkResult
-	figureClock      uint64
-	pendingCopy      *pendingCopy
-	find             finder
-	eligiblePrepares int
+	deps              Deps
+	loader            *loader
+	panes             map[state.ThreadKey]*pane
+	bound             state.ThreadKey
+	restoreReader     state.ThreadKey
+	facts             map[factKey]facts
+	geometry          *document.Cache[*document.RowLayout]
+	level             Level
+	focus             struct{ _ byte }
+	jump              form.Control
+	review            *reviewer
+	notice            string
+	feedback          noticeViewport
+	env               shell.Env
+	palette           theme.Palette
+	ctrl              control
+	waiting           map[document.Identity]bool
+	observed          map[document.Identity]callFact
+	figures           map[document.Key]*figureState
+	formulas          map[formulaKey]*gmath.Layout
+	figureFetches     map[string]chan figureReply
+	figureResults     map[string]figureReply
+	exports           exporter
+	linkMu            sync.Mutex
+	linkGen           uint64
+	pendingImageCopy  *pendingImageCopy
+	pendingSourceCopy *pendingSourceCopy
+	linkPending       *linkResult
+	figureClock       uint64
+	pendingCopy       *pendingCopy
+	find              finder
+	eligiblePrepares  int
 }
 
 func New(deps Deps) *Transcript {
@@ -89,6 +90,7 @@ func New(deps Deps) *Transcript {
 }
 
 func (t *Transcript) Close() {
+	t.cancelSourceCopy()
 	t.exports.cancel()
 	for _, p := range t.panes {
 		for _, r := range p.rows {
@@ -214,6 +216,7 @@ func (t *Transcript) RestoreReader(key state.ThreadKey) {
 func (t *Transcript) leaveReaderThread() {
 	t.find.open, t.find.status = false, ""
 	t.cancelImageCopy()
+	t.cancelSourceCopy()
 	if previous := t.panes[t.env.Thread]; previous != nil {
 		if t.copyNeedsCachedRows(previous) {
 			t.pendingCopy = nil
@@ -291,6 +294,7 @@ func (t *Transcript) layoutLoading(gtx layout.Context, env shell.Env, tv *state.
 	defer t.drawFocusRing(gtx)
 	event.Op(gtx.Ops, &t.focus)
 	t.cancelImageCopy()
+	t.cancelSourceCopy()
 	if p != nil {
 		if t.restoreReader != p.key {
 			t.restoreReader = state.ThreadKey{}
@@ -359,6 +363,7 @@ func (t *Transcript) layoutTranscript(gtx layout.Context, env shell.Env, tv *sta
 	}
 	keepMatch := !covered && p.scrolled == 0
 	p.prepareRows(rows)
+	t.finishSourceCopy(gtx, p)
 	viewport, jump := t.layoutJump(gtx, p)
 	room, noticeCall := t.layoutNotice(gtx, viewport)
 	gtx.Constraints = layout.Exact(room)
@@ -971,6 +976,7 @@ func (t *Transcript) copySelection(gtx layout.Context, p *pane) {
 	if t.review.active() && t.review.running("copy") {
 		return
 	}
+	t.cancelSourceCopy()
 	if t.copySpilledSelection(gtx, p) {
 		return
 	}
