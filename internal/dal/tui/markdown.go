@@ -2,6 +2,7 @@ package tui
 
 import (
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -452,12 +453,14 @@ func (m *model) unknownBlockRows(block marksani.Block, width int) []string {
 	return m.wrapPlainLines(text, width)
 }
 
+const tableSeparator = " | "
+
 type tableCell struct {
 	text  string
 	align marksani.Alignment
 }
 
-func (m *model) tableRows(block marksani.Block, width int) []string {
+func tableGrid(block marksani.Block) [][]tableCell {
 	var grid [][]tableCell
 	for _, rowBlock := range block.Children {
 		var row []tableCell
@@ -471,13 +474,34 @@ func (m *model) tableRows(block marksani.Block, width int) []string {
 			grid = append(grid, row)
 		}
 	}
+	return grid
+}
+
+func (m *model) tableRows(block marksani.Block, width int) []string {
+	grid := tableGrid(block)
 	if len(grid) == 0 {
 		return m.unknownBlockRows(block, width)
 	}
 	widths := m.tableWidths(grid, width)
 	out := make([]string, 0, len(grid))
-	for i, row := range grid {
-		out = append(out, m.tableRowText(row, widths, i == 0))
+	paint := m.screen.theme.paintBold
+	for _, row := range grid {
+		if widths != nil {
+			out = m.appendTableRow(out, row, widths, paint)
+		} else {
+			out = m.appendStackedCells(out, row, width, paint)
+		}
+		paint = m.screen.theme.paint
+	}
+	return out
+}
+
+func (m *model) appendStackedCells(out []string, row []tableCell, width int, paint func(role, string) string) []string {
+	for i := range row {
+		if i > 0 {
+			out = append(out, m.subtleText("|"))
+		}
+		out = m.appendTableRow(out, row[i:i+1], []int{width}, paint)
 	}
 	return out
 }
@@ -501,25 +525,49 @@ func (m *model) tableWidths(grid [][]tableCell, width int) []int {
 			widths[i] = max(widths[i], m.screen.cells(cell.text))
 		}
 	}
-	available := max(cols, width-(cols-1)*3)
-	for total(widths) > available {
-		widest := widestColumn(widths)
-		if widest < 0 {
-			break
-		}
-		widths[widest]--
+	available := width - (cols-1)*len(tableSeparator)
+	if total(widths) <= available {
+		return widths
 	}
-	return widths
+	minimum := make([]int, cols)
+	for _, row := range grid {
+		for i, cell := range row {
+			for text := cell.text; text != ""; {
+				seq, cells := m.screen.step(text)
+				minimum[i] = max(minimum[i], cells)
+				text = text[len(seq):]
+			}
+		}
+	}
+	return fitTableWidths(widths, minimum, available)
 }
 
-func widestColumn(widths []int) int {
-	widest := -1
+func fitTableWidths(widths, minimum []int, available int) []int {
+	if total(minimum) > available {
+		return nil
+	}
+	limit := sort.Search(available+1, func(limit int) bool {
+		used := 0
+		for i, w := range widths {
+			used += max(minimum[i], min(w, limit))
+		}
+		return used >= available
+	})
+	excess := -available
 	for i, w := range widths {
-		if w > 3 && (widest < 0 || w > widths[widest]) {
-			widest = i
+		widths[i] = max(minimum[i], min(w, limit))
+		excess += widths[i]
+	}
+	for i, w := range widths {
+		if excess == 0 {
+			break
+		}
+		if w == limit && w > minimum[i] {
+			widths[i]--
+			excess--
 		}
 	}
-	return widest
+	return widths
 }
 
 func total(values []int) int {
@@ -530,24 +578,37 @@ func total(values []int) int {
 	return sum
 }
 
-func (m *model) tableRowText(row []tableCell, widths []int, header bool) string {
-	parts := make([]string, 0, len(widths))
+func (m *model) appendTableRow(out []string, row []tableCell, widths []int, paint func(role, string) string) []string {
+	lines := make([][]string, len(row))
+	height := 0
 	for i, w := range widths {
-		text := ""
-		var align marksani.Alignment
-		if i < len(row) {
-			text = m.screen.clip(row[i].text, w, "").text
-			align = row[i].align
+		if i >= len(row) {
+			break
 		}
-		styled := m.padTableText(text, w, align)
-		if header {
-			styled = m.screen.theme.paintBold(roleText, styled)
+		text := row[i].text
+		w = max(1, w)
+		if w < len("<U+0000>") && strings.Contains(text, "<U+") {
+			lines[i] = m.screen.wrapLine(text, w, plainSpace)
 		} else {
-			styled = m.screen.theme.paint(roleText, styled)
+			lines[i] = m.screen.wrap(text, w)
 		}
-		parts = append(parts, styled)
+		height = max(height, len(lines[i]))
 	}
-	return trimRowEnd(strings.Join(parts, m.subtleText(" | ")))
+	separator := m.subtleText(tableSeparator)
+	parts := make([]string, len(widths))
+	for line := range height {
+		for i, w := range widths {
+			text := ""
+			var align marksani.Alignment
+			if i < len(row) && line < len(lines[i]) {
+				text = lines[i][line]
+				align = row[i].align
+			}
+			parts[i] = paint(roleText, m.padTableText(text, w, align))
+		}
+		out = append(out, trimRowEnd(strings.Join(parts, separator)))
+	}
+	return out
 }
 
 func (m *model) padTableText(text string, width int, align marksani.Alignment) string {

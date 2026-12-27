@@ -71,6 +71,96 @@ func assertGutterBlock(t *testing.T, label string, rows []string, word string, w
 	}
 }
 
+func TestAnswerTableWrapsHeaderAndDataInTheirColumns(t *testing.T) {
+	t.Parallel()
+	answer := "| HeaderTAIL | Notes |\n|:---|---:|\n| abcdefghijklEND | red green blue |\n| x | ok |\n| | |\n| last | done |\n"
+	for _, colour := range []bool{false, true} {
+		rows := assertAnswerTable(t, answerBlocks(t, answer, colour, 18), 18, []string{
+			"  Header |  Notes",
+			"  TAIL   |",
+			"  abcdef |    red",
+			"  ghijkl |  green",
+			"  END    |   blue",
+			"  x      |     ok",
+			"         |",
+			"  last   |   done",
+		})
+		for _, row := range rows[:2] {
+			if !strings.Contains(row, "\x1b[1;") && !strings.Contains(row, "\x1b[1m") {
+				t.Fatalf("colour %v: header lost bold styling: %q", colour, row)
+			}
+		}
+	}
+}
+
+func TestAnswerTableWrapsWideGraphemesBesideShortCells(t *testing.T) {
+	t.Parallel()
+	answer := "| ID | View |\n|---|:---:|\n| A | 山川森e\u0301河海空Z |\n| B | tail |\n"
+	assertAnswerTable(t, answerBlocks(t, answer, true, 15), 15, []string{
+		"  ID |  View",
+		"  A  | 山川森e\u0301",
+		"     | 河海空Z",
+		"  B  |  tail",
+	})
+}
+
+func TestAnswerTableStacksCellsWhenColumnsCannotFit(t *testing.T) {
+	t.Parallel()
+	answer := "| ID | Key |\n|---|---|\n| 山川森 | abcdefEND |\n| y | `<U+0001>` |\n| x | last |\n"
+	assertAnswerTable(t, answerBlocks(t, answer, false, 8), 8, []string{
+		"  ID", "  |", "  Key",
+		"  山川", "  森", "  |", "  abcde", "  fEND",
+		"  y", "  |", "  <U+00", "  01>",
+		"  x", "  |", "  last",
+	})
+}
+
+func TestAnswerTableKeepsLongPathInOrder(t *testing.T) {
+	t.Parallel()
+	const width = 17
+	path := strings.Repeat("a1b2c3d4", 512) + "/end"
+	answer := "| Key | Path |\n|---|---|\n| src | " + path + " |\n| dst | next |\n"
+	blocks := answerBlocks(t, answer, false, width)
+	if len(blocks) != 1 {
+		t.Fatalf("expected one table, got %d blocks", len(blocks))
+	}
+	rows := blocks[0]
+	assertGutterBlock(t, "long path", rows, "Key", width)
+	var got strings.Builder
+	for _, row := range rows[1 : len(rows)-1] {
+		left, right, ok := strings.Cut(ansi.Strip(row), "|")
+		if !ok {
+			t.Fatalf("missing path column in %q", row)
+		}
+		if strings.TrimSpace(left) == "dst" {
+			if got.String() != path || strings.TrimSpace(right) != "next" {
+				t.Fatalf("path or next row changed: %q, %q", got.String(), row)
+			}
+			return
+		}
+		got.WriteString(strings.TrimSpace(right))
+	}
+	t.Fatal("missing destination row after wrapped path")
+}
+
+func assertAnswerTable(t *testing.T, blocks [][]string, width int, want []string) []string {
+	t.Helper()
+	if len(blocks) != 1 {
+		t.Fatalf("width %d: expected one table, got %q", width, blocks)
+	}
+	rows := blocks[0]
+	assertGutterBlock(t, "table", rows, "", width)
+	if len(rows) != len(want)+1 {
+		t.Fatalf("width %d: got rows %q, want %q and a spacer", width, rows, want)
+	}
+	for i, line := range want {
+		if got := ansi.Strip(rows[i]); got != line {
+			t.Fatalf("width %d row %d: got %q, want %q", width, i, got, line)
+		}
+	}
+	return rows
+}
+
 func TestCodeBlockKeepsCodeAfterClosedBlockComment(t *testing.T) {
 	t.Parallel()
 	lines := []string{
