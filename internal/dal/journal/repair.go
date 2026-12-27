@@ -42,6 +42,10 @@ type scanState struct {
 	rebuild    bool
 }
 
+func (scan *scanState) unchanged() bool {
+	return scan.omitted == 0 && bytes.Equal(scan.orig, scan.rebuilt)
+}
+
 func (s *Store) missingFromReconciliation(sid string, row sessionRow) bool {
 	return row.headSeq > 0 && s.sessions[sid] == nil && validSessionID(sid)
 }
@@ -87,9 +91,9 @@ func (s *Store) reconcileAll() (bool, error) {
 		if !entry.IsDir() || !validSessionID(entry.Name()) {
 			continue
 		}
-		rebuilt, err := s.reconcileOne(entry.Name())
-		if err != nil {
-			return false, err
+		rebuilt, reconcileErr := s.reconcileOne(entry.Name())
+		if reconcileErr != nil {
+			return false, reconcileErr
 		}
 		needsRebuild = needsRebuild || rebuilt
 	}
@@ -129,7 +133,7 @@ func (s *Store) reconcileClean(sid string, si *sessIndex) (reconcileResult, bool
 	if err != nil || !clean {
 		return reconcileResult{}, false, err
 	}
-	if err := upsertSession(s.mirror, sid, string(SessionOK), verified.head.HeadSeq); err != nil {
+	if err = upsertSession(s.mirror, sid, string(SessionOK), verified.head.HeadSeq); err != nil {
 		return reconcileResult{}, false, err
 	}
 	return verified, true, nil
@@ -156,7 +160,7 @@ func (s *Store) verifyCleanJournalInfo(sid string, si *sessIndex) (cleanJournal,
 	if err != nil {
 		return cleanJournal{}, err
 	}
-	result, ok, err := scanCleanJournal(sid, file, si)
+	result, ok, err := scanCleanReader(sid, file, si)
 	if err != nil || !ok {
 		return cleanJournal{}, err
 	}
@@ -178,34 +182,29 @@ func (s *Store) openCleanJournal(sid string) (*os.File, bool, error) {
 	return file, false, nil
 }
 
-func scanCleanJournal(sid string, file *os.File, si *sessIndex) (reconcileResult, bool, error) {
-	empty := reconcileResult{}
-	reader := bufio.NewReaderSize(file, 64*1024)
+func scanCleanReader(sid string, r io.Reader, si *sessIndex) (reconcileResult, bool, error) {
+	reader := bufio.NewReaderSize(r, 64*1024)
 	var scratch []byte
 	prev := genesisPrev
 	var seq uint64
 	for {
 		line, readErr := readJournalLine(reader, &scratch)
-		if line.data != nil {
-			if !line.ended {
-				return empty, false, nil
-			}
-			seq++
-			next, ok := checkCleanLine(si, line.data, seq, prev)
-			if !ok {
-				return empty, false, nil
-			}
-			prev = next
+		if errors.Is(readErr, io.EOF) && line.data == nil {
+			return cleanResult(sid, si, seq, prev)
 		}
-		if readErr == nil {
-			continue
+		if errors.Is(readErr, errLineTooLong) || errors.Is(readErr, io.EOF) {
+			return reconcileResult{}, false, nil
 		}
-		if errors.Is(readErr, io.EOF) {
-			break
+		if readErr != nil {
+			return reconcileResult{}, false, fmt.Errorf("journal: read %s: %w", sid, readErr)
 		}
-		return empty, false, fmt.Errorf("journal: read %s: %w", sid, readErr)
+		seq++
+		next, ok := checkCleanLine(si, line.data, seq, prev)
+		if !ok {
+			return reconcileResult{}, false, nil
+		}
+		prev = next
 	}
-	return cleanResult(sid, si, seq, prev)
 }
 
 func cleanResult(sid string, si *sessIndex, seq uint64, prev string) (reconcileResult, bool, error) {
@@ -360,7 +359,7 @@ func persistRepairNeeded(scan *scanState, hasMarker bool) bool {
 	if scan.stopOff >= 0 || len(scan.mirrorFork) > 0 || (scan.damagedSeq > 0 && !hasMarker) {
 		return true
 	}
-	return (scan.changed || scan.damagedSeq > 0) && !bytes.Equal(scan.orig, scan.rebuilt)
+	return (scan.changed || scan.damagedSeq > 0) && !scan.unchanged()
 }
 
 func sessionHeadFromScan(sid string, scan *scanState) SessionHead {
@@ -401,7 +400,7 @@ func readBoundedJournal(source io.Reader) ([]byte, int64, error) {
 		if errors.Is(err, io.EOF) {
 			return kept, omitted, nil
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, errLineTooLong) {
 			return nil, 0, err
 		}
 	}
@@ -591,7 +590,7 @@ func (e *chainEvidence) addMirror(si *sessIndex, ceiling uint64, fetch rowFetche
 }
 
 func (e *chainEvidence) agrees(si *sessIndex, seq uint64) bool {
-	if e.repeat != noSeq || seq > uint64(len(e.prefix)) {
+	if e.repeat != noSeq || seq >= e.conflict || seq > uint64(len(e.prefix)) {
 		return false
 	}
 	hash, ok := si.hashes[seq]
@@ -819,7 +818,7 @@ func mirrorHashMismatch(si *sessIndex, emits []emitRec) bool {
 }
 
 func persistRebuiltJournal(dir string, scan *scanState) error {
-	if !scan.changed && scan.damagedSeq == 0 || bytes.Equal(scan.orig, scan.rebuilt) {
+	if (!scan.changed && scan.damagedSeq == 0) || scan.unchanged() {
 		return nil
 	}
 	if scan.torn {
@@ -889,7 +888,7 @@ func syncMarker(dir string, dirSync func(string) error) error {
 	if err != nil {
 		return fmt.Errorf("journal: open damaged marker: %w", err)
 	}
-	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+	if err = errors.Join(file.Sync(), file.Close()); err != nil {
 		return fmt.Errorf("journal: sync damaged marker: %w", err)
 	}
 	return dirSync(dir)
@@ -932,10 +931,10 @@ func truncateJournal(path string, size int) (retErr error) {
 		return err
 	}
 	defer func() { retErr = errors.Join(retErr, file.Close()) }()
-	if err := file.Truncate(int64(size)); err != nil {
+	if err = file.Truncate(int64(size)); err != nil {
 		return err
 	}
-	if err := file.Sync(); err != nil {
+	if err = file.Sync(); err != nil {
 		return err
 	}
 	return syncDir(filepath.Dir(path))
@@ -947,17 +946,14 @@ func writeQuarantine(dir, name string, source *io.SectionReader) (retErr error) 
 	if openErr != nil {
 		return openErr
 	}
+	if _, copyErr := io.CopyN(file, source, source.Size()); copyErr != nil {
+		return errors.Join(fmt.Errorf("journal: copy to %s: %w", path, copyErr), file.Close(), os.Remove(path))
+	}
 	defer func() {
 		retErr = errors.Join(retErr, file.Close())
 	}()
-	if _, copyErr := io.CopyN(file, source, source.Size()); copyErr != nil {
-		return fmt.Errorf("journal: copy to %s: %w", path, copyErr)
-	}
 	if syncErr := file.Sync(); syncErr != nil {
 		return syncErr
 	}
-	if dirErr := syncDir(dir); dirErr != nil {
-		return dirErr
-	}
-	return nil
+	return syncDir(dir)
 }

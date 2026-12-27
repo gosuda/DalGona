@@ -86,16 +86,20 @@ func (c *SpendCache) GetOrLoad(id string, headSeq uint64, load func() ([]event.S
 	}
 	records, err := load()
 	if err != nil {
+		if damage, ok := errors.AsType[*journal.DamageError](err); ok && damage.LineTooLong {
+			return SummarizeSessionEvents(records, headSeq), err
+		}
 		return nil, err
 	}
 	entry := SummarizeSessionEvents(records, headSeq)
-	if c != nil && headSeq != 0 && entry.headSeq == headSeq {
-		c.publish(id, entry)
-	}
+	c.publish(id, headSeq, entry)
 	return entry, nil
 }
 
-func (c *SpendCache) publish(id string, entry *CachedSessionSpend) {
+func (c *SpendCache) publish(id string, head uint64, entry *CachedSessionSpend) {
+	if c == nil || head == 0 || entry.headSeq != head {
+		return
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if current := c.sessions[id]; current == nil || current.headSeq < entry.headSeq {
@@ -221,9 +225,11 @@ func (a *spendAccumulator) countedInLineage(lineage string, usage spendUsageKey)
 		return false
 	}
 	key := spendMessageKey{lineage: lineage, usage: usage}
-	_, counted := a.counted[key]
+	if _, counted := a.counted[key]; counted {
+		return true
+	}
 	a.counted[key] = struct{}{}
-	return counted
+	return false
 }
 
 func (a *spendAccumulator) addCrossThreadItem(prov, bare string, usage event.Usage, micros int64, priced bool) {
@@ -342,8 +348,9 @@ func replayJournalSessionEvents(store *journal.Store, sessionID string) ([]event
 		return nil
 	})
 	if err != nil {
-		if _, damaged := errors.AsType[*journal.DamageError](err); !damaged {
-			return nil, fmt.Errorf("usage: replay %s: %w", sessionID, err)
+		damage, damaged := errors.AsType[*journal.DamageError](err)
+		if !damaged || damage.LineTooLong {
+			return records, fmt.Errorf("usage: replay %s: %w", sessionID, err)
 		}
 	}
 	return records, nil

@@ -11,6 +11,11 @@ import {
 	panelsRefusedWhileRunning,
 	slashCommands,
 } from "./commands";
+import {
+	clearLocalDraft,
+	loadLocalDraft,
+	saveLocalDraft,
+} from "./composer-power";
 import type { DeciderCheck, DeciderList } from "./decider";
 import {
 	copyDocumentSource as copyDocumentSourceText,
@@ -42,16 +47,19 @@ import {
 	emptyTranscript,
 	familyHeads,
 	forgetPatchChanges,
+	inheritSettledTurns,
+	isOlderUnseenTurnId,
 	itemKey,
 	itemsAwaitingApproval,
 	type KnownChildThreads,
 	keepPendingPatchChanges,
-	lastTurnStatus,
+	mergeTranscriptSnapshot,
 	type PatchChanges,
 	patchChangesFor,
 	recordPatchChanges,
 	recordThreadTurn,
 	reduceNotification,
+	settledTurnIds,
 	threadRootLookup,
 	transcriptForThread,
 } from "./reducer";
@@ -248,8 +256,16 @@ interface ThreadResult {
 }
 
 interface ThreadAction {
+	readonly generation: number;
 	readonly threadId: string;
 	readonly selection: number;
+}
+
+function notificationThreadId(notification: AppNotification): string | null {
+	if (notification.type === "threadStarted") {
+		return notification.thread.summary.id;
+	}
+	return "threadId" in notification ? notification.threadId : null;
 }
 
 const noQuestions: ReadonlyMap<string, QuestionFact> = new Map();
@@ -260,15 +276,16 @@ export interface CapturedOffer {
 	readonly changes: readonly FileChange[] | null;
 }
 
+export interface RecoveredDraft {
+	readonly id: number;
+	readonly threadId: string;
+	readonly text: string;
+	readonly attachments: Attachments;
+}
+
 interface ReplyFlight {
 	readonly threadId: string;
 	readonly observed: AppNotification[];
-}
-
-function hasEnded(thread: ThreadDetail, turnId: string): boolean {
-	return thread.turns.some(
-		(turn) => turn.id === turnId && turn.status !== "inProgress",
-	);
 }
 
 function startedUnlisted(
@@ -280,33 +297,6 @@ function startedUnlisted(
 			notification.type === "turnStarted" &&
 			!thread.turns.some((turn) => turn.id === notification.turn.id),
 	);
-}
-
-function reflectedIn(
-	thread: ThreadDetail,
-	snapshot: TranscriptState,
-	notification: AppNotification,
-): boolean {
-	switch (notification.type) {
-		case "turnStarted":
-		case "turnCompleted":
-			return hasEnded(thread, notification.turn.id);
-		case "error":
-			return hasEnded(thread, notification.turnId);
-		case "delta": {
-			const index = snapshot.itemIndex?.get(
-				itemKey(notification.turnId, notification.itemId),
-			);
-			const item = index === undefined ? undefined : snapshot.items[index];
-			return (
-				item !== undefined &&
-				(("text" in item && item.text !== "") ||
-					("output" in item && item.output !== ""))
-			);
-		}
-		default:
-			return false;
-	}
 }
 
 export class Session {
@@ -336,6 +326,7 @@ export class Session {
 	private panelGeneration = 0;
 	private noticeSeq = 0;
 	private insertSeq = 0;
+	private recoverySeq = 0;
 	private openCwd: string | null = $state(null);
 
 	private _transcript: TranscriptState = $state.raw(emptyTranscript(null));
@@ -424,6 +415,7 @@ export class Session {
 	private readonly entryFlights = new Map<string, ReplyFlight>();
 	private readonly entryBaselines = new Map<string, SeenTurn | undefined>();
 	private readonly outboxNoticeIds = new Map<string, number>();
+	private readonly outboxRecoveries = new Map<string, number>();
 	private outboxSending = false;
 	queuedFollowups: readonly string[] = $derived(
 		this.activeThreadId === null
@@ -440,6 +432,7 @@ export class Session {
 				),
 	);
 	sentTexts: readonly string[] = $state.raw([]);
+	recoveredDrafts: Readonly<Record<string, RecoveredDraft>> = $state.raw({});
 	loadingThreads: boolean = $state(false);
 	nextThreadCursor: string | null = $state(null);
 	loadingTranscript: boolean = $state(false);
@@ -609,7 +602,10 @@ export class Session {
 
 	private assignTranscript(next: TranscriptState, structural: boolean): void {
 		const previous = this._transcript;
-		this._transcript = next;
+		this._transcript =
+			next.threadId !== null && next.threadId === previous.threadId
+				? inheritSettledTurns(previous, next)
+				: next;
 		if (
 			structural &&
 			(next.threadId !== previous.threadId || next.items !== previous.items)
@@ -627,7 +623,11 @@ export class Session {
 			getState: () => this.connection,
 			setState: (state) => {
 				this.connection = state;
-				if (state === "disconnected") this.releaseQuestionDrafts();
+				if (state === "disconnected") {
+					this.retryWaits = {};
+					this.stopWaitingOutbox();
+					this.releaseQuestionDrafts();
+				}
 			},
 			setUserAgent: (userAgent) => {
 				this.userAgent = userAgent;
@@ -843,17 +843,72 @@ export class Session {
 		return this.activeThreadId === null ? null : this.openCwd;
 	}
 
+	recoveredDraft(
+		threadId: string | null = this.activeThreadId,
+	): RecoveredDraft | null {
+		if (threadId === null || !Object.hasOwn(this.recoveredDrafts, threadId)) {
+			return null;
+		}
+		return this.recoveredDrafts[threadId] ?? null;
+	}
+
+	consumeRecoveredDraft(threadId: string, id?: number): void {
+		if (!Object.hasOwn(this.recoveredDrafts, threadId)) return;
+		const current = this.recoveredDrafts[threadId];
+		if (current === undefined || (id !== undefined && current.id !== id)) {
+			return;
+		}
+		const { [threadId]: _, ...others } = this.recoveredDrafts;
+		this.recoveredDrafts = others;
+	}
+
+	private recoverDraft(entry: OutboxEntry): void {
+		const { threadId, operationId, text, attachments } = entry;
+		if (
+			this.recoveredDraft(threadId) !== null ||
+			loadLocalDraft(threadId) !== "" ||
+			(text === "" &&
+				attachments.texts.length === 0 &&
+				attachments.images.length === 0)
+		) {
+			return;
+		}
+		if (text !== "") saveLocalDraft(threadId, text);
+		const id = ++this.recoverySeq;
+		this.outboxRecoveries.set(operationId, id);
+		this.recoveredDrafts = {
+			...this.recoveredDrafts,
+			[threadId]: { id, threadId, text, attachments },
+		};
+	}
+
+	private clearRecoveredIfUnchanged(entry: OutboxEntry): void {
+		const { operationId, threadId, text } = entry;
+		const id = this.outboxRecoveries.get(operationId);
+		if (id === undefined) return;
+		this.outboxRecoveries.delete(operationId);
+		const current = this.recoveredDraft(threadId);
+		if (current !== null && current.id !== id) return;
+		const saved = loadLocalDraft(threadId);
+		if (saved !== "" && saved !== text) return;
+		if (saved !== "") clearLocalDraft(threadId);
+		this.consumeRecoveredDraft(threadId, id);
+	}
+
 	start(location: SessionLocation): void {
 		this.conn.start(location);
 	}
 
 	stop(): void {
 		this.conn.stop();
+		this.stopWaitingOutbox();
+		this.retryWaits = {};
 		this.releaseQuestionDrafts();
 	}
 
 	exit(): void {
 		this.conn.exit();
+		this.stopWaitingOutbox();
 		this.clearConnectionRequests();
 	}
 
@@ -865,6 +920,8 @@ export class Session {
 
 	private clearConnectionRequests(): void {
 		this.hasConnectionSnapshot = false;
+		this.loadingThreads = false;
+		this.retryWaits = {};
 		this.requests = [];
 		this.pinnedOffers.clear();
 		this.dispatchedOfferIds.clear();
@@ -1052,6 +1109,8 @@ export class Session {
 				{ threadId: action.threadId, lastTurnId },
 				parseThreadStartResponse,
 			);
+		if (action.generation !== this.conn.generation)
+			return this.refreshThreadList();
 		this.upsertThread(result.thread);
 		await this.finishThreadAction(action, result.thread.summary.id);
 	}
@@ -1088,18 +1147,22 @@ export class Session {
 
 	async setAdvisor(enabled: boolean): Promise<void> {
 		const threadId = this.requireThread();
+		const generation = this.conn.generation;
 		await this.conn
 			.requireClient()
 			.call("dalgona/advisor/set", { threadId, enabled }, parseVoidResponse);
-		await this.loadAdvisor(threadId);
+		if (generation !== this.conn.generation) return;
+		await this.loadAdvisor(threadId, generation);
 	}
 
 	async resetAdvisor(): Promise<void> {
 		const threadId = this.requireThread();
+		const generation = this.conn.generation;
 		await this.conn
 			.requireClient()
 			.call("dalgona/advisor/reset", { threadId }, parseVoidResponse);
-		await this.loadAdvisor(threadId);
+		if (generation !== this.conn.generation) return;
+		await this.loadAdvisor(threadId, generation);
 	}
 
 	async readMail(): Promise<MailStatus> {
@@ -1182,6 +1245,7 @@ export class Session {
 		await this.conn
 			.requireClient()
 			.call("dalgona/preset/set", params, parseVoidResponse);
+		if (generation !== this.conn.generation) return true;
 		await this.loadConfig(generation).catch(() => undefined);
 		await this.loadModels(generation).catch(() => undefined);
 		if (scope === "global") await this.loadSettings(generation);
@@ -1308,6 +1372,9 @@ export class Session {
 	}
 
 	async restoreUndoFiles(turnId: string): Promise<UndoFilesResult> {
+		if (turnId.trim() === "") {
+			throw new Error("The preview is missing a turn ID.");
+		}
 		const action = this.beginThreadAction();
 		const params: JsonValue = { threadId: action.threadId, turnId };
 		const result = await this.conn
@@ -1327,6 +1394,10 @@ export class Session {
 		const result = await this.conn
 			.requireClient()
 			.call("dalgona/thread/handoff", params, parseHandoffResponse);
+		if (action.generation !== this.conn.generation) {
+			await this.refreshThreadList();
+			return result;
+		}
 		this.unlistedHandoffs = [...this.unlistedHandoffs, result.newThreadId];
 		await this.refreshThreadList();
 		await this.finishThreadAction(action, result.newThreadId);
@@ -1335,6 +1406,7 @@ export class Session {
 
 	async readTopology(threadId?: string): Promise<TopologyReadResult> {
 		const target = threadId ?? this.requireThread();
+		const generation = this.conn.generation;
 		const result = await this.conn
 			.requireClient()
 			.call(
@@ -1342,7 +1414,9 @@ export class Session {
 				{ threadId: target },
 				parseTopologyReadResponse,
 			);
-		this.topologies = { ...this.topologies, [target]: result };
+		if (generation === this.conn.generation) {
+			this.topologies = { ...this.topologies, [target]: result };
+		}
 		return result;
 	}
 
@@ -1551,6 +1625,7 @@ export class Session {
 	private beginThreadAction(): ThreadAction {
 		return {
 			threadId: this.requireThread(),
+			generation: this.conn.generation,
 			selection: this.chosenSelection,
 		};
 	}
@@ -1559,7 +1634,11 @@ export class Session {
 		action: ThreadAction,
 		target: string = action.threadId,
 	): Promise<void> {
-		if (action.selection !== this.chosenSelection) return;
+		if (
+			action.generation !== this.conn.generation ||
+			action.selection !== this.chosenSelection
+		)
+			return;
 		if (this.openingOtherThan(action.threadId)) {
 			this.deferResult(action.threadId, target);
 			return;
@@ -1629,6 +1708,7 @@ export class Session {
 		threadId: string,
 		source: SelectionSource = "user",
 	): Promise<void> {
+		const generation = this.conn.generation;
 		const selection = this.beginSelection("resume", source);
 		const seenTurn = this.seenTurns[threadId];
 		const flight = this.trackReply(threadId);
@@ -1642,7 +1722,12 @@ export class Session {
 			const result = await this.conn
 				.requireClient()
 				.call("thread/resume", { threadId }, parseThreadStartResponse);
-			if (selection !== this.selectionGeneration) return;
+			if (
+				generation !== this.conn.generation ||
+				selection !== this.selectionGeneration
+			) {
+				return;
+			}
 			this.pendingResume = null;
 			this.upsertThread(result.thread);
 			if (threadId !== this.activeThreadId) {
@@ -1669,10 +1754,14 @@ export class Session {
 			if (source === "user" || source === "refresh") this.clearErrorsOnOpen();
 			this.threadStatus = result.status;
 			this.selectedModel = result.status.model || this.selectedModel;
-			void this.loadAdvisor(threadId);
+			void this.loadAdvisor(threadId, generation);
 			if (result.thread.turns.length === 0) {
-				await this.readThread(threadId, selection, flight.observed);
-				if (selection !== this.selectionGeneration) return;
+				await this.readThread(threadId, selection, generation, flight.observed);
+				if (
+					generation !== this.conn.generation ||
+					selection !== this.selectionGeneration
+				)
+					return;
 			}
 			const unlisted = startedUnlisted(result.thread, flight.observed);
 			this.effortPicks = withSeed(
@@ -1681,7 +1770,10 @@ export class Session {
 				unlisted ? null : result.turnEffort,
 			);
 		} catch (error) {
-			if (selection === this.selectionGeneration) {
+			if (
+				generation === this.conn.generation &&
+				selection === this.selectionGeneration
+			) {
 				this.reportFailure(
 					"Unable to open thread",
 					error,
@@ -1697,7 +1789,10 @@ export class Session {
 			}
 		} finally {
 			this.replyFlights.delete(flight);
-			if (selection === this.selectionGeneration) {
+			if (
+				generation === this.conn.generation &&
+				selection === this.selectionGeneration
+			) {
 				this.resuming = null;
 				this.loadingTranscript = false;
 				await this.resumePendingThread();
@@ -1708,6 +1803,7 @@ export class Session {
 
 	async createThread(): Promise<void> {
 		if (this.startingThread) return;
+		const generation = this.conn.generation;
 		const selection = this.beginSelection("start");
 		try {
 			const result = await this.conn
@@ -1717,7 +1813,12 @@ export class Session {
 					{ model: this.selectedModel || null },
 					parseThreadStartResponse,
 				);
-			if (selection !== this.selectionGeneration) return;
+			if (
+				generation !== this.conn.generation ||
+				selection !== this.selectionGeneration
+			) {
+				return;
+			}
 			this.pendingResume = null;
 			this.upsertThread(result.thread);
 			const threadId = result.thread.summary.id;
@@ -1740,9 +1841,12 @@ export class Session {
 			}
 			this.selectedModel = result.status.model || this.selectedModel;
 			this.clearErrorsOnOpen();
-			void this.loadAdvisor(result.thread.summary.id);
+			void this.loadAdvisor(result.thread.summary.id, generation);
 		} catch (error) {
-			if (selection === this.selectionGeneration) {
+			if (
+				generation === this.conn.generation &&
+				selection === this.selectionGeneration
+			) {
 				const detail =
 					error instanceof RpcError ? error.detail : errorMessage(error);
 				this.reportFailure(
@@ -1754,7 +1858,10 @@ export class Session {
 				);
 			}
 		} finally {
-			if (selection === this.selectionGeneration) {
+			if (
+				generation === this.conn.generation &&
+				selection === this.selectionGeneration
+			) {
 				this.startingThread = false;
 				await this.resumePendingThread();
 				await this.applyDeferredResult();
@@ -1841,6 +1948,25 @@ export class Session {
 		);
 	}
 
+	private stopWaitingOutbox(): void {
+		for (const entry of this.outbox) {
+			if (entry.state !== "waiting" || !entry.released) continue;
+			const { operationId } = entry;
+			if (entry.held) {
+				this.patchOutboxEntry(operationId, { released: false });
+				continue;
+			}
+			const flight = this.entryFlights.get(operationId);
+			if (flight !== undefined) this.replyFlights.delete(flight);
+			this.entryFlights.delete(operationId);
+			this.patchOutboxEntry(operationId, {
+				state: entry.operationIdSent === true ? "unknown" : "refused",
+			});
+			this.recoverDraft(entry);
+			this.settleOutboxWaiter(operationId, false);
+		}
+	}
+
 	private kickOutbox(): void {
 		if (this.outboxSending) return;
 		this.outboxSending = true;
@@ -1871,6 +1997,14 @@ export class Session {
 	private async dispatchOutboxEntry(operationId: string): Promise<void> {
 		const entry = this.outboxEntry(operationId);
 		if (entry === undefined || entry.state !== "waiting") return;
+		if (
+			entry.operationIdSent === true &&
+			entry.kind === "steer" &&
+			!this.steerableEntry(entry)
+		) {
+			this.refuseEndedSteer(entry);
+			return;
+		}
 		this.patchOutboxEntry(operationId, { state: "sending", held: false });
 		if (!this.entryBaselines.has(operationId)) {
 			this.entryBaselines.set(operationId, this.seenTurns[entry.threadId]);
@@ -1927,12 +2061,7 @@ export class Session {
 				return;
 			}
 			this.sentTexts = [...this.sentTexts, text];
-			this.finishDispatchedEntry(entry.operationId);
-			if (!isCurrent()) {
-				this.settleOutboxWaiter(entry.operationId, true);
-				return;
-			}
-			this.acceptedTurnSeq = submission;
+			this.finishDispatchedEntry(entry);
 			const seenNow = this.seenTurns[threadId];
 			const liveBoundary = flight.observed.some(
 				(notification) =>
@@ -1944,16 +2073,22 @@ export class Session {
 				seenNow !== undefined &&
 				seenNow.id !== result.turn.id &&
 				seenNow.id !== seenTurn?.id;
+			const started: AppNotification = {
+				type: "turnStarted",
+				threadId,
+				turn: result.turn,
+			};
+			if (!liveBoundary && !overtaken && this.resuming?.threadId === threadId) {
+				this.resuming.observed.push(started);
+			}
+			if (!isCurrent()) {
+				this.settleOutboxWaiter(entry.operationId, true);
+				return;
+			}
+			this.acceptedTurnSeq = submission;
 			if (!liveBoundary && !overtaken) {
-				const started: AppNotification = {
-					type: "turnStarted",
-					threadId,
-					turn: result.turn,
-				};
-				if (this.resuming?.threadId === threadId) {
-					this.resuming.observed.push(started);
-				}
 				this.transcript = reduceNotification(this.transcript, started);
+				this.clearRetryWaitOnProgress(started);
 				this.seenTurns = recordSeenTurn(this.seenTurns, threadId, result.turn);
 			} else if (!overtaken) {
 				this.seenTurns = recordRepliedTurn(
@@ -1989,7 +2124,9 @@ export class Session {
 		}
 	}
 
-	private finishDispatchedEntry(operationId: string): void {
+	private finishDispatchedEntry(entry: OutboxEntry): void {
+		const { operationId } = entry;
+		this.clearRecoveredIfUnchanged(entry);
 		this.outbox = withoutEntry(this.outbox, operationId);
 		this.dismissOutboxNotice(operationId);
 		this.entryBaselines.delete(operationId);
@@ -2015,6 +2152,7 @@ export class Session {
 			error.code !== -32016
 				? "refused"
 				: "unknown";
+		this.recoverDraft(entry);
 		this.patchOutboxEntry(entry.operationId, { state });
 		this.settleOutboxWaiter(entry.operationId, false);
 		if (generationChanged) return;
@@ -2029,12 +2167,29 @@ export class Session {
 		if (state === "unknown") void this.resolveOutboxEntry(entry.operationId);
 	}
 
+	private canActOnOutboxEntry(entry: OutboxEntry): boolean {
+		return (
+			entry.operationIdSent === true ||
+			(entry.threadId === this.activeThreadId &&
+				!this.openingOtherThan(entry.threadId))
+		);
+	}
+
 	private reportOutboxFailure(
 		operationId: string,
 		action: string,
 		error: unknown,
 		state: "refused" | "unknown",
 	): void {
+		const entry = this.outboxEntry(operationId);
+		if (entry === undefined) return;
+		if (!this.canActOnOutboxEntry(entry)) {
+			this.outboxNoticeIds.set(
+				operationId,
+				this.pushNotice("error", `${action}: ${errorSentence(error)}`),
+			);
+			return;
+		}
 		if (state === "refused") {
 			const id = this.pushNotice(
 				"error",
@@ -2042,22 +2197,58 @@ export class Session {
 				[
 					{
 						label: "Send as new message",
-						run: runOnce(() => this.sendOutboxAsNew(operationId)),
+						run: this.oncePerConnection(() =>
+							this.sendOutboxAsNew(operationId),
+						),
 					},
 					{
 						label: "Discard",
-						run: runOnce(() => this.discardOutboxEntry(operationId)),
+						run: this.oncePerConnection(() =>
+							this.discardOutboxEntry(operationId),
+						),
 					},
 				],
 			);
 			this.outboxNoticeIds.set(operationId, id);
 			return;
 		}
-		const id = this.reportTurnFailure(
-			action,
-			error,
-			() => void this.retryOutboxEntry(operationId),
-		);
+		this.offerOutboxCheck(entry, `${action}: ${errorSentence(error)}`);
+	}
+
+	private offerOutboxCheck(
+		entry: OutboxEntry,
+		text: string,
+		label = "Try again",
+	): void {
+		const { operationId } = entry;
+		const generation = this.conn.generation;
+		const run = runOnce(() => {
+			if (
+				this.connection !== "connected" ||
+				this.outboxNoticeIds.get(operationId) !== id ||
+				this.outboxEntry(operationId) !== entry
+			)
+				return;
+			if (
+				generation !== this.conn.generation &&
+				(entry.kind !== "steer" ||
+					entry.operationIdSent !== true ||
+					this.seenTurns[entry.threadId] === undefined)
+			)
+				return;
+			if (
+				entry.operationIdSent !== true &&
+				entry.kind === "steer" &&
+				!this.steerableEntry(entry)
+			)
+				return;
+			void this.retryOutboxEntry(operationId);
+		});
+		const id = this.pushNotice("error", text, [
+			this.connection === "connected"
+				? { label, run }
+				: this.conn.reconnectAction(),
+		]);
 		this.outboxNoticeIds.set(operationId, id);
 	}
 
@@ -2079,7 +2270,7 @@ export class Session {
 	async steerMessage(
 		text: string,
 		attachments: Attachments = NO_ATTACHMENTS,
-	): Promise<void> {
+	): Promise<boolean> {
 		const threadId = this.activeThreadId;
 		const turnId = this.transcript.turnId;
 		if (
@@ -2088,9 +2279,9 @@ export class Session {
 			turnId === null ||
 			turnId === ""
 		) {
-			return;
+			return false;
 		}
-		await this.enqueueSteer({
+		return this.enqueueSteer({
 			threadId,
 			turnId,
 			text,
@@ -2098,7 +2289,7 @@ export class Session {
 		});
 	}
 
-	private enqueueSteer(draft: SteerDraft): Promise<void> {
+	private enqueueSteer(draft: SteerDraft): Promise<boolean> {
 		const entry: OutboxEntry = {
 			operationId: newOperationId(),
 			threadId: draft.threadId,
@@ -2115,7 +2306,7 @@ export class Session {
 		this.outboxWaiters.set(entry.operationId, resolve);
 		this.outbox = insertSteerEntry(this.outbox, entry);
 		this.kickOutbox();
-		return settled.then(() => undefined);
+		return settled;
 	}
 
 	private async dispatchSteer(entry: OutboxEntry): Promise<void> {
@@ -2143,7 +2334,7 @@ export class Session {
 			if (entry.text !== "") {
 				this.sentTexts = [...this.sentTexts, entry.text];
 			}
-			this.finishDispatchedEntry(entry.operationId);
+			this.finishDispatchedEntry(entry);
 			this.settleOutboxWaiter(entry.operationId, true);
 		} catch (error) {
 			this.failOutboxEntry(entry, error, generation !== this.conn.generation);
@@ -2153,6 +2344,8 @@ export class Session {
 	private steerable({ threadId, turnId }: SteerDraft): boolean {
 		const seen = this.seenTurns[threadId];
 		if (seen?.id !== turnId || seen?.status !== "inProgress") return false;
+		if (this.completedTurnKeys.has(terminalTurnKey(threadId, turnId)))
+			return false;
 		return (
 			threadId !== this.activeThreadId ||
 			(this.running && this.transcript.turnId === turnId)
@@ -2245,7 +2438,12 @@ export class Session {
 
 	sendOutboxAsNew(operationId: string): void {
 		const entry = this.outboxEntry(operationId);
-		if (entry === undefined || entry.state === "sending") return;
+		if (
+			entry === undefined ||
+			entry.state === "sending" ||
+			!this.canActOnOutboxEntry(entry)
+		)
+			return;
 		this.dismissOutboxNotice(operationId);
 		this.outbox = withoutEntry(this.outbox, operationId);
 		this.entryBaselines.delete(operationId);
@@ -2262,13 +2460,24 @@ export class Session {
 			released: true,
 			held: false,
 		};
+		const recovery = this.outboxRecoveries.get(operationId);
+		if (recovery !== undefined) {
+			this.outboxRecoveries.delete(operationId);
+			this.outboxRecoveries.set(fresh.operationId, recovery);
+		}
 		this.outbox = [...this.outbox, fresh];
 		this.kickOutbox();
 	}
 
 	discardOutboxEntry(operationId: string): void {
 		const entry = this.outboxEntry(operationId);
-		if (entry === undefined || entry.state === "sending") return;
+		if (
+			entry === undefined ||
+			entry.state === "sending" ||
+			!this.canActOnOutboxEntry(entry)
+		)
+			return;
+		this.outboxRecoveries.delete(operationId);
 		this.dismissOutboxNotice(operationId);
 		this.outbox = withoutEntry(this.outbox, operationId);
 		this.entryBaselines.delete(operationId);
@@ -2282,10 +2491,38 @@ export class Session {
 	private async retryOutboxEntry(operationId: string): Promise<void> {
 		const entry = this.outboxEntry(operationId);
 		if (entry === undefined || entry.state !== "unknown") return;
+		if (!this.canActOnOutboxEntry(entry)) return;
 		this.dismissOutboxNotice(operationId);
+		if (entry.operationIdSent !== true) {
+			const id = this.pushNotice(
+				"error",
+				entry.kind === "steer"
+					? "Unable to steer turn: no operation id was sent, so the outcome cannot be checked. It may already have applied."
+					: "Unable to send message: no operation id was sent, so the outcome cannot be checked. It may already have been sent.",
+				[
+					{
+						label: "Send as new message",
+						run: this.oncePerConnection(() =>
+							this.sendOutboxAsNew(operationId),
+						),
+					},
+					{
+						label: "Discard",
+						run: this.oncePerConnection(() =>
+							this.discardOutboxEntry(operationId),
+						),
+					},
+				],
+			);
+			this.outboxNoticeIds.set(operationId, id);
+			return;
+		}
+		const generation = this.conn.generation;
 		const outcome = await this.readOutboxOutcome(entry);
+		if (generation !== this.conn.generation || this.connection !== "connected")
+			return;
 		const current = this.outboxEntry(operationId);
-		if (current === undefined || current.state !== "unknown") return;
+		if (current !== entry) return;
 		if (outcome.kind === "succeeded") {
 			this.applyOutboxSuccess(current, outcome.result);
 			return;
@@ -2303,54 +2540,26 @@ export class Session {
 			return;
 		}
 		if (outcome.kind === "pending") {
-			const id = this.pushNotice(
-				"error",
+			this.offerOutboxCheck(
+				current,
 				current.kind === "steer"
 					? "Unable to steer turn: send outcome is still pending. Check again."
 					: "Unable to send message: send outcome is still pending. Check again.",
-				[
-					{
-						label: "Check again",
-						run: runOnce(() => void this.retryOutboxEntry(operationId)),
-					},
-				],
+				"Check again",
 			);
-			this.outboxNoticeIds.set(operationId, id);
 			return;
 		}
-		if (outcome.kind === "inconclusive") {
-			const id = this.reportTurnFailure(
+		const method = current.kind === "steer" ? "turn/steer" : "turn/start";
+		if (
+			outcome.kind === "inconclusive" ||
+			!this.operationIdMember(method, operationId).sent
+		) {
+			this.offerOutboxCheck(
+				current,
 				current.kind === "steer"
-					? "Unable to steer turn"
-					: "Unable to send message",
-				new Error("could not read the send outcome"),
-				() => void this.retryOutboxEntry(operationId),
+					? "Unable to steer turn: could not read the send outcome."
+					: "Unable to send message: could not read the send outcome.",
 			);
-			this.outboxNoticeIds.set(operationId, id);
-			return;
-		}
-		if (current.operationIdSent !== true) {
-			const id = this.pushNotice(
-				"error",
-				current.kind === "steer"
-					? "Unable to steer turn: no operation id was sent, so the outcome cannot be checked. It may already have applied."
-					: "Unable to send message: no operation id was sent, so the outcome cannot be checked. It may already have been sent.",
-				[
-					{
-						label: "Send as new message",
-						run: runOnce(() => this.sendOutboxAsNew(operationId)),
-					},
-					{
-						label: "Discard",
-						run: runOnce(() => this.discardOutboxEntry(operationId)),
-					},
-				],
-			);
-			this.outboxNoticeIds.set(operationId, id);
-			return;
-		}
-		if (current.kind === "steer" && !this.steerableEntry(current)) {
-			this.refuseEndedSteer(current);
 			return;
 		}
 		this.patchOutboxEntry(operationId, {
@@ -2369,11 +2578,15 @@ export class Session {
 			[
 				{
 					label: "Send as new message",
-					run: runOnce(() => this.sendOutboxAsNew(entry.operationId)),
+					run: this.oncePerConnection(() =>
+						this.sendOutboxAsNew(entry.operationId),
+					),
 				},
 				{
 					label: "Discard",
-					run: runOnce(() => this.discardOutboxEntry(entry.operationId)),
+					run: this.oncePerConnection(() =>
+						this.discardOutboxEntry(entry.operationId),
+					),
 				},
 			],
 		);
@@ -2383,9 +2596,13 @@ export class Session {
 	private async resolveOutboxEntry(operationId: string): Promise<void> {
 		const entry = this.outboxEntry(operationId);
 		if (entry === undefined || entry.state !== "unknown") return;
+		if (entry.operationIdSent !== true) return;
+		const generation = this.conn.generation;
 		const outcome = await this.readOutboxOutcome(entry);
+		if (generation !== this.conn.generation || this.connection !== "connected")
+			return;
 		const current = this.outboxEntry(operationId);
-		if (current === undefined || current.state !== "unknown") return;
+		if (current !== entry) return;
 		if (outcome.kind === "succeeded") {
 			this.applyOutboxSuccess(current, outcome.result);
 		} else if (outcome.kind === "failed") {
@@ -2453,7 +2670,7 @@ export class Session {
 
 	private applyOutboxSuccess(entry: OutboxEntry, result: unknown): void {
 		const baseline = this.entryBaselines.get(entry.operationId);
-		this.finishDispatchedEntry(entry.operationId);
+		this.finishDispatchedEntry(entry);
 		this.settleOutboxWaiter(entry.operationId, true);
 		if (entry.kind === "steer") {
 			if (entry.text !== "") {
@@ -2487,7 +2704,11 @@ export class Session {
 					threadId: entry.threadId,
 					turn,
 				};
+				if (this.resuming?.threadId === entry.threadId) {
+					this.resuming.observed.push(started);
+				}
 				this.transcript = reduceNotification(this.transcript, started);
+				this.clearRetryWaitOnProgress(started);
 			}
 			this.seenTurns = recordSeenTurn(this.seenTurns, entry.threadId, turn);
 		}
@@ -2550,6 +2771,7 @@ export class Session {
 				() => void this.loadConfig(generation),
 			);
 		}
+		if (generation !== this.conn.generation) return true;
 		await this.loadSettings(generation);
 		if (generation === this.conn.generation) this.closePanelIf(opened);
 		return true;
@@ -2664,7 +2886,7 @@ export class Session {
 		this.login = flow;
 		if (staleTx !== null) {
 			await this.sendLoginCancel(staleTx);
-			if (this.login !== flow) return;
+			if (generation !== this.conn.generation || this.login !== flow) return;
 		}
 		try {
 			const target = resolveAuthTarget(this.loginProviders, provider);
@@ -2684,29 +2906,23 @@ export class Session {
 			}
 			if (!liveAuthState(status.state) && status.state !== "succeeded") {
 				this.login = null;
-				this.notify(
-					"error",
+				this.pushSingleUseError(
 					`Login failed: ${status.error ?? `sign-in ${status.state}`}`,
-					[
-						{
-							label: "Try again",
-							run: () => void this.startLogin(provider, method),
-						},
-					],
+					() => void this.startLogin(provider, method),
+					generation,
 				);
 				return;
 			}
 			this.login = applyAuthStatus(flow, status);
 		} catch (error) {
-			if (this.login !== flow) return;
+			if (generation !== this.conn.generation || this.login !== flow) return;
 			const text = errorMessage(error);
 			this.login = null;
-			this.notify("error", `Login failed: ${text}`, [
-				{
-					label: "Try again",
-					run: () => void this.startLogin(provider, method),
-				},
-			]);
+			this.pushSingleUseError(
+				`Login failed: ${text}`,
+				() => void this.startLogin(provider, method),
+				generation,
+			);
 		}
 	}
 
@@ -2736,7 +2952,7 @@ export class Session {
 		this.login = active;
 		if (staleTx !== null) {
 			await this.sendLoginCancel(staleTx);
-			if (this.login !== active) return;
+			if (generation !== this.conn.generation || this.login !== active) return;
 		}
 		try {
 			let transactionId = reuseTx;
@@ -2771,10 +2987,10 @@ export class Session {
 					authSubmitParams(transactionId, "apiKey", apiKey, newOperationId()),
 					parseAuthStatusResponse,
 				);
-			if (this.login !== active) return;
+			if (generation !== this.conn.generation || this.login !== active) return;
 			this.applyAPIKeyStatus(active, submitted);
 		} catch (error) {
-			if (this.login !== active) return;
+			if (generation !== this.conn.generation || this.login !== active) return;
 			const text = errorMessage(error);
 			const gone = /expired|not open/i.test(text);
 			this.login = {
@@ -2821,6 +3037,7 @@ export class Session {
 		) {
 			return;
 		}
+		const generation = this.conn.generation;
 		const active: LoginFlow = { ...current, pending: true, error: null };
 		this.login = active;
 		const kind = value.includes("://") ? "redirectUrl" : "authorizationCode";
@@ -2837,7 +3054,7 @@ export class Session {
 					),
 					parseAuthStatusResponse,
 				);
-			if (this.login !== active) return;
+			if (generation !== this.conn.generation || this.login !== active) return;
 			if (status.state === "succeeded") {
 				this.login = {
 					...active,
@@ -2850,22 +3067,17 @@ export class Session {
 			if (!liveAuthState(status.state)) {
 				this.login = null;
 				if (status.state !== "cancelled") {
-					this.notify(
-						"error",
+					this.pushSingleUseError(
 						`Login failed: ${status.error ?? `sign-in ${status.state}`}`,
-						[
-							{
-								label: "Try again",
-								run: () => void this.startLogin(active.provider, active.method),
-							},
-						],
+						() => void this.startLogin(active.provider, active.method),
+						generation,
 					);
 				}
 				return;
 			}
 			this.login = applyAuthStatus(active, status);
 		} catch (error) {
-			if (this.login !== active) return;
+			if (generation !== this.conn.generation || this.login !== active) return;
 			this.login = { ...active, pending: false, error: errorMessage(error) };
 		}
 	}
@@ -3122,33 +3334,40 @@ export class Session {
 		this.unlistedHandoffs = this.unlistedHandoffs.filter(
 			(id) => !listed.has(id),
 		);
-		if (this.unlistedHandoffs.length === 0) this.dismiss(this.unlistedNoticeId);
+		if (this.unlistedHandoffs.length !== 0) return;
+		this.dismiss(this.unlistedNoticeId);
+		this.unlistedNoticeId = 0;
 	}
 
 	reportFailure(action: string, error: unknown, retry: () => void): number {
-		const recovery: NoticeAction =
-			this.connection === "connected"
-				? { label: "Try again", run: retry }
-				: this.conn.reconnectAction();
-		return this.pushNotice("error", `${action}: ${errorSentence(error)}`, [
-			recovery,
-		]);
+		if (this.connection !== "connected") {
+			return this.pushNotice("error", `${action}: ${errorSentence(error)}`, [
+				this.conn.reconnectAction(),
+			]);
+		}
+		return this.pushSingleUseError(`${action}: ${errorSentence(error)}`, retry);
 	}
 
-	private reportTurnFailure(
-		action: string,
-		error: unknown,
+	private oncePerConnection(
+		run: () => void,
+		generation: number = this.conn.generation,
+	): () => void {
+		return runOnce(() => {
+			if (generation === this.conn.generation) run();
+		});
+	}
+
+	private pushSingleUseError(
+		text: string,
 		retry: () => void,
+		generation: number = this.conn.generation,
 	): number {
-		const noticeId: number = this.reportFailure(
-			action,
-			error,
-			runOnce(() => {
-				this.dismiss(noticeId);
-				retry();
-			}),
-		);
-		return noticeId;
+		const run = this.oncePerConnection(() => {
+			this.dismiss(id);
+			retry();
+		}, generation);
+		const id = this.pushNotice("error", text, [{ label: "Try again", run }]);
+		return id;
 	}
 
 	private async loadInitialData(generation: number): Promise<void> {
@@ -3171,7 +3390,7 @@ export class Session {
 			this.loadSettings(generation),
 			this.loadCapabilities(generation),
 		]);
-		this.resolveUnknownEntries();
+		if (generation === this.conn.generation) this.resolveUnknownEntries();
 	}
 
 	private async loadCapabilities(generation: number): Promise<void> {
@@ -3250,6 +3469,8 @@ export class Session {
 	}
 
 	private async refreshThreadList(): Promise<void> {
+		if (this.connection !== "connected") return;
+		let failure: string | undefined;
 		const generation = this.conn.generation;
 		try {
 			await this.trackThreadLoading(generation, () =>
@@ -3260,21 +3481,35 @@ export class Session {
 				),
 			);
 		} catch (error) {
-			if (
-				generation !== this.conn.generation ||
-				this.connection !== "connected" ||
-				this.unlistedHandoffs.length === 0
-			)
-				return;
-			this.dismiss(this.unlistedNoticeId);
-			this.unlistedNoticeId = this.reportFailure(
-				"Unable to refresh threads",
-				error,
-				() => {
-					if (!this.loadingThreads) void this.refreshThreadList();
-				},
-			);
+			failure = `Unable to refresh threads: ${errorSentence(error)}`;
 		}
+		if (
+			generation !== this.conn.generation ||
+			this.connection !== "connected" ||
+			this.unlistedHandoffs.length === 0
+		)
+			return;
+		const text =
+			failure ??
+			this.notices.find((notice) => notice.id === this.unlistedNoticeId)?.text;
+		if (text !== undefined) this.offerHandoffRefresh(text);
+	}
+
+	private offerHandoffRefresh(text: string): void {
+		this.dismiss(this.unlistedNoticeId);
+		const retry = this.oncePerConnection(() => {
+			if (id === this.unlistedNoticeId && this.unlistedHandoffs.length > 0)
+				void this.refreshThreadList();
+		});
+		const id = this.pushNotice("error", text, [
+			{
+				label: "Try again",
+				run: () => {
+					if (!this.loadingThreads) retry();
+				},
+			},
+		]);
+		this.unlistedNoticeId = id;
 	}
 
 	private async loadModels(generation: number): Promise<void> {
@@ -3376,10 +3611,13 @@ export class Session {
 		return flight;
 	}
 
-	private observe(notification: AppNotification): void {
-		if (!("threadId" in notification)) return;
+	private observe(
+		threadId: string | null,
+		notification: AppNotification,
+	): void {
+		if (threadId === null) return;
 		for (const flight of this.replyFlights) {
-			if (flight.threadId === notification.threadId) {
+			if (flight.threadId === threadId) {
 				flight.observed.push(notification);
 			}
 		}
@@ -3389,28 +3627,29 @@ export class Session {
 		thread: ThreadDetail,
 		observed: readonly AppNotification[] = [],
 	): void {
-		const snapshot = transcriptForThread(thread, this.knownChildren);
+		const threadId = thread.summary.id;
+		const { transcript, sendFollowup } = mergeTranscriptSnapshot(
+			transcriptForThread(thread, this.knownChildren),
+			observed,
+			this.transcript.threadId === threadId
+				? settledTurnIds(this.transcript)
+				: undefined,
+		);
+		this.transcript = transcript;
+		this.threadTurnOutcomes = recordThreadTurn(
+			this.threadTurnOutcomes,
+			threadId,
+			transcript.turnStatus,
+		);
+		for (const notification of observed) this.replayThreadFact(notification);
+		if (sendFollowup && transcript.turnId !== null) {
+			this.releaseCompletedTurn(threadId, transcript.turnId);
+		}
 		for (const turn of thread.turns) {
-			if (turn.status === "completed") {
-				this.completedTurnKeys.add(terminalTurnKey(thread.summary.id, turn.id));
+			if (turn.status !== "inProgress") {
+				this.completedTurnKeys.add(terminalTurnKey(threadId, turn.id));
 			}
 		}
-		const lastTurn = thread.turns.at(-1);
-		let transcript = snapshot;
-		for (const notification of observed) {
-			if (reflectedIn(thread, snapshot, notification)) continue;
-			if (
-				notification.type === "turnCompleted" &&
-				((snapshot.turnStatus === "inProgress" &&
-					notification.turn.id !== snapshot.turnId) ||
-					(lastTurn?.status === "inProgress" &&
-						notification.turn.id !== lastTurn.id))
-			)
-				continue;
-			transcript = reduceNotification(transcript, notification);
-			this.replayThreadFact(notification);
-		}
-		this.transcript = transcript;
 		for (const turn of thread.turns) {
 			for (const entry of turn.items) {
 				if (entry.kind === "agentMessage") {
@@ -3430,14 +3669,6 @@ export class Session {
 
 	private replayThreadFact(notification: AppNotification): void {
 		switch (notification.type) {
-			case "turnStarted":
-			case "turnCompleted":
-				this.threadTurnOutcomes = recordThreadTurn(
-					this.threadTurnOutcomes,
-					notification.threadId,
-					notification.turn.status,
-				);
-				return;
 			case "threadStatus":
 				this.effects.threadStatus(notification);
 				return;
@@ -3452,6 +3683,7 @@ export class Session {
 	private async readThread(
 		threadId: string,
 		selection: number,
+		generation: number,
 		observed: readonly AppNotification[],
 	): Promise<void> {
 		const seenTurn = this.seenTurns[threadId];
@@ -3462,12 +3694,11 @@ export class Session {
 				{ threadId, includeTurns: true },
 				parseThreadReadResponse,
 			);
-		if (selection !== this.selectionGeneration) return;
-		this.threadTurnOutcomes = recordThreadTurn(
-			this.threadTurnOutcomes,
-			thread.summary.id,
-			lastTurnStatus(thread),
-		);
+		if (
+			generation !== this.conn.generation ||
+			selection !== this.selectionGeneration
+		)
+			return;
 		this.installSnapshot(thread, observed);
 		this.seenTurns = recordRepliedTurn(
 			this.seenTurns,
@@ -3478,9 +3709,17 @@ export class Session {
 		this.syncShownRequest();
 	}
 
-	private async loadAdvisor(threadId: string): Promise<void> {
+	private async loadAdvisor(
+		threadId: string,
+		generation: number = this.conn.generation,
+	): Promise<void> {
 		const advisor = await fetchAdvisor(this.conn.requireClient(), threadId);
-		if (threadId === this.activeThreadId) this.advisor = advisor;
+		if (
+			generation === this.conn.generation &&
+			threadId === this.activeThreadId
+		) {
+			this.advisor = advisor;
+		}
 	}
 
 	private async execShell(
@@ -3488,6 +3727,7 @@ export class Session {
 		cwd: string,
 		command: string,
 	): Promise<ShellRun | null> {
+		const generation = this.conn.generation;
 		const result = await runShellCommand(
 			this.conn.requireClient(),
 			this.conn.platformFamily,
@@ -3495,7 +3735,12 @@ export class Session {
 			cwd,
 			command,
 		);
-		if (this.transcript.threadId !== threadId) return null;
+		if (
+			generation !== this.conn.generation ||
+			this.transcript.threadId !== threadId
+		) {
+			return null;
+		}
 		this.transcript = {
 			...this.transcript,
 			items: [...this.transcript.items, result.item],
@@ -3557,15 +3802,9 @@ export class Session {
 		if (resolution === null) return;
 		this.login = resolution.nextFlow;
 		if (resolution.retry && current !== null) {
-			this.notify(
-				"error",
+			this.pushSingleUseError(
 				`Login failed: ${notification.error ?? "unknown error"}`,
-				[
-					{
-						label: "Try again",
-						run: () => void this.startLogin(current.provider, current.method),
-					},
-				],
+				() => void this.startLogin(current.provider, current.method),
 			);
 			return;
 		}
@@ -3644,35 +3883,12 @@ export class Session {
 		}
 	}
 
-	private isStaleTurnBoundary(notification: AppNotification): boolean {
-		if (
-			notification.type !== "turnStarted" &&
-			notification.type !== "turnCompleted"
-		) {
-			return false;
-		}
-		const seen = this.seenTurns[notification.threadId];
-		const newerRunning =
-			(seen !== undefined &&
-				seen.id !== notification.turn.id &&
-				seen.status === "inProgress") ||
-			(notification.threadId === this.activeThreadId &&
-				this.transcript.turnId !== null &&
-				this.transcript.turnId !== notification.turn.id &&
-				this.transcript.turnStatus === "inProgress");
-		if (
-			this.completedTurnKeys.has(
-				terminalTurnKey(notification.threadId, notification.turn.id),
-			) &&
-			((notification.type === "turnStarted" && newerRunning) ||
-				(notification.type === "turnCompleted" &&
-					notification.turn.status === "completed"))
-		) {
-			return true;
-		}
-		if (notification.type === "turnStarted") return false;
-		if (newerRunning) return true;
-		return false;
+	private releaseCompletedTurn(threadId: string, turnId: string): void {
+		const key = terminalTurnKey(threadId, turnId);
+		if (this.completedTurnKeys.has(key)) return;
+		this.completedTurnKeys.add(key);
+		this.outbox = releaseOldestHeld(this.outbox, threadId);
+		this.kickOutbox();
 	}
 
 	documentFor(threadId: string, itemId: string): DocumentStateView | null {
@@ -3815,6 +4031,34 @@ export class Session {
 		}
 	}
 
+	private clearRetryWaitOnProgress(notification: AppNotification): void {
+		if (
+			notification.type === "turnStarted" ||
+			notification.type === "turnCompleted"
+		) {
+			if (!Object.hasOwn(this.retryWaits, notification.threadId)) return;
+			const { [notification.threadId]: wait, ...others } = this.retryWaits;
+			if (
+				notification.type === "turnStarted" ||
+				wait?.turnId === notification.turn.id
+			) {
+				this.retryWaits = others;
+			}
+			return;
+		}
+		if (
+			notification.type === "itemStarted" ||
+			notification.type === "itemCompleted" ||
+			notification.type === "delta"
+		) {
+			if (!Object.hasOwn(this.retryWaits, notification.threadId)) return;
+			const { [notification.threadId]: wait, ...others } = this.retryWaits;
+			if (wait?.turnId === notification.turnId) {
+				this.retryWaits = others;
+			}
+		}
+	}
+
 	private handleNotification(notification: AppNotification): void {
 		if (
 			notification.type === "documentPatch" ||
@@ -3824,8 +4068,27 @@ export class Session {
 			this.applyDocumentNotification(notification);
 			return;
 		}
-		if (this.isStaleTurnBoundary(notification)) return;
-		this.observe(notification);
+		const targetThread = notificationThreadId(notification);
+		this.observe(targetThread, notification);
+		if (
+			notification.type === "turnStarted" ||
+			notification.type === "turnCompleted"
+		) {
+			const { threadId, turn } = notification;
+			if (this.completedTurnKeys.has(terminalTurnKey(threadId, turn.id))) {
+				return;
+			}
+			const seen = this.seenTurns[threadId];
+			if (
+				threadId !== this.activeThreadId &&
+				notification.type === "turnCompleted" &&
+				seen !== undefined &&
+				seen.id !== turn.id &&
+				seen.status === "inProgress" &&
+				isOlderUnseenTurnId(turn.id, seen.id)
+			)
+				return;
+		}
 		const previous = this.transcript;
 		const update = applyOpenThreadNotification(
 			{
@@ -3881,14 +4144,19 @@ export class Session {
 		) {
 			this.reviewNote = notification.review.summary;
 		}
+		const openThreadEvent =
+			targetThread !== null && targetThread === previous.threadId;
 		if (
-			notification.type === "turnStarted" ||
-			notification.type === "turnCompleted"
+			(notification.type === "turnStarted" ||
+				notification.type === "turnCompleted") &&
+			(!openThreadEvent || applied)
 		) {
 			this.threadTurnOutcomes = recordThreadTurn(
 				this.threadTurnOutcomes,
 				notification.threadId,
-				notification.turn.status,
+				openThreadEvent
+					? update.transcript.turnStatus
+					: notification.turn.status,
 			);
 			this.seenTurns = recordSeenTurn(
 				this.seenTurns,
@@ -3905,19 +4173,24 @@ export class Session {
 			this.clearRefusal();
 			this.effortPicks = noEffortPicks;
 		}
-		if (notification.type === "turnCompleted") {
-			const { [notification.threadId]: wait, ...others } = this.retryWaits;
-			if (wait?.turnId === notification.turn.id) this.retryWaits = others;
+		this.clearRetryWaitOnProgress(notification);
+		if (
+			notification.type === "turnCompleted" &&
+			(!openThreadEvent || applied)
+		) {
 			const attention = attentionOf(notification.turn.status);
 			if (attention !== null) {
 				this.notifyAttention(attention, notification.threadId);
 			}
-			if (notification.turn.status === "completed") {
+			if (
+				update.sendFollowup ||
+				(!openThreadEvent && notification.turn.status === "completed")
+			) {
+				this.releaseCompletedTurn(notification.threadId, notification.turn.id);
+			} else if (notification.turn.status !== "inProgress") {
 				this.completedTurnKeys.add(
 					terminalTurnKey(notification.threadId, notification.turn.id),
 				);
-				this.outbox = releaseOldestHeld(this.outbox, notification.threadId);
-				this.kickOutbox();
 			}
 		}
 		if (isEffectKind(notification.type)) {

@@ -216,7 +216,7 @@ func TestReadJournalLineSkipsOversizedLineInBoundedMemory(t *testing.T) {
 	runtime.ReadMemStats(&before)
 	line, err := readJournalLine(reader, &scratch)
 	runtime.ReadMemStats(&done)
-	if err != nil || !line.ended {
+	if !errors.Is(err, errLineTooLong) || !line.ended {
 		t.Fatalf("oversized line: ended = %v, error = %v", line.ended, err)
 	}
 	if total := int64(len(line.data)) + line.omitted; total != lineBytes {
@@ -228,6 +228,30 @@ func TestReadJournalLineSkipsOversizedLineInBoundedMemory(t *testing.T) {
 	next, err := readJournalLine(reader, &scratch)
 	if err != nil || !next.ended || !bytes.Equal(next.data, after[:len(after)-1]) {
 		t.Fatalf("line after the oversized line = %q, %v", next.data, err)
+	}
+}
+
+func TestQuarantineDoesNotPublishShortCopy(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const name = "incomplete.bin"
+	path := filepath.Join(dir, name)
+	suffix := []byte("damaged line\n")
+	short := io.NewSectionReader(bytes.NewReader(suffix), 0, int64(len(suffix)+1))
+	if err := writeQuarantine(dir, name, short); !errors.Is(err, io.EOF) {
+		t.Fatalf("copy beyond EOF: got %v, want EOF", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("incomplete copy still occupies the quarantine name: %v", err)
+	}
+	if err := writeQuarantine(dir, name, memorySection(suffix)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeQuarantine(dir, name, memorySection([]byte("other"))); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("copy over existing evidence: got %v, want file exists", err)
+	}
+	if !bytes.Equal(readFile(t, path), suffix) {
+		t.Fatal("a later write replaced the original quarantine evidence")
 	}
 }
 

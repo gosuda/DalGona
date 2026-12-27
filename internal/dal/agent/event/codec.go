@@ -352,18 +352,26 @@ func (r *objectReader) u8(name string) uint8 {
 }
 
 func (r *objectReader) mode(name string) *fs.FileMode {
-	if _, ok := r.fields[name]; !ok {
+	raw, ok := r.fields[name]
+	if !ok || r.err != nil {
 		return nil
 	}
-	value := r.number(name)
-	if r.err != nil {
-		return nil
+	var bits uint64
+	if raw.Kind() == jsontext.KindString {
+		text := r.str(name)
+		bits, r.err = strconv.ParseUint(text, 8, 12)
+		if r.err != nil || len(text) != 4 {
+			r.err = fmt.Errorf("%s must use four octal digits", name)
+			return nil
+		}
+	} else {
+		bits = r.uint64(name)
+		if r.err != nil || bits > 0o7777 {
+			r.err = fmt.Errorf("%s must be an integer between 0 and 4095", name)
+			return nil
+		}
 	}
-	if value < 0 || value > 0o7777 {
-		r.err = fmt.Errorf("%s must be between 0 and 4095", name)
-		return nil
-	}
-	mode := fsutil.FromUnixMode(uint32(value))
+	mode := fsutil.FromUnixMode(uint32(bits))
 	return &mode
 }
 

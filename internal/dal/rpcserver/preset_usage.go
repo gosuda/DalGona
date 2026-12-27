@@ -709,7 +709,7 @@ func (s *server) aggregateSpend(cfg config.Config, threadID string) (spendSummar
 	sessions := make(map[string]*agent.CachedSessionSpend, len(threads))
 	for _, info := range threads {
 		entry, err := s.host.ThreadSpend(info)
-		if err != nil {
+		if err != nil && (entry == nil || threadID == "" || threadID == info.ID) {
 			return spendSummary{}, err
 		}
 		sessions[info.ID] = entry

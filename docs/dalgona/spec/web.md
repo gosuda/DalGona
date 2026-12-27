@@ -254,7 +254,7 @@ The band MUST keep a details list under `Status` that holds every shown item as 
 At default text size the thread header MUST use one row at 1280px. At 768px and 320px the thread header MUST use at most two rows. The header MUST keep title, state and model visible in those rows. A reachable More control MUST remain available at every width.
 
 At 40rem or narrower the header MUST place model and Status below the title. Whole items MUST move into Status in the order folder, queue, effort, then mark. Policy and context details MUST move before any control shortens below eight characters. A control already shorter than eight characters MAY keep its full label. Every moved item MUST remain reachable through Status. The header MUST drop elapsed before shortening any word label.
-At drawer widths, More MUST expose Commands, Settings and any available `Files` action. The `Files` button MUST show the changed file count. At drawer widths up to 28rem tall, More MUST also expose the status band. Status MUST disclose the full selected model label at every width.
+At drawer widths, More MUST expose Commands, Settings, the `Focus & comfort` controls, and any available `Files` action. The `Files` button MUST show the changed file count. At drawer widths up to 28rem tall, More MUST also expose the status band. Status MUST disclose the full selected model label at every width.
 
 The document title MUST be `dalgona · <title> · <state>`, with the same state word as the header tag.
 
@@ -389,7 +389,7 @@ The counter MUST follow a change of that preference while the page is open. A ch
 The elapsed counter MUST read in the duration form of `web/src/lib/format.ts`: `0 ms`, `1s`, `1m 00s`, and `1h 00m`.
 The counter MUST start from the turn start that the server reports, in `turn/started` or in a resumed turn. A `turn/start` response without a start for the open turn MUST NOT clear the start. A different turn MUST NOT inherit the start of an earlier turn. The counter MUST stay empty until the server reports a start.
 `? Waiting` MUST be shown for a waiting thread in the sidebar and header. `Declined` MUST NOT be shown as a waiting thread state.
-During a rate-limit wait the tag MUST show `rate limited · retrying in <m>m <ss>s · esc stops` in place of the counter until `dalgona/retry/wait` reports zero.
+During a rate-limit wait the tag MUST show `rate limited · retrying in <m>m <ss>s · esc stops` in place of the counter. That wait MUST clear when `dalgona/retry/wait` reports zero, when the connection drops, or when live turn progress arrives.
 A finished row MUST NOT tick.
 After an agent message, reasoning row, or tool call finishes, the client MUST ignore later starts, deltas, and completions for that item in that turn.
 
@@ -507,6 +507,9 @@ A `serverRequest/resolved` with `timedOut` closes the card and shows the notice 
 - A late reconnect page MUST preserve the successfully resumed active thread even when that page omits it.
 - A `thread/resume` that fails with `-32602` (unknown thread) MUST clear the open thread and its transcript.
 - A new connection MUST discard thread resumes still in flight from the previous connection.
+- Live notifications received while `thread/resume` or `thread/read` runs MUST merge onto the snapshot without duplicating deltas.
+- Late completion of `thread/fork`, `dalgona/thread/leaf/set`, `thread/revert`, `dalgona/thread/undoFiles`, or `dalgona/thread/handoff` after selection changes MUST NOT switch threads or discard queued follow-ups.
+- Only the first accepted `completed` transition of the active turn MUST release one queued follow-up.
 - In the approval card, Decline and Cancel use the quiet style. The composer's `Interrupt` button has the danger style.
 
 ### Notices
@@ -517,17 +520,35 @@ A notice MUST name only the controls that it shows.
 Dismiss MUST remove its notice and restore the usable opener without taking focus from a decision. It MUST fall back to Message, then transcript.
 A notice with the same text as a notice on the page MUST replace it.
 The page MUST keep at most five notices. It MUST remove the oldest first.
-A failed request on the active connection MUST show `<action>: <detail>.`. While connected, the notice MUST offer `Try again`, which repeats the request. Otherwise it MUST offer `Reconnect`.
+A failed request on the active connection MUST show `<action>: <detail>.`.
+While connected, the notice MUST offer `Try again` when the request can be retried. While disconnected, it MUST offer `Reconnect`.
 A failed thread start MUST omit RPC codes and direct users without a configured model to `/model` or `/preset`.
-A queued follow-up whose send fails MUST leave the waiting queue. Its entry MUST stay in the outbox as refused or unknown. An unknown entry MUST be resolved with dalgona/operation/read before any resend. A missing receipt MAY be resent with the same operation id after that read, only when the original request sent an operation id. An id-less unknown entry MUST stay unknown and MUST NOT be resent automatically, nor reported as not sent. Its notice MUST warn that it may already have been sent. That notice MUST offer Send as new message and Discard. A refused entry MUST offer Send as new message and Discard.
-A send or steer retry MUST run at most once and MUST remove its notice. Only a new failure MAY offer a new retry.
-A send retry MUST target the thread that produced the failure, even while another thread is open.
-A send retry for a thread that is not open MUST use the model of the failed send.
-A steer retry MUST target the thread and turn that produced the failure.
+Each notice recovery action MUST run at most once and report `aria-disabled` after activation.
+The client MUST consume the action before dispatch and remove the notice for a send or steer retry.
+Only a new failure MAY offer a new retry.
+
+A failed send or steer MUST keep its text and attachments recoverable on the source thread without replacing a newer draft.
+A queued follow-up whose send fails MUST leave the waiting queue and stay in the outbox as refused or unknown.
+For an unknown outcome, the notice MUST warn that the message may already have been sent.
+An id-less unknown entry MUST stay unknown. The client MUST NOT resend it automatically or report it as not sent.
+Refused entries and id-less unknown entries MUST offer `Send as new message` and `Discard`.
+
+The client MUST mint a UUIDv7 operation id for each new send and steer.
+It MUST send `dalgonaOperationId` only when the server advertises `mutationReceipts:1` and `nonNativeOperationIds:1` and lists the exact method in `receiptMethods`.
+It MUST omit `dalgonaOperationId` otherwise.
+The server rejects operation ids more than 24 hours old or more than five minutes in the future.
+A browser clock skewed beyond that window gets every send refused until corrected.
+
+The client MUST check the originating connection generation, thread and expected turn at failure and again before retrying.
+A stale connection generation MUST NOT dispatch a retry.
+For an id-less request, a changed selection generation MUST suppress `Try again` and prevent even a retained action from retrying.
+If the original request sent an operation id, the client MUST check `dalgona/operation/read` before retrying.
+The client MAY resend that request only if the receipt is missing. It MUST reuse the original operation id.
+Such a retry MUST target the original thread and model, even when another thread is open.
+A steer retry MUST target the original turn.
 The client MUST confirm that this turn is running from a snapshot or notification of the current connection.
 A late reply MUST NOT mark a turn as running after its completion arrived on the same connection.
 Without that confirmation, the retry MUST send nothing. It MUST show `Message not sent. The turn it was steering has ended.`
-The client MUST mint a UUIDv7 operation id for each send and steer. It MUST send that id as `dalgonaOperationId` only when `mutationReceipts:1` is advertised, the exact method is in `receiptMethods`, and `nonNativeOperationIds:1` is advertised. It MUST omit `dalgonaOperationId` otherwise. The server rejects operation ids more than 24 hours old or more than five minutes in the future. A browser clock skewed beyond that window gets every send refused until corrected.
 A dropped connection MUST show `Disconnected from dalgona.` with `Reconnect` once no attempts remain.
 A failed first or manual connect MUST show `Unable to connect to dalgona: <detail>. Check that dalgona web is still running.` with `Reconnect`.
 A socket error MUST show `Connection error: <message>.` with `Reconnect`.
@@ -646,7 +667,7 @@ Activating `Interrupt` MUST interrupt the running turn, and a secondary `Interru
 Floating `/` and `@` completion popups MUST overlay above the composer card without shifting input height or animating on entrance. Slash, mention and prompt history completions MUST mark only the ranker's matched spans in the winning field using the command palette's emphasis.
 Completion lists MUST fit between the visible header and composer and keep the keyboard selection visible. Completion help MUST NOT overlap the message label. Compact layouts MUST expose full picker values to touch and keyboard users.
 
-While a turn runs, Alt+Enter MUST queue the message as a follow-up. Enter MUST steer the turn instead.
+While a turn runs, Alt+Enter MUST queue only the typed message as a follow-up without waiting for image reads. It MUST leave all chips and pending reads in the draft. Enter on a ready message MUST steer the running turn instead.
 The queue MUST refuse a 33rd follow-up with the warning `Follow-up queue is full (32); wait for the active turn or press Esc`.
 A refused follow-up MUST leave the composer draft and its recovery copy intact.
 The tucked follow-up queue MUST sit directly above the composer card and list each follow-up by its first line.
@@ -663,40 +684,41 @@ Text of 10 or more lines pasted into the message field MUST become a chip that s
 Line counting MUST occur after the shared line-ending conversion. The chip MUST preserve the final LF and every other accepted scalar.
 Chip identities MUST remain separate from Unicode text. Expanding a chip MUST recover its exact accepted text.
 Pasted images MUST be PNG, JPEG, WebP, or GIF files of at most 5 MiB. The composer MUST keep at most 10 images. When a model cannot accept images, the composer MUST refuse the image and direct the user to `/model`.
-The composer MUST reserve each pasted image in paste order before its read finishes.
-Each reading image MUST show a chip with its name, the words `Reading image`, and a Remove button.
-Removing a reading image MUST discard its read. A queued submit MUST then continue without that image.
-A queued submit with nothing left to send MUST be cancelled.
-Reading and finished images MUST count toward the limit of 10. Failed images MUST NOT count.
-Unless the submit is cancelled, Enter MUST send or steer exactly once after every image present at Enter settles, in paste order.
-A failed read MUST keep the draft and name the failed image. It MUST cancel a queued submit that includes that image.
-A failed image MUST stay as a chip marked `Image read failed` until the user removes it or sends the draft.
-A failed image MUST NOT be part of the sent message.
-A queued submit MUST follow the turn state when the reads settle.
-It MUST steer while a turn runs, and MUST send when no turn runs.
-A follow-up MUST wait for the reads in the same way as Enter. It MUST replace an earlier queued submit.
-A waiting follow-up MUST carry only the text and keep the images in the draft, even when the turn ends first.
-A shell line or slash command MUST run without waiting for image reads, and MUST clear only its own text.
-It MUST leave the images and their reads in the draft, and MUST NOT send a queued submit.
-Changing the text after Enter MUST cancel the queued submit. The composer MUST keep the text and images.
-A queued submit MUST carry only the text and attachments that were present when the user pressed Enter.
-Shell output, pasted text chips, and images added later MUST NOT join, delay, or cancel that submit. They MUST stay in the draft.
-A failed read of an image added later MUST NOT cancel that submit.
-Text inserted from a panel or review while a submit waits MUST become a removable text chip in the remaining draft.
-Submitting again MUST queue the changed draft while reads are pending.
-If the composer is disabled when the reads settle, it MUST cancel the queued submit and keep the draft.
-Unmounting the composer MUST cancel a queued submit, discard its image reads, and keep the draft text.
-The composer status region MUST announce a waiting submit and a submit cancelled by an edit or a disabled composer.
-A late read MUST NOT change another thread draft, or send or steer there.
-Changing to a model that cannot accept images MUST drop only the unfinished image reads of that draft without sending.
-Finished images MUST stay in the draft and in the image count after a model change.
+The composer MUST reserve each image's place in paste order when its read starts.
+Each pending chip MUST show `Reading image`, the file name, its size, and a Remove button.
+Pending and ready images MUST count toward the limit of 10. Failed images MUST NOT count.
+Removing a pending chip MUST discard only its read. The composer MUST ignore any later result from that read.
 
-Enter MUST send or steer with the typed text, then the pasted texts, then the images, as one message. A follow-up MUST keep the chips for the next send.
+While any image read is pending, the composer MUST explain the wait and mark the draft's Send or Steer control `aria-disabled`.
+An attempt to send or steer MUST keep the draft intact and MUST NOT schedule a later action.
+The composer MUST show the message for the attempted action:
+
+- Send: `Wait for pasted images to finish reading, or remove them before sending.`
+- Steer: `Wait for pasted images to finish reading, or remove them before steering.`
+
+When the last read finishes, fails, or is removed, the composer MUST clear the wait message without clearing any error.
+Completing, failing, or removing a read MUST NOT trigger a send or steer.
+The user MUST press Enter again or activate Send or Steer once the draft is ready.
+That action MUST use the current draft and turn state, including edits and attachments added during the wait.
+
+A failed read MUST preserve the draft and report the file name, the cause, and how to retry with the same or another file.
+The composer MUST keep a removable `Image read failed` chip until the user removes it or submits the message.
+A send or steer MUST omit failed chips. A failed chip alone MUST NOT count as message content.
+Image reads MUST NOT block shell lines or slash commands. An accepted command MUST clear only its own text and leave the chips and reads intact.
+Switching drafts, exiting, or unmounting the composer MUST discard pending reads and preserve unsent draft text.
+Late results MUST NOT change another draft, send a message, or steer a turn.
+Changing to a model that cannot accept images MUST discard only unfinished reads without sending.
+Ready images MUST stay in the draft and count toward the limit after a model change.
+
+Before sending or steering, the client MUST recheck the current model's image support, the image count, and each image's type.
+It MUST recheck both file size and decoded byte count against the 5 MiB limit and validate the serialized message size.
+These checks MUST also apply to restored drafts.
+A valid submission MUST send or steer exactly once, with typed text first, then pasted texts, then ready images in paste order.
 An empty typed text MUST NOT add a text item to the message.
 Send, steer, and queue MUST carry the typed text exactly as typed.
 A whitespace-only typed text alone MUST NOT be sent.
 The composer MUST then show `Enter a message before sending.`
-A whitespace-only typed text that goes with chips or images MUST be sent as typed.
+A message with a text chip or ready image MUST preserve whitespace-only typed text.
 A message with NUL or an unpaired surrogate MUST stay in the composer with an error, and MUST NOT be sent.
 A message whose input array exceeds 15 MiB of JSON MUST stay in the composer with an error, and MUST NOT be sent. The limit is measured on the input array, not on the whole turn/start request.
 The client MUST count UTF-8 bytes of the complete serialized input array, including expanded chips, JSON escapes, and image items.
@@ -717,7 +739,7 @@ During a command, shell line, or active mention, the composer MUST reject insert
 Inserted text classified alone as a command, shell line, or escaped slash MUST become a removable text chip.
 Text ending in a mention at the insertion caret MUST also become a chip.
 The chip MUST send the original text unchanged.
-Unless a submit waits, other insertions MUST append editable message text.
+Other insertions MUST append editable message text, even during image reads.
 
 In unified and split review views, each diff line number MUST offer a button that starts or extends a quote range.
 Button names MUST distinguish old and new lines with the same number.
@@ -744,7 +766,7 @@ Local shell mode MUST label the field `Local shell command` and MUST NOT attach 
 Both `!` and `!!` shell drafts MUST NOT trigger prompt keyword matching.
 `Shift+Tab` in the composer MUST cycle reasoning effort when the model supports efforts, or cycle approval mode otherwise.
 `Ctrl+R` in the composer MUST open reverse prompt history search without adding live regions.
-The composer MUST persist unsent drafts per thread under `dalgona.draft:<threadId>` and clear them on submit.
+The composer MUST persist unsent drafts per thread under `dalgona.draft:<threadId>` and clear them only on accepted submission.
 `@` completion MUST support `@folder/` prefixes, `@path:L1-L2` line ranges, and `@Symbol` results from `dalgona/symbol/search`.
 
 | Key | Caret and selection | Effect |
@@ -754,7 +776,7 @@ The composer MUST persist unsent drafts per thread under `dalgona.draft:<threadI
 
 While a turn runs, the first Escape MUST show `Esc again to interrupt` in the help line for two seconds.
 A second Escape within those two seconds MUST interrupt the turn.
-During a rate-limit wait, one Escape MUST interrupt the turn at once.
+During a rate-limit wait, one Escape MUST interrupt the turn at once. When the wait ends, Escape MUST again require two presses to interrupt a running turn.
 Failed interrupts MUST show `Interrupt failed: <cause>`.
 Escape while no turn runs MUST do nothing.
 
@@ -785,7 +807,7 @@ The client MUST send the text unchanged.
 A change to the text after `@` or to the search root MUST clear the file list at once.
 A reply for an earlier search MUST NOT change the list.
 When the root changes and the mention still has a query, the client MUST search again under the new root.
-While a mention lookup is pending, Enter MUST send the draft and Tab MUST move focus.
+A pending mention lookup MUST NOT block normal Enter handling. Tab MUST move focus while the lookup is pending.
 A caret move inside the same `@` word MUST NOT start another search.
 Escape MUST close the file list and MUST keep the message field.
 A change to a different search root MUST clear that dismissal.
@@ -990,12 +1012,17 @@ The topology viewer (`/agents`) MUST read `dalgona/topology/read` and render a 2
 Below 640 px or when D2 rendering fails, the topology viewer MUST fall back to a vertical lane tree.
 The `/btw` drawer MUST open as a scrim-free frosted non-modal dialog and call `dalgona/btw/ask` without mutating thread transcript or prompt history.
 The `/undo-files` panel MUST run a dry-run preview with `dalgona/thread/undoFiles` before restoring files on confirmation.
-The preview request MUST send `dryRun: true`.
-Confirmation MUST send the previewed `turnId` from that preview.
-The panel MUST show the `mode` of each file that has one.
+The preview request MUST send `dryRun: true` and needs no `turnId`.
+Confirmation MUST send the exact nonblank `turnId` returned by the displayed preview. The client MUST NOT substitute the latest turn.
+The server MUST reject a missing or blank restore `turnId` with `-32602` and a stale one with `-32012` before writing any files.
+For each file, the panel MUST show `mode` when present, otherwise `restoredMode` when available.
+`mode` can show a change such as `0600 -> 0755`, a single octal mode, or `unknown`.
+`restoredMode` gives the target permissions as four octal digits.
+When `modeFallback` is true, the panel MUST warn about missing permissions even if it also shows a mode.
+It MUST NOT assume `0644`. If unknown permissions make restoration unsafe, the preview MUST warn and the server MUST refuse to write.
 A failed first preview MUST state that the preview failed and give the error.
 It MUST offer Retry preview to mouse and keyboard.
-Each request MUST belong to one panel opening, one thread, and the previewed turn.
+Each request MUST belong to one panel opening and one thread. Each restore MUST also belong to the previewed turn.
 Each panel opening and each shown thread MUST start without the errors, controls, or progress of an earlier one.
 A reply for an earlier opening or another thread MUST NOT change or close the open panel.
 A late restore success and a late restore failure MUST each post a notice.

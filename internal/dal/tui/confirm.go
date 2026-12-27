@@ -26,13 +26,15 @@ const (
 )
 
 type confirmFile struct {
-	path string
-	tail string
+	path    string
+	tail    string
+	warning string
 }
 
 type confirmation struct {
 	kind         string
 	id           string
+	threadID     string
 	title        string
 	preview      string
 	lines        []string
@@ -63,6 +65,9 @@ func (m *model) confirmReviewLines(c *confirmation) []string {
 		lines = append(lines, c.lines...)
 		for _, file := range c.files {
 			lines = append(lines, file.path+file.tail)
+			if file.warning != "" {
+				lines = append(lines, file.warning)
+			}
 		}
 		return lines
 	}
@@ -127,6 +132,9 @@ func (m *model) confirmBody(c *confirmation) []string {
 		}
 		for _, file := range c.files {
 			body = append(body, m.screen.fitPath(file.path, width-m.screen.cells(file.tail))+file.tail)
+			if file.warning != "" {
+				body = append(body, m.screen.wrap(file.warning, width)...)
+			}
 		}
 		return body
 	}
@@ -180,7 +188,7 @@ func (m *model) confirmed(c confirmation) tea.Cmd {
 		params := rpc.ThreadCompactStartParams{ThreadID: m.thread.id}
 		return m.call("compact", "thread/compact/start", params, nil, "")
 	case confirmUndoFiles:
-		return m.executeUndoFiles(c.id)
+		return m.executeUndoFiles(c.threadID, c.id)
 	}
 	return nil
 }

@@ -515,6 +515,10 @@ func (r *Remote) call(ctx context.Context, method string, params jsontext.Value)
 	if err := r.writePayload(ctx, payload); err != nil {
 		return r.withdraw(id, ch, err)
 	}
+	return r.wait(ctx, id, ch)
+}
+
+func (r *Remote) wait(ctx context.Context, id int64, ch <-chan rpcResult) (jsontext.Value, error) {
 	select {
 	case <-ctx.Done():
 		return r.withdraw(id, ch, ctx.Err())

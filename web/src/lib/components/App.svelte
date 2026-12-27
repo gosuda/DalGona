@@ -2,11 +2,13 @@
 import { onDestroy, setContext, tick, untrack } from "svelte";
 import { MediaQuery } from "svelte/reactivity";
 import { contextFraction } from "#lib/band.ts";
+import { NeuroComfortState } from "#lib/comfort.svelte.ts";
 import ApprovalCard from "#lib/components/ApprovalCard.svelte";
 import ChangedFilesDrawer from "#lib/components/ChangedFilesDrawer.svelte";
 import CommandPalette from "#lib/components/CommandPalette.svelte";
 import Composer from "#lib/components/Composer.svelte";
 import DecisionHost from "#lib/components/DecisionHost.svelte";
+import FocusComfortBar from "#lib/components/FocusComfortBar.svelte";
 import NoticeStack from "#lib/components/NoticeStack.svelte";
 import KeyListPanel from "#lib/components/panels/KeyListPanel.svelte";
 import LoginPanel from "#lib/components/panels/LoginPanel.svelte";
@@ -49,6 +51,7 @@ interface Props {
 }
 
 let { session }: Props = $props();
+const comfort = new NeuroComfortState();
 setContext(Session, () => session);
 const narrowViewport = new MediaQuery("(max-width: 52rem)");
 const stackedHeader = new MediaQuery("(max-width: 28rem)");
@@ -117,7 +120,7 @@ function savePosition(): () => void {
 	}
 	const range = row ? visibleCharacter(row, top) : null;
 	const offset = (range ?? row)?.getBoundingClientRect().top ?? top;
-	const key = row?.dataset["entryKey"];
+	const key = row?.getAttribute("data-entry-key") ?? null;
 	return () => {
 		const target = readingSurface();
 		if (!target.owner) return;
@@ -125,15 +128,15 @@ function savePosition(): () => void {
 			target.owner.scrollTop = target.owner.scrollHeight;
 			return;
 		}
-		if (key === undefined) {
+		if (key === null) {
 			target.owner.scrollTop = scrollTop;
 			return;
 		}
 		const item =
-			row?.isConnected && row.dataset["entryKey"] === key
+			row?.isConnected && row.getAttribute("data-entry-key") === key
 				? row
 				: Array.from(target.rows ?? []).find(
-						(entry) => entry.dataset["entryKey"] === key,
+						(entry) => entry.getAttribute("data-entry-key") === key,
 					);
 		if (!item) {
 			announcement =
@@ -287,7 +290,7 @@ function openFileSource(source: {
 	const key = transcriptEntryKey(item, index);
 	const row = Array.from(
 		document.querySelectorAll<HTMLElement>("#transcript [data-entry-key]"),
-	).find((entry) => entry.dataset["entryKey"] === key);
+	).find((entry) => entry.getAttribute("data-entry-key") === key);
 	if (!row) return false;
 	filesSheetSuspended = sheet !== null;
 	fileReturn = saveReader();
@@ -959,6 +962,13 @@ function onWindowKeydown(event: KeyboardEvent): void {
 		{/if}
 	{/snippet}
 
+	{#snippet focusComfort()}
+		<FocusComfortBar
+			{comfort}
+			onPromoteThought={(text) => session.insertIntoComposer(text)}
+		/>
+	{/snippet}
+
 	<main id="main-content" class="workspace" inert={drawerOpen}>
 		<header class="thread-head frosted-chrome" bind:offsetHeight={headerHeight}>
 			{#snippet heading()}
@@ -1034,6 +1044,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 						{@render noticeStack(true)}
 					{/if}
 					{@render actions()}
+					{@render focusComfort()}
 					{@render parentNavigation()}
 					{@render agents()}
 					{#if shortViewport.current}
@@ -1063,6 +1074,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 
 		{#if fileReturn}<button type="button" class="quiet" onclick={backToFiles}>Back to changed files</button>{/if}
 		{#if !narrowViewport.current}{@render parentNavigation()}{/if}
+		{#if !narrowViewport.current}{@render focusComfort()}{/if}
 
 		<div class="workspace-body" class:files-open={filesPresented}>
 			<Transcript
@@ -1188,6 +1200,8 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				onInterrupt={() => void session.interruptTurn()}
 				retrying={session.retryRemainingMs !== null}
 				acceptsImages={session.modelAcceptsImages}
+				recoveredDraft={session.recoveredDraft(session.activeThreadId)}
+				onConsumeRecoveredDraft={(threadId, id) => session.consumeRecoveredDraft(threadId, id)}
 				onOpenPanel={(kind) => session.openPanel(kind)}
 				onBusyCommand={(name) => session.refuseCommandWhileRunning(name)}
 				onExit={exit}

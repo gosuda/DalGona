@@ -389,7 +389,7 @@ func (s *waitState) appendOutput(data []byte) {
 
 func (s *waitState) take(out runner.Output) {
 	s.appendOutput(out.Data)
-	s.offset = out.Next
+	s.offset = max(s.offset, out.Next)
 	if out.Path != "" {
 		s.path = out.Path
 	}
@@ -488,81 +488,73 @@ const (
 
 func (t *Tool) terminate(ctx context.Context, run runner.Runner, id string, state waitState, cause error) (tool.Result, error) {
 	target := stopTarget{run: run, id: id}
-	current, waitErr := t.awaitExit(ctx, target, &state)
-	if current.Exit != nil {
-		waitErr = errors.Join(waitErr, state.drainExit(ctx, run, id, current))
-	}
+	exit, waitErr := t.awaitExit(ctx, target, &state)
 	if ctxErr := context.Cause(ctx); ctxErr != nil && !errors.Is(cause, ctxErr) {
 		cause = errors.Join(cause, ctxErr)
 	}
-	result := projectedResult(state, current.Exit)
+	result := projectedResult(state, exit)
 	result.OK = false
 	return result, errors.Join(cause, waitErr)
 }
 
-func (s *waitState) drainExit(ctx context.Context, run runner.Runner, id string, out runner.Output) error {
+func (target *stopTarget) drainExit(ctx context.Context, state *waitState) error {
 	drainCtx, cancel := exitWaitContext(ctx, 5*time.Second, cancelKillWait)
 	defer cancel()
-	for {
-		more := out.Exit != nil && len(out.Data) == runner.MaxProcessPageBytes && out.Next > s.offset
-		s.take(out)
-		if !more {
-			return nil
-		}
-		if err := drainCtx.Err(); err != nil {
+	for drainCtx.Err() == nil {
+		_, more, err := target.readStep(drainCtx, state)
+		if err != nil || !more {
 			return err
 		}
-		next, err := readOnce(drainCtx, run, id, s.offset)
-		if err != nil {
-			return err
-		}
-		out = next
 	}
+	return drainCtx.Err()
 }
 
 var errNoExit = errors.New("exec: process did not report an exit after SIGKILL")
 
-func (t *Tool) awaitExit(ctx context.Context, target stopTarget, state *waitState) (runner.Output, error) {
+func (t *Tool) awaitExit(ctx context.Context, target stopTarget, state *waitState) (*runner.Exit, error) {
 	target.termErr = signalProcess(ctx, target.run, target.id, runner.SignalTerm)
 	grace := cmp.Or(t.grace, 5*time.Second)
 	graceCtx, cancelGrace := exitWaitContext(ctx, grace, cancelTermGrace)
-	current, termReadErr := target.pollExit(graceCtx, state, target.termErr)
+	exit, more, termReadErr := target.pollExit(graceCtx, state, target.termErr)
 	cancelGrace()
 	var killErr, killReadErr, exitErr error
-	if current.Exit == nil {
+	if exit == nil {
 		killErr = signalProcess(context.WithoutCancel(ctx), target.run, target.id, runner.SignalKill)
 		killWait := cmp.Or(t.killWait, 5*time.Second)
 		killCtx, cancelKill := exitWaitContext(ctx, killWait, cancelKillWait)
-		current, killReadErr = target.pollExit(killCtx, state, nil)
+		exit, more, killReadErr = target.pollExit(killCtx, state, nil)
 		cancelKill()
 	}
-	if current.Exit == nil {
+	switch {
+	case exit == nil:
 		exitErr = exitWaitFailure(ctx)
-	} else if state == nil {
-		return current, errors.Join(target.termErr, killErr)
+	case state == nil:
+		return exit, errors.Join(target.termErr, killErr)
+	case more:
+		exitErr = target.drainExit(ctx, state)
 	}
-	return current, errors.Join(target.termErr, termReadErr, killErr, killReadErr, exitErr)
+	return exit, errors.Join(target.termErr, termReadErr, killErr, killReadErr, exitErr)
 }
 
-func (target *stopTarget) pollExit(ctx context.Context, state *waitState, termErr error) (runner.Output, error) {
+func (target *stopTarget) pollExit(ctx context.Context, state *waitState, termErr error) (*runner.Exit, bool, error) {
 	var readErr, opErr error
 	for ctx.Err() == nil {
-		current, err := target.readLivePage(ctx, state)
+		exit, more, err := target.readStep(ctx, state)
 		switch {
 		case err == nil:
-			if current.Exit != nil {
-				return current, cmp.Or(readErr, opErr)
+			if exit != nil {
+				return exit, more, errors.Join(readErr, opErr)
 			}
 		case !onlyContextErrors(err):
 			readErr = cmp.Or(readErr, err)
 		case !errors.Is(err, ctx.Err()):
 			opErr = cmp.Or(opErr, err)
 		}
-		if termErr != nil || sleep(ctx, exitPollDelay) != nil {
+		if termErr != nil || !more && sleep(ctx, exitPollDelay) != nil {
 			break
 		}
 	}
-	return runner.Output{}, cmp.Or(readErr, opErr)
+	return nil, false, errors.Join(readErr, opErr)
 }
 
 func onlyContextErrors(err error) bool {
@@ -581,21 +573,22 @@ func onlyContextErrors(err error) bool {
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
-func (target *stopTarget) readLivePage(ctx context.Context, state *waitState) (runner.Output, error) {
+func (target *stopTarget) readStep(ctx context.Context, state *waitState) (*runner.Exit, bool, error) {
 	offset := target.offset
 	if state != nil {
 		offset = state.offset
 	}
 	out, err := readOnce(ctx, target.run, target.id, offset)
-	if err != nil || out.Exit != nil {
-		return out, err
+	if err != nil {
+		return nil, false, err
 	}
+	more := len(out.Data) == runner.MaxProcessPageBytes && out.Next > offset
 	if state != nil {
 		state.take(out)
 	} else {
-		target.offset = out.Next
+		target.offset = max(offset, out.Next)
 	}
-	return out, nil
+	return out.Exit, more, nil
 }
 
 func exitWaitContext(ctx context.Context, normal, canceled time.Duration) (context.Context, context.CancelFunc) {

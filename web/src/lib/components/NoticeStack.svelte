@@ -1,8 +1,8 @@
 <script lang="ts">
-import { MediaQuery } from "svelte/reactivity";
+import { MediaQuery, SvelteSet } from "svelte/reactivity";
 import { handoffFocus, messageOrTranscript } from "#lib/focus.ts";
 import { countLabel } from "#lib/labels.ts";
-import type { Notice, WaitingElsewhere } from "#lib/types.ts";
+import type { Notice, NoticeAction, WaitingElsewhere } from "#lib/types.ts";
 
 interface Props {
 	notices: readonly Notice[];
@@ -22,6 +22,7 @@ let {
 	inMore = false,
 }: Props = $props();
 const compact = new MediaQuery("(max-width: 52rem)");
+const consumedActions = new SvelteSet<NoticeAction>();
 let errors = $derived(notices.filter((notice) => notice.tone === "error"));
 let others = $derived(notices.filter((notice) => notice.tone !== "error"));
 let waitingText = $derived(
@@ -36,6 +37,12 @@ let announcementText = $derived(
 		? ""
 		: announcement,
 );
+
+function runAction(action: NoticeAction): void {
+	if (consumedActions.has(action)) return;
+	consumedActions.add(action);
+	action.run();
+}
 </script>
 
 <div class="notices" role={inMore ? undefined : "alert"} aria-atomic="false">
@@ -67,7 +74,13 @@ let announcementText = $derived(
 		<p class:sr-only={hidden}>{notice.text}</p>
 		{#if !hidden}
 			{#each notice.actions as action}
-				<button class="quiet" onclick={action.run} {@attach handoffFocus(messageOrTranscript, { preventScroll: true })}>{action.label}</button>
+				{@const consumed = consumedActions.has(action)}
+				<button
+					class="quiet"
+					aria-disabled={consumed ? "true" : undefined}
+					onclick={() => runAction(action)}
+					{@attach handoffFocus(messageOrTranscript, { preventScroll: true })}
+				>{action.label}</button>
 			{/each}
 			<button class="quiet" onclick={() => onDismiss(notice.id)} {@attach handoffFocus(messageOrTranscript, { preventScroll: true })}>Dismiss</button>
 		{/if}
@@ -120,6 +133,17 @@ let announcementText = $derived(
 	.notice button {
 		flex: none;
 		padding: var(--space-1) var(--space-3);
+	}
+
+	.notice button[aria-disabled="true"] {
+		color: var(--muted);
+		cursor: default;
+	}
+
+	@media (pointer: coarse) {
+		.notice button {
+			min-height: var(--control-height-coarse);
+		}
 	}
 
 	@media (max-width: 52rem) {

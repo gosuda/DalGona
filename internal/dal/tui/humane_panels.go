@@ -187,10 +187,14 @@ func (m *model) undoFilesCommand() tea.Cmd {
 		return nil
 	}
 	params := rpc.UndoFilesParams{ThreadID: m.thread.id, DryRun: true}
-	return m.call("undoFilesDryRun", rpc.MethodUndoFiles, params, new(rpc.UndoFilesResult), "")
+	return m.call("undoFilesDryRun", rpc.MethodUndoFiles, params, new(rpc.UndoFilesResult), params.ThreadID)
 }
 
 func (m *model) applyUndoFilesDryRun(msg resultMsg) {
+	if msg.text != m.thread.id {
+		m.noticef("thread changed; run /undo-files again")
+		return
+	}
 	result, ok := msg.value.(*rpc.UndoFilesResult)
 	if !ok {
 		m.unexpectedResult("undo-files")
@@ -200,35 +204,50 @@ func (m *model) applyUndoFilesDryRun(msg resultMsg) {
 		m.noticef("no file changes from the last turn to undo")
 		return
 	}
-	var lines []string
-	if result.TurnID != "" {
-		lines = append(lines, "Turn "+sanitizeText(result.TurnID))
+	if strings.TrimSpace(result.TurnID) == "" {
+		m.errorf("File restore preview returned no turn ID. Run /undo-files again.")
+		return
 	}
 	files := make([]confirmFile, 0, len(result.Files))
 	separator := m.iconSet().separator
 	for _, f := range result.Files {
-		sha := sanitizeText(f.RestoredSHA)
-		if len(sha) > 8 {
-			sha = sha[:8]
-		}
-		tail := separator + sha
-		if f.Mode != "" {
-			tail += separator + "mode " + sanitizeText(f.Mode)
-		}
-		files = append(files, confirmFile{path: sanitizeText(f.Path), tail: tail})
+		files = append(files, undoConfirmFile(f, separator))
 	}
 	m.openConfirm(confirmation{
-		kind:   confirmUndoFiles,
-		id:     result.TurnID,
-		title:  fmt.Sprintf("Restore %s from last turn?", pluralText(len(result.Files), "file")),
-		lines:  lines,
-		files:  files,
-		action: "Enter restore · Esc keep",
+		kind:     confirmUndoFiles,
+		id:       result.TurnID,
+		threadID: msg.text,
+		title:    fmt.Sprintf("Restore %s from last turn?", pluralText(len(result.Files), "file")),
+		lines:    []string{"Turn " + sanitizeText(result.TurnID)},
+		files:    files,
+		action:   "Enter restore · Esc keep",
 	})
 }
 
-func (m *model) executeUndoFiles(turnID string) tea.Cmd {
-	params := rpc.UndoFilesParams{ThreadID: m.thread.id, DryRun: false, TurnID: turnID}
+func undoConfirmFile(f rpc.UndoFileEntry, separator string) confirmFile {
+	sha := sanitizeText(f.RestoredSHA)
+	if len(sha) > 8 {
+		sha = sha[:8]
+	}
+	file := confirmFile{path: sanitizeText(f.Path), tail: separator + sha}
+	if mode := cmp.Or(f.Mode, f.RestoredMode); mode != "" {
+		file.tail += separator + "mode " + sanitizeText(mode)
+	}
+	if f.ModeFallback {
+		file.warning = "Warning: original permissions not recorded."
+	}
+	return file
+}
+
+func (m *model) executeUndoFiles(threadID, turnID string) tea.Cmd {
+	if threadID != m.thread.id {
+		m.noticef("thread changed; run /undo-files again")
+		return nil
+	}
+	if !m.threadReady() {
+		return nil
+	}
+	params := rpc.UndoFilesParams{ThreadID: threadID, TurnID: turnID}
 	return m.call("undoFilesApply", rpc.MethodUndoFiles, params, new(rpc.UndoFilesResult), "")
 }
 

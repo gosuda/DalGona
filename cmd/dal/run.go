@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/gosuda/dalgona/internal/dal/agent"
 	"github.com/gosuda/dalgona/internal/dal/config"
@@ -48,7 +50,7 @@ func runRecipe(ctx context.Context, home string, args []string, stdout, stderr i
 		return 1
 	}
 	if err := writeDalRunOutput(stdout, res.Final); err != nil {
-		fmt.Fprintf(stderr, "%s: recipe completed but output delivery failed: %v\n", binary, err)
+		fmt.Fprintf(stderr, "%s: recipe completed, failed to write output: %v (incomplete delivery)\n", binary, err)
 		return 1
 	}
 	return 0
@@ -58,6 +60,9 @@ func writeDalRunOutput(stdout io.Writer, final string) error {
 	if final == "" {
 		return nil
 	}
+	sigpipe := make(chan os.Signal, 1)
+	signal.Notify(sigpipe, syscall.SIGPIPE)
+	defer signal.Stop(sigpipe)
 	write := func(text string) error {
 		n, err := io.WriteString(stdout, text)
 		if err == nil && n != len(text) {
@@ -159,11 +164,12 @@ func compileDalRecipe(inv dalRunInvocation) (scripthost.CompiledPlan, error) {
 	if err != nil {
 		return scripthost.CompiledPlan{}, fmt.Errorf("cannot read recipe: %w; check the path and file permissions", err)
 	}
-	if len(src) == 0 {
+	if len(bytes.TrimSpace(src)) == 0 {
 		return scripthost.CompiledPlan{}, fmt.Errorf("recipe file %q is empty", inv.target)
 	}
 	input.Recipe = strings.TrimSuffix(filepath.Base(inv.target), ".star")
 	input.Source = src
+	input.ExplicitSource = true
 	return scripthost.Compile(input)
 }
 

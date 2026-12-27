@@ -5,7 +5,7 @@ import { countLabel, threadTitle } from "#lib/labels.ts";
 import { RpcError } from "#lib/protocol.ts";
 import { errorMessage, errorSentence } from "#lib/session/connection.svelte.ts";
 import type { Session } from "#lib/session.svelte.ts";
-import type { UndoFilesResult } from "#lib/types.ts";
+import type { UndoFileEntry, UndoFilesResult } from "#lib/types.ts";
 
 interface Props {
 	readonly session: Session;
@@ -55,6 +55,7 @@ let canRestore = $derived(
 	view !== null &&
 		!view.applying &&
 		!view.loading &&
+		!view.reread &&
 		!view.stale &&
 		view.preview !== null &&
 		view.preview.files.length > 0,
@@ -83,6 +84,9 @@ function load(target: View): void {
 	session
 		.previewUndoFiles()
 		.then((result) => {
+			if (result.files.length > 0 && result.turnId.trim() === "") {
+				throw new Error("The preview is missing a turn ID.");
+			}
 			keepFocus(target);
 			target.preview = result;
 			target.stale = false;
@@ -194,7 +198,7 @@ async function showFailure(target: View, failure: unknown): Promise<void> {
 		target.stale = true;
 		target.error = "This preview is out of date.";
 		await tick();
-		refreshButton?.focus();
+		if (view === target) refreshButton?.focus();
 	} else if (isRefusal(failure)) {
 		target.error = restoreRefusal(failure);
 	} else {
@@ -204,8 +208,31 @@ async function showFailure(target: View, failure: unknown): Promise<void> {
 }
 
 function refreshPreview(): void {
-	if (view === null || view.loading) return;
+	if (view === null || view.loading || view.applying) return;
 	view.revision += 1;
+}
+
+function entryModeNote(entry: UndoFileEntry): string {
+	const mode = entry.mode || entry.restoredMode;
+	if (entry.modeFallback === true) {
+		return mode
+			? `mode ${mode} (original mode missing)`
+			: "original mode missing";
+	}
+	return mode ? `mode ${mode}` : "";
+}
+
+function reportSuccess(target: View, restored: UndoFilesResult): void {
+	let done = `Restored ${countLabel(restored.files.length, "file", "files")}`;
+	if (view !== target) done += ` in "${threadName(target.threadId)}"`;
+	let warning = false;
+	for (const entry of restored.files) {
+		const note = entryModeNote(entry);
+		if (note) done += ` · ${entry.path}: ${note}`;
+		if (entry.modeFallback || entry.mode === "unknown") warning = true;
+	}
+	session.notify(warning ? "warning" : "info", done);
+	if (view === target) session.closePanel();
 }
 
 async function confirmRestore(): Promise<void> {
@@ -216,13 +243,7 @@ async function confirmRestore(): Promise<void> {
 	target.interrupted = "";
 	try {
 		const restored = await session.restoreUndoFiles(target.preview.turnId);
-		const done = `Restored ${countLabel(restored.files.length, "file", "files")}`;
-		if (view === target) {
-			session.notify("info", done);
-			session.closePanel();
-		} else {
-			session.notify("info", `${done} in "${threadName(target.threadId)}"`);
-		}
+		reportSuccess(target, restored);
 	} catch (failure) {
 		if (view === target) await showFailure(target, failure);
 		else reportUnseen(target, failure);
@@ -249,11 +270,15 @@ async function confirmRestore(): Promise<void> {
 					</p>
 					<ul class="undo-list">
 						{#each view.preview.files as entry (entry.path)}
+							{@const modeNote = entryModeNote(entry)}
 							<li>
 								<span class="file-path">{entry.path}</span>
-								<code class="sha">
-									{entry.restoredSha.slice(0, 10)}{entry.mode ? ` · mode ${entry.mode}` : ""}
-								</code>
+								<span class="meta">
+									{#if modeNote}
+										<span class="mode-note">{modeNote}</span>
+									{/if}
+									<code class="sha">{entry.restoredSha.slice(0, 10)}</code>
+								</span>
 							</li>
 						{/each}
 					</ul>
@@ -325,6 +350,17 @@ async function confirmRestore(): Promise<void> {
 
 	.file-path {
 		overflow-wrap: anywhere;
+	}
+
+	.meta {
+		display: inline-flex;
+		align-items: baseline;
+		gap: var(--space-2);
+	}
+
+	.mode-note {
+		font-size: var(--size-caption);
+		color: var(--warning-text);
 	}
 
 	.sha {

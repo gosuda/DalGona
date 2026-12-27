@@ -91,7 +91,23 @@ func snapshotEnv(indexPath string) []string {
 }
 
 func seedSnapshotIndex(ctx context.Context, repoDir string, env []string) error {
-	entries, err := gitRun(ctx, repoDir, nil, "ls-files", "--stage", "--full-name", "-z", "--", ":/")
+	index, err := gitRun(ctx, repoDir, nil, "rev-parse", "--git-path", "index")
+	if err != nil {
+		return err
+	}
+	path := strings.TrimSuffix(string(index), "\n")
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(repoDir, path)
+	}
+	_, err = os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		_, err = gitRun(ctx, repoDir, env, "read-tree", "HEAD")
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("scripthost: stat git index: %w", err)
+	}
+	entries, err := gitRun(ctx, repoDir, nil, "ls-files", "--stage", "-z")
 	if err != nil {
 		return err
 	}
@@ -108,7 +124,16 @@ func SnapshotTreeCommit(ctx context.Context, repoDir, tmpDir string) (string, er
 		return "", fmt.Errorf("%w: %w", ErrNotGitRepo, err)
 	}
 	headSHA := strings.TrimSpace(string(headRaw))
-	env := snapshotEnv(filepath.Join(tmpDir, "snapshot.index"))
+	root, err := gitRun(ctx, repoDir, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	repoDir = strings.TrimSuffix(string(root), "\n")
+	snapshotIndex, err := filepath.Abs(filepath.Join(tmpDir, "snapshot.index"))
+	if err != nil {
+		return "", fmt.Errorf("scripthost: resolve snapshot index: %w", err)
+	}
+	env := snapshotEnv(snapshotIndex)
 	if err = seedSnapshotIndex(ctx, repoDir, env); err != nil {
 		return "", err
 	}

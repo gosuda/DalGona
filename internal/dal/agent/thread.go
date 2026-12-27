@@ -78,6 +78,7 @@ type Thread struct {
 	shellNoticeSeen atomic.Uint64
 	skipped         *skippedCompaction
 	images          verifiedImages
+	undoAdmitHook   func()
 }
 
 type shellNotice struct {
@@ -95,7 +96,8 @@ type actor struct {
 	seededSubs         map[chan Update]*atomic.Bool
 	activeDeltas       activeDeltas
 	busy               bool
-	undoing            bool
+	undoOwner          uint64
+	undoSeq            uint64
 	closing            bool
 	cancel             context.CancelCauseFunc
 	approvals          map[string]*pendingApproval

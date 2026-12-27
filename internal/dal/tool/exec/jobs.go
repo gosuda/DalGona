@@ -199,36 +199,18 @@ func awaitAllExits(graceCtx, killCtx context.Context, killWait time.Duration, ta
 }
 
 func awaitTargetExit(graceCtx, killCtx context.Context, killWait time.Duration, target stopTarget) error {
-	for {
-		if graceCtx.Err() != nil {
-			return errors.Join(target.termErr, killTargetAndAwait(killCtx, killWait, target))
-		}
-		current, readErr := readOnce(graceCtx, target.run, target.id, target.offset)
-		if readErr == nil && current.Exit != nil {
-			return target.termErr
-		}
-		if target.termErr != nil || graceCtx.Err() != nil || sleep(graceCtx, exitPollDelay) != nil {
-			return errors.Join(target.termErr, killTargetAndAwait(killCtx, killWait, target))
-		}
+	exit, _, termReadErr := target.pollExit(graceCtx, nil, target.termErr)
+	if exit != nil {
+		return target.termErr
 	}
-}
-
-func killTargetAndAwait(killCtx context.Context, killWait time.Duration, target stopTarget) error {
 	killErr := signalProcess(context.WithoutCancel(killCtx), target.run, target.id, runner.SignalKill)
 	waitCtx, cancel := context.WithTimeout(killCtx, killWait)
 	defer cancel()
-	for {
-		if waitCtx.Err() != nil {
-			return errors.Join(killErr, errNoExit)
-		}
-		current, readErr := readOnce(waitCtx, target.run, target.id, target.offset)
-		if readErr == nil && current.Exit != nil {
-			return killErr
-		}
-		if waitCtx.Err() != nil || sleep(waitCtx, exitPollDelay) != nil {
-			return errors.Join(killErr, readErr, errNoExit)
-		}
+	exit, _, killReadErr := target.pollExit(waitCtx, nil, nil)
+	if exit != nil {
+		return errors.Join(target.termErr, killErr)
 	}
+	return errors.Join(target.termErr, termReadErr, killErr, killReadErr, errNoExit)
 }
 
 func (t *Tool) startBackground(ctx context.Context, run runner.Runner, spec runner.ProcessSpec, args arguments) (tool.Result, error) {
@@ -440,8 +422,8 @@ func (t *Tool) stopJob(ctx context.Context, job *bgJob) error {
 	if !ok {
 		return nil
 	}
-	out, waitErr := t.awaitExit(ctx, target, nil)
-	if out.Exit == nil {
+	exit, waitErr := t.awaitExit(ctx, target, nil)
+	if exit == nil {
 		table := t.ensureJobs()
 		table.mu.Lock()
 		table.missingExit = true

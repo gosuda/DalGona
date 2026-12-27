@@ -350,20 +350,20 @@ func appendOversizedJournalLine(t *testing.T, home, threadID string) {
 	}
 }
 
-func assertRevertedForkUsage(t *testing.T, c *wireClient, parentID, childID string) {
+func assertRevertedForkUsage(t *testing.T, c *wireClient, parentID, childID string, want rpc.ModelSpendRow) {
 	t.Helper()
 	var parentUsage rpc.UsageReadResult
 	c.ok(rpc.MethodUsageRead, map[string]any{"threadId": parentID}, &parentUsage)
-	if parentUsage.ThreadCostUSD != "0.1000" || parentUsage.TotalCostUSD != "0.2000" {
-		t.Fatalf("parent usage = thread:%s total:%s, want 0.1000 / 0.2000", parentUsage.ThreadCostUSD, parentUsage.TotalCostUSD)
+	if parentUsage.ThreadCostUSD != "0.1000" || parentUsage.TotalCostUSD != want.CostUSD {
+		t.Fatalf("parent usage = thread:%s total:%s, want 0.1000 / %s", parentUsage.ThreadCostUSD, parentUsage.TotalCostUSD, want.CostUSD)
 	}
-	if len(parentUsage.Models) != 1 || parentUsage.Models[0].InputTokens != 100000 || parentUsage.Models[0].CostUSD != "0.2000" {
-		t.Fatalf("parent usage models = %+v, want 100000/0.2000", parentUsage.Models)
+	if len(parentUsage.Models) != 1 || parentUsage.Models[0].InputTokens != want.InputTokens || parentUsage.Models[0].CostUSD != want.CostUSD {
+		t.Fatalf("parent usage models = %+v, want %d/%s", parentUsage.Models, want.InputTokens, want.CostUSD)
 	}
 	var childUsage rpc.UsageReadResult
 	c.ok(rpc.MethodUsageRead, map[string]any{"threadId": childID}, &childUsage)
-	if childUsage.ThreadCostUSD != "0.2000" || childUsage.TotalCostUSD != "0.2000" {
-		t.Fatalf("child usage = thread:%s total:%s, want 0.2000 / 0.2000", childUsage.ThreadCostUSD, childUsage.TotalCostUSD)
+	if childUsage.ThreadCostUSD != "0.2000" || childUsage.TotalCostUSD != want.CostUSD {
+		t.Fatalf("child usage = thread:%s total:%s, want 0.2000 / %s", childUsage.ThreadCostUSD, childUsage.TotalCostUSD, want.CostUSD)
 	}
 }
 
@@ -390,15 +390,28 @@ func TestUsageReadExcludesRevertedAndInheritedForkSpendAndSurvivesOversizedRecor
 	c.await("turn/completed", nil)
 	c.ok("thread/revert", map[string]any{"threadId": parentID, "beforeTurnId": t2}, nil)
 
-	assertRevertedForkUsage(t, c, parentID, forked.Thread.ID)
+	assertRevertedForkUsage(t, c, parentID, forked.Thread.ID, rpc.ModelSpendRow{InputTokens: 100000, CostUSD: "0.2000"})
 	hits, misses := r.host.SpendCache().Stats()
 	if hits != 2 || misses != 2 {
 		t.Fatalf("SpendCache stats = hits:%d misses:%d, want 2 hits and 2 misses", hits, misses)
 	}
 
+	emptyPeer := startThread(t, r, c, nil)
+	appendOversizedJournalLine(t, r.home, emptyPeer)
+	assertRevertedForkUsage(t, c, parentID, forked.Thread.ID, rpc.ModelSpendRow{InputTokens: 100000, CostUSD: "0.2000"})
+
 	bigThread := startThread(t, r, c, nil)
+	r.llm.push(usageReply("verified prefix"))
+	startTurn(t, c, bigThread, "peer work")
+	c.await("turn/completed", nil)
 	appendOversizedJournalLine(t, r.home, bigThread)
-	assertRevertedForkUsage(t, c, parentID, forked.Thread.ID)
+	assertRevertedForkUsage(t, c, parentID, forked.Thread.ID, rpc.ModelSpendRow{InputTokens: 150000, CostUSD: "0.3000"})
+	for _, params := range []map[string]any{{}, {"threadId": bigThread}} {
+		res := c.call(rpc.MethodUsageRead, params)
+		if res.Error == nil || res.Error.Code != rpc.CodeInternal {
+			t.Errorf("usage/read %v with oversized journal = %+v, want internal error", params, res.Error)
+		}
+	}
 }
 
 func TestUsageReadStopsAtDamagedRecordWithoutCachingThePrefix(t *testing.T) {

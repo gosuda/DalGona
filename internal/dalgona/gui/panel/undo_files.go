@@ -3,6 +3,9 @@
 package panel
 
 import (
+	"cmp"
+	"strings"
+
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
@@ -40,8 +43,13 @@ func (u *undoFilesPanel) release(out *[]state.Intent) {
 	u.apply.release(out)
 }
 
+func (u *undoFilesPanel) canRestore() bool {
+	return u.loaded && len(u.data.Files) > 0 && strings.TrimSpace(u.data.TurnID) != "" && !u.restored && !u.stale
+}
+
 func (u *undoFilesPanel) loadPreview(s *scene) {
-	u.loaded, u.data = false, rpc.UndoFilesResult{}
+	u.loaded, u.restored = false, false
+	u.data = rpc.UndoFilesResult{}
 	u.readErr, u.applyErr = "", ""
 	u.preview.startCall(s, func(id state.CallID) state.Call {
 		return state.UndoFilesCall(id, u.thread.Endpoint, rpc.UndoFilesParams{ThreadID: u.thread.Thread, DryRun: true})
@@ -92,21 +100,26 @@ func (u *undoFilesPanel) expirePreview(gtx layout.Context, s *scene) {
 	}
 }
 
-func (u *undoFilesPanel) restorable() bool {
-	return u.loaded && len(u.data.Files) > 0 && !u.restored && !u.stale
+func (u *undoFilesPanel) canRefresh() bool {
+	return u.stale || u.applyErr != ""
 }
 
 func (u *undoFilesPanel) handleClicks(gtx layout.Context, s *scene) {
-	if u.retryBtn.Clicked(gtx) {
+	if u.retryBtn.Clicked(gtx) && u.readErr != "" {
 		u.loadPreview(s)
 	}
-	if u.refreshBtn.Clicked(gtx) && u.stale {
+	if u.refreshBtn.Clicked(gtx) && u.canRefresh() && !u.preview.running() {
 		u.loadPreview(s)
 	}
-	if u.restoreBtn.Clicked(gtx) && u.restorable() && !u.apply.running() {
+	if u.restoreBtn.Clicked(gtx) && u.canRestore() && !u.apply.running() {
 		u.applyErr = ""
+		turnID := u.data.TurnID
 		u.apply.startCall(s, func(id state.CallID) state.Call {
-			return state.UndoFilesCall(id, u.thread.Endpoint, rpc.UndoFilesParams{ThreadID: u.thread.Thread, TurnID: u.data.TurnID, DryRun: false})
+			return state.UndoFilesCall(id, u.thread.Endpoint, rpc.UndoFilesParams{
+				ThreadID: u.thread.Thread,
+				DryRun:   false,
+				TurnID:   turnID,
+			})
 		})
 	}
 }
@@ -146,7 +159,7 @@ func (u *undoFilesPanel) restoreFault() string {
 }
 
 func (u *undoFilesPanel) actions(s *scene) []layout.Widget {
-	u.restoreBtn.Disabled = !u.restorable()
+	u.restoreBtn.Disabled = !u.canRestore()
 	u.restoreBtn.Busy = ""
 	if u.apply.running() {
 		u.restoreBtn.Busy = "Restoring"
@@ -154,7 +167,7 @@ func (u *undoFilesPanel) actions(s *scene) []layout.Widget {
 	restore := func(gtx layout.Context) layout.Dimensions {
 		return u.restoreBtn.Button(gtx, s.frame.Focusable, s.env, "Restore files", chrome.ButtonDestructive)
 	}
-	if !u.stale {
+	if !u.canRefresh() {
 		return []layout.Widget{restore}
 	}
 	u.refreshBtn.Busy = ""
@@ -192,9 +205,14 @@ func (u *undoFilesPanel) body(s *scene) []layout.Widget {
 	}
 	out = append(out, s.legend(heading))
 	for _, f := range u.data.Files {
-		out = append(out, s.code(messages.PanelUndoFileLine(f.Path, shortSHA(f.RestoredSHA), f.Mode)))
+		out = append(out, s.code(formatUndoEntryRow(f)))
 	}
 	return out
+}
+
+func formatUndoEntryRow(f rpc.UndoFileEntry) string {
+	mode := cmp.Or(f.Mode, f.RestoredMode)
+	return messages.PanelUndoFileRow(f.Path, shortSHA(f.RestoredSHA), mode, f.ModeFallback)
 }
 
 func shortSHA(sha string) string {

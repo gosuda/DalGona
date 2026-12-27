@@ -2755,13 +2755,14 @@ describe("send and steer retries", () => {
 function turnNotice(
 	method: "turn/started" | "turn/completed",
 	threadId: string,
+	turnId: string,
 	status: string,
 ): AppNotification {
 	const parsed = parseNotification({
 		method,
 		params: {
 			threadId,
-			turn: { id: "turn-2", status, items: [], error: null },
+			turn: { id: turnId, status, items: [], error: null },
 		},
 	});
 	if (parsed === null) throw new Error("turn notice did not parse");
@@ -2786,9 +2787,9 @@ describe("terminal turn outcomes", () => {
 		});
 		const port = ports[0];
 		if (port === undefined) throw new Error("no port was dialled");
-		port.deliver(turnNotice("turn/completed", "t2", "completed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-2", "completed"));
 		expect(turnOutcome(session, "t2")).toBe("completed");
-		port.deliver(turnNotice("turn/started", "t2", "inProgress"));
+		port.deliver(turnNotice("turn/started", "t2", "turn-3", "inProgress"));
 		expect(turnOutcome(session, "t2")).toBeUndefined();
 		session.stop();
 	});
@@ -2802,8 +2803,8 @@ describe("terminal turn outcomes", () => {
 		});
 		const port = ports[0];
 		if (port === undefined) throw new Error("no port was dialled");
-		port.deliver(turnNotice("turn/completed", "t2", "completed"));
-		port.deliver(turnNotice("turn/completed", "t2", "interrupted"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-2", "completed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-3", "interrupted"));
 		expect(turnOutcome(session, "t2")).toBe("interrupted");
 		session.stop();
 	});
@@ -3443,7 +3444,7 @@ describe("desktop notifications", () => {
 		expect(shown).toEqual([]);
 		loading.resolve();
 		await vi.waitFor(() => expect(session.settingValues).toHaveLength(1));
-		port.deliver(turnNotice("turn/completed", "t2", "completed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-2", "completed"));
 		expect(shown).toEqual([]);
 
 		const edits = [{ keyPath: "notifications", value: true }];
@@ -3560,7 +3561,7 @@ describe("desktop notifications", () => {
 		if (port === undefined) throw new Error("no port was dialled");
 
 		port.request(approval("req-1"));
-		port.deliver(turnNotice("turn/completed", "t1", "completed"));
+		port.deliver(turnNotice("turn/completed", "t1", "turn-2", "completed"));
 		expect(requestPermission).not.toHaveBeenCalled();
 		expect(session.desktopNotifications).toBe("off");
 
@@ -3578,9 +3579,9 @@ describe("desktop notifications", () => {
 		const port = ports[0];
 		if (port === undefined) throw new Error("no port was dialled");
 
-		port.deliver(turnNotice("turn/completed", "t2", "interrupted"));
-		port.deliver(turnNotice("turn/completed", "t2", "completed"));
-		port.deliver(turnNotice("turn/completed", "t2", "failed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-2", "interrupted"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-3", "completed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-4", "failed"));
 		expect(shown).toEqual([
 			{ text: "Stopped", body: "Untitled thread", tag: "t2" },
 			{ text: "Done", body: "Untitled thread", tag: "t2" },
@@ -3634,9 +3635,9 @@ describe("desktop notifications", () => {
 		const port = ports[0];
 		if (port === undefined) throw new Error("no port was dialled");
 
-		port.deliver(turnNotice("turn/completed", "t2", "completed"));
-		port.deliver(turnNotice("turn/completed", "t2", "failed"));
-		port.deliver(turnNotice("turn/completed", "t2", "interrupted"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-2", "completed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-3", "failed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-4", "interrupted"));
 		expect(shown.map((entry) => entry.text)).toEqual([
 			"Done",
 			"Failed",

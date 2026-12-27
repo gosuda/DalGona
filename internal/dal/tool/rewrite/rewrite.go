@@ -106,7 +106,7 @@ func decodeArgs(raw jsontext.Value) (args, error) {
 		return args{}, fmt.Errorf("rewrite: invalid arguments: %w", err)
 	}
 	if input.Replace == nil {
-		return args{}, errors.New("rewrite: replace must be a string")
+		return args{}, errors.New("rewrite: invalid arguments: replace is required and must be a string")
 	}
 	input.Fields.Replace = *input.Replace
 	return input.Fields, nil

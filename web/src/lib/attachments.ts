@@ -94,6 +94,24 @@ export function messageBytes(typed: string, attachments: Attachments): number {
 	return new Blob([JSON.stringify(messageInput(typed, attachments))]).size;
 }
 
+export function dataUrlBytes(dataUrl: string): number {
+	const comma = dataUrl.indexOf(",");
+	if (comma === -1) return new Blob([dataUrl]).size;
+	const header = dataUrl.slice(0, comma);
+	const body = dataUrl.slice(comma + 1);
+	if (!header.endsWith(";base64")) {
+		try {
+			return new Blob([decodeURIComponent(body)]).size;
+		} catch {
+			return new Blob([body]).size;
+		}
+	}
+	const clean = body.replace(/\s+/g, "");
+	if (clean.length === 0) return 0;
+	const padding = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+	return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
+}
+
 export function readDataUrl(file: Blob): Promise<string> {
 	const { promise, resolve, reject } = Promise.withResolvers<string>();
 	const reader = new FileReader();

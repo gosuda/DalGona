@@ -3438,11 +3438,26 @@ export function parseUndoFilesResponse(value: unknown): UndoFilesResult {
 	if (!Array.isArray(rawFiles)) fail(label);
 	const files: UndoFileEntry[] = rawFiles.map((entry) => {
 		const row = object(entry, label);
-		const mode = optNonEmptyString(row, "mode");
+		const mode = row["mode"];
+		if (
+			mode !== undefined &&
+			(typeof mode !== "string" ||
+				!/^(?:unknown|[0-7]{4}(?: -> [0-7]{4})?)$/.test(mode))
+		)
+			fail(label);
+		const restoredMode = row["restoredMode"];
+		if (
+			restoredMode !== undefined &&
+			(typeof restoredMode !== "string" || !/^[0-7]{4}$/.test(restoredMode))
+		)
+			fail(label);
+		const modeFallback = optBool(row, "modeFallback", label);
 		return {
 			path: requiredString(row, "path", label),
 			restoredSha: requiredString(row, "restoredSha", label),
 			...(mode === undefined ? {} : { mode }),
+			...(restoredMode === undefined ? {} : { restoredMode }),
+			...(modeFallback === undefined ? {} : { modeFallback }),
 		};
 	});
 	return {

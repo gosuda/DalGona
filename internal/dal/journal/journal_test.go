@@ -478,6 +478,10 @@ func TestRepairShiftEarlierClaimWithCompleteMirror(t *testing.T) {
 		closeStore(t, store)
 		requireShiftEvidence(t, dir, tail)
 		requireShiftBranchEvidence(t, dir, mirrored, a[1:])
+		bodies := quarantineBinBodies(t, filepath.Join(dir, "quarantine"), "s-*.bin")
+		if !bodies[string(tail)] || !bodies[string(bytes.Join(a[1:], nil))] {
+			t.Fatal("late fork did not preserve separate journal and mirror suffixes")
+		}
 	}
 }
 

@@ -113,14 +113,56 @@ func TestUndoFilesNegativeControl4RefusesWhenExecRan(t *testing.T) {
 	}
 }
 
-func TestUndoFilesFailsClosedWhenPreBlobWasSecretMasked(t *testing.T) {
+func TestUndoFilesRestoresDeletedExecutableMode(t *testing.T) {
+	skipWithoutUnixModes(t)
 	t.Parallel()
-	store, err := auth.NewWithPatterns(t.Context(), t.TempDir(), []string{`secret-[a-z0-9]{8}`})
+	h := newHarness(t, withApproval(config.ApprovalYolo))
+	const script = "#!/bin/sh\nexit 0\n"
+	path := h.writeMode("script.sh", script, 0o755)
+	h.model.push(
+		calls(call{id: "p1", name: "patch", args: `{"changes":[{"path":"script.sh","delete":true}]}`}),
+		text("deleted"),
+	)
+	thread := h.start()
+	h.submit(thread, "delete script")
+	h.waitIdle(thread)
+
+	preview, err := thread.PreviewUndoFiles(t.Context())
+	if err != nil {
+		t.Fatalf("UndoFiles preview: %v", err)
+	}
+	if len(preview.Files) != 1 || preview.Files[0].Mode != "0755" || preview.Files[0].RestoredMode != "0755" || preview.Files[0].ModeFallback {
+		t.Fatalf("preview mode = %+v, want 0755 without fallback", preview.Files)
+	}
+	if _, applyErr := thread.UndoFiles(t.Context(), preview.TurnID); applyErr != nil {
+		t.Fatalf("UndoFiles: %v", applyErr)
+	}
+	requireDiskFile(t, path, script, 0o755)
+}
+
+func previewUndoTurn(t *testing.T, thread *Thread) string {
+	t.Helper()
+	preview, err := thread.PreviewUndoFiles(t.Context())
+	if err != nil || preview.TurnID == "" {
+		t.Fatalf("preview = %+v, err = %v, want a turn ID", preview, err)
+	}
+	return preview.TurnID
+}
+
+const (
+	undoMaskPattern  = `secret-[a-z0-9]{8}`
+	undoConfigBefore = "token=secret-abcd1234\nline=old\n"
+	undoConfigAfter  = "token=secret-abcd1234\nline=new\n"
+)
+
+func maskedUndoEdit(t *testing.T, home string) (*harness, *Thread) {
+	t.Helper()
+	store, err := auth.NewWithPatterns(t.Context(), home, []string{undoMaskPattern})
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := newHarness(t, withApproval(config.ApprovalYolo), func(h *harness) { h.cfg.Auth = store })
-	h.write("cfg.txt", "token=secret-abcd1234\nline=old\n")
+	h.write("cfg.txt", undoConfigBefore)
 	h.model.push(
 		calls(call{id: "p1", name: "patch", args: patchArgs("cfg.txt", [2]string{"line=old", "line=new"})}),
 		text("updated"),
@@ -128,14 +170,72 @@ func TestUndoFilesFailsClosedWhenPreBlobWasSecretMasked(t *testing.T) {
 	thread := h.start()
 	h.submit(thread, "edit secret file")
 	h.waitIdle(thread)
+	assertDiskContent(t, filepath.Join(h.cwd, "cfg.txt"), undoConfigAfter)
+	return h, thread
+}
 
-	_, err = thread.UndoFiles(t.Context(), latestUndoTurn(t, thread))
-	if !errors.Is(err, ErrUndoMissingPreImage) {
+func TestUndoFilesRestoresAvailableMaskedPreBlob(t *testing.T) {
+	t.Parallel()
+	h, thread := maskedUndoEdit(t, t.TempDir())
+	turnID := previewUndoTurn(t, thread)
+	if _, err := thread.UndoFiles(t.Context(), turnID); err != nil {
+		t.Fatalf("UndoFiles: %v", err)
+	}
+	assertDiskContent(t, filepath.Join(h.cwd, "cfg.txt"), undoConfigBefore)
+}
+
+func TestUndoFilesFailsClosedWhenMaskedPreBlobMappingIsMissing(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	h, thread := maskedUndoEdit(t, home)
+	turnID := previewUndoTurn(t, thread)
+	if err := os.Remove(filepath.Join(home, "secrets.json")); err != nil {
+		t.Fatalf("remove secrets.json: %v", err)
+	}
+	reloaded, err := auth.NewWithPatterns(t.Context(), home, []string{undoMaskPattern})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.host.cfg.Auth = reloaded
+
+	if _, err = thread.UndoFiles(t.Context(), turnID); !errors.Is(err, ErrUndoMissingPreImage) {
 		t.Fatalf("UndoFiles err = %v, want ErrUndoMissingPreImage", err)
 	}
-	if got := mustReadDisk(t, filepath.Join(h.cwd, "cfg.txt")); got != "token=secret-abcd1234\nline=new\n" {
-		t.Fatalf("cfg.txt corrupted on masked pre-image refusal: %q", got)
+	assertDiskContent(t, filepath.Join(h.cwd, "cfg.txt"), undoConfigAfter)
+}
+
+func maskedUndoChange(t *testing.T, thread *Thread) event.FileChange {
+	t.Helper()
+	records, _, err := thread.Records()
+	if err != nil {
+		t.Fatal(err)
 	}
+	for _, item := range event.ActivePath(records) {
+		start, ok := item.Event.(event.ToolStarted)
+		if !ok || start.CallID != "p1" || len(start.Files) != 1 {
+			continue
+		}
+		change := start.Files[0]
+		if change.PreBlob == nil || change.PreBlob.Blob == change.PreSHA {
+			t.Fatal("expected a masked pre-image")
+		}
+		return change
+	}
+	t.Fatal("missing config edit")
+	return event.FileChange{}
+}
+
+func TestUndoFilesRefusesMaskedPreBlobWithWrongOriginalDigest(t *testing.T) {
+	t.Parallel()
+	h, thread := maskedUndoEdit(t, t.TempDir())
+	previewUndoTurn(t, thread)
+	change := maskedUndoChange(t, thread)
+	closeThread(t, thread)
+	change.PreSHA = snapshot.Digest([]byte("token=secret-dcba4321\nline=old\n"))
+	h.write("a.txt", "after\n")
+	resumed := h.seedCompletedEdit(h.fileChange("a.txt", "before\n", "after\n"), change)
+	turn := editedTurn{h: h, thread: resumed}
+	turn.requireRefused(t, ErrUndoMissingPreImage, map[string]string{"a.txt": "after\n", "cfg.txt": undoConfigAfter})
 }
 
 func TestUndoFilesSkipsCreateThenDeleteNoopInSameTurn(t *testing.T) {
@@ -153,7 +253,7 @@ func TestUndoFilesSkipsCreateThenDeleteNoopInSameTurn(t *testing.T) {
 	h.submit(thread, "edit a and create then delete scratch")
 	h.waitIdle(thread)
 
-	res, err := thread.UndoFiles(t.Context(), latestUndoTurn(t, thread))
+	res, err := thread.UndoFiles(t.Context(), previewUndoTurn(t, thread))
 	if err != nil {
 		t.Fatalf("UndoFiles: %v", err)
 	}
@@ -306,13 +406,9 @@ func TestUndoFilesBlocksConcurrentSubmitDuringApply(t *testing.T) {
 	h.submit(thread, "update a")
 	h.waitIdle(thread)
 
+	turnID := previewUndoTurn(t, thread)
 	hookActive = true
-	turnID := latestUndoTurn(t, thread)
-	undoErr := make(chan error, 1)
-	go func() {
-		_, err := thread.UndoFiles(t.Context(), turnID)
-		undoErr <- err
-	}()
+	undoErr := undoInBackground(t.Context(), thread, turnID)
 	select {
 	case <-applying:
 	case <-time.After(5 * time.Second):
@@ -323,7 +419,7 @@ func TestUndoFilesBlocksConcurrentSubmitDuringApply(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "running") {
 		t.Fatalf("concurrent Submit during UndoFiles err = %v, want running refusal", err)
 	}
-	if uerr := <-undoErr; uerr != nil {
+	if uerr := awaitUndoResult(t, undoErr); uerr != nil {
 		t.Fatalf("UndoFiles: %v", uerr)
 	}
 	hookActive = false
@@ -364,8 +460,9 @@ func TestUndoFilesPartialFailureRollsBackModifiedAndRemovedFiles(t *testing.T) {
 	h.submit(thread, "edit a create b edit c")
 	h.waitIdle(thread)
 
+	turnID := previewUndoTurn(t, thread)
 	failWrite = true
-	_, err := thread.UndoFiles(t.Context(), latestUndoTurn(t, thread))
+	_, err := thread.UndoFiles(t.Context(), turnID)
 	if err == nil {
 		t.Fatal("UndoFiles succeeded despite injected write failure")
 	}
@@ -474,6 +571,17 @@ func undoInBackground(ctx context.Context, thread *Thread, turnID string) <-chan
 	return result
 }
 
+func awaitUndoResult(t *testing.T, result <-chan error) error {
+	t.Helper()
+	select {
+	case err := <-result:
+		return err
+	case <-time.After(5 * time.Second):
+		t.Fatal("UndoFiles did not return")
+		return nil
+	}
+}
+
 func abandonHeldUndo(t *testing.T, thread *Thread) {
 	t.Helper()
 	thread.workers.Wait()
@@ -532,7 +640,7 @@ func TestUndoFilesReleasesReservationWhenCallerLeavesBeforeReply(t *testing.T) {
 		h.submit(thread, "edit b")
 		h.waitIdle(thread)
 		assertDiskContent(t, filepath.Join(h.cwd, "b.txt"), "after-b\n")
-		if _, err := thread.UndoFiles(t.Context(), latestUndoTurn(t, thread)); err != nil {
+		if _, err := thread.UndoFiles(t.Context(), previewUndoTurn(t, thread)); err != nil {
 			t.Fatalf("UndoFiles after an abandoned admission: %v", err)
 		}
 		assertDiskContent(t, filepath.Join(h.cwd, "b.txt"), "before-b\n")
@@ -563,8 +671,8 @@ func TestUndoFilesSecondCallerNeverReleasesFirstReservation(t *testing.T) {
 		h.submit(thread, "update a")
 		h.waitIdle(thread)
 
+		turnID := previewUndoTurn(t, thread)
 		hookActive = true
-		turnID := latestUndoTurn(t, thread)
 		first := undoInBackground(t.Context(), thread, turnID)
 		select {
 		case <-applying:
@@ -705,6 +813,7 @@ func TestUndoFilesApplyRefusesMissingOrStaleTurn(t *testing.T) {
 		t.Fatal("second turn reused the previewed turn id")
 	}
 	b.requireRefusal(t, "missing identity", "", ErrUndoTurnRequired)
+	b.requireRefusal(t, "blank identity", " \t ", ErrUndoTurnRequired)
 	b.requireRefusal(t, "stale preview", b.first, ErrUndoStalePreview)
 }
 

@@ -86,7 +86,7 @@ func (a *actor) unsettledError() error {
 }
 
 func (a *actor) blockedError() error {
-	if a.undoing {
+	if a.undoOwner != 0 {
 		return runningError(a.t.id)
 	}
 	return a.unsettledError()

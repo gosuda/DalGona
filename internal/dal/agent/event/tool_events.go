@@ -71,24 +71,35 @@ func (e ToolStarted) validateCommandLine() error {
 
 func validateFileChanges(files []FileChange) error {
 	for i, file := range files {
-		if file.Path == "" {
-			return fmt.Errorf("files[%d]: path must not be empty", i)
-		}
-		if err := optionalSHA("pre_sha", file.PreSHA); err != nil {
+		if err := validateFileChange(file); err != nil {
 			return fmt.Errorf("files[%d]: %w", i, err)
 		}
-		if err := optionalSHA("post_sha", file.PostSHA); err != nil {
-			return fmt.Errorf("files[%d]: %w", i, err)
-		}
-		if err := validateBlob("pre_blob", file.PreBlob); err != nil {
-			return fmt.Errorf("files[%d]: %w", i, err)
-		}
-		if err := validateBlob("post_blob", file.PostBlob); err != nil {
-			return fmt.Errorf("files[%d]: %w", i, err)
-		}
-		if file.PreMode != nil && *file.PreMode&^fsutil.ModeBits != 0 {
-			return fmt.Errorf("files[%d]: pre_mode must hold permission bits only", i)
-		}
+	}
+	return nil
+}
+
+func validateFileChange(file FileChange) error {
+	if file.Path == "" {
+		return errors.New("path must not be empty")
+	}
+	if err := optionalSHA("pre_sha", file.PreSHA); err != nil {
+		return err
+	}
+	if err := optionalSHA("post_sha", file.PostSHA); err != nil {
+		return err
+	}
+	if file.PreMode != nil && *file.PreMode&^fsutil.ModeBits != 0 {
+		return errors.New("pre_mode must hold permission bits only")
+	}
+	if err := validateBlob("pre_blob", file.PreBlob); err != nil {
+		return err
+	}
+	return validateBlob("post_blob", file.PostBlob)
+}
+
+func validateModePreImage(file FileChange) error {
+	if file.PreMode != nil && file.PreSHA == "" {
+		return errors.New("pre_mode needs pre_sha")
 	}
 	return nil
 }

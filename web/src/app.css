@@ -390,6 +390,50 @@ dialog.panel[open]:not(.instant)::backdrop {
 	}
 }
 
+:root[data-high-contrast] {
+	--line: var(--text);
+	--strong: var(--text);
+	--chrome-opacity: 1;
+	--chrome-blur: 0px;
+	--scrim-opacity: 1;
+}
+
+:root[data-spacious] {
+	--space-1: 6px;
+	--space-2: 10px;
+	--space-3: 16px;
+	--space-4: 22px;
+	--space-5: 28px;
+	--space-6: 34px;
+	--leading-body: 1.65;
+	--control-height: 42px;
+}
+
+:root[data-reading-scale="compact"] {
+	--size-body: 14px;
+	--leading-body: 1.45;
+}
+
+:root[data-reading-scale="large"] {
+	--size-body: 17px;
+	--leading-body: 1.6;
+}
+
+:root[data-reduced-motion] {
+	--motion-breath: 0s;
+	--motion-quick: 0s;
+	--motion-enter: 0s;
+	--motion-fade: 0s;
+	--press-scale: 1;
+	--enter-scale: 1;
+}
+
+:root[data-quiet-focus] {
+	--motion-breath: 0s;
+	--chrome-blur: 4px;
+	--scrim-opacity: 0.92;
+}
+
 @media (forced-colors: active) {
 	button {
 		border-color: ButtonText;

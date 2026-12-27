@@ -1110,6 +1110,29 @@ describe("humane panel response parsers", () => {
 			turnId: "",
 			files: [{ path: "a.go", restoredSha: "deadbeef" }],
 		});
+		expect(
+			parseUndoFilesResponse({
+				turnId: "turn-1",
+				files: [
+					{
+						path: "a.go",
+						restoredSha: "deadbeef",
+						restoredMode: "0600",
+						modeFallback: true,
+					},
+				],
+			}),
+		).toEqual({
+			turnId: "turn-1",
+			files: [
+				{
+					path: "a.go",
+					restoredSha: "deadbeef",
+					restoredMode: "0600",
+					modeFallback: true,
+				},
+			],
+		});
 
 		expect(
 			parseHandoffResponse({ newThreadId: "t-2", brief: "Carry on" }),
@@ -1221,6 +1244,43 @@ describe("humane panel response parsers", () => {
 			target: "audit",
 			status: "running",
 		});
+	});
+
+	it.each([
+		{ mode: "unknown", modeFallback: true },
+		{ mode: "0000", restoredMode: "0000" },
+		{ mode: "4755" },
+		{ mode: "0600 -> 0755", restoredMode: "0755", modeFallback: false },
+	])(
+		"preserves undo permission metadata %j without normalization",
+		(metadata) => {
+			const file = { path: "a.go", restoredSha: "deadbeef", ...metadata };
+			expect(
+				parseUndoFilesResponse({ turnId: "turn-1", files: [file] }).files,
+			).toEqual([file]);
+		},
+	);
+
+	it.each([
+		{ mode: "", restoredMode: "0600" },
+		{ mode: null, restoredMode: "0600" },
+		{ mode: 4755, restoredMode: "0600" },
+		{ mode: "600", restoredMode: "0600" },
+		{ mode: "0800", restoredMode: "0600" },
+		{ mode: "0600 -> 0788", restoredMode: "0600" },
+		{ mode: "0600->0755", restoredMode: "0755" },
+		{ mode: "unknown -> 0755", restoredMode: "0755" },
+		{ mode: "0600", restoredMode: "" },
+		{ mode: "0600", restoredMode: "unknown" },
+		{ mode: "0600", restoredMode: "0600 -> 0755" },
+		{ mode: "0600", modeFallback: "false" },
+	])("rejects malformed undo permission metadata %j", (metadata) => {
+		expect(() =>
+			parseUndoFilesResponse({
+				turnId: "turn-1",
+				files: [{ path: "a.go", restoredSha: "deadbeef", ...metadata }],
+			}),
+		).toThrow(InvalidPayload);
 	});
 
 	it.each([

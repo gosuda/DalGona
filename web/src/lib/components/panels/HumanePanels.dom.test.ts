@@ -396,21 +396,41 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 
 	test("UndoFilesPanel previews dry-run first and restores only on confirm", async () => {
 		const session = fakeSession();
-		const previewSpy = vi.spyOn(session, "previewUndoFiles");
-		previewSpy.mockResolvedValue(undoPreview("turn-7", "src/main.go"));
-		const restoreSpy = vi.spyOn(session, "restoreUndoFiles");
-		restoreSpy.mockResolvedValue(undoPreview("turn-7", "src/main.go"));
+		const result = parseUndoFilesResponse({
+			turnId: "turn-7",
+			files: [
+				{
+					path: "src/main.go",
+					restoredSha: "1234567890abcdef",
+					restoredMode: "0600",
+					modeFallback: true,
+				},
+			],
+		});
+		const previewSpy = vi
+			.spyOn(session, "previewUndoFiles")
+			.mockResolvedValue(result);
+		const restoreSpy = vi
+			.spyOn(session, "restoreUndoFiles")
+			.mockResolvedValue(result);
 
 		render(UndoFilesPanel, { props: { session, open: true } });
 		expect(await screen.findByText("src/main.go")).toBeTruthy();
-		expect(previewSpy).toHaveBeenCalledTimes(1);
+		expect(previewSpy).toHaveBeenCalledExactlyOnceWith();
 		expect(restoreSpy).not.toHaveBeenCalled();
+		expect(screen.getByText("mode 0600 (original mode missing)")).toBeTruthy();
 
 		await fireEvent.click(
 			screen.getByRole("button", { name: "Restore files" }),
 		);
 		await waitFor(() => {
 			expect(restoreSpy).toHaveBeenCalledExactlyOnceWith("turn-7");
+			expect(session.notices[0]).toMatchObject({
+				tone: "warning",
+				text: expect.stringContaining(
+					"src/main.go: mode 0600 (original mode missing)",
+				),
+			});
 		});
 	});
 
@@ -653,6 +673,7 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 						path: "run.sh",
 						restoredSha: "1234567890abcdef",
 						mode: "0600 -> 0755",
+						restoredMode: "0755",
 					},
 				],
 			}),
@@ -661,6 +682,51 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 		render(UndoFilesPanel, { props: { session, open: true } });
 		expect(await screen.findByText(/mode 0600 -> 0755/)).toBeTruthy();
 	});
+
+	test("UndoFilesPanel reports missing modes without inventing permissions", async () => {
+		const session = fakeSession();
+		vi.spyOn(session, "previewUndoFiles").mockResolvedValue(
+			parseUndoFilesResponse({
+				turnId: "t4",
+				files: [
+					{ path: "old.txt", restoredSha: "abc123", modeFallback: true },
+					{
+						path: "private.txt",
+						restoredSha: "def456",
+						mode: "unknown",
+						modeFallback: true,
+					},
+				],
+			}),
+		);
+
+		render(UndoFilesPanel, { props: { session, open: true } });
+		expect(await screen.findByText("original mode missing")).toBeTruthy();
+		expect(
+			screen.getByText("mode unknown (original mode missing)"),
+		).toBeTruthy();
+		expect(screen.queryByText(/0644/)).toBeNull();
+	});
+
+	test.each(["", "   "])(
+		"UndoFilesPanel cannot confirm a preview with turn ID %j",
+		async (turnId) => {
+			const session = fakeSession();
+			vi.spyOn(session, "previewUndoFiles").mockResolvedValue(
+				undoPreview(turnId, "unbound.txt"),
+			);
+			const restore = vi.spyOn(session, "restoreUndoFiles");
+			render(UndoFilesPanel, { props: { session, open: true } });
+			expect(await screen.findByText(/missing a turn ID/)).toBeTruthy();
+			const button = screen.getByRole("button", { name: "Restore files" });
+			expect(button.getAttribute("aria-disabled")).toBe("true");
+			await fireEvent.click(button);
+			expect(restore).not.toHaveBeenCalled();
+			expect(
+				screen.getByRole("button", { name: "Retry preview" }),
+			).toBeTruthy();
+		},
+	);
 
 	test("UndoFilesPanel keeps an external edit refusal apart from a stale preview", async () => {
 		const session = fakeSession();

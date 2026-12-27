@@ -15,17 +15,19 @@ import (
 var errTerminalEvent = errors.New("chatcompat: terminal response event")
 
 type responseState struct {
-	stream     *model.EventStream
-	usage      usage
-	calls      map[int]*model.ToolCall
-	order      []int
-	idIndexes  map[string]int
-	nextIndex  int
-	freeform   map[string]bool
-	sawTool    bool
-	sawContent bool
-	stopReason string
-	errorBody  []byte
+	stream         *model.EventStream
+	usage          usage
+	usagePending   bool
+	usageCommitted bool
+	calls          map[int]*model.ToolCall
+	order          []int
+	idIndexes      map[string]int
+	nextIndex      int
+	freeform       map[string]bool
+	sawTool        bool
+	sawContent     bool
+	stopReason     string
+	errorBody      []byte
 }
 
 type responseEvent struct {
@@ -84,7 +86,9 @@ type count struct {
 
 func (s *responseState) consume(ctx context.Context, gate *model.StartGate, body io.ReadCloser, options model.RetryOptions) model.AttemptResult {
 	err := gate.ConsumeSSE(ctx, body, s.stream.Timers(), options.IdleTimeout, s.handle)
-	if err == nil || errors.Is(err, errTerminalEvent) {
+	if errors.Is(err, errTerminalEvent) {
+		err = nil
+	} else if err == nil {
 		err = s.finish()
 	}
 	return model.AttemptResult{Status: 200, SawTool: s.sawTool, SawContent: s.sawContent, Body: s.errorBody, Err: err}
@@ -92,6 +96,9 @@ func (s *responseState) consume(ctx context.Context, gate *model.StartGate, body
 
 func (s *responseState) handle(_, data []byte) error {
 	if bytes.Equal(data, []byte("[DONE]")) {
+		if err := s.finish(); err != nil {
+			return s.fail(data, err)
+		}
 		return errTerminalEvent
 	}
 	value, err := decodeResponseEvent(data)
@@ -109,9 +116,9 @@ func (s *responseState) dispatch(value responseEvent) error {
 		return errors.New("chatcompat: " + value.Error.Code + ": " + value.Error.Message)
 	}
 	if value.HasUsage {
-		s.emitUsage(value.Usage)
+		s.recordUsage(value.Usage)
 	} else if len(value.Choices) != 0 && value.Choices[0].HasUsage {
-		s.emitUsage(value.Choices[0].Usage)
+		s.recordUsage(value.Choices[0].Usage)
 	}
 	if len(value.Choices) == 0 {
 		return nil
@@ -122,9 +129,21 @@ func (s *responseState) dispatch(value responseEvent) error {
 	return s.handleChoice(value.Choices[0])
 }
 
-func (s *responseState) emitUsage(next usage) {
+func (s *responseState) recordUsage(next usage) {
 	s.usage.merge(next)
-	s.stream.Emit(s.usage.normalized())
+	if s.usageCommitted {
+		s.stream.Emit(s.usage.normalized())
+		return
+	}
+	s.usagePending = true
+}
+
+func (s *responseState) commitUsage() {
+	s.usageCommitted = true
+	if s.usagePending {
+		s.usagePending = false
+		s.stream.Emit(s.usage.normalized())
+	}
 }
 
 func (c choice) validateTrailer(stopReason string) error {
@@ -149,10 +168,12 @@ func (c choice) validateTrailer(stopReason string) error {
 
 func (s *responseState) handleChoice(choice choice) error {
 	if choice.Delta.Content != "" {
+		s.commitUsage()
 		s.sawContent = true
 		s.stream.Emit(model.TextDelta{Text: choice.Delta.Content})
 	}
 	if reasoning := choice.Delta.reasoning(); reasoning != "" {
+		s.commitUsage()
 		s.sawContent = true
 		s.stream.Emit(model.ReasoningDelta{Text: reasoning})
 	}
@@ -247,6 +268,9 @@ func (s *responseState) tool(index int) *model.ToolCall {
 }
 
 func (s *responseState) toolIndex(value toolDelta) (int, error) {
+	if value.Index < 0 {
+		return 0, fmt.Errorf("chatcompat: invalid tool call index %d", value.Index)
+	}
 	if index, ok := s.idIndexes[value.ID]; ok {
 		if value.HasIndex && value.Index != index {
 			return 0, fmt.Errorf("chatcompat: same tool ID at indices %d and %d", index, value.Index)
@@ -272,11 +296,15 @@ func (s *responseState) emitCalls() error {
 			return err
 		}
 	}
+	if len(s.order) != 0 {
+		s.commitUsage()
+	}
 	for _, index := range s.order {
 		s.stream.Emit(*s.calls[index])
 	}
 	s.calls = nil
 	s.order = nil
+	s.idIndexes = nil
 	return nil
 }
 
@@ -310,6 +338,7 @@ func (s *responseState) finish() error {
 	if s.stopReason == "" {
 		return errors.New("chatcompat: stream ended without a finish reason")
 	}
+	s.commitUsage()
 	s.stream.Emit(model.Done{StopReason: s.stopReason})
 	return nil
 }

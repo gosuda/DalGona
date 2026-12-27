@@ -55,7 +55,7 @@ const location = {
 	search: "",
 };
 
-async function connectUndoSession(): Promise<{
+async function connectUndoSession(turnId = "turn-0"): Promise<{
 	readonly session: Session;
 	readonly sent: readonly JsonValue[];
 }> {
@@ -99,7 +99,7 @@ async function connectUndoSession(): Promise<{
 		[
 			"dalgona/thread/undoFiles",
 			{
-				turnId: "turn-0",
+				turnId,
 				files: [{ path: "src/app.ts", restoredSha: "abc123" }],
 			},
 		],
@@ -1202,10 +1202,14 @@ describe("Session humane-harness RPC integration", () => {
 		const resumeBeforeApply = called.filter(
 			(entry) => entry.method === "thread/resume",
 		).length;
-		await session.restoreUndoFiles("turn-0");
+		await session.restoreUndoFiles(dryRun.turnId);
 		expect(
 			called.filter((entry) => entry.method === "thread/resume").length,
 		).toBe(resumeBeforeApply + 1);
+		expect(
+			called.findLast((entry) => entry.method === "dalgona/thread/undoFiles")
+				?.params,
+		).toEqual({ threadId: "t1", turnId: "turn-0" });
 
 		failUndo = true;
 		await expect(session.previewUndoFiles()).rejects.toThrow("undo failed");
@@ -1272,10 +1276,21 @@ describe("Session humane-harness RPC integration", () => {
 		session.stop();
 	});
 
-	test("restoreUndoFiles sends exactly the thread and the previewed turn", async () => {
-		const { session, sent } = await connectUndoSession();
-		await session.restoreUndoFiles("turn-0");
-		expect(sent).toStrictEqual([{ threadId: "t1", turnId: "turn-0" }]);
+	test("restoreUndoFiles rejects blank IDs locally and sends the exact previewed turn", async () => {
+		const turnId = " turn-0 ";
+		const { session, sent } = await connectUndoSession(turnId);
+		const preview = await session.previewUndoFiles();
+		for (const blank of ["", " \t\n"]) {
+			await expect(session.restoreUndoFiles(blank)).rejects.toThrow(
+				"missing a turn ID",
+			);
+		}
+		expect(sent).toStrictEqual([{ threadId: "t1", dryRun: true }]);
+		await session.restoreUndoFiles(preview.turnId);
+		expect(sent).toStrictEqual([
+			{ threadId: "t1", dryRun: true },
+			{ threadId: "t1", turnId },
+		]);
 		session.stop();
 	});
 });

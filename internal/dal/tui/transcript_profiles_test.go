@@ -183,7 +183,7 @@ func TestTranscriptASCIIPanelsKeepNamesAndErrors(t *testing.T) {
 	caller := &humaneCaller{
 		flow:      rpc.FlowQueryResult{Updated: []rpc.FlowCaller{{Path: "x.go", Line: 4, Symbol: "F", Snippet: source}}},
 		mcpHealth: mcpHealthResult{Servers: []mcpHealthRow{{Name: source, RuntimeStatus: "error", Error: source}}},
-		undoDry:   rpc.UndoFilesResult{Files: []rpc.UndoFileEntry{{Path: source, RestoredSHA: "abcdef01"}}},
+		undoDry:   rpc.UndoFilesResult{TurnID: "turn-7", Files: []rpc.UndoFileEntry{{Path: source, RestoredSHA: "abcdef01"}}},
 		bugPre:    rpc.BugBundleResult{BundlePath: source},
 	}
 	for _, tc := range []struct{ line, body, hint string }{

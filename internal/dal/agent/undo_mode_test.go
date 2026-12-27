@@ -203,11 +203,13 @@ func TestUndoFilesRefusesAnUnreadableModeBeforeAnyWrite(t *testing.T) {
 		text("done"))
 
 	failing = true
-	if _, err := thread.PreviewUndoFiles(t.Context()); !errors.Is(err, ErrUndoUnknownMode) {
-		t.Fatalf("preview err = %v, want ErrUndoUnknownMode", err)
-	}
-	if _, err := thread.UndoFiles(t.Context(), turnID); !errors.Is(err, ErrUndoUnknownMode) {
-		t.Fatalf("apply err = %v, want ErrUndoUnknownMode", err)
+	_, previewErr := thread.PreviewUndoFiles(t.Context())
+	_, applyErr := thread.UndoFiles(t.Context(), turnID)
+	for operation, err := range map[string]error{"preview": previewErr, "apply": applyErr} {
+		drift, ok := errors.AsType[*UndoDriftError](err)
+		if !ok || drift.Restored || !errors.Is(err, ErrUndoUnknownMode) || !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("%s: got %v, want unreadable permissions with restored=false", operation, err)
+		}
 	}
 	requireDiskFile(t, first, "a-after\n", 0o755)
 	requireDiskFile(t, second, "b-after\n", 0o755)

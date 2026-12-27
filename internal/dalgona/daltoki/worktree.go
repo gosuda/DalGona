@@ -376,6 +376,9 @@ func (w *Worktrees) Push(ctx context.Context, intent PushIntent, begin func() er
 	if err != nil || done {
 		return movedBranch(intent.Branch, err)
 	}
+	if err := w.verifyFastForward(ctx, mirror, auth, intent); err != nil {
+		return err
+	}
 	return w.pushBranch(ctx, mirror, auth, intent, begin)
 }
 
@@ -390,6 +393,25 @@ func validatePushIntent(ctx context.Context, intent PushIntent) error {
 		return fmt.Errorf("daltoki: invalid expected revision %q", intent.ExpectedHeadSHA)
 	}
 	return checkBranchNames(ctx, intent.Branch)
+}
+
+func (w *Worktrees) verifyFastForward(ctx context.Context, mirror string, auth [][2]string, intent PushIntent) error {
+	if intent.ExpectedHeadSHA == "" {
+		return nil
+	}
+	if _, err := runGit(ctx, mirror, nil, "cat-file", "-e", intent.ExpectedHeadSHA+"^{commit}"); err != nil {
+		ref := "refs/heads/" + intent.Branch
+		if _, fetchErr := runGit(ctx, mirror, auth, "fetch", "--quiet", "--no-tags", w.remote(intent.Repository), ref); fetchErr != nil {
+			return fetchErr
+		}
+	}
+	if _, err := runGit(ctx, mirror, nil, "merge-base", "--is-ancestor", intent.ExpectedHeadSHA, intent.Commit); err != nil {
+		if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+			return fmt.Errorf("%w: non-fast-forward from %s to %s: %w", errPushRejected, intent.ExpectedHeadSHA, intent.Commit, err)
+		}
+		return err
+	}
+	return nil
 }
 
 func (w *Worktrees) checkPushHead(ctx context.Context, mirror string, auth [][2]string, intent PushIntent) (bool, error) {

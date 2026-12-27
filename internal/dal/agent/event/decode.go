@@ -294,7 +294,11 @@ func decodeFileChange(raw jsontext.Value) (FileChange, error) {
 	}
 	r := objectReader{fields: fields}
 	value := FileChange{
-		Path: r.str("path"), PreSHA: r.str("pre_sha"), PostSHA: r.str("post_sha"), PreBlob: r.blob("pre_blob"), PostBlob: r.blob("post_blob"), PreMode: r.mode("pre_mode"),
+		Path: r.str("path"), PreSHA: r.str("pre_sha"), PostSHA: r.str("post_sha"),
+		PreBlob: r.blob("pre_blob"), PostBlob: r.blob("post_blob"), PreMode: r.mode("pre_mode"),
+	}
+	if r.err == nil && fields["pre_mode"].Kind() == jsontext.KindString {
+		return value, validateModePreImage(value)
 	}
 	return value, r.err
 }

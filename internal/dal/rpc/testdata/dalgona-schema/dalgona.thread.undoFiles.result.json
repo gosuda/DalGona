@@ -26,7 +26,15 @@
             "type": "string"
           },
           "mode": {
-            "type": "string"
+            "type": "string",
+            "pattern": "^(?:unknown|[0-7]{4}(?: -> [0-7]{4})?)$"
+          },
+          "restoredMode": {
+            "type": "string",
+            "pattern": "^[0-7]{4}$"
+          },
+          "modeFallback": {
+            "type": "boolean"
           }
         }
       }

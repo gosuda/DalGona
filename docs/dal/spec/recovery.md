@@ -37,7 +37,7 @@ Recovery MUST walk the tool calls of the last `assistant.message` of the open tu
 |`tool.started`, class `edit`, no `files`|Plan and apply the edit again. Journal `recovered=replayed`.|
 |`tool.started`, class `edit`, every file sha equals `post_sha`|Journal `ok=true`, `recovered=replayed`, output `the edit was applied before the host restarted`.|
 |`tool.started`, class `edit`, every file sha equals `pre_sha`|Plan and apply the edit again. Journal `recovered=replayed`.|
-|`tool.started`, class `edit`, any other mix|First [verify every pre-image](#pre-image-verification). Restore each file whose sha equals `post_sha` from its `pre_blob` with the [restored mode](#file-modes). Remove the file when `pre_sha` is empty. Journal `ok=false`, `recovered=interrupted`, output `interrupted: files changed during recovery: <paths>`. `<paths>` lists every file whose sha differed from `pre_sha`, joined with `, `.|
+|`tool.started`, class `edit`, any other mix|First [verify every pre-image](#pre-image-verification). Restore each file whose sha equals `post_sha` using its verified original bytes and the [restored mode](#file-modes). Remove the file when `pre_sha` is empty. Journal `ok=false`, `recovered=interrupted`, output `interrupted: files changed during recovery: <paths>`. `<paths>` lists every file whose sha differed from `pre_sha`, joined with `, `.|
 |`tool.started`, class `exec`, exit recorded|Complete with the recorded output, projected from the tail, and the exit code. Recovery MUST query the latest `tool.process_bound` identifier when present, or `call_id` otherwise. Journal `recovered=replayed`.|
 |`tool.started`, class `exec`, process alive|Wait through the exec tool using the latest `tool.process_bound` identifier when present, or `call_id` otherwise. `runner.Start` with the same process id MUST be a no-op. Journal `recovered=replayed`.|
 |`tool.started`, class `exec`, process gone without exit|Complete with the output read so far and the line `interrupted: the host restarted while this command ran; it may have partly run`. Journal `ok=false`, `recovered=interrupted`.|
@@ -84,14 +84,16 @@ Recovery MUST start at most one worker per thread. A second resume of a thread t
 
 ## Pre-image verification
 
-Before the first write or removal of a mixed edit, recovery MUST verify every file with a non-empty `pre_sha`. Each such file MUST have a `pre_blob` that loads and unmasks. The unmasked bytes MUST have the digest `pre_sha`. A file with an empty `pre_sha` is a creation and needs no pre-image.
+Before the first write or removal of a mixed edit, recovery MUST verify every file with a non-empty `pre_sha`. A file with an empty `pre_sha` is a creation and needs no pre-image.
+
+Recovery and file undo MUST check the stored bytes against the byte count and SHA-256 in each required `pre_blob` reference. They MUST then resolve every masked placeholder and verify that the reconstructed bytes have SHA-256 `pre_sha`. Recovery and undo MUST NOT write unresolved placeholders. A missing reference, failed check, or unresolved placeholder MUST stop the entire operation before any write or removal.
 
 If any file fails, recovery MUST NOT write or remove any file of the call. Recovery MUST NOT journal a successful completion for the call. The turn MUST end with status `failed` and an error that names the file.
 
 ## File modes
 
 Each change of an existing file MUST record `pre_mode`, the twelve permission bits before the change.
-A record without `pre_mode` MUST still load.
+The [event format](events.md) preserves zero and all three special bits. Recovery MUST accept four-digit octal strings, older integer modes, and records that omit `pre_mode`. It MUST NOT rewrite those records.
 
 Undo and recovery MUST restore set-user-ID, set-group-ID, and sticky together with the other permission bits.
 A write that cannot keep one of those three bits MUST fail and MUST leave the target as it was.
@@ -172,16 +174,18 @@ Every other case is unclear, and recovery MUST continue the turn. One example is
 
 ## Undo files
 
-- `Thread.UndoFiles` MUST inspect only the last completed turn on the active path.
-- An apply MUST require `turnId`. A missing `turnId` MUST give `-32602` and MUST NOT select a turn.
+- `Thread.PreviewUndoFiles(ctx)` and `Thread.UndoFiles(ctx, turnID)` MUST inspect only the last completed turn on the active path.
+- An apply MUST compare the exact previewed `turnId` with that turn under the undo reservation.
+- A missing or blank `turnId` on apply MUST give `-32602` and MUST NOT select a turn or change any file.
 - An apply whose `turnId` is not the latest completed turn MUST refuse with `stale_revision` and leave every file untouched.
 - An apply with a `turnId` MUST also refuse with `stale_revision` when no completed turn remains on the active path.
 - A dry run MUST NOT require `turnId` and MUST preview the latest completed turn.
 - `Thread.UndoFiles` MUST refuse when any `exec` class tool started in that turn.
 - `Thread.UndoFiles` MUST restore the changes of every edit call that completed successfully in that turn.
-- `Thread.UndoFiles` MUST skip a failed edit call whose outcome records `commit_state` `none` or `restored`.
-- Any other unsuccessful edit call with journaled files MUST make `Thread.UndoFiles` refuse the whole turn.
-- That refusal covers `complete`, `partial` and `unknown` outcomes, and calls with no recorded outcome.
+- Undo MUST skip a failed edit with `commit_state` `none` or `restored` unless the recorded path states contradict that outcome.
+- An uncertain outcome for any failed edit with journaled files MUST make undo refuse the whole turn.
+- This includes contradictory, missing, `partial` and `unknown` outcomes. A `complete` outcome alone does not prove that every path reached its recorded result.
+- For a failed `complete` edit, undo MUST verify and include every change or refuse the whole turn.
 - An empty `pre_sha` or `post_sha` MUST mean that the file is absent.
 - For one path, the `pre_sha` of each change MUST equal the `post_sha` of the change before it.
 - A break in that chain MUST make `Thread.UndoFiles` refuse the whole turn as drifted.
@@ -191,11 +195,13 @@ Every other case is unclear, and recovery MUST continue the turn. One example is
 - `Thread.UndoFiles` MUST refuse the whole turn when it cannot read the permission bits of a present file.
 - The result MUST give `mode` for each restored file as four octal digits, `unknown`, or two modes.
 - When undo will change the mode of a present file, `mode` MUST give both, as `0600 -> 0755`.
-- The result MUST omit `mode` for a file that undo removes.
-- `mode` MUST be `unknown` when the file needs its `pre_mode` and the record has none.
-- A dry run MUST list such a file, and an apply MUST refuse the whole turn without writes.
-- Before writing any file, `Thread.UndoFiles` MUST verify every target file's live on-disk SHA-256 equals `post_sha` and every `pre_blob` matches `pre_sha`.
-- If that verification finds drift, a missing pre-image, or a masked pre-image, `Thread.UndoFiles` MUST refuse without writes.
+- `restoredMode` MUST give the target mode as a four-digit octal string when known.
+- The result MUST omit `mode`, `restoredMode` and `modeFallback` for a file that undo removes.
+- When a required `pre_mode` is missing, preview MUST return `mode: "unknown"` and `modeFallback: true` without `restoredMode`.
+- An apply MUST refuse the whole turn without writes or removals in that case.
+- Clients MUST display `mode` when present, otherwise `restoredMode` when available. They MUST report the `modeFallback` warning independently and MUST NOT invent permissions.
+- Before any write or removal, undo MUST check every target against its final `post_sha` and [verify each required pre-image](#pre-image-verification).
+- Drift or failed pre-image verification MUST make undo refuse the whole turn without writes or removals.
 - A verification refusal for a file that differs from the turn result, or cannot be read, MUST report whether every target is already restored.
 - When the record has the `pre_mode` of a removed file, that file counts as restored only with that mode.
 - `Thread.UndoFiles` MUST check each file again immediately before it writes or removes that file.
@@ -209,6 +215,7 @@ Every other case is unclear, and recovery MUST continue the turn. One example is
 - A failed apply that cannot roll back every file MUST NOT return a refusal.
 - `Thread.UndoFiles` MUST check every target against the thread's current write boundary before reading target files.
 - If any target is forbidden, undo MUST refuse the whole operation without writes and report the path and reason.
-- A dry run MUST run all checks and write no files.
+- A dry run MUST run the same file checks without writing files or reserving the thread.
+- If cancellation arrives during admission, the thread MUST settle the request and release only that request's reservation before returning cancellation.
 - If the caller leaves before the thread admits its undo, the thread MUST write no files and MUST accept later input and undo requests.
 - A refused or cancelled undo request MUST NOT release the thread while another undo owns it.

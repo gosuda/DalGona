@@ -332,8 +332,11 @@ func (w *worker) fileSHA(ctx context.Context, path string) (string, error) {
 }
 
 type editRestore struct {
-	file event.FileChange
-	data []byte
+	name    string
+	path    string
+	data    []byte
+	preMode *fs.FileMode
+	remove  bool
 }
 
 func (w *worker) restoreEdit(ctx context.Context, callID string, files []event.FileChange, current []string) error {
@@ -343,43 +346,56 @@ func (w *worker) restoreEdit(ctx context.Context, callID string, files []event.F
 			changed = append(changed, file.Path)
 		}
 	}
-	restores, err := w.verifiedRestores(files, current)
+	restores, err := w.verifiedRestores(ctx, files, current)
 	if err != nil {
 		return err
 	}
 	for _, restore := range restores {
-		if err := w.writeRestored(ctx, restore.file, restore.data); err != nil {
-			return err
+		if writeErr := w.writeRestored(ctx, restore); writeErr != nil {
+			return writeErr
 		}
 	}
 	output := "interrupted: files changed during recovery: " + strings.Join(changed, ", ")
 	return w.completeRecovered(ctx, callID, output, recoveredStopped)
 }
 
-func (w *worker) verifiedRestores(files []event.FileChange, current []string) ([]editRestore, error) {
+func (w *worker) verifiedRestores(ctx context.Context, files []event.FileChange, current []string) ([]editRestore, error) {
 	var restores []editRestore
 	for i, file := range files {
-		var data []byte
-		if file.PreSHA != "" {
-			var err error
-			if data, err = w.preImage(file); err != nil {
-				return nil, err
+		data, err := w.preImage(file)
+		if err != nil {
+			return nil, err
+		}
+		if current[i] == file.PreSHA || current[i] != file.PostSHA {
+			continue
+		}
+		restore := editRestore{
+			name: file.Path, path: absPath(w.t.created.Cwd, file.Path), data: data,
+			preMode: file.PreMode, remove: file.PreSHA == "",
+		}
+		if !restore.remove {
+			if _, modeErr := w.recoveryMode(ctx, restore); modeErr != nil {
+				return nil, modeErr
 			}
 		}
-		if current[i] != file.PreSHA && current[i] == file.PostSHA {
-			restores = append(restores, editRestore{file: file, data: data})
-		}
+		restores = append(restores, restore)
 	}
 	return restores, nil
 }
 
 func (w *worker) preImage(file event.FileChange) ([]byte, error) {
+	if file.PreSHA == "" {
+		return nil, nil
+	}
 	if file.PreBlob == nil {
 		return nil, fmt.Errorf("agent: pre-image of %s is missing", file.Path)
 	}
 	data, err := w.t.host.journal.Blob(file.PreBlob.Blob)
 	if err != nil {
 		return nil, fmt.Errorf("agent: load pre-image of %s: %w", file.Path, err)
+	}
+	if int64(len(data)) != file.PreBlob.Bytes || snapshot.Digest(data) != file.PreBlob.Blob {
+		return nil, fmt.Errorf("agent: stored pre-image of %s does not match its blob reference", file.Path)
 	}
 	raw, err := w.t.host.unmaskStrict(string(data))
 	if err != nil {
@@ -392,25 +408,33 @@ func (w *worker) preImage(file event.FileChange) ([]byte, error) {
 	return restored, nil
 }
 
-func (w *worker) writeRestored(ctx context.Context, file event.FileChange, data []byte) error {
-	path := absPath(w.t.created.Cwd, file.Path)
-	if file.PreSHA == "" {
-		if err := w.t.runner.Remove(ctx, path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("agent: restore %s: %w", file.Path, err)
+func (w *worker) recoveryMode(ctx context.Context, restore editRestore) (fs.FileMode, error) {
+	info, err := w.t.runner.Stat(ctx, restore.path)
+	if err == nil {
+		return info.Mode & fsutil.ModeBits, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return 0, fmt.Errorf("agent: stat %s for recovery: %w", restore.name, err)
+	}
+	if restore.preMode != nil {
+		return *restore.preMode, nil
+	}
+	return 0o644, nil
+}
+
+func (w *worker) writeRestored(ctx context.Context, restore editRestore) error {
+	if restore.remove {
+		if err := w.t.runner.Remove(ctx, restore.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("agent: restore %s: %w", restore.name, err)
 		}
 		return nil
 	}
-	mode := fs.FileMode(0o644)
-	if file.PreMode != nil {
-		mode = *file.PreMode
+	mode, err := w.recoveryMode(ctx, restore)
+	if err != nil {
+		return err
 	}
-	if info, statErr := w.t.runner.Stat(ctx, path); statErr == nil {
-		mode = info.Mode & fsutil.ModeBits
-	} else if !errors.Is(statErr, fs.ErrNotExist) {
-		return fmt.Errorf("agent: stat %s for recovery: %w", file.Path, statErr)
-	}
-	if err := w.t.runner.WriteFile(ctx, path, data, mode); err != nil {
-		return fmt.Errorf("agent: restore %s: %w", file.Path, err)
+	if err = w.t.runner.WriteFile(ctx, restore.path, restore.data, mode); err != nil {
+		return fmt.Errorf("agent: restore %s: %w", restore.name, err)
 	}
 	return nil
 }

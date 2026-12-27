@@ -183,6 +183,40 @@ func TestRecoverEditInFlight(t *testing.T) {
 	}
 }
 
+func TestRecoverDeletedEditRestoresPreMode(t *testing.T) {
+	skipWithoutUnixModes(t)
+	t.Parallel()
+	h := newHarness(t)
+	pre := []byte("#!/bin/sh\nexit 0\n")
+	sha, err := h.journal.PutBlob(pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preMode := fs.FileMode(0o755)
+	change := event.FileChange{
+		Path:    "script.sh",
+		PreSHA:  snapshot.Digest(pre),
+		PreMode: &preMode,
+		PreBlob: &event.BlobRef{Blob: sha, Bytes: int64(len(pre))},
+	}
+	other := h.fileChange("b.txt", "b-old\n", "b-new\n")
+	h.write("b.txt", "b-foreign\n")
+	args := `{"changes":[{"path":"script.sh","delete":true},{"path":"b.txt","old":"b-old","new":"b-new"}]}`
+	h.seed(prefix(openTurn("delete"), []event.Event{assistantCall("c1", "patch", args)}, approved("c1", "edit"),
+		[]event.Event{startedCall("c1", "patch", "edit", args, change, other)})...)
+	got := completedOutputs(h.recoverSession())["c1"]
+	if got.Recovered != "interrupted" {
+		t.Fatalf("completion = %+v, want interrupted restoration", got)
+	}
+	info, err := os.Stat(filepath.Join(h.cwd, "script.sh"))
+	if err != nil {
+		t.Fatalf("restored script: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o755 {
+		t.Fatalf("restored mode = %o, want 755", mode)
+	}
+}
+
 func TestRecoverMixedEditRestoresPostFiles(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -199,6 +233,27 @@ func TestRecoverMixedEditRestoresPostFiles(t *testing.T) {
 	if h.read("a.txt") != "a-old\n" || h.read("b.txt") != "b-foreign\n" {
 		t.Fatalf("files a=%q b=%q", h.read("a.txt"), h.read("b.txt"))
 	}
+}
+
+func TestRecoverEditKeepsModeChangedBetweenRestores(t *testing.T) {
+	skipWithoutUnixModes(t)
+	t.Parallel()
+	faults := faultPoints{}
+	h := newFaultyUndoHarness(t, faults)
+	h.write("a.txt", "a-new\n")
+	path := h.writeMode("b.txt", "b-new\n", 0o755)
+	h.write("c.txt", "c-foreign\n")
+	faults["wrote a.txt"] = func() error { return os.Chmod(path, 0o600) }
+	events := h.recoverMixedEdit(
+		h.fileChange("a.txt", "a-old\n", "a-new\n"),
+		h.fileChange("b.txt", "b-old\n", "b-new\n"),
+		h.fileChange("c.txt", "c-old\n", "c-new\n"),
+	)
+	if got := completedOutputs(events)["c1"]; got.Recovered != "interrupted" {
+		t.Fatalf("completion = %+v", got)
+	}
+	h.requireFiles(map[string]string{"a.txt": "a-old\n", "c.txt": "c-foreign\n"})
+	requireDiskFile(t, path, "b-old\n", 0o600)
 }
 
 func (h *harness) recoverMixedEdit(files ...event.FileChange) []event.Seqd {
@@ -268,6 +323,16 @@ func TestRecoverEditRefusesUnverifiablePreImage(t *testing.T) {
 		"same length content":   corruptPreImage,
 		"blob file gone":        deletePreImage,
 		"blob reference absent": dropPreImageRef,
+		"wrong stored length": func(_ *harness, change *event.FileChange) {
+			change.PreBlob.Bytes++
+		},
+		"wrong stored digest": func(h *harness, change *event.FileChange) {
+			corruptPreImage(h, change)
+			change.PreSHA = snapshot.Digest([]byte("B-old\n"))
+		},
+		"wrong original digest": func(_ *harness, change *event.FileChange) {
+			change.PreSHA = snapshot.Digest([]byte("B-old\n"))
+		},
 	}
 	for name, damage := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -287,6 +352,7 @@ func TestRecoverEditRestoresMaskedPreImageAndRemovesCreation(t *testing.T) {
 	const before, after = "key=token-abcd1234\nold\n", "key=token-abcd1234\nnew\n"
 	h.write("secret.txt", after)
 	h.write("new.txt", "created\n")
+	h.write("extra.txt", "extra\n")
 	h.write("c.txt", "c-foreign\n")
 	ref, err := h.host.maskedBlob([]byte(before))
 	if err != nil {
@@ -300,12 +366,16 @@ func TestRecoverEditRestoresMaskedPreImageAndRemovesCreation(t *testing.T) {
 		t.Fatalf("stored pre-image keeps the secret: %q", stored)
 	}
 	masked := event.FileChange{Path: "secret.txt", PreSHA: snapshot.Digest([]byte(before)), PostSHA: snapshot.Digest([]byte(after)), PreBlob: ref}
-	got := completedOutputs(h.recoverMixedEdit(masked, h.createdChange("new.txt", "created\n"), h.fileChange("c.txt", "c-old\n", "c-new\n")))["c1"]
-	if got.OK || got.Output != "interrupted: files changed during recovery: secret.txt, new.txt, c.txt" {
+	extra := h.createdChange("extra.txt", "extra\n")
+	extra.PreBlob = ref
+	got := completedOutputs(h.recoverMixedEdit(masked, h.createdChange("new.txt", "created\n"), extra, h.fileChange("c.txt", "c-old\n", "c-new\n")))["c1"]
+	if got.OK || got.Output != "interrupted: files changed during recovery: secret.txt, new.txt, extra.txt, c.txt" {
 		t.Fatalf("completion = %+v", got)
 	}
-	if _, err := os.Stat(filepath.Join(h.cwd, "new.txt")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("created file remains: %v", err)
+	for _, name := range []string{"new.txt", "extra.txt"} {
+		if _, statErr := os.Stat(filepath.Join(h.cwd, name)); !errors.Is(statErr, fs.ErrNotExist) {
+			t.Fatalf("created file %s remains: %v", name, statErr)
+		}
 	}
 	h.requireFiles(map[string]string{"secret.txt": before, "c.txt": "c-foreign\n"})
 }

@@ -26,10 +26,10 @@ type responseState struct {
 	sigDeltaStarted bool
 	redacted        []string
 	usage           usage
+	usagePending    bool
 	sawTool         bool
 	sawContent      bool
 	stopReason      string
-	stopped         bool
 	errorBody       []byte
 }
 
@@ -45,7 +45,8 @@ type responseEvent struct {
 }
 
 type messageStart struct {
-	Usage usage
+	Usage    usage
+	HasUsage bool
 }
 
 type block struct {
@@ -81,8 +82,12 @@ type usage struct {
 
 func (s *responseState) consume(ctx context.Context, gate *model.StartGate, body io.ReadCloser, options model.RetryOptions) model.AttemptResult {
 	err := gate.ConsumeSSE(ctx, body, s.stream.Timers(), options.IdleTimeout, s.handle)
-	if err == nil || errors.Is(err, errTerminalEvent) {
-		err = s.finish()
+	switch {
+	case err == nil:
+		err = errors.New("anthropic: stream ended before message_stop")
+	case errors.Is(err, errTerminalEvent):
+		s.finish()
+		err = nil
 	}
 	return model.AttemptResult{Status: 200, SawTool: s.sawTool, SawContent: s.sawContent, Body: s.errorBody, Err: err}
 }
@@ -92,13 +97,10 @@ func (s *responseState) handle(_ []byte, data []byte) error {
 	if err == nil {
 		err = s.dispatch(value)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, errTerminalEvent) {
 		return s.fail(data, err)
 	}
-	if s.stopped {
-		return errTerminalEvent
-	}
-	return nil
+	return err
 }
 
 func (s *responseState) dispatch(value responseEvent) error {
@@ -107,18 +109,37 @@ func (s *responseState) dispatch(value responseEvent) error {
 	}
 	switch value.Type {
 	case "message_start":
-		s.usage = value.Message.Usage
-		s.stream.Emit(s.usage.normalized())
+		if value.Message.HasUsage {
+			s.usage = value.Message.Usage
+			s.usagePending = true
+		}
 	case "content_block_start", "content_block_delta", "content_block_stop":
 		return s.handleContent(value)
 	case "message_delta":
 		return s.handleMessageDelta(value)
 	case "message_stop":
-		s.stopped = true
+		return s.handleMessageStop()
 	case "error":
 		return errors.New(errorMessage(value.Error))
 	}
 	return nil
+}
+
+func (s *responseState) handleMessageStop() error {
+	if s.stopReason == "" {
+		return errors.New("anthropic: message_stop before message_delta")
+	}
+	if len(s.tools) != 0 {
+		return errors.New("anthropic: stream completed with an unfinished tool call")
+	}
+	return errTerminalEvent
+}
+
+func (s *responseState) flushPendingUsage() {
+	if s.usagePending {
+		s.usagePending = false
+		s.stream.Emit(s.usage.normalized())
+	}
 }
 
 func (s *responseState) handleContent(value responseEvent) error {
@@ -197,10 +218,12 @@ func (s *responseState) applyHandoff(fromModel, toModel string) {
 func (s *responseState) contentDelta(index int, delta delta) error {
 	switch delta.Type {
 	case "text_delta":
+		s.flushPendingUsage()
 		s.sawContent = true
 		s.text.WriteString(delta.Text)
 		s.stream.Emit(model.TextDelta{Text: delta.Text})
 	case "thinking_delta":
+		s.flushPendingUsage()
 		s.sawContent = true
 		s.thinking.WriteString(delta.Thinking)
 		s.stream.Emit(model.ReasoningDelta{Text: delta.Thinking})
@@ -240,6 +263,7 @@ func (s *responseState) finishTool(index int) error {
 	}
 	tool.Signature = s.signature.String()
 	tool.RedactedThinking = slices.Clone(s.redacted)
+	s.flushPendingUsage()
 	s.stream.Emit(*tool)
 	delete(s.tools, index)
 	return nil
@@ -248,7 +272,7 @@ func (s *responseState) finishTool(index int) error {
 func (s *responseState) handleMessageDelta(value responseEvent) error {
 	if value.HasUsage {
 		s.usage.merge(value.Usage)
-		s.stream.Emit(s.usage.normalized())
+		s.usagePending = true
 	}
 	reason, err := anthropicStopReason(value.Delta.StopReason)
 	if err != nil {
@@ -283,22 +307,13 @@ func (s *responseState) fail(data []byte, err error) error {
 	return err
 }
 
-func (s *responseState) finish() error {
-	if !s.stopped {
-		return errors.New("anthropic: stream ended before message_stop")
-	}
-	if s.stopReason == "" {
-		return errors.New("anthropic: message_stop without a stop reason")
-	}
-	if len(s.tools) != 0 {
-		return errors.New("anthropic: stream completed with an unfinished tool call")
-	}
+func (s *responseState) finish() {
+	s.flushPendingUsage()
 	sig := s.signature.String()
 	if !s.sawTool && (sig != "" || len(s.redacted) > 0) {
 		defaultSignatureCache.put(s.text.String(), s.thinking.String(), sig, s.redacted)
 	}
 	s.stream.Emit(model.Done{StopReason: s.stopReason})
-	return nil
 }
 
 func (u usage) normalized() model.Usage {
@@ -358,8 +373,7 @@ func readResponseNestedField(decoder *jsontext.Decoder, key string, value *respo
 	var err error
 	switch key {
 	case "usage":
-		value.HasUsage = true
-		err = readUsage(decoder, &value.Usage)
+		err = readOptionalUsage(decoder, &value.Usage, &value.HasUsage)
 	case "error":
 		value.Error, err = model.ReadProviderError(decoder)
 	default:
@@ -373,8 +387,19 @@ func readMessageStart(decoder *jsontext.Decoder, message *messageStart) error {
 		if key != "usage" {
 			return decoder.SkipValue()
 		}
-		return readUsage(decoder, &message.Usage)
+		return readOptionalUsage(decoder, &message.Usage, &message.HasUsage)
 	})
+}
+
+func readOptionalUsage(decoder *jsontext.Decoder, target *usage, present *bool) error {
+	if decoder.PeekKind() == 'n' {
+		return decoder.SkipValue()
+	}
+	err := readUsage(decoder, target)
+	if err == nil {
+		*present = true
+	}
+	return err
 }
 
 func readBlock(decoder *jsontext.Decoder, block *block) error {

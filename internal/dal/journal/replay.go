@@ -10,6 +10,8 @@ import (
 	"os"
 )
 
+var errLineTooLong = errors.New("journal: line exceeds 16 MiB")
+
 func (s *Store) Replay(session string, fn func(seq uint64, ev []byte) error) error {
 	snap, err := s.beginReplay(session)
 	if err != nil {
@@ -154,7 +156,7 @@ func (c *replayCursor) replayLine(line []byte, hadNL bool) error {
 	verified := verifyRecord(line, c.seq, c.prevHash)
 	if verified.kind != lineOK || !hadNL {
 		c.bad = int64(len(line)) + 1 + c.omitted
-		return &DamageError{Session: c.session, Seq: c.seq}
+		return &DamageError{Session: c.session, Seq: c.seq, LineTooLong: c.omitted > 0}
 	}
 	if c.fn != nil {
 		if err := c.fn(verified.seq, verified.ev); err != nil {
@@ -180,12 +182,13 @@ func readJournalLine(reader *bufio.Reader, scratch *[]byte) (journalLine, error)
 	acc := (*scratch)[:0]
 	for {
 		frag, err := reader.ReadSlice('\n')
-		acc = append(acc, frag...)
-		*scratch = acc
-		if len(acc) > maxLine {
-			return skipOversizedLine(reader, acc, err)
+		if len(frag) > maxLine-len(acc) {
+			*scratch = acc[:0]
+			return skipOversizedLine(reader, acc, frag, err)
 		}
+		acc = append(acc, frag...)
 		if !errors.Is(err, bufio.ErrBufferFull) {
+			*scratch = acc
 			return finishJournalLine(acc, err)
 		}
 	}
@@ -202,18 +205,18 @@ func finishJournalLine(line []byte, err error) (journalLine, error) {
 	return journalLine{data: data, ended: ended}, err
 }
 
-func skipOversizedLine(reader *bufio.Reader, head []byte, err error) (journalLine, error) {
-	var size int64
-	frag := head
-	for {
-		body, ended := bytes.CutSuffix(frag, []byte{'\n'})
-		size += int64(len(body))
-		if err == nil || errors.Is(err, io.EOF) {
-			return journalLine{data: head[:1], ended: ended, omitted: size - 1}, err
-		}
-		if !errors.Is(err, bufio.ErrBufferFull) {
-			return journalLine{}, err
-		}
+func skipOversizedLine(reader *bufio.Reader, head, frag []byte, err error) (journalLine, error) {
+	size := int64(len(head))
+	if len(head) == 0 {
+		head = append(head, frag[0])
+	}
+	for errors.Is(err, bufio.ErrBufferFull) {
+		size += int64(len(frag))
 		frag, err = reader.ReadSlice('\n')
 	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		return journalLine{}, err
+	}
+	body, ended := bytes.CutSuffix(frag, []byte{'\n'})
+	return journalLine{data: head[:1], ended: ended, omitted: size + int64(len(body)) - 1}, errors.Join(errLineTooLong, err)
 }

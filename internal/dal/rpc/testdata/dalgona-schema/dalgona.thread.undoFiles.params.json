@@ -15,5 +15,25 @@
     "turnId": {
       "type": "string"
     }
+  },
+  "if": {
+    "required": [
+      "dryRun"
+    ],
+    "properties": {
+      "dryRun": {
+        "const": true
+      }
+    }
+  },
+  "else": {
+    "required": [
+      "turnId"
+    ],
+    "properties": {
+      "turnId": {
+        "pattern": "\\S"
+      }
+    }
   }
 }

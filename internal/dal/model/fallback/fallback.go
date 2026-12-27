@@ -500,7 +500,13 @@ type attemptResult struct {
 	outcome   Outcome
 	failure   model.Error
 	postDelta bool
-	held      []model.Event
+	held      heldEvents
+}
+
+type heldEvents struct {
+	usage   model.Event
+	usageAt int
+	done    []model.Event
 }
 
 type candidateOutcome struct {
@@ -662,7 +668,7 @@ func consumeAttempt(ctx context.Context, target Candidate, lease pool.Lease, req
 	for {
 		event, nextErr := stream.Next(ctx)
 		if errors.Is(nextErr, io.EOF) {
-			releaseHeld(&state, cb.Emit)
+			state.held.flush(cb.Emit)
 			return state, nil
 		}
 		if nextErr != nil {
@@ -683,43 +689,46 @@ func dispatchStreamEvent(event model.Event, state *attemptResult, emit func(mode
 		}
 		return fail, true
 	}
-	if !state.postDelta && waitsForContent(event) {
-		state.held = append(state.held, event)
-		return model.Error{}, false
+	if !state.postDelta {
+		if emit != nil && state.held.hold(event) {
+			return model.Error{}, false
+		}
+		if marksContent(event) {
+			state.postDelta = true
+			state.held.flush(emit)
+		}
 	}
-	if marksContent(event) {
-		releaseHeld(state, emit)
-		state.postDelta = true
+	if handoff, ok := event.(model.Handoff); ok && handoff.To != "" {
+		state.outcome.ServingModel = handoff.To
 	}
-	applyStreamEvent(event, state)
 	emitEvent(emit, event)
 	return model.Error{}, false
 }
 
-func applyStreamEvent(event model.Event, state *attemptResult) {
-	if handoff, ok := event.(model.Handoff); ok && handoff.To != "" {
-		state.outcome.ServingModel = handoff.To
+func (h *heldEvents) hold(event model.Event) bool {
+	switch event.(type) {
+	case model.Usage:
+		h.usage = event
+		h.usageAt = len(h.done)
+	case model.Done:
+		h.done = append(h.done, event)
+	default:
+		return false
 	}
+	return true
 }
 
-func releaseHeld(state *attemptResult, emit func(model.Event)) {
-	for i, event := range state.held {
-		if isUsage(event) && slices.ContainsFunc(state.held[i+1:], isUsage) {
-			continue
-		}
-		emitEvent(emit, event)
+func (h *heldEvents) flush(emit func(model.Event)) {
+	for _, done := range h.done[:h.usageAt] {
+		emitEvent(emit, done)
 	}
-	state.held = nil
-}
-
-func isUsage(event model.Event) bool {
-	_, ok := event.(model.Usage)
-	return ok
-}
-
-func waitsForContent(event model.Event) bool {
-	_, done := event.(model.Done)
-	return done || isUsage(event)
+	if h.usage != nil {
+		emitEvent(emit, h.usage)
+	}
+	for _, done := range h.done[h.usageAt:] {
+		emitEvent(emit, done)
+	}
+	*h = heldEvents{}
 }
 
 func marksContent(event model.Event) bool {

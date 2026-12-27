@@ -132,7 +132,7 @@ type FileChange struct {
 	PreBlob string       `json:"pre_blob,omitempty"`
 	Pre     []byte       `json:"-"`
 	Post    []byte       `json:"-"`
-	PreMode *fs.FileMode `json:"pre_mode,omitzero"`
+	PreMode *fs.FileMode `json:"-"`
 }
 
 type Plan struct {

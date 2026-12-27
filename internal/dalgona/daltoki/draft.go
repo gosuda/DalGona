@@ -712,7 +712,7 @@ func (s *Service) reconcile(ctx context.Context, draft Draft) (bool, error) {
 			return false, err
 		}
 	}
-	return true, s.store.MarkPosted(ctx, draft.ID, receipt)
+	return true, s.store.MarkPosted(context.WithoutCancel(ctx), draft.ID, receipt)
 }
 
 func (s *Service) findPublished(ctx context.Context, draft Draft) (draftReceipt, bool, error) {

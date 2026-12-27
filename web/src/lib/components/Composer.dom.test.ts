@@ -1667,7 +1667,12 @@ function pastedFiles(files: readonly File[]) {
 }
 
 describe("paste chips and image paste", () => {
-	afterEach(cleanup);
+	afterEach(() => {
+		cleanup();
+		localStorage.removeItem("dalgona.draft:pending-images-thread");
+		localStorage.removeItem("dalgona.draft:other-pending-thread");
+		localStorage.removeItem("dalgona.draft:loaded-image-thread");
+	});
 
 	test("a pasted image is sent as an image input", async () => {
 		const onSend = vi.fn();
@@ -1886,9 +1891,18 @@ describe("paste chips and image paste", () => {
 	const idleComposer = () => composerAwaitingReads(false);
 	const workingComposer = () => composerAwaitingReads(true);
 
+	const waitToSend =
+		"Wait for pasted images to finish reading, or remove them before sending.";
+	const waitToSteer =
+		"Wait for pasted images to finish reading, or remove them before steering.";
 	const deliveryModes = [
-		{ mount: idleComposer, verbs: "sends" },
-		{ mount: workingComposer, verbs: "steers" },
+		{ mount: idleComposer, verbs: "sends", button: "Send", notice: waitToSend },
+		{
+			mount: workingComposer,
+			verbs: "steers",
+			button: "Steer",
+			notice: waitToSteer,
+		},
 	];
 
 	const firstUrl = "data:image/png;base64,Zmlyc3Q=";
@@ -1935,8 +1949,8 @@ describe("paste chips and image paste", () => {
 	}
 
 	test.each(deliveryModes)(
-		"Enter during two pending image reads $verbs once in paste order after both settle",
-		async ({ mount }) => {
+		"only a fresh Enter after reverse-order reads $verbs once in paste order",
+		async ({ mount, notice }) => {
 			const { field, deliver, other, readers } = mount();
 			try {
 				await pasteTwo(field);
@@ -1945,14 +1959,26 @@ describe("paste chips and image paste", () => {
 				await fireEvent.input(field, { target: { value: "look at these" } });
 				await fireEvent.keyDown(field, { key: "Enter" });
 				await fireEvent.keyDown(field, { key: "Enter" });
+				expect(errorText()).toBe(notice);
 				expect(deliver).not.toHaveBeenCalled();
 				finishRead(readers[1], secondUrl);
 				await settle();
 				expect(deliver).not.toHaveBeenCalled();
 				expect(screen.getByText("Image · second.png · 8 B")).toBeTruthy();
-				expect(screen.getByText("Reading image · first.png")).toBeTruthy();
+				expect(
+					screen.getByText("Reading image · first.png · 8 B"),
+				).toBeTruthy();
 				finishRead(readers[0], firstUrl);
 				await settle();
+				expect(deliver).not.toHaveBeenCalled();
+				expect(other).not.toHaveBeenCalled();
+				expect(errorText()).toBe("");
+				expect(field.value).toBe("look at these");
+				expect(screen.getByText("Image · first.png · 8 B")).toBeTruthy();
+				await fireEvent.keyDown(field, { key: "Enter", repeat: true });
+				expect(deliver).not.toHaveBeenCalled();
+				expect(other).not.toHaveBeenCalled();
+				await fireEvent.keyDown(field, { key: "Enter" });
 				expect(deliver).toHaveBeenCalledTimes(1);
 				const [text, attachments] = deliver.mock.calls[0] as [
 					string,
@@ -1975,9 +2001,11 @@ describe("paste chips and image paste", () => {
 	);
 
 	test.each(deliveryModes)(
-		"a failed image read keeps the draft, names the image and never $verbs",
-		async ({ mount }) => {
-			const { field, deliver, other, readers } = mount();
+		"a blocked Enter preserves a failed read until fresh Enter $verbs only the readable image",
+		async ({ mount, notice }) => {
+			const { field, props, deliver, other, readers } = mount();
+			const failure =
+				"Unable to read first.png: cannot read the file. Attach it again or choose another file.";
 			try {
 				await pasteTwo(field);
 				await fireEvent.input(field, { target: { value: "keep this" } });
@@ -1986,15 +2014,38 @@ describe("paste chips and image paste", () => {
 				await settle();
 				expect(deliver).not.toHaveBeenCalled();
 				expect(field.value).toBe("keep this");
-				expect(errorText()).toBe(
-					"Unable to read first.png: cannot read the file. Attach it again or choose another file.",
-				);
+				expect(errorText()).toBe(failure);
+				if (props.running) await fireEvent.keyDown(field, { key: "Escape" });
+				await fireEvent.keyDown(field, { key: "Enter" });
+				expect(screen.getByText(notice)).toBeTruthy();
+				if (props.running) {
+					expect(screen.getByText("Esc again to interrupt")).toBeTruthy();
+					expect(props.onInterrupt).not.toHaveBeenCalled();
+				}
+				expect(errorText()).toBe(failure);
+				expect(deliver).not.toHaveBeenCalled();
+				expect(other).not.toHaveBeenCalled();
 				finishRead(readers[1], secondUrl);
 				await settle();
 				expect(deliver).not.toHaveBeenCalled();
 				expect(other).not.toHaveBeenCalled();
 				expect(field.value).toBe("keep this");
 				expect(screen.getByText("Image · second.png · 8 B")).toBeTruthy();
+				expect(screen.getByText("Image read failed · first.png")).toBeTruthy();
+				expect(errorText()).toBe(failure);
+				expect(screen.queryByText(notice)).toBeNull();
+				if (props.running) {
+					expect(screen.getByText("Esc again to interrupt")).toBeTruthy();
+				}
+				await fireEvent.keyDown(field, { key: "Enter" });
+				expect(deliver).toHaveBeenCalledExactlyOnceWith("keep this", {
+					texts: [],
+					images: [
+						expect.objectContaining({ name: "second.png", dataUrl: secondUrl }),
+					],
+				});
+				expect(other).not.toHaveBeenCalled();
+				expect(screen.queryByText(/first\.png/)).toBeNull();
 			} finally {
 				vi.unstubAllGlobals();
 			}
@@ -2063,7 +2114,7 @@ describe("paste chips and image paste", () => {
 	];
 
 	test.each(turnChanges)(
-		"a queued submit $verbs once when the turn state changes before pending image reads settle",
+		"only a fresh Enter $verbs when the turn changes during image reads",
 		async ({ mount, running }) => {
 			const { view, props, field, deliver, other, readers } = mount();
 			try {
@@ -2077,6 +2128,14 @@ describe("paste chips and image paste", () => {
 				expect(deliver).not.toHaveBeenCalled();
 				finishRead(readers[1], secondUrl);
 				await settle();
+				expect(deliver).not.toHaveBeenCalled();
+				expect(other).not.toHaveBeenCalled();
+				expect(field.value).toBe("still wanted");
+				expect(screen.getAllByText(/^Image · /)).toHaveLength(2);
+				await fireEvent.keyDown(field, { key: "Enter", repeat: true });
+				expect(deliver).not.toHaveBeenCalled();
+				expect(other).not.toHaveBeenCalled();
+				await fireEvent.keyDown(field, { key: "Enter" });
 				expect(deliver).not.toHaveBeenCalled();
 				expect(other).toHaveBeenCalledTimes(1);
 				const [text, attachments] = other.mock.calls[0] as [
@@ -2094,43 +2153,43 @@ describe("paste chips and image paste", () => {
 		},
 	);
 
-	test("the primary control steers once with both images after pending reads settle and never interrupts", async () => {
-		const { field, props, deliver, readers } = workingComposer();
-		try {
-			await pasteTwo(field);
-			const steer = screen.getByRole("button", { name: "Steer" });
-			await fireEvent.click(steer);
-			expect(props.onInterrupt).not.toHaveBeenCalled();
-			expect(deliver).not.toHaveBeenCalled();
-			finishRead(readers[0], firstUrl);
-			await settle();
-			expect(deliver).not.toHaveBeenCalled();
-			finishRead(readers[1], secondUrl);
-			await settle();
-			expect(deliver).toHaveBeenCalledTimes(1);
-			const [, attachments] = deliver.mock.calls[0] as [
-				string,
-				{ images: { name: string; dataUrl: string }[] },
-			];
-			expect(
-				attachments.images.map((image) => [image.name, image.dataUrl]),
-			).toEqual([
-				["first.png", firstUrl],
-				["second.png", secondUrl],
-			]);
-		} finally {
-			vi.unstubAllGlobals();
-		}
-	});
-
-	function statusText(): string | null {
-		return screen.getByRole("status").textContent;
-	}
-
-	const waitingStatus =
-		"The draft is waiting for its images to finish reading.";
-	const editedStatus =
-		"The draft changed, so it was not submitted. Submit it again when it is ready.";
+	test.each(deliveryModes)(
+		"only a fresh $button click delivers both images and never interrupts",
+		async ({ mount, button, notice }) => {
+			const { field, props, deliver, other, readers } = mount();
+			try {
+				await pasteTwo(field);
+				const primary = screen.getByRole("button", { name: button });
+				expect(primary.getAttribute("aria-disabled")).toBe("true");
+				await fireEvent.click(primary);
+				expect(errorText()).toBe(notice);
+				expect(props.onInterrupt).not.toHaveBeenCalled();
+				expect(deliver).not.toHaveBeenCalled();
+				finishRead(readers[0], firstUrl);
+				await settle();
+				expect(deliver).not.toHaveBeenCalled();
+				expect(primary.getAttribute("aria-disabled")).toBe("true");
+				finishRead(readers[1], secondUrl);
+				await settle();
+				expect(deliver).not.toHaveBeenCalled();
+				expect(other).not.toHaveBeenCalled();
+				expect(primary.getAttribute("aria-disabled")).toBeNull();
+				expect(errorText()).toBe("");
+				await fireEvent.click(primary);
+				expect(deliver).toHaveBeenCalledExactlyOnceWith("", {
+					texts: [],
+					images: [
+						expect.objectContaining({ name: "first.png", dataUrl: firstUrl }),
+						expect.objectContaining({ name: "second.png", dataUrl: secondUrl }),
+					],
+				});
+				expect(props.onInterrupt).not.toHaveBeenCalled();
+				expect(other).not.toHaveBeenCalled();
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		},
+	);
 
 	function sentImages(deliver: Mock): readonly string[] {
 		const [, attachments] = deliver.mock.calls[0] as [
@@ -2141,7 +2200,7 @@ describe("paste chips and image paste", () => {
 	}
 
 	test.each(deliveryModes)(
-		"a queued submit never $verbs while the composer is disabled and Enter delivers the kept draft later",
+		"enabling the composer after reads finish only $verbs on a fresh Enter",
 		async ({ mount }) => {
 			const { view, props, field, deliver, other, readers } = mount();
 			try {
@@ -2153,9 +2212,8 @@ describe("paste chips and image paste", () => {
 				finishRead(readers[1], secondUrl);
 				await settle();
 				expect(deliver).not.toHaveBeenCalled();
-				expect(statusText()).toBe(
-					"The composer was unavailable, so the draft was not submitted. Submit it again when it is ready.",
-				);
+				expect(other).not.toHaveBeenCalled();
+				expect(screen.getAllByText(/^Image · /)).toHaveLength(2);
 				await view.rerender({ ...props, disabled: false });
 				await settle();
 				expect(deliver).not.toHaveBeenCalled();
@@ -2189,7 +2247,8 @@ describe("paste chips and image paste", () => {
 			await settle();
 			expect(field.value).toBe("");
 			expect(screen.queryByText(/^Image · /)).toBeNull();
-			expect(statusText()).toBe("");
+			expect(errorText()).toBe("");
+			expect(screen.queryByRole("list", { name: "Attachments" })).toBeNull();
 			await view.rerender({ ...props, disabled: false });
 			await settle();
 			expect(field.value).toBe("for thread one");
@@ -2201,13 +2260,17 @@ describe("paste chips and image paste", () => {
 	});
 
 	test.each(deliveryModes)(
-		"a removed reading image stays out when its read finishes late and the queued submit $verbs the rest once",
+		"a removed image cannot rejoin the draft before fresh Enter $verbs the rest",
 		async ({ mount }) => {
 			const { field, deliver, other, readers } = mount();
 			try {
 				await pasteTwo(field);
-				expect(screen.getByText("Reading image · first.png")).toBeTruthy();
-				expect(screen.getByText("Reading image · second.png")).toBeTruthy();
+				expect(
+					screen.getByText("Reading image · first.png · 8 B"),
+				).toBeTruthy();
+				expect(
+					screen.getByText("Reading image · second.png · 8 B"),
+				).toBeTruthy();
 				await fireEvent.input(field, { target: { value: "only one" } });
 				await fireEvent.keyDown(field, { key: "Enter" });
 				const [removeFirst] = screen.getAllByRole("button", { name: "Remove" });
@@ -2220,6 +2283,11 @@ describe("paste chips and image paste", () => {
 				expect(deliver).not.toHaveBeenCalled();
 				finishRead(readers[1], secondUrl);
 				await settle();
+				expect(deliver).not.toHaveBeenCalled();
+				expect(other).not.toHaveBeenCalled();
+				expect(errorText()).toBe("");
+				expect(screen.getByText("Image · second.png · 8 B")).toBeTruthy();
+				await fireEvent.keyDown(field, { key: "Enter" });
 				expect(deliver).toHaveBeenCalledTimes(1);
 				expect(deliver.mock.calls[0]?.[0]).toBe("only one");
 				expect(sentImages(deliver)).toEqual(["second.png"]);
@@ -2230,35 +2298,50 @@ describe("paste chips and image paste", () => {
 		},
 	);
 
-	test("removing the last reading image sends the finished rest, and removing the whole draft sends nothing", async () => {
-		const { field, deliver, readers } = idleComposer();
-		try {
-			await pasteTwo(field);
-			await fireEvent.input(field, { target: { value: "the rest" } });
-			await fireEvent.keyDown(field, { key: "Enter" });
-			finishRead(readers[1], secondUrl);
-			await settle();
-			const [removeFirst] = screen.getAllByRole("button", { name: "Remove" });
-			if (!removeFirst) throw new Error("expected a Remove button");
-			await fireEvent.click(removeFirst);
-			expect(deliver).toHaveBeenCalledTimes(1);
-			expect(sentImages(deliver)).toEqual(["second.png"]);
-
-			await fireEvent.paste(field, {
-				clipboardData: pastedFiles([pngFile("alone.png")]),
-			});
-			await fireEvent.keyDown(field, { key: "Enter" });
-			expect(statusText()).toBe(waitingStatus);
-			await fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-			expect(statusText()).toBe("");
-			expect(errorText()).toBe("");
-			finishRead(readers[2], firstUrl);
-			await settle();
-			expect(deliver).toHaveBeenCalledTimes(1);
-		} finally {
-			vi.unstubAllGlobals();
-		}
-	});
+	test.each(deliveryModes)(
+		"removing the last pending image never $verbs the remaining draft or an empty one",
+		async ({ mount, notice }) => {
+			const { field, props, deliver, other, readers } = mount();
+			try {
+				await pasteTwo(field);
+				await fireEvent.input(field, { target: { value: "the rest" } });
+				await fireEvent.keyDown(field, { key: "Enter" });
+				finishRead(readers[1], secondUrl);
+				await settle();
+				expect(errorText()).toBe(notice);
+				const [removeFirst] = screen.getAllByRole("button", { name: "Remove" });
+				if (!removeFirst) throw new Error("expected a Remove button");
+				await fireEvent.click(removeFirst);
+				expect(errorText()).toBe("");
+				expect(deliver).not.toHaveBeenCalled();
+				expect(field.value).toBe("the rest");
+				finishRead(readers[0], firstUrl);
+				await settle();
+				expect(screen.queryByText(/first\.png/)).toBeNull();
+				expect(deliver).not.toHaveBeenCalled();
+				expect(other).not.toHaveBeenCalled();
+				await fireEvent.keyDown(field, { key: "Enter" });
+				expect(deliver).toHaveBeenCalledTimes(1);
+				expect(deliver.mock.calls[0]?.[0]).toBe("the rest");
+				expect(sentImages(deliver)).toEqual(["second.png"]);
+				await fireEvent.paste(field, {
+					clipboardData: pastedFiles([pngFile("alone.png")]),
+				});
+				await fireEvent.keyDown(field, { key: "Enter" });
+				expect(errorText()).toBe(notice);
+				await fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+				expect(errorText()).toBe("");
+				expect(screen.queryByRole("list", { name: "Attachments" })).toBeNull();
+				finishRead(readers[2], firstUrl);
+				await settle();
+				expect(deliver).toHaveBeenCalledTimes(1);
+				expect(other).not.toHaveBeenCalled();
+				expect(props.onInterrupt).not.toHaveBeenCalled();
+			} finally {
+				vi.unstubAllGlobals();
+			}
+		},
+	);
 
 	test("a model change keeps finished images counted and drops only unfinished reads", async () => {
 		const { view, props, field, readers } = idleComposer();
@@ -2315,7 +2398,7 @@ describe("paste chips and image paste", () => {
 				),
 		},
 	])(
-		"$by after a queued Enter waits for the reads, queues the text once and keeps the images",
+		"$by queues text immediately after blocked Enter and keeps the images in the draft",
 		async ({ queue }) => {
 			const { props, field, deliver, other, readers } = workingComposer();
 			props.onFollowup.mockReturnValue(true);
@@ -2324,11 +2407,12 @@ describe("paste chips and image paste", () => {
 				await fireEvent.input(field, { target: { value: "check this" } });
 				await fireEvent.keyDown(field, { key: "Enter" });
 				await queue(field);
-				expect(props.onFollowup).not.toHaveBeenCalled();
-				expect(field.value).toBe("check this");
+				expect(props.onFollowup).toHaveBeenCalledExactlyOnceWith("check this");
+				expect(field.value).toBe("");
+				expect(screen.getAllByText(/^Reading image · /)).toHaveLength(2);
 				finishRead(readers[1], secondUrl);
 				await settle();
-				expect(props.onFollowup).not.toHaveBeenCalled();
+				expect(props.onFollowup).toHaveBeenCalledExactlyOnceWith("check this");
 				finishRead(readers[0], firstUrl);
 				await settle();
 				expect(props.onFollowup).toHaveBeenCalledExactlyOnceWith("check this");
@@ -2342,13 +2426,17 @@ describe("paste chips and image paste", () => {
 		},
 	);
 
-	test("a waiting follow-up keeps its images in the draft when the turn ends first", async () => {
+	test("a text follow-up leaves images in the draft even if the turn ends before they load", async () => {
 		const { view, props, field, deliver, other, readers } = workingComposer();
 		props.onFollowup.mockReturnValue(true);
 		try {
 			await pasteTwo(field);
 			await fireEvent.input(field, { target: { value: "after the turn" } });
 			await fireEvent.keyDown(field, { key: "Enter", altKey: true });
+			expect(props.onFollowup).toHaveBeenCalledExactlyOnceWith(
+				"after the turn",
+			);
+			expect(field.value).toBe("");
 			await view.rerender({ ...props, running: false });
 			finishRead(readers[0], firstUrl);
 			finishRead(readers[1], secondUrl);
@@ -2373,7 +2461,7 @@ describe("paste chips and image paste", () => {
 			expected: ["recipe", "boost", "fix it"],
 		},
 	])(
-		"a $name after a queued Enter runs at once and leaves the images and their reads in the draft",
+		"a $name after blocked Enter runs at once and leaves image reads in the draft",
 		async ({ line, expected }) => {
 			const { view, props, field, deliver, other, readers } = idleComposer();
 			const ran = vi.fn();
@@ -2411,18 +2499,18 @@ describe("paste chips and image paste", () => {
 	);
 
 	test.each(deliveryModes)(
-		"typing after a queued Enter cancels it, says so and never $verbs on its own",
-		async ({ mount }) => {
+		"typing after blocked Enter keeps the edited draft and never $verbs on its own",
+		async ({ mount, notice }) => {
 			const { field, deliver, other, readers } = mount();
 			try {
 				await pasteTwo(field);
 				await fireEvent.input(field, { target: { value: "look at this" } });
 				await fireEvent.keyDown(field, { key: "Enter" });
-				expect(statusText()).toBe(waitingStatus);
+				expect(errorText()).toBe(notice);
 				await fireEvent.input(field, {
 					target: { value: "look at this and al" },
 				});
-				expect(statusText()).toBe(editedStatus);
+				expect(screen.getAllByText(/^Reading image · /)).toHaveLength(2);
 				finishRead(readers[0], firstUrl);
 				finishRead(readers[1], secondUrl);
 				await settle();
@@ -2437,8 +2525,8 @@ describe("paste chips and image paste", () => {
 	);
 
 	test.each(deliveryModes)(
-		"Enter after an edit queues the changed text again and $verbs it once",
-		async ({ mount }) => {
+		"a fresh Enter after the last read $verbs the edited text once",
+		async ({ mount, notice }) => {
 			const { field, deliver, other, readers } = mount();
 			try {
 				await pasteTwo(field);
@@ -2450,15 +2538,19 @@ describe("paste chips and image paste", () => {
 				finishRead(readers[0], firstUrl);
 				await settle();
 				await fireEvent.keyDown(field, { key: "Enter" });
-				expect(statusText()).toBe(waitingStatus);
+				expect(errorText()).toBe(notice);
 				expect(deliver).not.toHaveBeenCalled();
 				finishRead(readers[1], secondUrl);
 				await settle();
+				expect(deliver).not.toHaveBeenCalled();
+				expect(field.value).toBe("look at this and all");
+				expect(errorText()).toBe("");
+				await fireEvent.keyDown(field, { key: "Enter" });
 				expect(deliver).toHaveBeenCalledTimes(1);
 				expect(deliver.mock.calls[0]?.[0]).toBe("look at this and all");
 				expect(sentImages(deliver)).toEqual(["first.png", "second.png"]);
 				expect(other).not.toHaveBeenCalled();
-				expect(statusText()).toBe("");
+				expect(field.value).toBe("");
 			} finally {
 				vi.unstubAllGlobals();
 			}
@@ -2466,7 +2558,7 @@ describe("paste chips and image paste", () => {
 	);
 
 	test.each(deliveryModes)(
-		"shell output that arrives between Enter and the last read stays out of the message that $verbs",
+		"a fresh Enter $verbs shell output that arrived while the images were reading",
 		async ({ mount }) => {
 			const { view, props, field, deliver, other, readers } = mount();
 			const gate = Promise.withResolvers<ShellRun | null>();
@@ -2482,23 +2574,20 @@ describe("paste chips and image paste", () => {
 				gate.resolve({ n: 1, exitCode: 0, lines: 1, text: output });
 				await settle();
 				expect(screen.getByText("[Shell #1 exit 0, 1 line]")).toBeTruthy();
-				expect(statusText()).toBe(waitingStatus);
 				expect(deliver).not.toHaveBeenCalled();
 				finishRead(readers[1], secondUrl);
 				await settle();
-				expect(deliver).toHaveBeenCalledTimes(1);
-				expect(deliver.mock.calls[0]?.[0]).toBe("look at these");
-				expect(deliver.mock.calls[0]?.[1].texts).toEqual([]);
-				expect(sentImages(deliver)).toEqual(["first.png", "second.png"]);
-				expect(field.value).toBe("");
-				expect(screen.queryByText(/^Image · /)).toBeNull();
+				expect(deliver).not.toHaveBeenCalled();
 				expect(screen.getByText("[Shell #1 exit 0, 1 line]")).toBeTruthy();
 				await fireEvent.keyDown(field, { key: "Enter" });
-				expect(deliver).toHaveBeenCalledTimes(2);
-				expect(deliver).toHaveBeenLastCalledWith("", {
-					texts: [output],
-					images: [],
-				});
+				expect(deliver).toHaveBeenCalledTimes(1);
+				expect(deliver.mock.calls[0]?.[0]).toBe("look at these");
+				expect(deliver.mock.calls[0]?.[1].texts).toEqual([output]);
+				expect(sentImages(deliver)).toEqual(["first.png", "second.png"]);
+				expect(field.value).toBe("");
+				expect(screen.queryByRole("list", { name: "Attachments" })).toBeNull();
+				await fireEvent.keyDown(field, { key: "Enter" });
+				expect(deliver).toHaveBeenCalledTimes(1);
 				expect(other).not.toHaveBeenCalled();
 			} finally {
 				vi.unstubAllGlobals();
@@ -2506,7 +2595,7 @@ describe("paste chips and image paste", () => {
 		},
 	);
 
-	test("a paste chip and images added after Enter neither join, delay nor cancel the waiting send", async () => {
+	test("fresh Enter includes later text and images in paste order but omits failed reads", async () => {
 		const { field, deliver, readers } = idleComposer();
 		const ten = Array.from({ length: 10 }, (_, i) => `line ${i}`).join("\n");
 		try {
@@ -2524,26 +2613,39 @@ describe("paste chips and image paste", () => {
 			});
 			failRead(readers[1]);
 			await settle();
-			expect(statusText()).toBe(waitingStatus);
+			expect(errorText()).toBe(
+				"Unable to read broken.png: cannot read the file. Attach it again or choose another file.",
+			);
 			finishRead(readers[0], firstUrl);
 			await settle();
-			expect(deliver).toHaveBeenCalledTimes(1);
-			expect(deliver.mock.calls[0]?.[0]).toBe("just this");
-			expect(deliver.mock.calls[0]?.[1].texts).toEqual([]);
-			expect(sentImages(deliver)).toEqual(["first.png"]);
+			expect(deliver).not.toHaveBeenCalled();
 			expect(screen.getByText("Pasted text · 10 lines")).toBeTruthy();
 			expect(screen.getByText("Image read failed · broken.png")).toBeTruthy();
-			expect(screen.getByText("Reading image · late.png")).toBeTruthy();
+			expect(screen.getByText("Reading image · late.png · 8 B")).toBeTruthy();
+			await fireEvent.keyDown(field, { key: "Enter" });
+			expect(screen.getByText(waitToSend)).toBeTruthy();
+			expect(errorText()).toBe(
+				"Unable to read broken.png: cannot read the file. Attach it again or choose another file.",
+			);
 			finishRead(readers[2], secondUrl);
 			await settle();
 			expect(screen.getByText("Image · late.png · 8 B")).toBeTruthy();
-			expect(deliver).toHaveBeenCalledTimes(1);
+			expect(deliver).not.toHaveBeenCalled();
+			await fireEvent.keyDown(field, { key: "Enter" });
+			expect(deliver).toHaveBeenCalledExactlyOnceWith("just this", {
+				texts: [ten],
+				images: [
+					expect.objectContaining({ name: "first.png", dataUrl: firstUrl }),
+					expect.objectContaining({ name: "late.png", dataUrl: secondUrl }),
+				],
+			});
+			expect(screen.queryByRole("list", { name: "Attachments" })).toBeNull();
 		} finally {
 			vi.unstubAllGlobals();
 		}
 	});
 
-	test("text inserted while a send waits stays in the draft as a chip", async () => {
+	test("text inserted during reads stays in the editable draft until a fresh Enter", async () => {
 		const { view, props, field, deliver, readers } = idleComposer();
 		try {
 			await pasteTwo(field);
@@ -2554,20 +2656,26 @@ describe("paste chips and image paste", () => {
 				insertion: { id: 1, text: "quoted answer" },
 			});
 			await settle();
-			expect(field.value).toBe("as submitted");
+			expect(field.value).toBe("as submitted quoted answer");
+			await view.rerender({ insertion: { id: 2, text: "!literal" } });
+			expect(screen.getByText("Pasted text · 1 line")).toBeTruthy();
 			finishRead(readers[0], firstUrl);
 			finishRead(readers[1], secondUrl);
 			await settle();
-			expect(deliver).toHaveBeenCalledTimes(1);
-			expect(deliver.mock.calls[0]?.[0]).toBe("as submitted");
-			expect(deliver.mock.calls[0]?.[1].texts).toEqual([]);
+			expect(deliver).not.toHaveBeenCalled();
+			expect(field.value).toBe("as submitted quoted answer");
 			expect(screen.getByText("Pasted text · 1 line")).toBeTruthy();
+			await fireEvent.keyDown(field, { key: "Enter" });
+			expect(deliver).toHaveBeenCalledTimes(1);
+			expect(deliver.mock.calls[0]?.[0]).toBe("as submitted quoted answer");
+			expect(deliver.mock.calls[0]?.[1].texts).toEqual(["!literal"]);
+			expect(sentImages(deliver)).toEqual(["first.png", "second.png"]);
 		} finally {
 			vi.unstubAllGlobals();
 		}
 	});
 
-	test("removing the only submitted image sends nothing and keeps a chip added after Enter", async () => {
+	test("removing the only pending image sends nothing and keeps a chip added after Enter", async () => {
 		const { field, deliver, readers } = idleComposer();
 		const ten = Array.from({ length: 10 }, (_, i) => `line ${i}`).join("\n");
 		try {
@@ -2583,16 +2691,20 @@ describe("paste chips and image paste", () => {
 			finishRead(readers[0], firstUrl);
 			await settle();
 			expect(deliver).not.toHaveBeenCalled();
-			expect(statusText()).toBe("");
 			expect(errorText()).toBe("");
 			expect(screen.getByText("Pasted text · 10 lines")).toBeTruthy();
+			await fireEvent.keyDown(field, { key: "Enter" });
+			expect(deliver).toHaveBeenCalledExactlyOnceWith("", {
+				texts: [ten],
+				images: [],
+			});
 		} finally {
 			vi.unstubAllGlobals();
 		}
 	});
 
 	test.each(deliveryModes)(
-		"a queued submit never $verbs after the composer unmounts and the next composer shows the text",
+		"a late read never $verbs after unmount and the next composer shows the unsent text",
 		async ({ mount }) => {
 			const { view, props, field, deliver, other, readers } = mount();
 			try {
@@ -2612,7 +2724,8 @@ describe("paste chips and image paste", () => {
 					"value",
 					"still unsent",
 				);
-				expect(statusText()).toBe("");
+				expect(errorText()).toBe("");
+				expect(screen.queryByRole("list", { name: "Attachments" })).toBeNull();
 				expect(deliver).not.toHaveBeenCalled();
 				expect(other).not.toHaveBeenCalled();
 			} finally {
@@ -3266,6 +3379,51 @@ describe("exact message text", () => {
 		);
 	});
 
+	test("reopening a failed send restores its image once alongside saved text without changing the other thread's draft", async () => {
+		const props = baseProps();
+		const text = "Explain this screenshot";
+		const dataUrl = "data:image/png;base64,iVBORw0KGgo=";
+		const image = {
+			kind: "image",
+			id: 7,
+			name: "shot.png",
+			mime: "image/png",
+			size: 8,
+			dataUrl,
+		} as const;
+		try {
+			localStorage.setItem("dalgona.draft:reopen-b", "Keep this draft");
+			const { rerender } = render(Composer, {
+				props: { ...props, draftKey: "reopen-b", acceptsImages: true },
+			});
+			expect(field().value).toBe("Keep this draft");
+
+			localStorage.setItem("dalgona.draft:reopen-a", text);
+			await rerender({
+				draftKey: "reopen-a",
+				recoveredDraft: {
+					id: 1,
+					text,
+					attachments: { texts: [], images: [image] },
+				},
+			});
+			expect(field().value).toBe(text);
+			expect(screen.getByText("Image · shot.png · 8 B")).toBeTruthy();
+
+			await fireEvent.keyDown(field(), { key: "Enter" });
+			expect(props.onSend).toHaveBeenCalledExactlyOnceWith(text, {
+				texts: [],
+				images: [expect.objectContaining({ name: "shot.png", dataUrl })],
+			});
+			expect(localStorage.getItem("dalgona.draft:reopen-b")).toBe(
+				"Keep this draft",
+			);
+		} finally {
+			localStorage.removeItem("dalgona.draft:reopen-a");
+			localStorage.removeItem("dalgona.draft:reopen-b");
+		}
+	});
+
 	test("persists and restores local drafts per thread key and completes @folder/, @path:L1-L2, and @Symbol", async () => {
 		const store = new Map<string, string>();
 		vi.stubGlobal("localStorage", {
@@ -3865,7 +4023,19 @@ describe("compact actions and resting editor", () => {
 			).toBeNull();
 			expect(screen.queryByText("Image · shot.png · 8 B")).toBeNull();
 			expect(screen.getByRole("textbox", { name: "Message" })).toBe(field);
+			const readers = stubDeferredReaders();
+			await fireEvent.paste(field, {
+				clipboardData: pastedFiles([pngFile("broken.png")]),
+			});
+			expect(screen.getByText("Reading image · broken.png · 8 B")).toBeTruthy();
+			expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
+			failRead(readers[0]);
+			await screen.findByText("Image read failed · broken.png");
+			expect(screen.queryByText("Image · shot.png · 8 B")).toBeNull();
+			await fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+			expect(screen.queryByRole("list", { name: "Attachments" })).toBeNull();
 		} finally {
+			vi.unstubAllGlobals();
 			happyDOM.setViewport(viewport);
 			root.style.fontSize = fontSize;
 		}
