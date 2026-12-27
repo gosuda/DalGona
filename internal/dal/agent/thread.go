@@ -511,7 +511,7 @@ func (t *Thread) restoreSnapshots(state event.State) error {
 	}
 	slices.SortFunc(snapshots, func(a, b event.Snapshot) int {
 		return cmp.Or(cmp.Compare(a.Epoch, b.Epoch), cmp.Compare(a.Revision, b.Revision), cmp.Compare(a.Ref, b.Ref))
-	} )
+	})
 	restored := make(map[string]struct{}, len(snapshots))
 	for _, item := range snapshots {
 		masked, err := t.host.journal.Blob(item.Blob)
