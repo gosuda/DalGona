@@ -1117,8 +1117,7 @@ describe("humane panel response parsers", () => {
 					{
 						path: "a.go",
 						restoredSha: "deadbeef",
-						restoredMode: "0600",
-						modeFallback: true,
+						defaultMode: true,
 					},
 				],
 			}),
@@ -1128,8 +1127,7 @@ describe("humane panel response parsers", () => {
 				{
 					path: "a.go",
 					restoredSha: "deadbeef",
-					restoredMode: "0600",
-					modeFallback: true,
+					defaultMode: true,
 				},
 			],
 		});
