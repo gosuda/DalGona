@@ -207,9 +207,18 @@ async function copyBlock(block: DocBlock): Promise<void> {
 			>{#each block.children ?? [] as child, index (index)}{@render blockNode(child, top)}{/each}</ol
 		>
 	{:else if block.kind === "list_item"}
-		<li
-			>{@render runsOf(block, top)}{#each block.children ?? [] as child, index (index)}{@render blockNode(child, top)}{/each}</li
-		>
+		{@const isTask = block.task === "open" || block.task === "done"}
+		<li class:doc-task={isTask}>
+			{#if isTask}
+				{@const labelRuns = block.runs?.length ? block.runs : block.children?.[0]?.runs}
+				<input
+					type="checkbox"
+					disabled
+					checked={block.task === "done"}
+					aria-label={labelRuns?.map((run) => run.text).join("").trim() || "Task"}
+				/>
+			{/if}{@render runsOf(block, top)}{#each block.children ?? [] as child, index (index)}{@render blockNode(child, top)}{/each}
+		</li>
 	{:else if block.kind === "code_block"}
 		<pre><code>{@render runsOf(block, top)}</code></pre>
 	{:else if block.kind === "formula" || block.kind === "diagram"}
@@ -291,6 +300,21 @@ async function copyBlock(block: DocBlock): Promise<void> {
 	.doc-fallback {
 		white-space: pre-wrap;
 		margin: 0;
+	}
+
+	.doc-task {
+		list-style-type: none;
+		position: relative;
+	}
+
+	.doc-task > input {
+		position: absolute;
+		inset-inline-end: 100%;
+		inset-block-start: 0.5lh;
+		transform: translateY(-50%);
+		margin: 0;
+		margin-inline-end: var(--space-2);
+		pointer-events: none;
 	}
 
 	.doc-formula,

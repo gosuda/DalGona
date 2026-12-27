@@ -161,6 +161,57 @@ describe("DocumentView", () => {
 		expect(container.querySelector("td")?.textContent).toBe("Cell");
 	});
 
+	test("shows read-only task states without replacing ordinary or nested list items", () => {
+		const document = view([
+			{
+				id: `${ITEM}#0`,
+				kind: "unordered_list",
+				span: { start: 0, end: 80 },
+				children: [
+					block("list_item", 0, "Finished", { task: "done" }),
+					block("list_item", 20, "Notes"),
+					{
+						kind: "list_item",
+						span: { start: 30, end: 80 },
+						task: "open",
+						children: [
+							block("paragraph", 36, "Pending"),
+							{
+								kind: "ordered_list",
+								span: { start: 50, end: 80 },
+								startNumber: 3,
+								children: [block("list_item", 53, "Review")],
+							},
+						],
+					},
+				],
+			},
+		]);
+		const { container } = render(DocumentView, {
+			props: { threadId: THREAD, itemId: ITEM, document, fallbackText: "raw" },
+		});
+
+		const done = screen.getByRole("checkbox", {
+			name: "Finished",
+			checked: true,
+		});
+		const open = screen.getByRole("checkbox", {
+			name: "Pending",
+			checked: false,
+		});
+		expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+		expect(done.matches(":disabled")).toBe(true);
+		expect(open.matches(":disabled")).toBe(true);
+		const items = container.querySelectorAll("ul > li");
+		expect(items).toHaveLength(3);
+		expect(done.closest("li")).toBe(items[0]);
+		expect(items[1]?.textContent).toBe("Notes");
+		expect(open.closest("li")).toBe(items[2]);
+		const nested = items[2]?.querySelector("ol");
+		expect(nested?.start).toBe(3);
+		expect(nested?.querySelector("li")?.textContent).toBe("Review");
+	});
+
 	test("renders unknown kinds as escaped text and keeps unsafe targets inert", () => {
 		const hostile = "<script>alert(1)</script>";
 		const document = view([
