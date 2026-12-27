@@ -72,3 +72,44 @@ func TestInfoPanelCursorSupportsHomeEndAndMouseWheelClamp(t *testing.T) {
 		t.Fatalf("wheel up clamp cursor = %d, want 0", m.info.cursor)
 	}
 }
+
+func TestAgentsPanelGraphShortcutWinsOverScrollHome(t *testing.T) {
+	t.Parallel()
+	m := rowModel(t, 80)
+	m.openInfo(&infoPanel{
+		kind:    infoAgents,
+		title:   "Agents & Topology",
+		body:    []string{"cards"},
+		actions: []string{"Esc close"},
+		cursor:  -1,
+	})
+	m.live.agentsTab = agentsTabCards
+	m, _ = drive(t, m, press('g', 0, "g"))
+	if m.live.agentsTab != agentsTabGraph {
+		t.Fatalf("agents tab = %v, want Graph", m.live.agentsTab)
+	}
+}
+
+func TestInfoPanelMouseWheelClampsSelection(t *testing.T) {
+	t.Parallel()
+	m := rowModel(t, 80)
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 18})
+	m.openInfo(&infoPanel{
+		kind:    infoMCP,
+		title:   "MCP servers",
+		body:    []string{"one", "two", "three", "four"},
+		actions: []string{"Esc close"},
+		cursor:  0,
+	})
+	m.mouseEnabled = true
+	at := clickText(t, m, "one")
+	m, _ = drive(t, m, tea.MouseWheelMsg{Button: tea.MouseWheelUp, X: at.X, Y: at.Y})
+	if m.info.cursor != 0 {
+		t.Fatalf("wheel up cursor = %d, want 0", m.info.cursor)
+	}
+	m, _ = drive(t, m, press(tea.KeyEnd, 0, ""))
+	m, _ = drive(t, m, tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: at.X, Y: at.Y})
+	if m.info.cursor != 3 {
+		t.Fatalf("wheel down cursor = %d, want 3", m.info.cursor)
+	}
+}

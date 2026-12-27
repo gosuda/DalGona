@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -260,7 +261,8 @@ func recordedLogin(record string, args []string) error {
 	}
 	lines := []string{"ARGV:" + strings.Join(args, " "), "DIR:" + configDir}
 	emit("If the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true")
-	browser := exec.Command(browserBin, "https://claude.ai/oauth/authorize?auto=1") //nolint:gosec // G702: the test harness sets BROWSER to the capture helper
+	browserBin, browserArgs := browserCommand(browserBin, "https://claude.ai/oauth/authorize?auto=1")
+	browser := exec.Command(browserBin, browserArgs...) //nolint:gosec // G702: the test harness sets BROWSER to the capture helper
 	if err := browser.Run(); err != nil {
 		return fmt.Errorf("fakeclaude login stage=callback-capture: %w", err)
 	}
@@ -274,6 +276,13 @@ func recordedLogin(record string, args []string) error {
 	}
 	emit("Login successful.")
 	return nil
+}
+
+func browserCommand(browserBin, target string) (string, []string) {
+	if runtime.GOOS == "windows" && strings.EqualFold(filepath.Ext(browserBin), ".cmd") {
+		return "cmd.exe", []string{"/c", browserBin, target}
+	}
+	return browserBin, []string{target}
 }
 
 func flagValue(args []string, name string) string {

@@ -154,3 +154,25 @@ func assertAbsentDraftEraseQuiet(t *testing.T, ws string) {
 		}
 	}
 }
+
+func TestMissingDraftFollowsDirectorySymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "real-drafts")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "drafts")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if !isGenuineMissingDraft(filepath.Join(link, "current.txt"), os.ErrNotExist) {
+		t.Fatal("valid directory symlink was not accepted as a usable drafts parent")
+	}
+	regular := filepath.Join(root, "regular-drafts")
+	if err := os.WriteFile(regular, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if isGenuineMissingDraft(filepath.Join(regular, "current.txt"), os.ErrNotExist) {
+		t.Fatal("regular-file drafts parent was accepted as usable")
+	}
+}

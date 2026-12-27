@@ -219,6 +219,10 @@ func isGenuineMissingDraft(path string, removeErr error) bool {
 	for {
 		info, err := os.Lstat(dir)
 		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				target, targetErr := os.Stat(dir)
+				return targetErr == nil && target.IsDir()
+			}
 			return info.IsDir()
 		}
 		if !errors.Is(err, os.ErrNotExist) {

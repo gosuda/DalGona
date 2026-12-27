@@ -129,6 +129,9 @@ func (m *model) infoKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.closeInfo()
 		return nil
 	}
+	if p.kind == infoAgents && key == "g" {
+		return m.infoActionKey(key)
+	}
 	if m.infoScrollKey(key) {
 		return nil
 	}
