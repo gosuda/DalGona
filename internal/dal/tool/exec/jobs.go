@@ -300,7 +300,8 @@ func (t *Tool) expireJob(job *bgJob, gen uint64) {
 	run, id, offset := job.run, job.runID, job.offset
 	job.mu.Unlock()
 	termErr := signalProcess(context.Background(), run, id, runner.SignalTerm)
-	_, waitErr := t.awaitExit(context.Background(), run, id, offset, termErr)
+	state := waitState{offset: offset}
+	_, _, waitErr := t.awaitExit(context.Background(), run, id, &state, termErr)
 	table.finishExpiry(job.id, result, errors.Join(termErr, waitErr))
 }
 
@@ -442,8 +443,9 @@ func (t *Tool) stopJob(ctx context.Context, job *bgJob) error {
 		return nil
 	}
 	termErr := signalProcess(ctx, target.run, target.id, runner.SignalTerm)
-	out, waitErr := t.awaitExit(ctx, target.run, target.id, target.offset, termErr)
-	if out.Exit == nil {
+	state := waitState{offset: target.offset}
+	exit, _, waitErr := t.awaitExit(ctx, target.run, target.id, &state, termErr)
+	if exit == nil {
 		table := t.ensureJobs()
 		table.mu.Lock()
 		table.missingExit = true

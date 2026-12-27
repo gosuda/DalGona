@@ -133,7 +133,7 @@ func TestCompileExplicitEmptySourceDoesNotFallBackToBuiltin(t *testing.T) {
 		Source:         []byte{},
 		ExplicitSource: true,
 	})
-	if err == nil || !strings.Contains(err.Error(), "compile recipe boost") {
+	if err == nil || !strings.Contains(err.Error(), "recipe \"boost\" is empty") {
 		t.Fatalf("Compile(explicit empty source) = %v, want empty custom source error", err)
 	}
 }

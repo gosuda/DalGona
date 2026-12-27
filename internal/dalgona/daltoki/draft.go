@@ -452,8 +452,12 @@ func (s *Service) publish(ctx context.Context, draft Draft) error {
 		return err
 	}
 	resettled, err := s.settledSentDraft(ctx, *admitted)
-	if err != nil || resettled {
-		return err
+	if err != nil {
+		settle := context.WithoutCancel(ctx)
+		return errors.Join(err, s.store.MarkUncertain(settle, admitted.ID, err.Error()))
+	}
+	if resettled {
+		return nil
 	}
 	return s.sendAdmitted(ctx, *admitted)
 }
@@ -564,7 +568,7 @@ func (s *Service) reconcile(ctx context.Context, draft Draft) (bool, error) {
 	if err != nil || !found {
 		return false, err
 	}
-	return true, s.store.MarkPosted(ctx, draft.ID, receipt)
+	return true, s.store.MarkPosted(context.WithoutCancel(ctx), draft.ID, receipt)
 }
 
 func (s *Service) findPublished(ctx context.Context, draft Draft) (draftReceipt, bool, error) {
