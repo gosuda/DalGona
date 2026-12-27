@@ -1271,14 +1271,17 @@ export class Session {
 			.call("dalgona/btw/ask", { threadId, question }, parseBtwAskResponse);
 	}
 
-	async undoFiles(dryRun: boolean, turnId?: string): Promise<UndoFilesResult> {
+	async undoFiles(
+		dryRun: boolean,
+		expectedTurnId?: string,
+	): Promise<UndoFilesResult> {
 		const threadId = this.requireThread();
 		const generation = this.conn.generation;
 		const selection = this.selectionGeneration;
 		const params: JsonValue = {
 			threadId,
+			...(expectedTurnId ? { expectedTurnId } : {}),
 			...(dryRun ? { dryRun: true } : {}),
-			...(turnId === undefined ? {} : { turnId }),
 		};
 		const result = await this.conn
 			.requireClient()
