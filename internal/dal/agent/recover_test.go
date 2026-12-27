@@ -181,6 +181,38 @@ func TestRecoverEditInFlight(t *testing.T) {
 	}
 }
 
+func TestRecoverDeletedEditRestoresPreMode(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	pre := []byte("#!/bin/sh\nexit 0\n")
+	sha, err := h.journal.PutBlob(pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := event.FileChange{
+		Path:    "script.sh",
+		PreSHA:  snapshot.Digest(pre),
+		PreMode: "0755",
+		PreBlob: &event.BlobRef{Blob: sha, Bytes: int64(len(pre))},
+	}
+	other := h.fileChange("b.txt", "b-old\n", "b-new\n")
+	h.write("b.txt", "b-foreign\n")
+	args := `{"changes":[{"path":"script.sh","delete":true},{"path":"b.txt","old":"b-old","new":"b-new"}]}`
+	h.seed(prefix(openTurn("delete"), []event.Event{assistantCall("c1", "patch", args)}, approved("c1", "edit"),
+		[]event.Event{startedCall("c1", "patch", "edit", args, change, other)})...)
+	got := completedOutputs(h.recoverSession())["c1"]
+	if got.Recovered != "interrupted" {
+		t.Fatalf("completion = %+v, want interrupted restoration", got)
+	}
+	info, err := os.Stat(filepath.Join(h.cwd, "script.sh"))
+	if err != nil {
+		t.Fatalf("restored script: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o755 {
+		t.Fatalf("restored mode = %o, want 755", mode)
+	}
+}
+
 func TestRecoverMixedEditRestoresPostFiles(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

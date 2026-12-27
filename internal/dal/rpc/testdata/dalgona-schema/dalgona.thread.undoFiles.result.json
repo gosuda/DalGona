@@ -24,6 +24,12 @@
           },
           "restoredSha": {
             "type": "string"
+          },
+          "restoredMode": {
+            "type": "string"
+          },
+          "modeFallback": {
+            "type": "boolean"
           }
         }
       }

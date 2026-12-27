@@ -221,8 +221,8 @@ func (m *model) applyUndoFilesDryRun(msg resultMsg) {
 	})
 }
 
-func (m *model) executeUndoFiles() tea.Cmd {
-	params := rpc.UndoFilesParams{ThreadID: m.thread.id, DryRun: false}
+func (m *model) executeUndoFiles(turnID string) tea.Cmd {
+	params := rpc.UndoFilesParams{ThreadID: m.thread.id, DryRun: false, TurnID: turnID}
 	return m.call("undoFilesApply", rpc.MethodUndoFiles, params, new(rpc.UndoFilesResult), "")
 }
 

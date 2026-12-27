@@ -136,7 +136,25 @@ func seedSnapshotIndex(ctx context.Context, repoDir, snapshotIndex string, env [
 	if writeErr := os.WriteFile(snapshotIndex, data, 0o600); writeErr != nil {
 		return fmt.Errorf("scripthost: write snapshot index: %w", writeErr)
 	}
+	if err = makeSnapshotIndexEntriesStatless(ctx, repoDir, env); err != nil {
+		return err
+	}
 	return prepareSnapshotIndexEntries(ctx, repoDir, env)
+}
+
+func makeSnapshotIndexEntriesStatless(ctx context.Context, repoDir string, env []string) error {
+	entries, err := gitRun(ctx, repoDir, env, "ls-files", "--stage", "-z")
+	if err != nil {
+		return err
+	}
+	if _, err = gitRun(ctx, repoDir, env, "read-tree", "--empty"); err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	_, err = gitRunInput(ctx, repoDir, env, entries, "update-index", "-z", "--index-info")
+	return err
 }
 
 func prepareSnapshotIndexEntries(ctx context.Context, repoDir string, env []string) error {
