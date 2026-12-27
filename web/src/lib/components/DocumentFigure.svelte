@@ -1,4 +1,6 @@
 <script lang="ts">
+import { untrack } from "svelte";
+import { figureCacheKey } from "#lib/document.svelte.ts";
 import type { FigureReadParams, FigureReadResult } from "#lib/types.ts";
 
 interface Props {
@@ -11,22 +13,25 @@ interface Props {
 }
 
 let { request, sourceText, inline = false, onReadFigure }: Props = $props();
+const requestKey = $derived(request === null ? null : figureCacheKey(request));
+const reader = $derived(onReadFigure);
 let result = $state<FigureReadResult | null>(null);
 let failed = $state(false);
 let imageEl = $state<HTMLImageElement | undefined>(undefined);
 let renderedHeight = $state(0);
 
 $effect(() => {
-	const current = request;
+	const current = requestKey === null ? null : untrack(() => request);
+	const read = reader;
 	result = null;
 	failed = false;
-	if (current === null || onReadFigure === undefined) {
+	if (current === null || read === undefined) {
 		return;
 	}
 	let cancelled = false;
 	let pending: Promise<FigureReadResult>;
 	try {
-		pending = onReadFigure(current);
+		pending = untrack(() => read(current));
 	} catch {
 		failed = true;
 		return () => {

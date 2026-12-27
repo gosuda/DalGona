@@ -34,13 +34,9 @@ let {
 	onCopySpan,
 }: Props = $props();
 let copiedBlockId = $state<string | null>(null);
-const sealedIds = $derived(
-	new Set(
-		(document?.sealed ?? []).flatMap((block) =>
-			block.id === undefined ? [] : [block.id],
-		),
-	),
-);
+const sealedCount = $derived(document?.sealed.length ?? 0);
+const generation = $derived(document?.generation);
+const dialectRevision = $derived(document?.dialectRevision);
 let theme = $state<ConcreteTheme>(activeConcreteTheme());
 $effect(() => {
 	if (typeof globalThis.document === "undefined") {
@@ -74,56 +70,36 @@ const figureInputs = $derived<FigureInputs>({
 	display: true,
 });
 
+function blockFigureKind(block: DocBlock): FigureKind | null {
+	if (block.kind === "formula") {
+		return "math";
+	}
+	return block.language === "mermaid" || block.language === "d2"
+		? block.language
+		: null;
+}
+
 function figureRequest(
-	owner: DocBlock,
-	block: DocBlock | null,
-	run: DocRun | null,
+	ownerId: string | undefined,
+	kind: FigureKind | null,
+	runStart: number | undefined,
+	display: boolean,
 ): FigureReadParams | null {
 	if (
-		document === null ||
-		onReadFigure === undefined ||
-		owner.id === undefined ||
-		!sealedIds.has(owner.id) ||
-		!document.final
+		!ownerId ||
+		kind === null ||
+		generation !== itemId ||
+		dialectRevision === undefined ||
+		onReadFigure === undefined
 	) {
-		return null;
-	}
-	let kind: FigureKind;
-	let display: boolean;
-	let runStart: number | undefined;
-	if (run !== null) {
-		kind = "math";
-		display = run.display ?? false;
-		runStart = run.span.start;
-	} else if (block !== null && block.kind === "formula") {
-		kind = "math";
-		display = true;
-		runStart = block === owner ? undefined : block.span.start;
-	} else if (
-		block !== null &&
-		block.kind === "diagram" &&
-		block.language === "mermaid"
-	) {
-		kind = "mermaid";
-		display = false;
-		runStart = block === owner ? undefined : block.span.start;
-	} else if (
-		block !== null &&
-		block.kind === "diagram" &&
-		block.language === "d2"
-	) {
-		kind = "d2";
-		display = false;
-		runStart = block === owner ? undefined : block.span.start;
-	} else {
 		return null;
 	}
 	return {
 		threadId,
 		itemId,
-		generation: document.generation,
-		dialectRevision: document.dialectRevision,
-		block: owner.id,
+		generation,
+		dialectRevision,
+		block: ownerId,
 		...(runStart === undefined ? {} : { runStart }),
 		kind,
 		inputs: { ...figureInputs, display },
@@ -169,7 +145,7 @@ async function copyBlock(block: DocBlock): Promise<void> {
 	{:else}{run.text}{/if}
 {/snippet}
 
-{#snippet runNode(run: DocRun, top: DocBlock)}
+{#snippet runNode(run: DocRun, top: DocBlock | null)}
 	{#if run.kind === "soft_break"}
 		{run.text}
 	{:else if run.kind === "hard_break"}
@@ -179,8 +155,11 @@ async function copyBlock(block: DocBlock): Promise<void> {
 			<img src={run.imageUrl} alt={run.text} title={run.title} />
 		{:else}<span>{run.text}</span>{/if}
 	{:else if run.kind === "formula"}
+		{@const ownerId = top?.id}
+		{@const runStart = run.span.start}
+		{@const display = run.display ?? false}
 		<DocumentFigure
-			request={figureRequest(top, null, run)}
+			request={figureRequest(ownerId, "math", runStart, display)}
 			sourceText={run.text}
 			inline
 			{onReadFigure}
@@ -198,17 +177,17 @@ async function copyBlock(block: DocBlock): Promise<void> {
 	{/if}
 {/snippet}
 
-{#snippet runsOf(block: DocBlock, top: DocBlock)}
+{#snippet runsOf(block: DocBlock, top: DocBlock | null)}
 	{#each block.runs ?? [] as run, index (index)}
 		{@render runNode(run, top)}
 	{/each}
 {/snippet}
 
-{#snippet cellRuns(cell: DocBlock, top: DocBlock)}
+{#snippet cellRuns(cell: DocBlock, top: DocBlock | null)}
 	{@render runsOf(cell, top)}
 {/snippet}
 
-{#snippet blockNode(block: DocBlock, top: DocBlock)}
+{#snippet blockNode(block: DocBlock, top: DocBlock | null)}
 	{#if block.kind === "paragraph"}
 		<p>{@render runsOf(block, top)}</p>
 	{:else if block.kind === "heading"}
@@ -233,18 +212,13 @@ async function copyBlock(block: DocBlock): Promise<void> {
 		>
 	{:else if block.kind === "code_block"}
 		<pre><code>{@render runsOf(block, top)}</code></pre>
-	{:else if block.kind === "formula"}
-		<figure class="doc-formula"
+	{:else if block.kind === "formula" || block.kind === "diagram"}
+		{@const ownerId = top?.id}
+		{@const runStart = block === top ? undefined : block.span.start}
+		{@const kind = blockFigureKind(block)}
+		<figure class={block.kind === "formula" ? "doc-formula" : "doc-diagram"}
 			><DocumentFigure
-				request={figureRequest(top, block, null)}
-				sourceText={documentBlockText(block)}
-				{onReadFigure}
-			/></figure
-		>
-	{:else if block.kind === "diagram"}
-		<figure class="doc-diagram"
-			><DocumentFigure
-				request={figureRequest(top, block, null)}
+				request={figureRequest(ownerId, kind, runStart, kind === "math")}
 				sourceText={documentBlockText(block)}
 				{onReadFigure}
 			/></figure
@@ -297,9 +271,9 @@ async function copyBlock(block: DocBlock): Promise<void> {
 	<p class="doc-fallback">{fallbackText}</p>
 {:else}
 	<div class="document">
-		{#each [...document.sealed, ...document.tail] as block, index (block.id ?? index)}
+		{#each [...document.sealed, ...document.tail] as block, index (index < sealedCount ? block.id ?? index : index)}
 			<div class="doc-block" data-block-kind={block.kind} data-block-id={block.id}>
-				{@render blockNode(block, block)}
+				{@render blockNode(block, index < sealedCount ? block : null)}
 				{#if onCopySpan !== undefined}
 					<button
 						type="button"

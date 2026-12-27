@@ -644,6 +644,107 @@ describe("DocumentView", () => {
 		expect(requests[2]?.runStart).toBe(44);
 	});
 
+	test("keeps sealed figures visible while the tail streams and reads it only when sealed", async () => {
+		const onReadFigure = vi.fn(async (params: FigureReadParams) => ({
+			kind: params.kind,
+			png: "iVBORw0KGgo=",
+			width: 12,
+			height: 8,
+			baseline: 0,
+			nodes: 0,
+			edges: 0,
+			accessibleText: params.kind === "math" ? "x squared" : "a to b",
+			source: "",
+			reason: "",
+			detail: "",
+		}));
+		const quote = {
+			id: `${ITEM}#0`,
+			kind: "quote",
+			span: { start: 0, end: 10 },
+			children: [
+				{
+					kind: "formula",
+					span: { start: 2, end: 9 },
+					runs: [run("x^2", 4)],
+				},
+			],
+		};
+		const tail = block("diagram", 10, "a -->", { language: "mermaid" });
+		const { rerender } = render(DocumentView, {
+			props: {
+				threadId: THREAD,
+				itemId: ITEM,
+				document: view([quote], [tail], false),
+				fallbackText: "raw",
+				onReadFigure,
+			},
+		});
+		const image = await screen.findByRole("img", { name: "x squared" });
+		expect(onReadFigure).toHaveBeenCalledTimes(1);
+		expect(onReadFigure.mock.calls[0]?.[0]).toMatchObject({
+			block: `${ITEM}#0`,
+			runStart: 2,
+			kind: "math",
+			generation: ITEM,
+		});
+		expect(screen.getByText("a -->").hasAttribute("aria-busy")).toBe(false);
+
+		const diagram = block("diagram", 10, "a --> b", { language: "mermaid" });
+		await rerender({
+			document: { ...view([{ ...quote }], [diagram], false), revision: "5" },
+		});
+		expect(screen.getByRole("img", { name: "x squared" })).toBe(image);
+		expect(screen.getByText("a --> b").hasAttribute("aria-busy")).toBe(false);
+		expect(onReadFigure).toHaveBeenCalledTimes(1);
+
+		await rerender({
+			document: { ...view([quote, diagram]), revision: "6" },
+		});
+		await screen.findByRole("img", { name: "a to b" });
+		expect(screen.getByRole("img", { name: "x squared" })).toBe(image);
+		expect(screen.queryByText("a --> b")).toBeNull();
+		expect(onReadFigure).toHaveBeenCalledTimes(2);
+		expect(onReadFigure.mock.calls[1]?.[0]).toMatchObject({
+			block: `${ITEM}#10`,
+			kind: "mermaid",
+		});
+		expect(onReadFigure.mock.calls[1]?.[0].runStart).toBeUndefined();
+	});
+
+	test("does not read figures without a sealed owner in the current generation", async () => {
+		const onReadFigure = vi.fn();
+		const owner = block("paragraph", 0, "sealed");
+		const unidentified = {
+			kind: "formula",
+			span: { start: 10, end: 13 },
+			runs: [run("x+1", 10)],
+		};
+		const reused = block("formula", 20, "y+1", { id: `${ITEM}#0` });
+		const { rerender } = render(DocumentView, {
+			props: {
+				threadId: THREAD,
+				itemId: ITEM,
+				document: view([owner, unidentified], [reused], false),
+				fallbackText: "raw",
+				onReadFigure,
+			},
+		});
+		await tick();
+		expect(screen.getByText("x+1").hasAttribute("aria-busy")).toBe(false);
+		expect(screen.getByText("y+1").hasAttribute("aria-busy")).toBe(false);
+		expect(onReadFigure).not.toHaveBeenCalled();
+
+		await rerender({
+			document: {
+				...view([block("formula", 0, "z+1")]),
+				generation: "other-item",
+			},
+		});
+		expect(screen.getByText("z+1").hasAttribute("aria-busy")).toBe(false);
+		expect(onReadFigure).not.toHaveBeenCalled();
+	});
+
 	test("does not request figures for tail blocks", async () => {
 		const onReadFigure = vi.fn();
 		const { container } = render(DocumentView, {
