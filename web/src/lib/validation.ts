@@ -2499,9 +2499,11 @@ export function parseUndoFilesResponse(value: unknown): UndoFilesResult {
 	if (!Array.isArray(rawFiles)) fail(label);
 	const files: UndoFileEntry[] = rawFiles.map((entry) => {
 		const row = object(entry, label);
+		const defaultMode = optBool(row, "defaultMode", label);
 		return {
 			path: requiredString(row, "path", label),
 			restoredSha: requiredString(row, "restoredSha", label),
+			...(defaultMode === undefined ? {} : { defaultMode }),
 		};
 	});
 	return {

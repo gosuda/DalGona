@@ -37,7 +37,7 @@ Recovery MUST walk the tool calls of the last `assistant.message` of the open tu
 |`tool.started`, class `edit`, no `files`|Plan and apply the edit again. Journal `recovered=replayed`.|
 |`tool.started`, class `edit`, every file sha equals `post_sha`|Journal `ok=true`, `recovered=replayed`, output `the edit was applied before the host restarted`.|
 |`tool.started`, class `edit`, every file sha equals `pre_sha`|Plan and apply the edit again. Journal `recovered=replayed`.|
-|`tool.started`, class `edit`, any other mix|Restore each file whose sha equals `post_sha` from its `pre_blob` with the current file's mode (`0644` when the file is absent). Remove the file when `pre_sha` is empty. Journal `ok=false`, `recovered=interrupted`, output `interrupted: files changed during recovery: <paths>`. `<paths>` lists every file whose sha differed from `pre_sha`, joined with `, `.|
+|`tool.started`, class `edit`, any other mix|Restore each file whose sha equals `post_sha` from its `pre_blob` with the current file's mode (`pre_mode` or `0644` when the file is absent). Remove the file when `pre_sha` is empty. Journal `ok=false`, `recovered=interrupted`, output `interrupted: files changed during recovery: <paths>`. `<paths>` lists every file whose sha differed from `pre_sha`, joined with `, `.|
 |`tool.started`, class `exec`, exit recorded|Complete with the recorded output, projected from the tail, and the exit code. Recovery MUST query the latest `tool.process_bound` identifier when present, or `call_id` otherwise. Journal `recovered=replayed`.|
 |`tool.started`, class `exec`, process alive|Wait through the exec tool using the latest `tool.process_bound` identifier when present, or `call_id` otherwise. `runner.Start` with the same process id MUST be a no-op. Journal `recovered=replayed`.|
 |`tool.started`, class `exec`, process gone without exit|Complete with the output read so far and the line `interrupted: the host restarted while this command ran; it may have partly run`. Journal `ok=false`, `recovered=interrupted`.|
@@ -118,3 +118,10 @@ Recovery MUST start at most one worker per thread. A second resume of a thread t
 - `Thread.UndoFiles` MUST check every target against the thread's current write boundary before reading target files.
 - If any target is forbidden, undo MUST refuse the whole operation without writes and report the path and reason.
 - A dry run MUST run all checks and write no files.
+- Before restoring an interrupted edit, recovery MUST verify every target `pre_blob` byte count, blob digest, and unmasked `pre_sha` before any write.
+- Each admitted undo reservation MUST have a unique owner token. A canceled caller MUST release only its own reservation before returning.
+- Non-dry-run `Thread.UndoFiles` MUST require `expectedTurnId` matching the latest completed turn under the reservation.
+- `Thread.UndoFiles` MUST verify a continuous `pre_sha` to `post_sha` chain across the turn and refuse gaps or uncertain edit outcomes.
+- Recreating a deleted file MUST restore `pre_mode`, or use `0644` and set `defaultMode` when `pre_mode` is absent.
+- Metadata read errors MUST abort before any file mutation.
+- After a write or remove error, undo MUST inspect disk state, compensate only verified installations, and preserve unrelated edits.
