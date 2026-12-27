@@ -4,6 +4,7 @@ import (
 	"context"
 	"io/fs"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -32,6 +33,14 @@ func (r countingUndoRunner) Remove(ctx context.Context, path string) error {
 
 func (countingUndoRunner) LinkFile(_ context.Context, oldpath, newpath string) error {
 	return os.Link(oldpath, newpath)
+}
+
+func assertUndoRPCFail(t *testing.T, c *wireClient, params map[string]any, wantSubstr string) {
+	t.Helper()
+	m := c.call(rpc.MethodUndoFiles, params)
+	if m.Error == nil || m.Error.Code != rpc.CodeInvalidRequest || !strings.Contains(m.Error.Message, wantSubstr) {
+		t.Fatalf("undoFiles(%v): got error %+v result %s, want -32600 containing %q", params, m.Error, m.Result, wantSubstr)
+	}
 }
 
 func TestUndoFilesBindsExpectedTurnAcrossConcurrentClients(t *testing.T) {
@@ -78,18 +87,8 @@ func TestUndoFilesBindsExpectedTurnAcrossConcurrentClients(t *testing.T) {
 
 	writes.Store(0)
 	removes.Store(0)
-	clientA.fails(
-		rpc.MethodUndoFiles,
-		map[string]any{"threadId": threadID, "expectedTurnId": previewT1.TurnID, "dryRun": false},
-		rpc.CodeInvalidRequest,
-		"preview turn no longer matches",
-	)
-	clientA.fails(
-		rpc.MethodUndoFiles,
-		map[string]any{"threadId": threadID, "dryRun": false},
-		rpc.CodeInvalidRequest,
-		"expectedTurnId is required",
-	)
+	assertUndoRPCFail(t, clientA, map[string]any{"threadId": threadID, "expectedTurnId": previewT1.TurnID, "dryRun": false}, "preview turn no longer matches")
+	assertUndoRPCFail(t, clientA, map[string]any{"threadId": threadID, "dryRun": false}, "expectedTurnId is required")
 	if writes.Load() != 0 || removes.Load() != 0 {
 		t.Fatalf("stale or missing expectedTurnId mutated disk: writes=%d removes=%d", writes.Load(), removes.Load())
 	}
@@ -97,36 +96,30 @@ func TestUndoFilesBindsExpectedTurnAcrossConcurrentClients(t *testing.T) {
 		t.Fatalf("files changed after stale refusal: a=%q b=%q", readFileText(t, aFile), readFileText(t, bFile))
 	}
 
+	assertUndoDriftAndApply(t, clientA, threadID, previewT1.TurnID, [2]string{aFile, bFile}, &writes)
+}
+
+func assertUndoDriftAndApply(t *testing.T, clientA *wireClient, threadID, turn1ID string, files [2]string, writes *atomic.Int32) {
+	t.Helper()
 	var previewT2 rpc.UndoFilesResult
 	clientA.ok(rpc.MethodUndoFiles, map[string]any{"threadId": threadID, "dryRun": true}, &previewT2)
-	if previewT2.TurnID == previewT1.TurnID || len(previewT2.Files) != 1 || previewT2.Files[0].Path != "b.txt" {
+	if previewT2.TurnID == turn1ID || len(previewT2.Files) != 1 || previewT2.Files[0].Path != "b.txt" {
 		t.Fatalf("previewT2 = %+v", previewT2)
 	}
-
-	if err := os.WriteFile(bFile, []byte("b-external\n"), 0o644); err != nil {
+	if err := os.WriteFile(files[1], []byte("b-external\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	writes.Store(0)
-	clientA.fails(
-		rpc.MethodUndoFiles,
-		map[string]any{"threadId": threadID, "expectedTurnId": previewT2.TurnID, "dryRun": false},
-		rpc.CodeInvalidRequest,
-		"drifted externally",
-	)
+	assertUndoRPCFail(t, clientA, map[string]any{"threadId": threadID, "expectedTurnId": previewT2.TurnID, "dryRun": false}, "drifted externally")
 	if writes.Load() != 0 {
 		t.Fatalf("drift refusal wrote %d times", writes.Load())
 	}
-
-	if err := os.WriteFile(bFile, []byte("b-v1\n"), 0o644); err != nil {
+	if err := os.WriteFile(files[1], []byte("b-v1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var appliedT2 rpc.UndoFilesResult
-	clientA.ok(
-		rpc.MethodUndoFiles,
-		map[string]any{"threadId": threadID, "expectedTurnId": previewT2.TurnID, "dryRun": false},
-		&appliedT2,
-	)
-	if readFileText(t, aFile) != "a-v1\n" || readFileText(t, bFile) != "b-v0\n" {
-		t.Fatalf("after T2 undo: a=%q (want a-v1) b=%q (want b-v0)", readFileText(t, aFile), readFileText(t, bFile))
+	clientA.ok(rpc.MethodUndoFiles, map[string]any{"threadId": threadID, "expectedTurnId": previewT2.TurnID, "dryRun": false}, &appliedT2)
+	if readFileText(t, files[0]) != "a-v1\n" || readFileText(t, files[1]) != "b-v0\n" {
+		t.Fatalf("after T2 undo: a=%q (want a-v1) b=%q (want b-v0)", readFileText(t, files[0]), readFileText(t, files[1]))
 	}
 }
