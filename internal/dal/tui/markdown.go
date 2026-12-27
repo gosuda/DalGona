@@ -294,10 +294,14 @@ func (m *model) highlightCodeLine(line string) string {
 	th := m.screen.theme
 	var out strings.Builder
 	for i := 0; i < len(line); {
-		rest := line[i:]
 		if codeCommentStart(line, i) {
-			out.WriteString(th.paintSubtle(codeCommentText(rest)))
-			break
+			end, terminal := codeCommentEnd(line, i)
+			out.WriteString(th.paintSubtle(line[i:end]))
+			if terminal {
+				break
+			}
+			i = end
+			continue
 		}
 		rendered, next := m.highlightCodeToken(line, i)
 		out.WriteString(rendered)
@@ -348,13 +352,15 @@ func (m *model) highlightIdentToken(line string, i int) (string, int) {
 	return m.screen.theme.paint(roleText, word), end
 }
 
-func codeCommentText(rest string) string {
+func codeCommentEnd(line string, start int) (int, bool) {
+	rest := line[start:]
 	if strings.HasPrefix(rest, "/*") {
 		if end := strings.Index(rest[2:], "*/"); end >= 0 {
-			return rest[:end+4]
+			return start + end + 4, false
 		}
+		return len(line), true
 	}
-	return rest
+	return len(line), true
 }
 
 func codeStringEnd(line string, start int) int {

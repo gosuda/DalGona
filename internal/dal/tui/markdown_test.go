@@ -70,3 +70,28 @@ func assertGutterBlock(t *testing.T, label string, rows []string, word string, w
 		}
 	}
 }
+
+func TestCodeBlockKeepsCodeAfterClosedBlockComment(t *testing.T) {
+	t.Parallel()
+	lines := []string{
+		`int x = 1 /* units */ + 2;`,
+		`int y = f("/* in string */") /* one */ + g("// in string") /* two */ + 3;`,
+		`int z = 3; // trailing line comment`,
+		`int w = 4; /* unclosed comment`,
+	}
+	answer := "```\n" + strings.Join(lines, "\n") + "\n```\n"
+	blocks := answerBlocks(t, answer, true, 120)
+	var rendered strings.Builder
+	for _, rows := range blocks {
+		for _, row := range rows {
+			rendered.WriteString(ansi.Strip(row))
+			rendered.WriteString("\n")
+		}
+	}
+	renderedText := rendered.String()
+	for _, line := range lines {
+		if !strings.Contains(renderedText, line) {
+			t.Fatalf("rendered code block drops %q:\n%s", line, renderedText)
+		}
+	}
+}
