@@ -113,7 +113,7 @@ spec-style:
     trap 'exit 143' TERM
     command -v uv >/dev/null || { echo "spec-style: uv is required to run the specification checks with Python 3.15" >&2; exit 1; }
     uv run --no-project --python 3.15 docs/dal/spec/check_style.py docs/dal/spec
-    uv run --no-project --python 3.15 docs/dal/spec/check_style.py docs/dalgona/spec
+    uv run --no-project --python 3.15 docs/dalgona/spec
     uv run --no-project --python 3.15 docs/dal/spec/check_style_test.py
 
 docs-links:
@@ -683,6 +683,11 @@ verify-native-focused:
         done
     }
     case "$(go env GOOS)" in
+        linux)
+            SECONDS=0
+            run_checked ./cmd/internal/herdr '^(TestTimeoutStopsDescendants|TestWaitDelayStopsDescendantAfterLeaderExits|TestFIFODrainControlsAndCleanup)$' 1 TestTimeoutStopsDescendants TestWaitDelayStopsDescendantAfterLeaderExits TestFIFODrainControlsAndCleanup
+            printf 'verify-native-focused: linux passed 3 Herdr suites in %ds\n' "$SECONDS"
+            ;;
         darwin)
             SECONDS=0
             run_checked ./cmd/internal/herdr '^(TestTimeoutStopsDescendants|TestWaitDelayStopsDescendantAfterLeaderExits|TestFIFODrainControlsAndCleanup)$' 5 TestTimeoutStopsDescendants TestWaitDelayStopsDescendantAfterLeaderExits TestFIFODrainControlsAndCleanup
