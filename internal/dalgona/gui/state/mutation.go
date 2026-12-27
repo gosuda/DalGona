@@ -219,7 +219,7 @@ func (m *machine) startedTurn(ts *threadState, raw jsontext.Value) {
 
 func (m *machine) fail(mu *mutation, err error) {
 	mu.state, mu.err = MutationFailed, err
-	if mu.holdOnFailure {
+	if mu.holdOnFailure && len(m.queues[mu.key]) > 0 {
 		m.heldQueues[mu.key] = true
 	}
 	if _, ts := m.thread(mu.key.thread()); ts != nil {

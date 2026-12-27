@@ -363,6 +363,38 @@ func TestDismissedFailedReleaseKeepsFollowUpsHeld(t *testing.T) {
 	})
 }
 
+func TestFailedReleaseOfLastFollowUpDoesNotHoldLaterQueue(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		starts := 0
+		p.handle(methodTurnStart, func(ctx context.Context, call portCall) (any, error) {
+			starts++
+			if starts == 2 {
+				return nil, rpc.NativeKind(rpc.ErrorInvalidParams)
+			}
+			return turnStarted(ctx, call)
+		})
+		p.owner.Submit(OpenView{Window: "w1", Thread: localThread})
+		synctest.Wait()
+		p.owner.Submit(Send{Key: localDraft, Draft: Draft{Text: "first", Revision: 1}})
+		synctest.Wait()
+		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "second", Revision: 2}})
+		p.event(p.link("local"), "t1", "turn/completed", turnNote{Turn: liveTurn{ID: "turn-9"}})
+		p.owner.Submit(ReleaseFollowUps{Key: localDraft})
+		v := settled(p)
+		mu := expectMutation(t, v, MutationFailed)
+		p.owner.Submit(Dismiss{OperationID: mu.OperationID})
+		settled(p)
+		p.owner.Submit(Send{Key: localDraft, Draft: Draft{Text: "third", Revision: 3}})
+		synctest.Wait()
+		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "fourth", Revision: 4}})
+		p.event(p.link("local"), "t1", "turn/completed", turnNote{Turn: liveTurn{ID: "turn-9", Status: "completed"}})
+		settled(p)
+		if starts != 4 {
+			t.Fatalf("turn starts = %d, want fourth queued prompt to start after the successful turn", starts)
+		}
+	})
+}
+
 func TestLateSaveAcknowledgmentClearsOnlyItsCommittedRevision(t *testing.T) {
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
