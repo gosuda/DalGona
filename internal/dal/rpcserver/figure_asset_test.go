@@ -342,6 +342,34 @@ func findFigureFormulaRun(block marksani.Block) (marksani.Run, bool) {
 	return marksani.Run{}, false
 }
 
+func findFigureNestedBlock(block marksani.Block, kind marksani.BlockKind, language string) (marksani.Block, bool) {
+	for _, child := range block.Children {
+		if child.Kind == kind && (language == "" || child.Language == language) {
+			return child, true
+		}
+		if nested, ok := findFigureNestedBlock(child, kind, language); ok {
+			return nested, true
+		}
+	}
+	return marksani.Block{}, false
+}
+
+func figureSealedParentOf(t *testing.T, snap document.Snapshot, kind marksani.BlockKind, language string) (marksani.Block, marksani.Block) {
+	t.Helper()
+	for _, parent := range snap.Sealed {
+		child, ok := findFigureNestedBlock(parent, kind, language)
+		if !ok {
+			continue
+		}
+		if child.ID != "" {
+			t.Fatalf("nested %s block inside %q has ID %q, want empty ID", kind, parent.ID, child.ID)
+		}
+		return parent, child
+	}
+	t.Fatalf("no sealed block with nested %s block language %q in %+v", kind, language, snap.Sealed)
+	return marksani.Block{}, marksani.Block{}
+}
+
 func figureParamsJSON(t *testing.T, p rpc.FigureReadParams) jsontext.Value {
 	t.Helper()
 	raw, err := json.Marshal(p)
@@ -453,6 +481,87 @@ func TestFigureReadRejectsWrongRunStart(t *testing.T) {
 		t.Fatalf("absent runStart for inline formula accepted")
 	}
 	requireFigureRPCError(t, err, -32012)
+}
+
+func TestFigureReadFetchesNestedSealedMath(t *testing.T) {
+	svc := figureTestService(t)
+	s, snap := figureJournalServer(t, svc, "> $$\n> x+1\n> $$\n")
+	parent, child := figureSealedParentOf(t, snap, marksani.Formula, "")
+	wantSource := figureBlockSourceText(child)
+	params := figureParamsFor(snap, parent.ID, "math", rpc.FigureRenderingInputs{Scale: 2, Display: true}, &child.Span.Start)
+	res := figureReadCall(t, s, figureParamsJSON(t, params))
+	requireFigurePNG(t, res)
+	if res.Kind != "math" || res.Reason != "" {
+		t.Fatalf("nested math result kind=%q reason=%q detail=%q", res.Kind, res.Reason, res.Detail)
+	}
+	if string(res.Source) != wantSource || res.AccessibleText != wantSource {
+		t.Fatalf("nested math source=%q accessible=%q, want %q", res.Source, res.AccessibleText, wantSource)
+	}
+}
+
+func TestFigureReadFetchesNestedSealedDiagram(t *testing.T) {
+	svc := figureTestService(t)
+	s, snap := figureJournalServer(t, svc, "- ~~~d2\n  x -> y: hello\n  y -> z: world\n  ~~~\n")
+	parent, child := figureSealedParentOf(t, snap, marksani.Diagram, "d2")
+	wantSource := figureBlockSourceText(child)
+	params := figureParamsFor(snap, parent.ID, "d2", rpc.FigureRenderingInputs{MaxCols: 80, MaxRows: 24}, &child.Span.Start)
+	res := figureReadCall(t, s, figureParamsJSON(t, params))
+	requireFigurePNG(t, res)
+	if res.Kind != "d2" || res.Reason != "" {
+		t.Fatalf("nested diagram result kind=%q reason=%q detail=%q, want kind %q", res.Kind, res.Reason, res.Detail, "d2")
+	}
+	if res.Nodes != 3 || res.Edges != 2 {
+		t.Fatalf("nested diagram counts nodes=%d edges=%d, want %d and %d", res.Nodes, res.Edges, 3, 2)
+	}
+	if string(res.Source) != wantSource || res.AccessibleText != wantSource {
+		t.Fatalf("nested diagram source=%q accessible=%q, want %q", res.Source, res.AccessibleText, wantSource)
+	}
+}
+
+func TestFigureReadRejectsNestedSelectorBadParentStaleAndStartMismatch(t *testing.T) {
+	svc := figureTestService(t)
+	s, snap := figureJournalServer(t, svc, "> $$\n> x+1\n> $$\n")
+	parent, child := figureSealedParentOf(t, snap, marksani.Formula, "")
+	base := figureParamsFor(snap, parent.ID, "math", rpc.FigureRenderingInputs{Scale: 2, Display: true}, &child.Span.Start)
+	cases := []struct {
+		name   string
+		mutate func(p *rpc.FigureReadParams)
+	}{
+		{"unknown parent", func(p *rpc.FigureReadParams) {
+			p.Block = "item-1#999"
+		}},
+		{"descendant start mismatch", func(p *rpc.FigureReadParams) {
+			start := child.Span.Start + 1
+			p.RunStart = &start
+		}},
+		{"parent start is not a descendant", func(p *rpc.FigureReadParams) {
+			start := parent.Span.Start
+			p.RunStart = &start
+		}},
+		{"stale dialect", func(p *rpc.FigureReadParams) { p.DialectRevision++ }},
+	}
+	for _, c := range cases {
+		p := base
+		c.mutate(&p)
+		_, err := s.figureRead(context.Background(), figureParamsJSON(t, p))
+		if err == nil {
+			t.Fatalf("%s: figureRead with block %q succeeded, want stale", c.name, p.Block)
+		}
+		requireFigureRPCError(t, err, -32012)
+	}
+}
+
+func TestFigureReadFetchesInlineMathInsideSealedQuote(t *testing.T) {
+	svc := figureTestService(t)
+	s, snap := figureJournalServer(t, svc, "> value $x+1$ end\n")
+	parent := figureSealedBlock(t, snap, marksani.Quote, "")
+	run := figureInlineRun(t, parent)
+	params := figureParamsFor(snap, parent.ID, "math", rpc.FigureRenderingInputs{Scale: 2}, &run.Span.Start)
+	res := figureReadCall(t, s, figureParamsJSON(t, params))
+	requireFigurePNG(t, res)
+	if res.Kind != "math" || res.Reason != "" || string(res.Source) != "x+1" || res.AccessibleText != "x+1" {
+		t.Fatalf("inline math in quote kind=%q reason=%q source=%q accessible=%q, want math x+1", res.Kind, res.Reason, res.Source, res.AccessibleText)
+	}
 }
 
 func requireSealedDiagramRead(t *testing.T, kind figure.Kind, language, source string, want [2]int) {

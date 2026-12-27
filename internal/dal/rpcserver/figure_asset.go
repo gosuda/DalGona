@@ -126,7 +126,7 @@ func figureParamsStale(snap document.Snapshot, p rpc.FigureReadParams) bool {
 
 func figureSourceForBlock(block marksani.Block, p rpc.FigureReadParams, kind figure.Kind) (string, error) {
 	if p.RunStart != nil {
-		return figureInlineFormulaSource(block, *p.RunStart, kind)
+		return figureDescendantSource(block, *p.RunStart, kind)
 	}
 	return figureBlockSource(block, kind)
 }
@@ -184,15 +184,49 @@ func diagramKind(language string) figure.Kind {
 	}
 }
 
-func figureInlineFormulaSource(block marksani.Block, runStart int, kind figure.Kind) (string, error) {
-	if kind != figure.KindMath || block.Kind == marksani.Formula || block.Kind == marksani.Diagram {
+func figureDescendantSource(parent marksani.Block, start int, kind figure.Kind) (string, error) {
+	run, hasRun := figureFormulaRun(parent, start)
+	child, hasChild := figureDescendantBlockByStart(parent, start, kind)
+	if hasRun == hasChild {
 		return "", figureStale()
 	}
-	run, ok := figureFormulaRun(block, runStart)
-	if !ok {
-		return "", figureStale()
+	if hasRun {
+		if kind != figure.KindMath || parent.Kind == marksani.Formula || parent.Kind == marksani.Diagram || run.Span.Start < parent.Span.Start || run.Span.End > parent.Span.End {
+			return "", figureStale()
+		}
+		return run.Text, nil
 	}
-	return run.Text, nil
+	return figureBlockSource(child, kind)
+}
+
+func figureDescendantBlockByStart(parent marksani.Block, start int, kind figure.Kind) (marksani.Block, bool) {
+	if start < parent.Span.Start || start > parent.Span.End {
+		return marksani.Block{}, false
+	}
+	var found marksani.Block
+	count := 0
+	var walk func(blocks []marksani.Block)
+	walk = func(blocks []marksani.Block) {
+		for _, block := range blocks {
+			if block.Span.Start == start && block.Span.End > block.Span.Start && block.Span.End <= parent.Span.End && figureBlockMatchesKind(block, kind) {
+				count++
+				found = block
+			}
+			walk(block.Children)
+		}
+	}
+	walk(parent.Children)
+	if count != 1 {
+		return marksani.Block{}, false
+	}
+	return found, true
+}
+
+func figureBlockMatchesKind(block marksani.Block, kind figure.Kind) bool {
+	if block.Kind == marksani.Formula {
+		return kind == figure.KindMath
+	}
+	return (block.Kind == marksani.Diagram || block.Kind == marksani.CodeBlock) && diagramKind(block.Language) == kind
 }
 
 func figureFormulaRun(block marksani.Block, start int) (marksani.Run, bool) {

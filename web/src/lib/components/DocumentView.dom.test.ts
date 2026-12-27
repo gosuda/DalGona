@@ -283,6 +283,8 @@ describe("DocumentView", () => {
 			"math",
 		]);
 		expect(requests[2]?.runStart).toBe(21);
+		expect(requests[0]?.inputs.display).toBe(true);
+		expect(requests[2]?.inputs.display).toBe(true);
 		expect(requests[0]?.runStart).toBeUndefined();
 		expect(requests[0]?.block).toBe(`${ITEM}#0`);
 		expect(requests[0]?.generation).toBe(ITEM);
@@ -304,6 +306,342 @@ describe("DocumentView", () => {
 			).toBe("x^2");
 		});
 		expect(failing.container.querySelector("img")).toBeNull();
+	});
+
+	test("uses each inline formula run display mode and standalone display default", async () => {
+		const requests: FigureReadParams[] = [];
+		const onReadFigure = vi.fn(async (params: FigureReadParams) => {
+			requests.push(params);
+			return {
+				kind: params.kind,
+				png: "iVBORw0KGgo=",
+				width: 12,
+				height: 8,
+				baseline: 0,
+				nodes: 0,
+				edges: 0,
+				accessibleText: "x squared",
+				source: "",
+				reason: "",
+				detail: "",
+			};
+		});
+		const document = view([
+			block("formula", 0, "x^2"),
+			{
+				id: `${ITEM}#10`,
+				kind: "paragraph",
+				span: { start: 10, end: 20 },
+				runs: [
+					{
+						kind: "formula",
+						span: { start: 11, end: 14 },
+						text: "y+1",
+						display: false,
+					},
+				],
+			},
+			{
+				id: `${ITEM}#20`,
+				kind: "paragraph",
+				span: { start: 20, end: 30 },
+				runs: [
+					{
+						kind: "formula",
+						span: { start: 21, end: 24 },
+						text: "z+1",
+						display: true,
+					},
+				],
+			},
+		]);
+		const { container } = render(DocumentView, {
+			props: {
+				threadId: THREAD,
+				itemId: ITEM,
+				document,
+				fallbackText: "raw",
+				onReadFigure,
+			},
+		});
+		await waitFor(() => {
+			expect(container.querySelectorAll("img.doc-figure-image")).toHaveLength(
+				3,
+			);
+		});
+		expect(requests.map((request) => request.inputs.display)).toEqual([
+			true,
+			false,
+			true,
+		]);
+	});
+
+	test("aligns inline formula images by the returned baseline and leaves block formulas unoffset", async () => {
+		const requests: FigureReadParams[] = [];
+		const onReadFigure = vi.fn(async (params: FigureReadParams) => {
+			requests.push(params);
+			return {
+				kind: params.kind,
+				png: "iVBORw0KGgo=",
+				width: 12,
+				height: 8,
+				baseline: 5,
+				nodes: 0,
+				edges: 0,
+				accessibleText: "x squared",
+				source: "",
+				reason: "",
+				detail: "",
+			};
+		});
+		const document = view([
+			block("formula", 0, "x^2"),
+			{
+				id: `${ITEM}#10`,
+				kind: "paragraph",
+				span: { start: 10, end: 20 },
+				runs: [
+					{
+						kind: "formula",
+						span: { start: 11, end: 14 },
+						text: "y+1",
+						display: false,
+					},
+				],
+			},
+			{
+				id: `${ITEM}#20`,
+				kind: "paragraph",
+				span: { start: 20, end: 30 },
+				runs: [
+					{
+						kind: "formula",
+						span: { start: 21, end: 24 },
+						text: "z+1",
+						display: true,
+					},
+				],
+			},
+		]);
+		const { container } = render(DocumentView, {
+			props: {
+				threadId: THREAD,
+				itemId: ITEM,
+				document,
+				fallbackText: "raw",
+				onReadFigure,
+			},
+		});
+		await waitFor(() => {
+			expect(container.querySelectorAll("img.doc-figure-image")).toHaveLength(
+				3,
+			);
+		});
+		expect(requests.map((request) => request.inputs.display)).toEqual([
+			true,
+			false,
+			true,
+		]);
+		const images = container.querySelectorAll<HTMLImageElement>(
+			"img.doc-figure-image",
+		);
+		expect(images[0]?.style.verticalAlign).toBe("");
+		expect(images[1]?.style.verticalAlign).toBe("-3px");
+		expect(images[2]?.style.verticalAlign).toBe("-3px");
+	});
+
+	test("does not offset an inline formula with a missing baseline and keeps fallback text unoffset", async () => {
+		const document = view([
+			{
+				id: `${ITEM}#10`,
+				kind: "paragraph",
+				span: { start: 10, end: 20 },
+				runs: [
+					{
+						kind: "formula",
+						span: { start: 11, end: 14 },
+						text: "y+1",
+						display: false,
+					},
+				],
+			},
+		]);
+		const onReadFigure = vi.fn(async (params: FigureReadParams) => {
+			return {
+				kind: params.kind,
+				png: "iVBORw0KGgo=",
+				width: 12,
+				height: 8,
+				baseline: 0,
+				nodes: 0,
+				edges: 0,
+				accessibleText: "y plus one",
+				source: "",
+				reason: "",
+				detail: "",
+			};
+		});
+		const { container } = render(DocumentView, {
+			props: {
+				threadId: THREAD,
+				itemId: ITEM,
+				document,
+				fallbackText: "raw",
+				onReadFigure,
+			},
+		});
+		await waitFor(() => {
+			expect(container.querySelectorAll("img.doc-figure-image")).toHaveLength(
+				1,
+			);
+		});
+		const image = container.querySelector<HTMLImageElement>(
+			"img.doc-figure-image",
+		);
+		expect(image?.style.verticalAlign).toBe("");
+		cleanup();
+		const failing = render(DocumentView, {
+			props: {
+				threadId: THREAD,
+				itemId: ITEM,
+				document,
+				fallbackText: "raw",
+				onReadFigure: vi.fn(async () => {
+					throw new Error("render failed");
+				}),
+			},
+		});
+		await waitFor(() => {
+			expect(
+				failing.container.querySelector(".doc-figure-source")?.textContent,
+			).toBe("y+1");
+		});
+		const source =
+			failing.container.querySelector<HTMLElement>(".doc-figure-source");
+		expect(source?.style.verticalAlign).toBe("");
+		expect(failing.container.querySelector("img")).toBeNull();
+		cleanup();
+		const emptyPng = render(DocumentView, {
+			props: {
+				threadId: THREAD,
+				itemId: ITEM,
+				document,
+				fallbackText: "raw",
+				onReadFigure: vi.fn(async (params: FigureReadParams) => {
+					return {
+						kind: params.kind,
+						png: "",
+						width: 12,
+						height: 8,
+						baseline: 0,
+						nodes: 0,
+						edges: 0,
+						accessibleText: "y plus one",
+						source: "",
+						reason: "",
+						detail: "",
+					};
+				}),
+			},
+		});
+		await waitFor(() => {
+			expect(
+				emptyPng.container.querySelector(".doc-figure-source")?.textContent,
+			).toBe("y+1");
+		});
+		const emptySource =
+			emptyPng.container.querySelector<HTMLElement>(".doc-figure-source");
+		expect(emptySource?.style.verticalAlign).toBe("");
+		expect(emptyPng.container.querySelector("img")).toBeNull();
+	});
+
+	test("requests nested figures through the sealed parent and descendant start", async () => {
+		const requests: FigureReadParams[] = [];
+		const onReadFigure = vi.fn(async (params: FigureReadParams) => {
+			requests.push(params);
+			return {
+				kind: params.kind,
+				png: "iVBORw0KGgo=",
+				width: 12,
+				height: 8,
+				baseline: 0,
+				nodes: 0,
+				edges: 0,
+				accessibleText: "x squared",
+				source: "",
+				reason: "",
+				detail: "",
+			};
+		});
+		const quote = {
+			id: `${ITEM}#0`,
+			kind: "quote",
+			span: { start: 0, end: 40 },
+			children: [
+				{
+					kind: "formula",
+					span: { start: 2, end: 11 },
+					runs: [run("x+1", 4)],
+				},
+				{
+					kind: "paragraph",
+					span: { start: 13, end: 24 },
+					runs: [
+						run("value ", 13),
+						{
+							kind: "formula",
+							span: { start: 19, end: 22 },
+							text: "y+1",
+							display: false,
+						},
+					],
+				},
+			],
+		};
+		const list = {
+			id: `${ITEM}#40`,
+			kind: "unordered_list",
+			span: { start: 40, end: 80 },
+			children: [
+				{
+					kind: "list_item",
+					span: { start: 42, end: 78 },
+					children: [
+						{
+							kind: "diagram",
+							language: "mermaid",
+							span: { start: 44, end: 70 },
+							runs: [run("a --> b", 44)],
+						},
+					],
+				},
+			],
+		};
+		const { container } = render(DocumentView, {
+			props: {
+				threadId: THREAD,
+				itemId: ITEM,
+				document: view([quote, list]),
+				fallbackText: "raw",
+				onReadFigure,
+			},
+		});
+		await waitFor(() => {
+			expect(container.querySelectorAll("img.doc-figure-image")).toHaveLength(
+				3,
+			);
+		});
+		expect(requests[0]?.block).toBe(`${ITEM}#0`);
+		expect(requests[0]?.kind).toBe("math");
+		expect(requests[0]?.runStart).toBe(2);
+		expect(requests[0]?.inputs.display).toBe(true);
+		expect(requests[1]?.block).toBe(`${ITEM}#0`);
+		expect(requests[1]?.kind).toBe("math");
+		expect(requests[1]?.runStart).toBe(19);
+		expect(requests[1]?.inputs.display).toBe(false);
+		expect(requests[2]?.block).toBe(`${ITEM}#40`);
+		expect(requests[2]?.kind).toBe("mermaid");
+		expect(requests[2]?.runStart).toBe(44);
 	});
 
 	test("does not request figures for tail blocks", async () => {

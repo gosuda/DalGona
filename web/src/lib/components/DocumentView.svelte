@@ -75,27 +75,46 @@ const figureInputs = $derived<FigureInputs>({
 });
 
 function figureRequest(
-	block: DocBlock,
+	owner: DocBlock,
+	block: DocBlock | null,
 	run: DocRun | null,
 ): FigureReadParams | null {
 	if (
 		document === null ||
 		onReadFigure === undefined ||
-		block.id === undefined ||
-		!sealedIds.has(block.id) ||
+		owner.id === undefined ||
+		!sealedIds.has(owner.id) ||
 		!document.final
 	) {
 		return null;
 	}
 	let kind: FigureKind;
+	let display: boolean;
+	let runStart: number | undefined;
 	if (run !== null) {
 		kind = "math";
-	} else if (block.kind === "formula") {
+		display = run.display ?? false;
+		runStart = run.span.start;
+	} else if (block !== null && block.kind === "formula") {
 		kind = "math";
-	} else if (block.kind === "diagram" && block.language === "mermaid") {
+		display = true;
+		runStart = block === owner ? undefined : block.span.start;
+	} else if (
+		block !== null &&
+		block.kind === "diagram" &&
+		block.language === "mermaid"
+	) {
 		kind = "mermaid";
-	} else if (block.kind === "diagram" && block.language === "d2") {
+		display = false;
+		runStart = block === owner ? undefined : block.span.start;
+	} else if (
+		block !== null &&
+		block.kind === "diagram" &&
+		block.language === "d2"
+	) {
 		kind = "d2";
+		display = false;
+		runStart = block === owner ? undefined : block.span.start;
 	} else {
 		return null;
 	}
@@ -104,10 +123,10 @@ function figureRequest(
 		itemId,
 		generation: document.generation,
 		dialectRevision: document.dialectRevision,
-		block: block.id,
-		...(run === null ? {} : { runStart: run.span.start }),
+		block: owner.id,
+		...(runStart === undefined ? {} : { runStart }),
 		kind,
-		inputs: { ...figureInputs, display: kind === "math" },
+		inputs: { ...figureInputs, display },
 	};
 }
 
@@ -161,8 +180,9 @@ async function copyBlock(block: DocBlock): Promise<void> {
 		{:else}<span>{run.text}</span>{/if}
 	{:else if run.kind === "formula"}
 		<DocumentFigure
-			request={figureRequest(top, run)}
+			request={figureRequest(top, null, run)}
 			sourceText={run.text}
+			inline
 			{onReadFigure}
 		/>
 	{:else if run.kind === "code"}
@@ -216,7 +236,7 @@ async function copyBlock(block: DocBlock): Promise<void> {
 	{:else if block.kind === "formula"}
 		<figure class="doc-formula"
 			><DocumentFigure
-				request={figureRequest(block, null)}
+				request={figureRequest(top, block, null)}
 				sourceText={documentBlockText(block)}
 				{onReadFigure}
 			/></figure
@@ -224,7 +244,7 @@ async function copyBlock(block: DocBlock): Promise<void> {
 	{:else if block.kind === "diagram"}
 		<figure class="doc-diagram"
 			><DocumentFigure
-				request={figureRequest(block, null)}
+				request={figureRequest(top, block, null)}
 				sourceText={documentBlockText(block)}
 				{onReadFigure}
 			/></figure
