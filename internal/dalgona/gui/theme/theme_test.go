@@ -574,6 +574,7 @@ func goSharedScalars() map[string]goScalarBinding {
 		"radiusEdit":            {"RadiusEdit", float64(RadiusEdit)},
 		"borderWidth":           {"BorderWidth", float64(BorderWidth)},
 		"controlHeight":         {"ControlHeight", float64(ControlHeight)},
+		"controlHeightCoarse":   {"ControlHeightCoarse", float64(ControlHeightCoarse)},
 		"targetMin":             {"TargetMin", float64(TargetMin)},
 		"focusWidth":            {"FocusWidth", float64(FocusWidth)},
 		"focusOffset":           {"FocusOffset", float64(FocusOffset)},
@@ -876,7 +877,7 @@ func checkSharedTokenEntry(t *testing.T, src tokenSources, name, designVal strin
 		}
 		return
 	}
-	cssOnly := map[string]bool{"ease": true, "controlHeightCoarse": true}
+	cssOnly := map[string]bool{"ease": true}
 	if cssOnly[name] {
 		return
 	}

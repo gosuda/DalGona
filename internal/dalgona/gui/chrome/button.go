@@ -45,6 +45,13 @@ type ButtonLook struct {
 	Inline       theme.Dp
 }
 
+func ControlHeightFor(coarse bool) theme.Dp {
+	if coarse {
+		return theme.ControlHeightCoarse
+	}
+	return theme.ControlHeight
+}
+
 func ResolveButtonLook(kind ButtonKind, disabled, hovered bool, p theme.Palette, hue theme.Hue) ButtonLook {
 	if disabled {
 		inline := restButtonLook(kind, p, hue).Inline
@@ -126,6 +133,7 @@ type TextButton struct {
 	Kind     ButtonKind
 	Disabled bool
 	Still    bool
+	Coarse   bool
 	Palette  theme.Palette
 	Hue      theme.Hue
 	Size     theme.Sp
@@ -188,6 +196,17 @@ func TextButtonFace(gtx layout.Context, shaper *text.Shaper, spec TextButton) la
 	return spec.face(gtx, shaper, PaintText)
 }
 
+func (b TextButton) targetDims(gtx layout.Context) (int, int) {
+	height := Dp(gtx, cmp.Or(b.Height, ControlHeightFor(b.Coarse)))
+	minWidth := b.MinWidth
+	if b.Coarse {
+		coarseMin := Dp(gtx, theme.ControlHeightCoarse)
+		height = max(height, coarseMin)
+		minWidth = max(minWidth, coarseMin)
+	}
+	return minWidth, height
+}
+
 func (b TextButton) face(gtx layout.Context, shaper *text.Shaper, label func(layout.Context, *text.Shaper, TextStyle, string) layout.Dimensions) layout.Dimensions {
 	b.Disabled = b.inactive(gtx)
 	hovered := b.Click != nil && !b.Disabled && b.Click.Hovered()
@@ -203,8 +222,8 @@ func (b TextButton) face(gtx layout.Context, shaper *text.Shaper, label func(lay
 	call, dims := Record(inner, func(gtx layout.Context) layout.Dimensions {
 		return label(gtx, shaper, st, b.Label)
 	})
-	height := Dp(gtx, cmp.Or(b.Height, theme.ControlHeight))
-	size := image.Pt(min(gtx.Constraints.Max.X, max(b.MinWidth, dims.Size.X+2*pad)), max(height, dims.Size.Y))
+	minWidth, height := b.targetDims(gtx)
+	size := image.Pt(min(gtx.Constraints.Max.X, max(minWidth, dims.Size.X+2*pad)), max(height, dims.Size.Y))
 	if b.Busy != "" {
 		inner.Constraints.Max.X = naturalMeasure
 		busy, busyDims := Record(inner, func(gtx layout.Context) layout.Dimensions {
