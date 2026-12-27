@@ -250,7 +250,7 @@ The band MUST keep a details list under `Status` that holds every shown item as 
 At default text size the thread header MUST use one row at 1280px. At 768px and 320px the thread header MUST use at most two rows. The header MUST keep title, state and model visible in those rows. A reachable More control MUST remain available at every width.
 
 At 40rem or narrower the header MUST place model and Status below the title. Whole items MUST move into Status in the order folder, queue, effort, then mark. Policy and context details MUST move before any control shortens below eight characters. A control already shorter than eight characters MAY keep its full label. Every moved item MUST remain reachable through Status. The header MUST drop elapsed before shortening any word label.
-At drawer widths, More MUST expose Commands, Settings and any available `Files` action. The `Files` button MUST show the changed file count. At drawer widths up to 28rem tall, More MUST also expose the status band. Status MUST disclose the full selected model label at every width.
+At drawer widths, More MUST expose Commands, Settings, the `Focus & comfort` controls, and any available `Files` action. The `Files` button MUST show the changed file count. At drawer widths up to 28rem tall, More MUST also expose the status band. Status MUST disclose the full selected model label at every width.
 
 The document title MUST be `dalgona · <title> · <state>`, with the same state word as the header tag.
 

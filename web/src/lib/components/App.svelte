@@ -2,11 +2,13 @@
 import { onDestroy, setContext, tick, untrack } from "svelte";
 import { MediaQuery } from "svelte/reactivity";
 import { contextFraction } from "#lib/band.ts";
+import { NeuroComfortState } from "#lib/comfort.svelte.ts";
 import ApprovalCard from "#lib/components/ApprovalCard.svelte";
 import ChangedFilesDrawer from "#lib/components/ChangedFilesDrawer.svelte";
 import CommandPalette from "#lib/components/CommandPalette.svelte";
 import Composer from "#lib/components/Composer.svelte";
 import DecisionHost from "#lib/components/DecisionHost.svelte";
+import FocusComfortBar from "#lib/components/FocusComfortBar.svelte";
 import NoticeStack from "#lib/components/NoticeStack.svelte";
 import KeyListPanel from "#lib/components/panels/KeyListPanel.svelte";
 import LoginPanel from "#lib/components/panels/LoginPanel.svelte";
@@ -49,6 +51,7 @@ interface Props {
 }
 
 let { session }: Props = $props();
+const comfort = new NeuroComfortState();
 setContext(Session, () => session);
 const narrowViewport = new MediaQuery("(max-width: 52rem)");
 const stackedHeader = new MediaQuery("(max-width: 28rem)");
@@ -993,6 +996,13 @@ function onWindowKeydown(event: KeyboardEvent): void {
 		{/if}
 	{/snippet}
 
+	{#snippet focusComfort()}
+		<FocusComfortBar
+			{comfort}
+			onPromoteThought={(text) => session.insertIntoComposer(text)}
+		/>
+	{/snippet}
+
 	<main id="main-content" class="workspace" inert={drawerOpen}>
 		<header class="thread-head frosted-chrome" bind:offsetHeight={headerHeight}>
 			{#snippet heading()}
@@ -1069,6 +1079,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 						{@render noticeStack(true)}
 					{/if}
 					{@render actions()}
+					{@render focusComfort()}
 					{@render parentNavigation()}
 					{@render agents()}
 					{#if shortViewport.current}
@@ -1101,6 +1112,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 
 		{#if fileReturn}<button type="button" class="quiet" onclick={backToFiles}>Back to changed files</button>{/if}
 		{#if !narrowViewport.current}{@render parentNavigation()}{/if}
+		{#if !narrowViewport.current}{@render focusComfort()}{/if}
 
 		<div class="workspace-body" class:files-open={filesPresented}>
 			<Transcript

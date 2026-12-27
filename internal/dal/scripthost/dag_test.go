@@ -126,6 +126,18 @@ func TestLeaseTableLifecycleAndStagnation(t *testing.T) {
 	}
 }
 
+func TestCompileExplicitEmptySourceDoesNotFallBackToBuiltin(t *testing.T) {
+	t.Parallel()
+	_, err := scripthost.Compile(scripthost.CompileInput{
+		Recipe:         "boost",
+		Source:         []byte{},
+		ExplicitSource: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "recipe \"boost\" is empty") {
+		t.Fatalf("Compile(explicit empty source) = %v, want empty custom source error", err)
+	}
+}
+
 func TestCompileDeclarativeRecipesAndTopology(t *testing.T) {
 	t.Parallel()
 	if got, want := scripthost.BuiltinRecipes(), []string{"boost", "teamwork", "swarm"}; !slices.Equal(got, want) {
