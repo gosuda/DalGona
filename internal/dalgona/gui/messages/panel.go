@@ -450,17 +450,6 @@ func PanelTurnRestored(turn string, files int) string {
 	return strings.NewReplacer("{turn}", turn, "{result}", PanelFilesRestored(files)).Replace("Turn {turn} · {result}")
 }
 
-func PanelUndoFileRow(path, sha, mode string, fallback bool) string {
-	text := "{path} · {sha}"
-	if mode != "" {
-		text = "{path} · {sha} · mode {mode}"
-	}
-	if fallback {
-		text = "{path} · {sha} · mode {mode} (original mode missing)"
-	}
-	return strings.NewReplacer("{path}", path, "{sha}", sha, "{mode}", mode).Replace(text)
-}
-
 func PanelRestoreFailed(cause string) string {
 	return strings.Replace("Could not restore files: {cause}", "{cause}", cause, 1)
 }

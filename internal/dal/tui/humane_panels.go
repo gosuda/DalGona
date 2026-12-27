@@ -210,7 +210,11 @@ func (m *model) applyUndoFilesDryRun(msg resultMsg) {
 		if len(sha) > 8 {
 			sha = sha[:8]
 		}
-		lines = append(lines, sanitizeText(f.Path)+separator+sha)
+		line := sanitizeText(f.Path) + separator + sha
+		if f.DefaultMode {
+			line += separator + "mode 0644 (default)"
+		}
+		lines = append(lines, line)
 	}
 	m.openConfirm(confirmation{
 		kind:   confirmUndoFiles,
@@ -221,8 +225,8 @@ func (m *model) applyUndoFilesDryRun(msg resultMsg) {
 	})
 }
 
-func (m *model) executeUndoFiles(turnID string) tea.Cmd {
-	params := rpc.UndoFilesParams{ThreadID: m.thread.id, DryRun: false, TurnID: turnID}
+func (m *model) executeUndoFiles(expectedTurnID string) tea.Cmd {
+	params := rpc.UndoFilesParams{ThreadID: m.thread.id, ExpectedTurnID: expectedTurnID, DryRun: false}
 	return m.call("undoFilesApply", rpc.MethodUndoFiles, params, new(rpc.UndoFilesResult), "")
 }
 

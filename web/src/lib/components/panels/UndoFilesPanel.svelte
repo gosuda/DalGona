@@ -12,15 +12,12 @@ interface Props {
 
 let { session, open }: Props = $props();
 let preview = $state<UndoFilesResult | null>(null);
-let refreshNonce = $state(0);
 let loading = $state(false);
 let applying = $state(false);
 let error = $state("");
 
 $effect(() => {
-	const nonce = refreshNonce;
 	if (!open) return;
-	void nonce;
 	let cancelled = false;
 	loading = true;
 	error = "";
@@ -41,32 +38,35 @@ $effect(() => {
 	};
 });
 
-function refreshPreview(): void {
-	if (loading || applying) return;
-	refreshNonce += 1;
-}
-
-function entryModeNote(entry: UndoFilesResult["files"][number]): string {
-	const modeText = entry.restoredMode || "0644";
-	if (entry.modeFallback === true) {
-		return `mode ${modeText} (original mode missing)`;
+async function refreshPreviewAfterStaleTurn(): Promise<void> {
+	loading = true;
+	try {
+		preview = await session.undoFiles(true);
+	} catch {
+		preview = null;
+	} finally {
+		loading = false;
 	}
-	return entry.restoredMode ? `mode ${entry.restoredMode}` : "";
 }
 
 async function confirmRestore(): Promise<void> {
 	if (applying || preview === null || preview.files.length === 0) return;
+	const expectedTurnId = preview.turnId;
 	applying = true;
 	error = "";
 	try {
-		const restored = await session.undoFiles(false, preview.turnId);
+		const restored = await session.undoFiles(false, expectedTurnId);
 		session.notify(
 			"info",
 			`Restored ${countLabel(restored.files.length, "file", "files")}`,
 		);
 		session.closePanel();
 	} catch (failure) {
-		error = errorMessage(failure);
+		const msg = errorMessage(failure);
+		error = msg;
+		if (msg.includes("preview turn no longer matches")) {
+			await refreshPreviewAfterStaleTurn();
+		}
 	} finally {
 		applying = false;
 	}
@@ -88,12 +88,11 @@ async function confirmRestore(): Promise<void> {
 					</p>
 					<ul class="undo-list">
 						{#each preview.files as entry (entry.path)}
-							{@const modeNote = entryModeNote(entry)}
 							<li>
 								<span class="file-path">{entry.path}</span>
-								<span class="meta">
-									{#if modeNote}
-										<span class="mode-note">{modeNote}</span>
+								<span class="file-meta">
+									{#if entry.defaultMode}
+										<span class="mode-note">mode 0644 (default)</span>
 									{/if}
 									<code class="sha">{entry.restoredSha.slice(0, 10)}</code>
 								</span>
@@ -110,11 +109,6 @@ async function confirmRestore(): Promise<void> {
 			<button type="button" class="quiet" onclick={() => session.closePanel()}>
 				Close
 			</button>
-			{#if error !== "" && !loading}
-				<button type="button" class="quiet" onclick={refreshPreview}>
-					Refresh preview
-				</button>
-			{/if}
 			<button
 				type="button"
 				class="point"
@@ -152,7 +146,7 @@ async function confirmRestore(): Promise<void> {
 		overflow-wrap: anywhere;
 	}
 
-	.meta {
+	.file-meta {
 		display: inline-flex;
 		align-items: baseline;
 		gap: var(--space-2);
@@ -160,7 +154,7 @@ async function confirmRestore(): Promise<void> {
 
 	.mode-note {
 		font-size: var(--size-caption);
-		color: var(--warning-text);
+		color: var(--dim);
 	}
 
 	.sha {
