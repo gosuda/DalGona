@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gosuda/dalgona/internal/dalgona/github"
 )
@@ -431,15 +432,28 @@ func testLookupCancelPreservesStoreError(t *testing.T) {
 	lookupCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	injectedStoreErr := errors.New("injected journal append failure")
+	publishDone := make(chan struct{})
 	srv.onLookup = func() {
+		if current := draftState(svc, draft.ID); current.State != DraftSending || !current.Sent {
+			return
+		}
 		svc.store.mu.Lock()
 		svc.store.damaged = injectedStoreErr
 		svc.store.mu.Unlock()
 		cancel()
+		select {
+		case <-publishDone:
+		case <-time.After(10 * time.Second):
+			t.Error("publish did not return after canceling the admitted comment lookup")
+		}
 	}
 
 	err := svc.publish(lookupCtx, draft)
+	close(publishDone)
 	if !errors.Is(err, context.Canceled) || !errors.Is(err, injectedStoreErr) {
 		t.Fatalf("err = %v, want both context.Canceled and injectedStoreErr", err)
+	}
+	if got := srv.createdComments(); got != 0 {
+		t.Fatalf("created comments = %d, want 0", got)
 	}
 }

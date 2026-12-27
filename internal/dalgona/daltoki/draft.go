@@ -679,6 +679,9 @@ func (s *Service) runPush(ctx context.Context, draft Draft, push JobPush) error 
 }
 
 func (s *Service) send(ctx context.Context, draft Draft) (draftReceipt, error) {
+	if err := ctx.Err(); err != nil {
+		return draftReceipt{}, err
+	}
 	var receipt draftReceipt
 	var err error
 	switch draft.Kind {
