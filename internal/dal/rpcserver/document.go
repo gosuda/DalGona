@@ -114,27 +114,19 @@ func (s *server) documentSnapshot(ctx context.Context, params jsontext.Value) (j
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
-	if err := ctx.Err(); err != nil {
+	if ctxErr := ctx.Err(); ctxErr != nil {
 		if p.Transaction != "" {
 			s.docPins.done(documentSnapshotPinKey{threadID: p.ThreadID, itemID: p.ItemID, transaction: p.Transaction})
 		}
-		return nil, err
+		return nil, ctxErr
 	}
 	if p.Transaction != "" {
 		return s.documentSnapshotContinuation(ctx, p)
 	}
-	wire, err := s.documentWireSnapshot(ctx, p.ThreadID, p.ItemID)
+	template, raw, err := s.marshalDocumentSnapshot(ctx, p)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := rpc.Marshal(wire)
-	if err != nil {
-		return nil, internalError(err)
-	}
-	if len(raw) > rpc.DocumentTransactionLimit {
-		return nil, rpc.NativeKind(rpc.ErrorLimitExceeded)
-	}
-	template := documentFragmentTemplate(documentFragmentTemplateParams{threadID: wire.ThreadID, itemID: wire.ItemID, generation: wire.Generation, dialectRevision: wire.DialectRevision, method: rpc.MethodDocumentSnapshot, revision: wire.Revision})
 	if len(raw) <= rpc.DocumentFrameLimit {
 		s.docPins.dropItem(p.ThreadID, p.ItemID)
 		return raw, nil
@@ -147,49 +139,58 @@ func (s *server) documentSnapshot(ctx context.Context, params jsontext.Value) (j
 	return fragRaw, nil
 }
 
-func (s *server) documentSnapshotContinuation(ctx context.Context, p rpc.DocumentSnapshotParams) (jsontext.Value, error) {
-	key := documentSnapshotPinKey{threadID: p.ThreadID, itemID: p.ItemID, transaction: p.Transaction}
-	if pin, ok := s.docPins.get(key, time.Now()); ok {
-		count := documentFragmentCount(len(pin.raw), rpc.DocumentFragmentBytes)
-		if p.Index < 1 || p.Index >= count {
-			return nil, invalidParams("document: fragment index out of range")
-		}
-		fragRaw, err := rpc.Marshal(documentFragmentAt(pin.template, pin.raw, p.Index, rpc.DocumentFragmentBytes))
-		if err != nil {
-			return nil, internalError(err)
-		}
-		if p.Index == count-1 {
-			s.docPins.done(key)
-		}
-		return fragRaw, nil
-	}
+func (s *server) marshalDocumentSnapshot(ctx context.Context, p rpc.DocumentSnapshotParams) (rpc.DocumentFragment, jsontext.Value, error) {
 	wire, err := s.documentWireSnapshot(ctx, p.ThreadID, p.ItemID)
 	if err != nil {
-		return nil, err
+		return rpc.DocumentFragment{}, nil, err
 	}
 	raw, err := rpc.Marshal(wire)
 	if err != nil {
-		return nil, internalError(err)
+		return rpc.DocumentFragment{}, nil, internalError(err)
 	}
 	if len(raw) > rpc.DocumentTransactionLimit {
-		return nil, rpc.NativeKind(rpc.ErrorLimitExceeded)
+		return rpc.DocumentFragment{}, nil, rpc.NativeKind(rpc.ErrorLimitExceeded)
 	}
 	template := documentFragmentTemplate(documentFragmentTemplateParams{threadID: wire.ThreadID, itemID: wire.ItemID, generation: wire.Generation, dialectRevision: wire.DialectRevision, method: rpc.MethodDocumentSnapshot, revision: wire.Revision})
+	return template, raw, nil
+}
+
+func (s *server) documentSnapshotContinuation(ctx context.Context, p rpc.DocumentSnapshotParams) (jsontext.Value, error) {
+	key := documentSnapshotPinKey{threadID: p.ThreadID, itemID: p.ItemID, transaction: p.Transaction}
+	if pin, ok := s.docPins.get(key, time.Now()); ok {
+		fragRaw, last, err := marshalSnapshotContinuation(pin.template, pin.raw, p.Index)
+		if last {
+			s.docPins.done(key)
+		}
+		return fragRaw, err
+	}
+	template, raw, err := s.marshalDocumentSnapshot(ctx, p)
+	if err != nil {
+		return nil, err
+	}
 	if p.Transaction != template.Transaction {
 		return nil, rpc.NativeKind(rpc.ErrorStaleRevision)
 	}
-	count := documentFragmentCount(len(raw), rpc.DocumentFragmentBytes)
-	if p.Index < 1 || p.Index >= count {
-		return nil, invalidParams("document: fragment index out of range")
-	}
-	fragRaw, err := rpc.Marshal(documentFragmentAt(template, raw, p.Index, rpc.DocumentFragmentBytes))
+	fragRaw, last, err := marshalSnapshotContinuation(template, raw, p.Index)
 	if err != nil {
-		return nil, internalError(err)
+		return nil, err
 	}
-	if len(raw) > rpc.DocumentFrameLimit && p.Index != count-1 {
+	if len(raw) > rpc.DocumentFrameLimit && !last {
 		s.docPins.put(p.ThreadID, p.ItemID, template, raw, time.Now())
 	}
 	return fragRaw, nil
+}
+
+func marshalSnapshotContinuation(template rpc.DocumentFragment, raw []byte, index int) (jsontext.Value, bool, error) {
+	count := documentFragmentCount(len(raw), rpc.DocumentFragmentBytes)
+	if index < 1 || index >= count {
+		return nil, false, invalidParams("document: fragment index out of range")
+	}
+	fragRaw, err := rpc.Marshal(documentFragmentAt(template, raw, index, rpc.DocumentFragmentBytes))
+	if err != nil {
+		return nil, false, internalError(err)
+	}
+	return fragRaw, index == count-1, nil
 }
 
 func (s *server) documentSource(ctx context.Context, params jsontext.Value) (jsontext.Value, error) {
@@ -363,7 +364,6 @@ func (s *server) documentWireSnapshot(ctx context.Context, threadID, itemID stri
 	if liveErr != nil {
 		return rpc.DocumentSnapshot{}, liveErr
 	}
-	// Live revisions are renumbered by the coalescer while ReplayFinal carries parser revisions, so a journal entry becoming visible must not override a live coalescer snapshot.
 	if hasLive && live.ThreadID == threadID && live.ItemID == itemID {
 		return live, nil
 	}
@@ -501,12 +501,6 @@ type documentSnapshotPin struct {
 	order     uint64
 }
 
-// documentSnapshotPinStore retains marshaled snapshots for in-flight
-// fragment fetches so every fragment of one transaction carries identical
-// bytes even if the live revision advances between requests. Retention is
-// bounded by entry count, total bytes, and TTL. The last fragment served, a
-// replacement snapshot for the same thread and item, and server shutdown
-// (via clear) all release pins early.
 type documentSnapshotPinStore struct {
 	mu     sync.Mutex
 	pins   map[documentSnapshotPinKey]documentSnapshotPin

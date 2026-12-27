@@ -769,6 +769,37 @@ func TestDocumentWireSnapshotPrefersLiveCoalescerAfterJournalCompletion(t *testi
 	sameDocumentModel(t, expectedFinalDocumentSnapshot(t, threadID, itemID, text), got)
 }
 
+func fetchDocumentSnapshotFragment(t *testing.T, s *server, p rpc.DocumentSnapshotParams) rpc.DocumentFragment {
+	t.Helper()
+	raw, err := invokeDocumentSnapshot(t, s, p)
+	if err != nil {
+		t.Fatalf("fetch fragment %d: %v", p.Index, err)
+	}
+	frag, err := rpc.DecodeDocumentFragment(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return frag
+}
+
+func readPinnedDocumentSnapshot(t *testing.T, s *server, p rpc.DocumentSnapshotParams, first rpc.DocumentFragment) rpc.DocumentSnapshot {
+	t.Helper()
+	fragments := []rpc.DocumentFragment{first}
+	for index := 1; index < first.Count; index++ {
+		p.Index = index
+		frag := fetchDocumentSnapshotFragment(t, s, p)
+		if frag.Index != index || frag.Transaction != first.Transaction || frag.Count != first.Count || frag.Total != first.Total {
+			t.Fatalf("fragment %d = %+v, want continuation of %+v", index, frag, first)
+		}
+		fragments = append(fragments, frag)
+	}
+	snap, err := rpc.DecodeDocumentSnapshot(jsontext.Value(assembleDocumentFragments(t, fragments)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return snap
+}
+
 func TestDocumentSnapshotFragmentContinuationBoundToPinnedLiveSnapshot(t *testing.T) {
 	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
@@ -788,47 +819,22 @@ func TestDocumentSnapshotFragmentContinuationBoundToPinnedLiveSnapshot(t *testin
 	coalescer.syncSnapshot(view)
 	registerLiveDocumentCoalescer(s, key, coalescer)
 	defer coalescer.close()
-	params := func(transaction string, index int) rpc.DocumentSnapshotParams {
-		return rpc.DocumentSnapshotParams{ThreadID: threadID, ItemID: itemID, Transaction: transaction, Index: index}
-	}
-	firstRaw, err := invokeDocumentSnapshot(t, s, params("", 0))
-	if err != nil {
-		t.Fatal(err)
-	}
-	frag0, err := rpc.DecodeDocumentFragment(firstRaw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	params := rpc.DocumentSnapshotParams{ThreadID: threadID, ItemID: itemID}
+	frag0 := fetchDocumentSnapshotFragment(t, s, params)
 	if frag0.Index != 0 || frag0.Count < 2 {
 		t.Fatalf("first fragment = %+v, want oversized fragment 0", frag0)
 	}
 	advanced := view
 	advanced.Revision++
 	coalescer.syncSnapshot(advanced)
-	fragments := []rpc.DocumentFragment{frag0}
-	for index := 1; index < frag0.Count; index++ {
-		contRaw, err := invokeDocumentSnapshot(t, s, params(frag0.Transaction, index))
-		if err != nil {
-			t.Fatalf("fragment %d after live revision advanced: %v", index, err)
-		}
-		frag, err := rpc.DecodeDocumentFragment(contRaw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if frag.Index != index || frag.Transaction != frag0.Transaction || frag.Count != frag0.Count || frag.Total != frag0.Total {
-			t.Fatalf("fragment %d = %+v, want continuation of %+v", index, frag, frag0)
-		}
-		fragments = append(fragments, frag)
-	}
-	snap, err := rpc.DecodeDocumentSnapshot(jsontext.Value(assembleDocumentFragments(t, fragments)))
-	if err != nil {
-		t.Fatal(err)
-	}
+	params.Transaction = frag0.Transaction
+	snap := readPinnedDocumentSnapshot(t, s, params, frag0)
 	if snap.Revision != view.Revision {
 		t.Fatalf("pinned snapshot revision = %d, want %d", snap.Revision, view.Revision)
 	}
 	sameDocumentModel(t, expectedFinalDocumentSnapshot(t, threadID, itemID, text), snap)
-	_, err = invokeDocumentSnapshot(t, s, params(frag0.Transaction, 1))
+	params.Index = 1
+	_, err := invokeDocumentSnapshot(t, s, params)
 	if err == nil {
 		t.Fatal("continuation after final fragment succeeded, want stale revision")
 	}
@@ -838,43 +844,64 @@ func TestDocumentSnapshotFragmentContinuationBoundToPinnedLiveSnapshot(t *testin
 	}
 }
 
-func TestDocumentSnapshotPinStoreReplacementExpiryAndBounds(t *testing.T) {
+func TestDocumentSnapshotPinStoreReplacementIsScopedToThreadAndItem(t *testing.T) {
 	now := time.Now()
-	template := func(transaction string) rpc.DocumentFragment {
-		return rpc.DocumentFragment{Transaction: transaction}
-	}
 	var store documentSnapshotPinStore
-	store.put("thread-a", "item", template("thread-a:item:1"), []byte("first"), now)
-	store.put("thread-b", "item", template("thread-b:item:1"), []byte("other-thread"), now)
-	if _, ok := store.get(documentSnapshotPinKey{threadID: "thread-a", itemID: "item", transaction: "thread-a:item:1"}, now); !ok {
+	first := documentSnapshotPinKey{threadID: "thread-a", itemID: "item", transaction: "thread-a:item:1"}
+	other := documentSnapshotPinKey{threadID: "thread-b", itemID: "item", transaction: "thread-b:item:1"}
+	second := documentSnapshotPinKey{threadID: "thread-a", itemID: "item", transaction: "thread-a:item:2"}
+	store.put(first.threadID, first.itemID, rpc.DocumentFragment{Transaction: first.transaction}, []byte("first"), now)
+	store.put(other.threadID, other.itemID, rpc.DocumentFragment{Transaction: other.transaction}, []byte("other-thread"), now)
+	if _, ok := store.get(first, now); !ok {
 		t.Fatal("thread-a pin missing")
 	}
-	store.put("thread-a", "item", template("thread-a:item:2"), []byte("second"), now)
-	if _, ok := store.get(documentSnapshotPinKey{threadID: "thread-a", itemID: "item", transaction: "thread-a:item:1"}, now); ok {
+	store.put(second.threadID, second.itemID, rpc.DocumentFragment{Transaction: second.transaction}, []byte("second"), now)
+	if _, ok := store.get(first, now); ok {
 		t.Fatal("replaced thread-a pin still served")
 	}
-	pin, ok := store.get(documentSnapshotPinKey{threadID: "thread-a", itemID: "item", transaction: "thread-a:item:2"}, now)
+	pin, ok := store.get(second, now)
 	if !ok || string(pin.raw) != "second" {
 		t.Fatalf("replacement pin = %q, %v; want second, true", pin.raw, ok)
 	}
-	if _, ok := store.get(documentSnapshotPinKey{threadID: "thread-b", itemID: "item", transaction: "thread-b:item:1"}, now); !ok {
+	if _, found := store.get(other, now); !found {
 		t.Fatal("replacement evicted other thread pin")
 	}
-	store.done(documentSnapshotPinKey{threadID: "thread-b", itemID: "item", transaction: "thread-b:item:1"})
-	if _, ok := store.get(documentSnapshotPinKey{threadID: "thread-b", itemID: "item", transaction: "thread-b:item:1"}, now); ok {
+	store.done(other)
+	if _, found := store.get(other, now); found {
 		t.Fatal("done pin still served")
 	}
-	if _, ok := store.get(documentSnapshotPinKey{threadID: "thread-a", itemID: "item", transaction: "thread-a:item:2"}, now.Add(documentSnapshotPinTTL+time.Second)); ok {
+}
+
+func TestDocumentSnapshotPinStoreExpiresReplacement(t *testing.T) {
+	now := time.Now()
+	var store documentSnapshotPinStore
+	key := documentSnapshotPinKey{threadID: "thread-a", itemID: "item", transaction: "thread-a:item:2"}
+	store.put(key.threadID, key.itemID, rpc.DocumentFragment{Transaction: "thread-a:item:1"}, []byte("first"), now)
+	store.put(key.threadID, key.itemID, rpc.DocumentFragment{Transaction: key.transaction}, []byte("second"), now)
+	if _, ok := store.get(key, now); !ok {
+		t.Fatal("replacement pin missing before expiry")
+	}
+	if _, ok := store.get(key, now.Add(documentSnapshotPinTTL+time.Second)); ok {
 		t.Fatal("expired pin still served")
 	}
-	store.put("thread-a", "huge", template("thread-a:huge:1"), make([]byte, documentSnapshotPinMaxBytes+1), now)
-	if _, ok := store.get(documentSnapshotPinKey{threadID: "thread-a", itemID: "huge", transaction: "thread-a:huge:1"}, now); ok {
+}
+
+func TestDocumentSnapshotPinStoreRejectsOversizedPin(t *testing.T) {
+	now := time.Now()
+	var store documentSnapshotPinStore
+	key := documentSnapshotPinKey{threadID: "thread-a", itemID: "huge", transaction: "thread-a:huge:1"}
+	store.put(key.threadID, key.itemID, rpc.DocumentFragment{Transaction: key.transaction}, make([]byte, documentSnapshotPinMaxBytes+1), now)
+	if _, ok := store.get(key, now); ok {
 		t.Fatal("oversized pin retained")
 	}
+}
+
+func TestDocumentSnapshotPinStoreEvictsOldestAtEntryBoundAndClears(t *testing.T) {
+	now := time.Now()
 	var bounded documentSnapshotPinStore
 	for i := range documentSnapshotPinMaxEntries + 1 {
 		itemID := "item-" + strconv.Itoa(i)
-		bounded.put("thread", itemID, template("thread:"+itemID+":1"), []byte{byte(i)}, now)
+		bounded.put("thread", itemID, rpc.DocumentFragment{Transaction: "thread:" + itemID + ":1"}, []byte{byte(i)}, now)
 	}
 	if _, ok := bounded.get(documentSnapshotPinKey{threadID: "thread", itemID: "item-0", transaction: "thread:item-0:1"}, now); ok {
 		t.Fatal("oldest pin not evicted at entry bound")

@@ -4,7 +4,6 @@ import type { FigureReadParams, FigureReadResult } from "#lib/types.ts";
 interface Props {
 	readonly request: FigureReadParams | null;
 	readonly sourceText: string;
-	/** DOM placement (inline vs block); distinct from the request display mode. */
 	readonly inline?: boolean;
 	readonly onReadFigure?:
 		| ((params: FigureReadParams) => Promise<FigureReadResult>)
