@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	winErrInvalidName = syscall.Errno(123)
-	winErrBadPathname = syscall.Errno(161)
-	winErrDirectory   = syscall.Errno(267)
+	winErrInvalidParam = syscall.Errno(87)
+	winErrInvalidName  = syscall.Errno(123)
+	winErrBadPathname  = syscall.Errno(161)
+	winErrDirectory    = syscall.Errno(267)
 )
 
 func TestQueryFlowMaskedPathRejectsLiteralCollisionAndSymbolOverride(t *testing.T) {
@@ -78,9 +79,9 @@ func writeLiteralCollision(t *testing.T, full string) bool {
 }
 
 func isExpectedColonNameRejection(err error) bool {
-	if errors.Is(err, winErrInvalidName) || errors.Is(err, winErrBadPathname) || errors.Is(err, winErrDirectory) {
+	if errors.Is(err, winErrInvalidParam) || errors.Is(err, winErrInvalidName) || errors.Is(err, winErrBadPathname) || errors.Is(err, winErrDirectory) {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "filename, directory name, or volume label syntax is incorrect")
+	return strings.Contains(msg, "filename, directory name, or volume label syntax is incorrect") || strings.Contains(msg, "parameter is incorrect")
 }

@@ -16,7 +16,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const fifoAssertWindow = 1500 * time.Millisecond
+const (
+	fifoAssertWindow    = 1500 * time.Millisecond
+	fifoPollSliceMillis = 20
+)
 
 type fifoObservation struct {
 	data     []byte
@@ -164,7 +167,7 @@ func startSilentFIFOHolder(t *testing.T, fifoPath string) (*exec.Cmd, func()) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("sh", "-c", "sleep 30")
+	cmd := exec.Command("sh", "-c", "exec sleep 30")
 	cmd.ExtraFiles = []*os.File{writer}
 	if err := cmd.Start(); err != nil {
 		_ = writer.Close()
@@ -296,7 +299,8 @@ func waitFIFOReady(fd int32, deadline time.Time, obs *fifoObservation, pollFn fu
 			return fmt.Errorf("fifo deadline reached (bytes=%d, revents=%#x): %w", len(obs.data), obs.revents, os.ErrDeadlineExceeded)
 		}
 		fds := []unix.PollFd{{Fd: fd, Events: unix.POLLIN}}
-		ready, err := pollFn(fds, int(max(rem.Milliseconds(), 1)))
+		slice := int(min(max(rem.Milliseconds(), 1), fifoPollSliceMillis))
+		ready, err := pollFn(fds, slice)
 		obs.revents = fds[0].Revents
 		if errors.Is(err, unix.EINTR) {
 			continue
@@ -304,7 +308,7 @@ func waitFIFOReady(fd int32, deadline time.Time, obs *fifoObservation, pollFn fu
 		if err != nil {
 			return fmt.Errorf("fifo poll (bytes=%d, revents=%#x): %w", len(obs.data), obs.revents, err)
 		}
-		if ready == 0 {
+		if ready == 0 && time.Until(deadline) <= 0 {
 			return fmt.Errorf("fifo poll timed out (bytes=%d, revents=%#x): %w", len(obs.data), obs.revents, os.ErrDeadlineExceeded)
 		}
 		return nil

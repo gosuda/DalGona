@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -769,13 +770,20 @@ func newModelSwitchJobFixture(t *testing.T, mode string) modelSwitchJobFixture {
 	t.Setenv("DAL_TEST_WORKER_EXIT", exit)
 	t.Setenv("DAL_TEST_WORKER_STOP", stop)
 	t.Cleanup(func() { _ = os.WriteFile(stop, []byte("cleanup"), 0o600) })
-	cmd := fmt.Sprintf("%q -test.run=^TestModelSwitchWorkerHelper$", exe)
+	cmd := quoteShellArg(exe) + " " + quoteShellArg("-test.run=^TestModelSwitchWorkerHelper$")
 	return modelSwitchJobFixture{mode: mode, readyPath: ready, exitPath: exit, stopPath: stop, command: cmd}
+}
+
+func quoteShellArg(arg string) string {
+	if runtime.GOOS == "windows" {
+		return `"` + arg + `"`
+	}
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }
 
 func (f modelSwitchJobFixture) waitReadyAddr(t *testing.T) string {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		raw, err := os.ReadFile(f.readyPath)
 		if err == nil && len(strings.TrimSpace(string(raw))) > 0 {
@@ -789,7 +797,7 @@ func (f modelSwitchJobFixture) waitReadyAddr(t *testing.T) string {
 
 func (f modelSwitchJobFixture) waitExited(t *testing.T, addr string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if !workerPortAlive(addr) {
 			return

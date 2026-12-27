@@ -620,6 +620,7 @@ type browserCapture struct {
 	consumed int
 	ticker   *time.Ticker
 	stop     chan struct{}
+	done     chan struct{}
 }
 
 func newBrowserCapture(method LoginMethod, onURL func(string)) (*browserCapture, error) {
@@ -641,7 +642,7 @@ func newBrowserCapture(method LoginMethod, onURL func(string)) (*browserCapture,
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	c := &browserCapture{dir: dir, sink: sink, helper: helper, onURL: onURL, stop: make(chan struct{})}
+	c := &browserCapture{dir: dir, sink: sink, helper: helper, onURL: onURL, stop: make(chan struct{}), done: make(chan struct{})}
 	c.startPoll(method)
 	return c, nil
 }
@@ -657,7 +658,7 @@ func writeBrowserHelper(helper string, method LoginMethod, sink string) error {
 func browserHelperScript(method LoginMethod, sink string) string {
 	if runtime.GOOS == "windows" {
 		if method == LoginMethodBrowser {
-			return "@echo off\r\n>>\"%~dp0urls\" echo(%~1\r\n"
+			return "@echo off\r\nsetlocal DisableDelayedExpansion\r\nif not \"%~2\"==\"\" goto :raw\r\nset \"u=%~1\"\r\ngoto :out\r\n:raw\r\nset \"u=%*\"\r\n:out\r\nsetlocal EnableDelayedExpansion\r\n>>\"%~dp0urls\" echo(!u!\r\n"
 		}
 		return "@echo off\r\nexit /b 0\r\n"
 	}
@@ -670,10 +671,12 @@ func browserHelperScript(method LoginMethod, sink string) string {
 
 func (c *browserCapture) startPoll(method LoginMethod) {
 	if method != LoginMethodBrowser || c.onURL == nil {
+		close(c.done)
 		return
 	}
 	c.ticker = time.NewTicker(50 * time.Millisecond)
 	go func() {
+		defer close(c.done)
 		for {
 			select {
 			case <-c.stop:
@@ -712,6 +715,7 @@ func (c *browserCapture) close() {
 		c.ticker.Stop()
 	}
 	close(c.stop)
+	<-c.done
 	disposed := c.dir + "-disposed"
 	if os.Rename(c.dir, disposed) == nil {
 		_ = os.RemoveAll(disposed)
