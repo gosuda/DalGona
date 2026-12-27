@@ -323,18 +323,29 @@ func TestKeywordSpansRejectMalformedMetadata(t *testing.T) {
 func TestInterruptGuardNeedsTwoEscapesWithinTwoSeconds(t *testing.T) {
 	var g interruptGuard
 	start := time.Unix(1_800_000_000, 0)
-	if g.escape(start, false) || !g.armed(start.Add(time.Second)) {
+	if g.escape(start, "turn-1", false) || !g.armed(start.Add(time.Second)) {
 		t.Fatal("first Escape must only arm the guard")
 	}
-	if !g.escape(start.Add(1900*time.Millisecond), false) || g.armed(start.Add(1950*time.Millisecond)) {
+	if !g.escape(start.Add(1900*time.Millisecond), "turn-1", false) || g.armed(start.Add(1950*time.Millisecond)) {
 		t.Fatal("second Escape inside the guard must interrupt and disarm")
 	}
-	if g.escape(start.Add(3*time.Second), false) || g.escape(start.Add(5100*time.Millisecond), false) {
+	if g.escape(start.Add(3*time.Second), "turn-1", false) || g.escape(start.Add(5100*time.Millisecond), "turn-1", false) {
 		t.Fatal("an Escape after the guard expired must re-arm, not interrupt")
 	}
 	var waiting interruptGuard
-	if !waiting.escape(start, true) {
+	if !waiting.escape(start, "turn-1", true) {
 		t.Fatal("Escape during a rate-limit wait must interrupt at once")
+	}
+}
+
+func TestInterruptGuardResetsAcrossTurns(t *testing.T) {
+	var g interruptGuard
+	start := time.Unix(1_800_000_000, 0)
+	if g.escape(start, "turn-a", false) {
+		t.Fatal("first Escape on turn-a interrupted")
+	}
+	if g.escape(start.Add(500*time.Millisecond), "turn-b", false) {
+		t.Fatal("first Escape on replacement turn-b must re-arm, not interrupt")
 	}
 }
 

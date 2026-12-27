@@ -120,7 +120,9 @@ func (d *Dock) Close() {
 
 type stateView interface {
 	Draft(key state.DraftKey) state.Draft
+	Unsaved(key state.DraftKey) bool
 	FollowUps(key state.DraftKey) []state.FollowUp
+	FollowUpsHeld(key state.DraftKey) bool
 	Thread(key state.ThreadKey) (*state.ThreadView, bool)
 	DraftKeywords(key state.DraftKey) state.DraftKeywords
 	FileSearch(key state.DraftKey) state.FileSearch
@@ -142,6 +144,7 @@ func (d *Dock) Layout(gtx layout.Context, env shell.Env) layout.Dimensions {
 
 func (d *Dock) render(gtx layout.Context, env frame) layout.Dimensions {
 	d.bind(env)
+	d.guard.sync(activeTurn(env))
 	d.adopt(env)
 	d.applyPendingQuotes(env)
 	d.external.drain(d, env)
@@ -350,9 +353,16 @@ func threadOf(env frame) (*state.ThreadView, bool) {
 	return env.view.Thread(env.Thread)
 }
 
-func running(env frame) bool {
+func activeTurn(env frame) string {
 	tv, ok := threadOf(env)
-	return ok && tv.ActiveTurn != ""
+	if !ok {
+		return ""
+	}
+	return tv.ActiveTurn
+}
+
+func running(env frame) bool {
+	return activeTurn(env) != ""
 }
 
 func rateLimited(env frame) bool {

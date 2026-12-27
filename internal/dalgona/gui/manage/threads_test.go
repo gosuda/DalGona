@@ -133,7 +133,7 @@ func TestArchiveWaitsForTheRunningTurnAndOffersStop(t *testing.T) {
 	}
 	r.mustShow("Archive is unavailable while a turn is working; wait for it to finish or interrupt it first.")
 	r.click(p, "Interrupt turn")
-	want := state.Interrupt{Window: "w", Thread: remoteThread}
+	want := state.Interrupt{Window: "w", Thread: remoteThread, Turn: "turn-1"}
 	if !slices.Contains(r.submitted, state.Intent(want)) {
 		t.Fatalf("Interrupt turn submitted %v, want %+v", r.submitted, want)
 	}

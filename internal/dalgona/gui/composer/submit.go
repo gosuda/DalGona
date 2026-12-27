@@ -143,7 +143,7 @@ func (d *Dock) commit(env frame, kind submitKind, typed string) {
 	case submitSend:
 		env.Submit(state.Send{Key: d.key, Draft: payload})
 	case submitSteer:
-		env.Submit(state.Steer{Key: d.key, Draft: payload})
+		env.Submit(state.Steer{Key: d.key, Draft: payload, Turn: activeTurn(env)})
 	case submitQueue:
 		env.Submit(state.Enqueue{Key: d.key, Draft: payload})
 	}

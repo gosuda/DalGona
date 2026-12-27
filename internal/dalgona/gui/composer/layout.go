@@ -33,6 +33,7 @@ const (
 	labelShell       = "Shell command"
 	labelFiles       = "Files"
 	labelCommand     = "Commands"
+	labelUnsaved     = "Unsaved"
 	placeholderMsg   = "Message the agent…"
 	placeholderShell = "Run a workspace shell command…"
 	helpIdle         = "Enter to send · Shift+Enter for a new line"
@@ -167,22 +168,38 @@ func compactDock(gtx layout.Context, env frame) bool {
 func (d *Dock) metadata(env frame, look dockLook) layout.Widget {
 	return func(gtx layout.Context) layout.Dimensions {
 		help, keywords := d.help(gtx, env), d.keywordLine(env)
+		unsaved := env.view.Unsaved(d.key)
 		st := caption(look.palette.Dim)
 		st.MaxLines = 1
+		warn := caption(look.palette.WarningText)
+		warn.Weight = theme.WeightControl
+		warn.MaxLines = 1
 		d.ui.caption.Axis = layout.Horizontal
 		return d.ui.caption.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
-			if keywords == "" {
+			if keywords == "" && !unsaved {
 				return chrome.PaintText(gtx, look.shaper, st, help)
 			}
-			first, second := help, keywords
-			if help == helpIdle {
-				first, second = keywords, help
+			var children []layout.FlexChild
+			addPart := func(txt string, style chrome.TextStyle) {
+				if txt == "" {
+					return
+				}
+				if len(children) > 0 {
+					children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(theme.Space3)}.Layout))
+				}
+				children = append(children, layout.Rigid(d.textPart(env, txt, style)))
 			}
-			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(d.textPart(env, first, st)),
-				layout.Rigid(layout.Spacer{Width: unit.Dp(theme.Space3)}.Layout),
-				layout.Rigid(d.textPart(env, second, st)),
-			)
+			if unsaved {
+				addPart(labelUnsaved, warn)
+			}
+			if help == helpIdle && keywords != "" {
+				addPart(keywords, st)
+				addPart(help, st)
+			} else {
+				addPart(help, st)
+				addPart(keywords, st)
+			}
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
 		})
 	}
 }

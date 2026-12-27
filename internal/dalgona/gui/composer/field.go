@@ -144,15 +144,16 @@ func (d *Dock) escape(gtx layout.Context, env frame) {
 	case d.files.open(d) || d.files.pending(env):
 		d.files.dismiss(env)
 	case running(env):
-		if d.guard.escape(gtx.Now, rateLimited(env)) {
+		if d.guard.escape(gtx.Now, activeTurn(env), rateLimited(env)) {
 			d.interrupt(env)
 		}
 	}
 }
 
 func (d *Dock) interrupt(env frame) {
+	turn := activeTurn(env)
 	d.guard = interruptGuard{}
-	env.Submit(state.Interrupt{Window: env.Window, Thread: env.Thread})
+	env.Submit(state.Interrupt{Window: env.Window, Thread: env.Thread, Turn: turn})
 }
 
 func (d *Dock) claimedKey(gtx layout.Context, env frame, ev editor.Event) {
