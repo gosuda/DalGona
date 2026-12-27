@@ -40,6 +40,12 @@ type (
 	Steer struct {
 		Key   DraftKey
 		Draft Draft
+		Turn  string
+	}
+	SteerFollowUp struct {
+		Key  DraftKey
+		ID   uint64
+		Turn string
 	}
 	Enqueue struct {
 		Key   DraftKey
@@ -53,6 +59,7 @@ type (
 		Key DraftKey
 		ID  uint64
 	}
+	ReleaseFollowUps struct{ Key DraftKey }
 	DiscardFollowUps struct{ Key DraftKey }
 	Interrupt        struct {
 		Window WindowID
@@ -167,6 +174,7 @@ func (i CloseWindow) apply(m *machine) {
 	}
 	inWindow := func(key DraftKey, _ []FollowUp) bool { return key.Window == i.Window }
 	maps.DeleteFunc(m.queues, inWindow)
+	maps.DeleteFunc(m.heldQueues, func(key DraftKey, _ bool) bool { return key.Window == i.Window })
 	maps.DeleteFunc(m.drafts, func(key DraftKey, _ Draft) bool { return key.Window == i.Window })
 	m.reapWindowCalls(i.Window)
 	delete(m.windows, i.Window)
@@ -262,13 +270,37 @@ func (i Send) apply(m *machine) {
 
 func (i Steer) apply(m *machine) {
 	turn := m.activeTurn(i.Key.thread())
-	if turn == "" {
+	if turn == "" && i.Turn == "" {
 		m.notify(Notice{Endpoint: i.Key.Endpoint, Thread: i.Key.Thread, Text: messages.EndpointNoTurnToSteer})
+		m.keep(i.Key, i.Draft)
+		return
+	}
+	if turn == "" || i.Turn == "" || i.Turn != turn {
+		m.notify(Notice{Endpoint: i.Key.Endpoint, Thread: i.Key.Thread, Text: messages.EndpointSteerTurnEnded})
 		m.keep(i.Key, i.Draft)
 		return
 	}
 	params := rpc.TurnSteerParams{ThreadID: i.Key.Thread, ExpectedTurnID: turn, Input: i.Draft.input()}
 	m.submit(i.Key, i.Draft, &mutation{key: i.Key, method: methodTurnSteer, params: params, payload: i.Draft})
+}
+
+func (i SteerFollowUp) apply(m *machine) {
+	queue := m.queues[i.Key]
+	at := slices.IndexFunc(queue, func(f FollowUp) bool { return f.ID == i.ID })
+	if at < 0 {
+		return
+	}
+	turn := m.activeTurn(i.Key.thread())
+	if turn == "" || i.Turn == "" || i.Turn != turn {
+		m.notify(Notice{Endpoint: i.Key.Endpoint, Thread: i.Key.Thread, Text: messages.EndpointSteerTurnEnded})
+		return
+	}
+	f := queue[at]
+	payload := Draft{Text: f.Text, Attachments: slices.Clone(f.Attachments)}
+	params := rpc.TurnSteerParams{ThreadID: i.Key.Thread, ExpectedTurnID: turn, Input: payload.input()}
+	if m.admit(m.endpoint(i.Key.Endpoint), &mutation{key: i.Key, method: methodTurnSteer, params: params, payload: payload}) {
+		m.dropFollowUp(i.Key, i.ID)
+	}
 }
 
 func (i Enqueue) apply(m *machine) { m.enqueue(i.Key, i.Draft) }
@@ -286,20 +318,43 @@ func (i EditFollowUp) apply(m *machine) {
 
 func (i RemoveFollowUp) apply(m *machine) { m.dropFollowUp(i.Key, i.ID) }
 
-func (i DiscardFollowUps) apply(m *machine) { delete(m.queues, i.Key) }
+func (i ReleaseFollowUps) apply(m *machine) {
+	if len(m.queues[i.Key]) == 0 {
+		delete(m.heldQueues, i.Key)
+		return
+	}
+	ep, ts := m.thread(i.Key.thread())
+	if ts == nil || !m.ready(ep, ts) {
+		return
+	}
+	if m.sendFollowUpFrom(ep, i.Key) {
+		delete(m.heldQueues, i.Key)
+		m.touch(ts)
+	}
+}
+
+func (i DiscardFollowUps) apply(m *machine) {
+	delete(m.queues, i.Key)
+	delete(m.heldQueues, i.Key)
+}
 
 func (i Interrupt) apply(m *machine) {
 	turn := m.activeTurn(i.Thread)
 	if turn == "" {
+		if i.Turn != "" {
+			m.notify(Notice{Endpoint: i.Thread.Endpoint, Thread: i.Thread.Thread, Text: messages.EndpointTurnEnded})
+		}
 		return
 	}
-	if i.Turn != "" && i.Turn != turn {
+	if i.Turn == "" || i.Turn != turn {
 		m.notify(Notice{Endpoint: i.Thread.Endpoint, Thread: i.Thread.Thread, Text: messages.EndpointTurnEnded})
 		return
 	}
 	key := DraftKey{Endpoint: i.Thread.Endpoint, Window: i.Window, Thread: i.Thread.Thread}
 	params := rpc.TurnInterruptParams{ThreadID: i.Thread.Thread, TurnID: turn}
-	m.admit(m.endpoint(i.Thread.Endpoint), &mutation{key: key, method: methodTurnInterrupt, params: params})
+	if m.admit(m.endpoint(i.Thread.Endpoint), &mutation{key: key, method: methodTurnInterrupt, params: params}) {
+		m.holdFollowUps(i.Thread)
+	}
 }
 
 func (m *machine) pendingRequest(key RequestKey) (*endpointState, *threadState, *request) {

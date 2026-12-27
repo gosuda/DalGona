@@ -242,6 +242,33 @@ func (m *machine) openFailed(ep *endpointState, ts *threadState, err error) {
 	}
 }
 
+func snapshotNeedsHold(snap rpc.HistorySnapshot) bool {
+	if snap.ActiveTurnID != "" || len(snap.Thread.Turns) == 0 {
+		return false
+	}
+	return snap.Thread.Turns[len(snap.Thread.Turns)-1].Status != "completed"
+}
+
+func (m *machine) installSnapshotProjection(ep *endpointState, ts *threadState, snap rpc.HistorySnapshot, call openCall) {
+	cut, _ := rpc.ParseDecimal(snap.CutOrdinal)
+	meta := m.meta[ts.key]
+	if !call.roleWritten {
+		meta.effort = snap.ReasoningEffort
+	}
+	meta.turnEffort = nil
+	m.meta[ts.key] = meta
+	previous := ts.proj
+	ts.proj, ts.queue, ts.fetching, ts.paging, ts.err, ts.pageErr, ts.missing = newProjection(snap, cut), nil, 0, 0, nil, nil, false
+	if snapshotNeedsHold(snap) {
+		m.holdFollowUps(ts.key)
+	}
+	m.reconcileRequests(ep, ts, previous)
+	ts.pages = pageStore{}
+	if ts.starting != snap.ActiveTurnID {
+		ts.starting = ""
+	}
+}
+
 func (m *machine) establish(ep *endpointState, ts *threadState, result resultMsg, call openCall) error {
 	snap, err := decode[rpc.HistorySnapshot](result.raw)
 	if err != nil {
@@ -255,19 +282,7 @@ func (m *machine) establish(ep *endpointState, ts *threadState, result resultMsg
 	if err != nil {
 		return err
 	}
-	meta := m.meta[ts.key]
-	if !call.roleWritten {
-		meta.effort = snap.ReasoningEffort
-	}
-	meta.turnEffort = nil
-	m.meta[ts.key] = meta
-	previous := ts.proj
-	ts.proj, ts.queue, ts.fetching, ts.paging, ts.err, ts.pageErr, ts.missing = newProjection(snap, cut), nil, 0, 0, nil, nil, false
-	m.reconcileRequests(ep, ts, previous)
-	ts.pages = pageStore{}
-	if ts.starting != snap.ActiveTurnID {
-		ts.starting = ""
-	}
+	m.installSnapshotProjection(ep, ts, snap, call)
 	m.touch(ts)
 	m.stamp(ep, ts, result.at)
 	for _, e := range apply {

@@ -13,34 +13,37 @@ import (
 )
 
 type View struct {
-	display   displayFacts
-	endpoints []EndpointView
-	lanes     map[client.EndpointID]LaneView
-	threads   map[ThreadKey]*ThreadView
-	order     []ThreadKey
-	windows   []WindowView
-	drafts    map[DraftKey]Draft
-	followUps map[DraftKey][]FollowUp
-	mutations []MutationView
-	notices   []Notice
-	started   map[WindowID]ThreadKey
-	calls     map[CallID]CallView
-	keywords  map[DraftKey]DraftKeywords
-	unsaved   map[DraftKey]bool
-	searches  map[DraftKey]FileSearch
-	shells    map[DraftKey][]ShellRun
+	display       displayFacts
+	endpoints     []EndpointView
+	lanes         map[client.EndpointID]LaneView
+	threads       map[ThreadKey]*ThreadView
+	order         []ThreadKey
+	windows       []WindowView
+	drafts        map[DraftKey]Draft
+	followUps     map[DraftKey][]FollowUp
+	heldFollowUps map[DraftKey]bool
+	mutations     []MutationView
+	notices       []Notice
+	started       map[WindowID]ThreadKey
+	calls         map[CallID]CallView
+	keywords      map[DraftKey]DraftKeywords
+	unsaved       map[DraftKey]bool
+	searches      map[DraftKey]FileSearch
+	shells        map[DraftKey][]ShellRun
 }
 
 type Snapshot struct {
-	Windows   []WindowView
-	Endpoints []EndpointView
-	Lanes     map[client.EndpointID]LaneView
-	Threads   []*ThreadView
-	Drafts    map[DraftKey]Draft
-	FollowUps map[DraftKey][]FollowUp
-	Mutations []MutationView
-	Notices   []Notice
-	Calls     []CallView
+	Windows       []WindowView
+	Endpoints     []EndpointView
+	Lanes         map[client.EndpointID]LaneView
+	Threads       []*ThreadView
+	Drafts        map[DraftKey]Draft
+	Unsaved       map[DraftKey]bool
+	FollowUps     map[DraftKey][]FollowUp
+	HeldFollowUps map[DraftKey]bool
+	Mutations     []MutationView
+	Notices       []Notice
+	Calls         []CallView
 }
 
 type EndpointView struct {
@@ -233,7 +236,8 @@ type cachedThread struct {
 func (s Snapshot) View() *View {
 	v := &View{
 		windows: s.Windows, endpoints: s.Endpoints, lanes: s.Lanes, threads: map[ThreadKey]*ThreadView{}, drafts: s.Drafts,
-		followUps: s.FollowUps, mutations: s.Mutations, notices: s.Notices, calls: map[CallID]CallView{},
+		unsaved: maps.Clone(s.Unsaved), followUps: s.FollowUps, heldFollowUps: maps.Clone(s.HeldFollowUps),
+		mutations: s.Mutations, notices: s.Notices, calls: map[CallID]CallView{},
 	}
 	for _, c := range s.Calls {
 		v.calls[c.ID] = c
@@ -287,6 +291,10 @@ func (v *View) WindowDrafts(window WindowID) []DraftKey {
 func (v *View) Unsaved(key DraftKey) bool { return v.unsaved[key] }
 
 func (v *View) FollowUps(key DraftKey) []FollowUp { return v.followUps[key] }
+
+func (v *View) FollowUpsHeld(key DraftKey) bool {
+	return v.heldFollowUps[key] && len(v.followUps[key]) > 0
+}
 
 func (v *View) Mutations() []MutationView { return v.mutations }
 
@@ -349,17 +357,31 @@ func (t *ThreadView) promptText(item ItemView) (string, bool) {
 	return "", false
 }
 
+func (m *machine) unsavedMap() map[DraftKey]bool {
+	out := map[DraftKey]bool{}
+	for key, d := range m.drafts {
+		if d.empty() {
+			continue
+		}
+		if rev, ok := m.committed[key]; !ok || rev != d.Revision {
+			out[key] = true
+		}
+	}
+	return out
+}
+
 func (m *machine) view() *View {
 	v := &View{
-		lanes:     map[client.EndpointID]LaneView{},
-		threads:   map[ThreadKey]*ThreadView{},
-		drafts:    maps.Clone(m.drafts),
-		followUps: maps.Clone(m.queues),
-		notices:   slices.Clone(m.notices),
-		started:   maps.Clone(m.started),
-		unsaved:   maps.Clone(m.unsaved),
-		calls:     map[CallID]CallView{},
-		keywords:  map[DraftKey]DraftKeywords{},
+		lanes:         map[client.EndpointID]LaneView{},
+		threads:       map[ThreadKey]*ThreadView{},
+		drafts:        maps.Clone(m.drafts),
+		followUps:     maps.Clone(m.queues),
+		heldFollowUps: maps.Clone(m.heldQueues),
+		notices:       slices.Clone(m.notices),
+		started:       maps.Clone(m.started),
+		unsaved:       m.unsavedMap(),
+		calls:         map[CallID]CallView{},
+		keywords:      map[DraftKey]DraftKeywords{},
 	}
 	for _, id := range slices.Sorted(maps.Keys(m.endpoints)) {
 		ep := m.endpoints[id]

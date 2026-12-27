@@ -158,6 +158,14 @@ func (m *machine) enqueue(key DraftKey, d Draft) {
 	}
 }
 
+func (m *machine) holdFollowUps(thread ThreadKey) {
+	for key, queue := range m.queues {
+		if key.thread() == thread && len(queue) > 0 {
+			m.heldQueues[key] = true
+		}
+	}
+}
+
 func (m *machine) busy(key ThreadKey) bool {
 	return slices.ContainsFunc(m.mutations, func(mu *mutation) bool { return mu.key.thread() == key })
 }
@@ -167,17 +175,27 @@ func (m *machine) progress(ep *endpointState, ts *threadState) {
 		return
 	}
 	keys := slices.SortedFunc(maps.Keys(m.queues), func(a, b DraftKey) int { return cmp.Compare(a.Window, b.Window) })
-	at := slices.IndexFunc(keys, func(k DraftKey) bool { return k.thread() == ts.key && len(m.queues[k]) > 0 })
+	at := slices.IndexFunc(keys, func(k DraftKey) bool { return k.thread() == ts.key && len(m.queues[k]) > 0 && !m.heldQueues[k] })
 	if at < 0 {
 		return
 	}
-	key := keys[at]
-	head := m.queues[key][0]
-	payload := Draft{Text: head.Text, Attachments: head.Attachments}
-	mu := &mutation{key: key, method: methodTurnStart, params: rpc.TurnStartParams{ThreadID: key.Thread, Input: payload.input(), SandboxPolicy: m.sandboxPolicyFor(key.thread())}, payload: payload}
-	if m.admit(ep, mu) {
-		m.dropFollowUp(key, head.ID)
+	m.sendFollowUpFrom(ep, keys[at])
+}
+
+func (m *machine) sendFollowUpFrom(ep *endpointState, key DraftKey) bool {
+	queue := m.queues[key]
+	if len(queue) == 0 {
+		return false
 	}
+	head := queue[0]
+	payload := Draft{Text: head.Text, Attachments: head.Attachments}
+	params := rpc.TurnStartParams{ThreadID: key.Thread, Input: payload.input(), SandboxPolicy: m.sandboxPolicyFor(key.thread())}
+	mu := &mutation{key: key, method: methodTurnStart, params: params, payload: payload}
+	if !m.admit(ep, mu) {
+		return false
+	}
+	m.dropFollowUp(key, head.ID)
+	return true
 }
 
 func (m *machine) ready(ep *endpointState, ts *threadState) bool {
@@ -197,6 +215,7 @@ func (m *machine) dropFollowUp(key DraftKey, id uint64) {
 	queue = slices.Delete(slices.Clone(queue), at, at+1)
 	if len(queue) == 0 {
 		delete(m.queues, key)
+		delete(m.heldQueues, key)
 	} else {
 		m.queues[key] = queue
 	}

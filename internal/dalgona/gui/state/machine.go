@@ -28,6 +28,7 @@ type machine struct {
 	endpoints  map[client.EndpointID]*endpointState
 	drafts     map[DraftKey]Draft
 	queues     map[DraftKey][]FollowUp
+	heldQueues map[DraftKey]bool
 	mutations  []*mutation
 	notices    []Notice
 	calls      map[uint64]continuation
@@ -42,7 +43,7 @@ type machine struct {
 	started    map[WindowID]ThreadKey
 	frames     map[WindowID]WindowFrame
 	meta       map[ThreadKey]threadMeta
-	unsaved    map[DraftKey]bool
+	committed  map[DraftKey]uint64
 	workspaces map[workspaceKey]*workspace
 	searches   map[DraftKey]*searchState
 	shells     map[DraftKey][]*shellState
@@ -106,6 +107,7 @@ func newMachine() *machine {
 		endpoints:  map[client.EndpointID]*endpointState{},
 		drafts:     map[DraftKey]Draft{},
 		queues:     map[DraftKey][]FollowUp{},
+		heldQueues: map[DraftKey]bool{},
 		calls:      map[uint64]continuation{},
 		cache:      map[ThreadKey]cachedThread{},
 		windows:    map[WindowID][]ThreadKey{},
@@ -116,7 +118,7 @@ func newMachine() *machine {
 		started:    map[WindowID]ThreadKey{},
 		frames:     map[WindowID]WindowFrame{},
 		meta:       map[ThreadKey]threadMeta{},
-		unsaved:    map[DraftKey]bool{},
+		committed:  map[DraftKey]uint64{},
 		workspaces: map[workspaceKey]*workspace{},
 		searches:   map[DraftKey]*searchState{},
 		shells:     map[DraftKey][]*shellState{},
@@ -508,9 +510,18 @@ func (m *machine) applyProjection(ep *endpointState, ts *threadState, e envelope
 	case e.method == methodResolved:
 		m.announceResolution(ep, ts)
 	case e.method == "turn/completed":
-		m.progress(ep, ts)
+		if turnCompletedSuccessfully(e.params) {
+			m.progress(ep, ts)
+		} else {
+			m.holdFollowUps(ts.key)
+		}
 	}
 	return nil
+}
+
+func turnCompletedSuccessfully(raw jsontext.Value) bool {
+	note, err := decode[turnNote](raw)
+	return err == nil && note.Turn.Status == "completed"
 }
 
 func (m *machine) stamp(ep *endpointState, ts *threadState, at time.Time) {
