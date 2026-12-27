@@ -128,7 +128,7 @@ type FileChange struct {
 	Path     string
 	PreSHA   string
 	PostSHA  string
-	PreMode  string
+	PreMode  uint32
 	PreBlob  *BlobRef
 	PostBlob *BlobRef
 }
