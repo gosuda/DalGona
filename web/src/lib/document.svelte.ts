@@ -113,6 +113,16 @@ export class DocumentReplica {
 		) {
 			return rejected("stale dialect");
 		}
+		const snapshotRevision = BigInt(snapshot.revision);
+		const snapshotThrough = BigInt(snapshot.through);
+		if (
+			this.revisionValue !== null &&
+			(snapshotRevision < this.revisionValue ||
+				snapshotThrough < this.throughValue ||
+				(this.finalValue && !snapshot.final))
+		) {
+			return rejected("stale snapshot");
+		}
 		const ids = new Set<string>();
 		for (const block of [...snapshot.sealed, ...snapshot.tail]) {
 			const id = block.id;
@@ -122,8 +132,8 @@ export class DocumentReplica {
 			ids.add(id);
 		}
 		this.dialectRevision = snapshot.dialectRevision;
-		this.revisionValue = BigInt(snapshot.revision);
-		this.throughValue = BigInt(snapshot.through);
+		this.revisionValue = snapshotRevision;
+		this.throughValue = snapshotThrough;
 		this.finalValue = snapshot.final;
 		this.sealedBlocks = [...snapshot.sealed];
 		this.tailBlocks = [...snapshot.tail];
@@ -524,8 +534,27 @@ export function figureCacheKey(params: FigureReadParams): string {
 	]);
 }
 
+const FIGURE_CACHE_MAX_ENTRIES = 64;
+const FIGURE_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+
+interface FigureCacheEntry {
+	promise: Promise<FigureReadResult>;
+	bytes: number;
+	retained: boolean;
+}
+
+function figureResultBytes(result: FigureReadResult): number {
+	return (
+		(result.png.length +
+			result.source.length +
+			result.accessibleText.length +
+			result.detail.length) *
+		2
+	);
+}
+
 export class FigureCache {
-	private readonly entries = new Map<string, Promise<FigureReadResult>>();
+	private readonly entries = new Map<string, FigureCacheEntry>();
 
 	get(
 		params: FigureReadParams,
@@ -534,7 +563,9 @@ export class FigureCache {
 		const key = figureCacheKey(params);
 		const existing = this.entries.get(key);
 		if (existing !== undefined) {
-			return existing;
+			this.entries.delete(key);
+			this.entries.set(key, existing);
+			return existing.promise;
 		}
 		let base: Promise<FigureReadResult>;
 		try {
@@ -542,18 +573,63 @@ export class FigureCache {
 		} catch (error) {
 			base = Promise.reject(error);
 		}
-		let tracked!: Promise<FigureReadResult>;
-		tracked = base.catch((error: unknown) => {
-			if (this.entries.get(key) === tracked) {
-				this.entries.delete(key);
-			}
-			throw error;
-		});
-		this.entries.set(key, tracked);
+		let entry!: FigureCacheEntry;
+		const tracked = base.then(
+			(result) => {
+				if (this.entries.get(key) === entry) {
+					if (result.png !== "" && result.reason === "") {
+						entry.bytes = figureResultBytes(result);
+						entry.retained = true;
+						this.prune();
+					} else {
+						this.entries.delete(key);
+					}
+				}
+				return result;
+			},
+			(error: unknown) => {
+				if (this.entries.get(key) === entry) {
+					this.entries.delete(key);
+				}
+				throw error;
+			},
+		);
+		entry = { promise: tracked, bytes: 0, retained: false };
+		this.entries.set(key, entry);
 		return tracked;
 	}
 
 	clear(): void {
 		this.entries.clear();
+	}
+
+	private prune(): void {
+		let retained = 0;
+		let bytes = 0;
+		for (const entry of this.entries.values()) {
+			if (entry.retained) {
+				retained += 1;
+				bytes += entry.bytes;
+			}
+		}
+		while (
+			retained > FIGURE_CACHE_MAX_ENTRIES ||
+			bytes > FIGURE_CACHE_MAX_BYTES
+		) {
+			let evicted = false;
+			for (const [key, entry] of this.entries) {
+				if (!entry.retained) {
+					continue;
+				}
+				this.entries.delete(key);
+				retained -= 1;
+				bytes -= entry.bytes;
+				evicted = true;
+				break;
+			}
+			if (!evicted) {
+				break;
+			}
+		}
 	}
 }

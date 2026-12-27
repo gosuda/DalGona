@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -113,6 +114,15 @@ func (s *server) documentSnapshot(ctx context.Context, params jsontext.Value) (j
 	if err != nil {
 		return nil, invalidParams(err.Error())
 	}
+	if err := ctx.Err(); err != nil {
+		if p.Transaction != "" {
+			s.docPins.done(documentSnapshotPinKey{threadID: p.ThreadID, itemID: p.ItemID, transaction: p.Transaction})
+		}
+		return nil, err
+	}
+	if p.Transaction != "" {
+		return s.documentSnapshotContinuation(ctx, p)
+	}
 	wire, err := s.documentWireSnapshot(ctx, p.ThreadID, p.ItemID)
 	if err != nil {
 		return nil, err
@@ -125,16 +135,46 @@ func (s *server) documentSnapshot(ctx context.Context, params jsontext.Value) (j
 		return nil, rpc.NativeKind(rpc.ErrorLimitExceeded)
 	}
 	template := documentFragmentTemplate(documentFragmentTemplateParams{threadID: wire.ThreadID, itemID: wire.ItemID, generation: wire.Generation, dialectRevision: wire.DialectRevision, method: rpc.MethodDocumentSnapshot, revision: wire.Revision})
-	return documentSnapshotResponse(p, template, raw)
+	if len(raw) <= rpc.DocumentFrameLimit {
+		s.docPins.dropItem(p.ThreadID, p.ItemID)
+		return raw, nil
+	}
+	fragRaw, err := rpc.Marshal(documentFragmentAt(template, raw, 0, rpc.DocumentFragmentBytes))
+	if err != nil {
+		return nil, internalError(err)
+	}
+	s.docPins.put(p.ThreadID, p.ItemID, template, raw, time.Now())
+	return fragRaw, nil
 }
 
-func documentSnapshotResponse(p rpc.DocumentSnapshotParams, template rpc.DocumentFragment, raw []byte) (jsontext.Value, error) {
-	if p.Transaction == "" {
-		if len(raw) <= rpc.DocumentFrameLimit {
-			return raw, nil
+func (s *server) documentSnapshotContinuation(ctx context.Context, p rpc.DocumentSnapshotParams) (jsontext.Value, error) {
+	key := documentSnapshotPinKey{threadID: p.ThreadID, itemID: p.ItemID, transaction: p.Transaction}
+	if pin, ok := s.docPins.get(key, time.Now()); ok {
+		count := documentFragmentCount(len(pin.raw), rpc.DocumentFragmentBytes)
+		if p.Index < 1 || p.Index >= count {
+			return nil, invalidParams("document: fragment index out of range")
 		}
-		return rpc.Marshal(documentFragmentAt(template, raw, 0, rpc.DocumentFragmentBytes))
+		fragRaw, err := rpc.Marshal(documentFragmentAt(pin.template, pin.raw, p.Index, rpc.DocumentFragmentBytes))
+		if err != nil {
+			return nil, internalError(err)
+		}
+		if p.Index == count-1 {
+			s.docPins.done(key)
+		}
+		return fragRaw, nil
 	}
+	wire, err := s.documentWireSnapshot(ctx, p.ThreadID, p.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := rpc.Marshal(wire)
+	if err != nil {
+		return nil, internalError(err)
+	}
+	if len(raw) > rpc.DocumentTransactionLimit {
+		return nil, rpc.NativeKind(rpc.ErrorLimitExceeded)
+	}
+	template := documentFragmentTemplate(documentFragmentTemplateParams{threadID: wire.ThreadID, itemID: wire.ItemID, generation: wire.Generation, dialectRevision: wire.DialectRevision, method: rpc.MethodDocumentSnapshot, revision: wire.Revision})
 	if p.Transaction != template.Transaction {
 		return nil, rpc.NativeKind(rpc.ErrorStaleRevision)
 	}
@@ -142,7 +182,14 @@ func documentSnapshotResponse(p rpc.DocumentSnapshotParams, template rpc.Documen
 	if p.Index < 1 || p.Index >= count {
 		return nil, invalidParams("document: fragment index out of range")
 	}
-	return rpc.Marshal(documentFragmentAt(template, raw, p.Index, rpc.DocumentFragmentBytes))
+	fragRaw, err := rpc.Marshal(documentFragmentAt(template, raw, p.Index, rpc.DocumentFragmentBytes))
+	if err != nil {
+		return nil, internalError(err)
+	}
+	if len(raw) > rpc.DocumentFrameLimit && p.Index != count-1 {
+		s.docPins.put(p.ThreadID, p.ItemID, template, raw, time.Now())
+	}
+	return fragRaw, nil
 }
 
 func (s *server) documentSource(ctx context.Context, params jsontext.Value) (jsontext.Value, error) {
@@ -262,26 +309,88 @@ func documentSnapshotFromDocument(snap document.Snapshot, source []byte) (rpc.Do
 	return rpc.DocumentSnapshotFromMarksani(rpc.DocumentSnapshotSource{ThreadID: snap.Key.Thread, ItemID: snap.Key.Item, Revision: snap.Revision, Through: snap.Through, Final: snap.Final, Sealed: document.ProjectBlocks(snap.Sealed, source), Tail: document.ProjectBlocks(snap.Tail, source)})
 }
 
+var liveDocumentCoalescers = struct {
+	sync.Mutex
+	byServer map[*server]map[document.MessageKey]*documentPatchCoalescer
+}{byServer: map[*server]map[document.MessageKey]*documentPatchCoalescer{}}
+
+func registerLiveDocumentCoalescer(s *server, key document.MessageKey, c *documentPatchCoalescer) {
+	if s == nil {
+		return
+	}
+	liveDocumentCoalescers.Lock()
+	defer liveDocumentCoalescers.Unlock()
+	byKey, ok := liveDocumentCoalescers.byServer[s]
+	if !ok {
+		byKey = map[document.MessageKey]*documentPatchCoalescer{}
+		liveDocumentCoalescers.byServer[s] = byKey
+	}
+	byKey[key] = c
+}
+
+func unregisterLiveDocumentCoalescer(s *server, key document.MessageKey, c *documentPatchCoalescer) {
+	if s == nil {
+		return
+	}
+	liveDocumentCoalescers.Lock()
+	defer liveDocumentCoalescers.Unlock()
+	byKey, ok := liveDocumentCoalescers.byServer[s]
+	if !ok {
+		return
+	}
+	registered, ok := byKey[key]
+	if !ok || registered != c {
+		return
+	}
+	delete(byKey, key)
+	if len(byKey) == 0 {
+		delete(liveDocumentCoalescers.byServer, s)
+	}
+}
+
+func lookupLiveDocumentCoalescer(s *server, key document.MessageKey) *documentPatchCoalescer {
+	if s == nil {
+		return nil
+	}
+	liveDocumentCoalescers.Lock()
+	defer liveDocumentCoalescers.Unlock()
+	return liveDocumentCoalescers.byServer[s][key]
+}
+
 func (s *server) documentWireSnapshot(ctx context.Context, threadID, itemID string) (rpc.DocumentSnapshot, error) {
 	key := document.MessageKey{Thread: threadID, Item: itemID}
 	live, hasLive, liveErr := s.liveWireSnapshot(key)
 	if liveErr != nil {
 		return rpc.DocumentSnapshot{}, liveErr
 	}
+	// Live revisions are renumbered by the coalescer while ReplayFinal carries parser revisions, so a journal entry becoming visible must not override a live coalescer snapshot.
+	if hasLive && live.ThreadID == threadID && live.ItemID == itemID {
+		return live, nil
+	}
 	text, found, err := s.completedMessageTextIfPresent(ctx, threadID, itemID)
 	if err != nil {
 		return rpc.DocumentSnapshot{}, err
 	}
 	if !found {
-		if hasLive {
-			return live, nil
-		}
 		return rpc.DocumentSnapshot{}, invalidParams("document: unknown item " + itemID)
 	}
 	return replayedWireSnapshot(key, itemID, text)
 }
 
 func (s *server) liveWireSnapshot(key document.MessageKey) (rpc.DocumentSnapshot, bool, error) {
+	if c := lookupLiveDocumentCoalescer(s, key); c != nil {
+		wire, ok, err := c.snapshotWire()
+		switch {
+		case err != nil:
+			return rpc.DocumentSnapshot{}, false, internalError(err)
+		case ok:
+			return wire, true, nil
+		}
+	}
+	return s.hostWireSnapshot(key)
+}
+
+func (s *server) hostWireSnapshot(key document.MessageKey) (rpc.DocumentSnapshot, bool, error) {
 	docs := s.host.Documents()
 	if docs == nil {
 		return rpc.DocumentSnapshot{}, false, nil
@@ -366,6 +475,147 @@ func (s *server) completedMessageTextIfPresent(ctx context.Context, threadID, it
 
 func documentTransaction(generation string, revision uint64) string {
 	return generation + ":" + strconv.FormatUint(revision, 10)
+}
+
+const (
+	documentSnapshotPinTTL        = 5 * time.Minute
+	documentSnapshotPinMaxEntries = 16
+	documentSnapshotPinMaxBytes   = rpc.DocumentTransactionLimit
+)
+
+type documentItemKey struct {
+	threadID string
+	itemID   string
+}
+
+type documentSnapshotPinKey struct {
+	threadID    string
+	itemID      string
+	transaction string
+}
+
+type documentSnapshotPin struct {
+	template  rpc.DocumentFragment
+	raw       []byte
+	expiresAt time.Time
+	order     uint64
+}
+
+// documentSnapshotPinStore retains marshaled snapshots for in-flight
+// fragment fetches so every fragment of one transaction carries identical
+// bytes even if the live revision advances between requests. Retention is
+// bounded by entry count, total bytes, and TTL. The last fragment served, a
+// replacement snapshot for the same thread and item, and server shutdown
+// (via clear) all release pins early.
+type documentSnapshotPinStore struct {
+	mu     sync.Mutex
+	pins   map[documentSnapshotPinKey]documentSnapshotPin
+	byItem map[documentItemKey]documentSnapshotPinKey
+	bytes  int
+	seq    uint64
+}
+
+func (st *documentSnapshotPinStore) put(threadID, itemID string, template rpc.DocumentFragment, raw []byte, now time.Time) {
+	if len(raw) == 0 || len(raw) > documentSnapshotPinMaxBytes {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.pins == nil {
+		st.pins = map[documentSnapshotPinKey]documentSnapshotPin{}
+		st.byItem = map[documentItemKey]documentSnapshotPinKey{}
+	}
+	st.evictExpiredLocked(now)
+	item := documentItemKey{threadID: threadID, itemID: itemID}
+	if old, ok := st.byItem[item]; ok {
+		st.deleteLocked(old)
+	}
+	for len(st.pins) >= documentSnapshotPinMaxEntries || st.bytes+len(raw) > documentSnapshotPinMaxBytes {
+		if !st.evictOldestLocked() {
+			break
+		}
+	}
+	key := documentSnapshotPinKey{threadID: threadID, itemID: itemID, transaction: template.Transaction}
+	st.seq++
+	st.pins[key] = documentSnapshotPin{template: template, raw: raw, expiresAt: now.Add(documentSnapshotPinTTL), order: st.seq}
+	st.byItem[item] = key
+	st.bytes += len(raw)
+}
+
+func (st *documentSnapshotPinStore) get(key documentSnapshotPinKey, now time.Time) (documentSnapshotPin, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	pin, ok := st.pins[key]
+	if !ok {
+		return documentSnapshotPin{}, false
+	}
+	if !now.Before(pin.expiresAt) {
+		st.deleteLocked(key)
+		return documentSnapshotPin{}, false
+	}
+	st.seq++
+	pin.order = st.seq
+	st.pins[key] = pin
+	return pin, true
+}
+
+func (st *documentSnapshotPinStore) done(key documentSnapshotPinKey) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.deleteLocked(key)
+}
+
+func (st *documentSnapshotPinStore) dropItem(threadID, itemID string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if old, ok := st.byItem[documentItemKey{threadID: threadID, itemID: itemID}]; ok {
+		st.deleteLocked(old)
+	}
+}
+
+func (st *documentSnapshotPinStore) clear() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.pins = nil
+	st.byItem = nil
+	st.bytes = 0
+}
+
+func (st *documentSnapshotPinStore) deleteLocked(key documentSnapshotPinKey) {
+	pin, ok := st.pins[key]
+	if !ok {
+		return
+	}
+	delete(st.pins, key)
+	st.bytes -= len(pin.raw)
+	item := documentItemKey{threadID: key.threadID, itemID: key.itemID}
+	if st.byItem[item] == key {
+		delete(st.byItem, item)
+	}
+}
+
+func (st *documentSnapshotPinStore) evictExpiredLocked(now time.Time) {
+	for key, pin := range st.pins {
+		if !now.Before(pin.expiresAt) {
+			st.deleteLocked(key)
+		}
+	}
+}
+
+func (st *documentSnapshotPinStore) evictOldestLocked() bool {
+	var oldestKey documentSnapshotPinKey
+	var oldestOrder uint64
+	found := false
+	for key, pin := range st.pins {
+		if !found || pin.order < oldestOrder {
+			oldestKey, oldestOrder, found = key, pin.order, true
+		}
+	}
+	if !found {
+		return false
+	}
+	st.deleteLocked(oldestKey)
+	return true
 }
 
 type documentFragmentTemplateParams struct {
@@ -509,6 +759,7 @@ func (l liveSink) seedDocument(itemID string) {
 	coalescer.mu.Lock()
 	coalescer.initial = snap
 	coalescer.mu.Unlock()
+	registerLiveDocumentCoalescer(l.s, key, coalescer)
 	stop := func() {
 		stopWatch()
 		coalescer.close()
@@ -564,13 +815,14 @@ func (l liveSink) watchDocument(docs *document.Service, itemID string) (func(), 
 		if convErr != nil {
 			return convErr
 		}
-		coalescer.setRevision(wire.Revision)
+		coalescer.syncSnapshot(snap)
 		template := documentFragmentTemplate(documentFragmentTemplateParams{threadID: wire.ThreadID, itemID: wire.ItemID, generation: wire.Generation, dialectRevision: wire.DialectRevision, method: rpc.MethodDocumentSnapshot, revision: wire.Revision})
 		return l.s.sendDocumentWire(rpc.MethodDocumentSnapshot, wire, template)
 	}, coalescer.accept)
 	if err != nil {
 		return nil, err
 	}
+	registerLiveDocumentCoalescer(l.s, key, coalescer)
 	return func() {
 		stopWatch()
 		coalescer.close()
@@ -586,6 +838,7 @@ type documentPatchCoalescer struct {
 	itemID       string
 	mu           sync.Mutex
 	lastRevision uint64
+	view         document.Snapshot
 	lastSent     time.Time
 	pending      *marksani.Patch
 	timer        *time.Timer
@@ -595,14 +848,61 @@ type documentPatchCoalescer struct {
 	initialSent  bool
 }
 
-func (c *documentPatchCoalescer) setRevision(revision uint64) {
+func (c *documentPatchCoalescer) syncSnapshot(snap document.Snapshot) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.stopped {
 		return
 	}
-	c.lastRevision = revision
+	c.view = snap
+	c.lastRevision = snap.Revision
 	c.stopPendingLocked()
+}
+
+func (c *documentPatchCoalescer) snapshotWire() (rpc.DocumentSnapshot, bool, error) {
+	c.mu.Lock()
+	if c.stopped {
+		c.mu.Unlock()
+		return rpc.DocumentSnapshot{}, false, nil
+	}
+	snap := c.emittedViewLocked()
+	source, err := c.source()
+	c.mu.Unlock()
+	if err != nil {
+		return rpc.DocumentSnapshot{}, false, err
+	}
+	wire, err := documentSnapshotFromDocument(snap, source)
+	if err != nil {
+		return rpc.DocumentSnapshot{}, false, err
+	}
+	return wire, true, nil
+}
+
+func (c *documentPatchCoalescer) emittedViewLocked() document.Snapshot {
+	var snap document.Snapshot
+	if c.initialSent {
+		snap = c.view
+	} else {
+		snap, _ = foldBufferedPatches(c.initial, c.buffered)
+	}
+	snap.Sealed = slices.Clone(snap.Sealed)
+	snap.Tail = slices.Clone(snap.Tail)
+	return snap
+}
+
+func foldBufferedPatches(snap document.Snapshot, buffered []marksani.Patch) (document.Snapshot, *marksani.Patch) {
+	snap.Sealed = slices.Clone(snap.Sealed)
+	for _, patch := range buffered {
+		if patch.Final {
+			finalPatch := patch
+			return snap, &finalPatch
+		}
+		snap.Sealed = append(snap.Sealed, patch.Sealed...)
+		snap.Tail = patch.Tail
+		snap.Revision = patch.Revision
+		snap.Through = patch.Through
+	}
+	return snap, nil
 }
 
 func (c *documentPatchCoalescer) sendInitial() error {
@@ -611,22 +911,11 @@ func (c *documentPatchCoalescer) sendInitial() error {
 	if c.stopped || c.initialSent {
 		return nil
 	}
-	snap := c.initial
-	var heldFinal *marksani.Patch
-	for _, patch := range c.buffered {
-		if patch.Final {
-			finalPatch := patch
-			heldFinal = &finalPatch
-			break
-		}
-		snap.Sealed = append(snap.Sealed, patch.Sealed...)
-		snap.Tail = patch.Tail
-		snap.Revision = patch.Revision
-		snap.Through = patch.Through
-	}
+	snap, heldFinal := foldBufferedPatches(c.initial, c.buffered)
 	c.buffered = nil
 	c.initialSent = true
 	c.lastRevision = snap.Revision
+	c.view = snap
 	c.stopPendingLocked()
 	source, err := c.source()
 	if err != nil {
@@ -704,6 +993,7 @@ func (c *documentPatchCoalescer) ensureTimerLocked() {
 func (c *documentPatchCoalescer) emitLocked(patch marksani.Patch) error {
 	patch.Base = c.lastRevision
 	patch.Revision = c.lastRevision + 1
+	sealed, tail, through, final := patch.Sealed, patch.Tail, patch.Through, patch.Final
 	if source, err := c.source(); err == nil {
 		patch = document.ProjectPatch(patch, source)
 	}
@@ -716,6 +1006,11 @@ func (c *documentPatchCoalescer) emitLocked(patch marksani.Patch) error {
 		return err
 	}
 	c.lastRevision = patch.Revision
+	c.view.Sealed = append(c.view.Sealed, sealed...)
+	c.view.Tail = tail
+	c.view.Revision = patch.Revision
+	c.view.Through = through
+	c.view.Final = final
 	c.lastSent = time.Now()
 	return nil
 }
@@ -737,12 +1032,14 @@ func (c *documentPatchCoalescer) flush() {
 
 func (c *documentPatchCoalescer) close() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.stopped {
+		c.mu.Unlock()
 		return
 	}
 	c.stopped = true
 	c.stopPendingLocked()
+	c.mu.Unlock()
+	unregisterLiveDocumentCoalescer(c.s, document.MessageKey{Thread: c.threadID, Item: c.itemID}, c)
 }
 
 func (c *documentPatchCoalescer) stopPendingLocked() {

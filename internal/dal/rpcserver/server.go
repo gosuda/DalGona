@@ -109,6 +109,7 @@ type server struct {
 	terminalMu    sync.Mutex
 	quotasOnce    sync.Once
 	quotas        *auth.QuotaFetcher
+	docPins       documentSnapshotPinStore
 }
 
 type watch struct {
@@ -199,6 +200,7 @@ func (s *server) shutdown() {
 		host.releaseOwnedWorkspaces(s)
 	}
 	s.workspace.closeAll()
+	s.docPins.clear()
 }
 
 func (s *server) handle(ctx context.Context, name string, params jsontext.Value) (jsontext.Value, error) {

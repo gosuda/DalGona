@@ -21,6 +21,8 @@ type DocumentReplica struct {
 	Tail            []marksani.Block
 }
 
+type documentKey struct{ thread, item string }
+
 type replicaState struct {
 	threadID string
 	dialect  int
@@ -44,29 +46,29 @@ func (s *replicaState) view(item string) *DocumentReplica {
 	}
 }
 
-func (ep *endpointState) replica(item string) *replicaState {
+func (ep *endpointState) replica(thread, item string) *replicaState {
 	if ep.documents == nil {
-		ep.documents = map[string]*replicaState{}
+		ep.documents = map[documentKey]*replicaState{}
 	}
-	st := ep.documents[item]
+	st := ep.documents[documentKey{thread: thread, item: item}]
 	if st == nil {
 		st = &replicaState{}
-		ep.documents[item] = st
+		ep.documents[documentKey{thread: thread, item: item}] = st
 	}
 	return st
 }
 
 func (ep *endpointState) documentViews(thread string) map[string]*DocumentReplica {
 	var out map[string]*DocumentReplica
-	for item, st := range ep.documents {
-		if st.threadID != thread {
+	for key, st := range ep.documents {
+		if key.thread != thread {
 			continue
 		}
-		if view := st.view(item); view != nil {
+		if view := st.view(key.item); view != nil {
 			if out == nil {
 				out = map[string]*DocumentReplica{}
 			}
-			out[item] = view
+			out[key.item] = view
 		}
 	}
 	return out
@@ -98,7 +100,7 @@ func (m *machine) applyDocumentPatch(ep *endpointState, patch rpc.DocumentPatch)
 	if !validDocumentHeader(patch.SchemaVersion, patch.DialectRevision, patch.Generation, patch.ItemID) {
 		return
 	}
-	st := ep.replica(patch.ItemID)
+	st := ep.replica(patch.ThreadID, patch.ItemID)
 	if st.revision == 0 {
 		if patch.Base != 0 || patch.Revision != 1 {
 			m.requestDocument(ep, patch.ThreadID, patch.ItemID)
@@ -120,7 +122,7 @@ func (m *machine) applyDocumentSnapshot(ep *endpointState, snap rpc.DocumentSnap
 	if !validDocumentHeader(snap.SchemaVersion, snap.DialectRevision, snap.Generation, snap.ItemID) {
 		return
 	}
-	st := ep.replica(snap.ItemID)
+	st := ep.replica(snap.ThreadID, snap.ItemID)
 	if st.revision > 0 && (snap.Revision < st.revision || snap.Revision == st.revision && snap.Through == st.through) {
 		return
 	}
@@ -132,7 +134,7 @@ func (m *machine) applyDocumentSnapshot(ep *endpointState, snap rpc.DocumentSnap
 }
 
 func (m *machine) applyDocumentFragment(ep *endpointState, frag rpc.DocumentFragment) {
-	st := ep.replica(frag.ItemID)
+	st := ep.replica(frag.ThreadID, frag.ItemID)
 	if st.threadID == "" {
 		st.threadID = frag.ThreadID
 	}
@@ -166,7 +168,7 @@ func (m *machine) requestDocument(ep *endpointState, thread, item string) {
 	if !ep.live || thread == "" || item == "" {
 		return
 	}
-	st := ep.replica(item)
+	st := ep.replica(thread, item)
 	if st.fetching {
 		return
 	}
@@ -194,7 +196,7 @@ func (c documentCall) resume(m *machine, r resultMsg) {
 		}
 		return
 	}
-	st := ep.replica(c.item)
+	st := ep.replica(c.thread, c.item)
 	if r.err != nil {
 		resetReplicaFetch(st)
 		return
@@ -224,7 +226,7 @@ func (c documentCall) stopStale(ep *endpointState) {
 	if ep.documents == nil {
 		return
 	}
-	resetReplicaFetch(ep.documents[c.item])
+	resetReplicaFetch(ep.documents[documentKey{thread: c.thread, item: c.item}])
 }
 
 func (c documentCall) resumeFragment(m *machine, ep *endpointState, st *replicaState, frag *rpc.DocumentFragment) {

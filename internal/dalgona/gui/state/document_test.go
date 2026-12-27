@@ -1,0 +1,189 @@
+package state
+
+import (
+	"encoding/json/jsontext"
+	"strconv"
+	"testing"
+
+	"github.com/gosuda/marksani"
+
+	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/client"
+)
+
+const (
+	docParentThread = "parent-thread"
+	docForkThread   = "fork-thread"
+	docItem         = "item-1"
+)
+
+func docBlock(text string, start int) rpc.DocumentBlock {
+	end := start + len(text)
+	return rpc.DocumentBlock{
+		ID: docItem + "#" + strconv.Itoa(start), Kind: "paragraph", Span: rpc.DocumentSpan{Start: start, End: end},
+		Runs: []rpc.DocumentRun{{Kind: "text", Span: rpc.DocumentSpan{Start: start, End: end}, Text: text, Grade: "exact"}},
+	}
+}
+
+func docSnapshot(thread string, revision uint64, through int, text string) rpc.DocumentSnapshot {
+	return rpc.DocumentSnapshot{
+		SchemaVersion: rpc.DocumentSchemaVersion, ThreadID: thread, ItemID: docItem, Generation: docItem,
+		DialectRevision: marksani.DialectRevision, Revision: revision, Through: through,
+		Sealed: []rpc.DocumentBlock{docBlock(text, 0)},
+	}
+}
+
+func docPatch(thread string, base uint64, through int, text string, start int) rpc.DocumentPatch {
+	return rpc.DocumentPatch{
+		SchemaVersion: rpc.DocumentSchemaVersion, ThreadID: thread, ItemID: docItem, Generation: docItem,
+		DialectRevision: marksani.DialectRevision, Base: base, Revision: base + 1, Through: through,
+		Sealed: []rpc.DocumentBlock{docBlock(text, start)},
+	}
+}
+
+func docMachine(t *testing.T) (*machine, *endpointState) {
+	t.Helper()
+	m := newMachine()
+	ep := m.endpoint(client.EndpointID("ep1"))
+	ep.live = true
+	ep.phase = client.PhaseConnected
+	ep.link = client.Link{Endpoint: ep.id}
+	for _, thread := range []string{docParentThread, docForkThread} {
+		key := ThreadKey{Endpoint: ep.id, Thread: thread}
+		ep.threads[thread] = &threadState{key: key}
+	}
+	return m, ep
+}
+
+func docView(t *testing.T, ep *endpointState, thread string) *DocumentReplica {
+	t.Helper()
+	view := ep.documentViews(thread)[docItem]
+	if view == nil {
+		t.Fatalf("no document view for thread %q item %q", thread, docItem)
+	}
+	return view
+}
+
+func sealedTexts(view *DocumentReplica) []string {
+	out := make([]string, 0, len(view.Sealed))
+	for _, block := range view.Sealed {
+		text := ""
+		for _, run := range block.Runs {
+			text += run.Text
+		}
+		out = append(out, text)
+	}
+	return out
+}
+
+func expectSealed(t *testing.T, ep *endpointState, thread string, revision uint64, want []string) {
+	t.Helper()
+	view := docView(t, ep, thread)
+	if view.ThreadID != thread || view.Revision != revision {
+		t.Fatalf("thread %q view = thread %q revision %d, want revision %d", thread, view.ThreadID, view.Revision, revision)
+	}
+	got := sealedTexts(view)
+	if len(got) != len(want) {
+		t.Fatalf("thread %q sealed = %q, want %q", thread, got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("thread %q sealed = %q, want %q", thread, got, want)
+		}
+	}
+}
+
+func TestDocumentReplicasKeepEqualRevisionAndThroughPerThread(t *testing.T) {
+	m, ep := docMachine(t)
+	m.applyDocumentSnapshot(ep, docSnapshot(docParentThread, 3, 6, "parent"))
+	expectSealed(t, ep, docParentThread, 3, []string{"parent"})
+
+	m.applyDocumentSnapshot(ep, docSnapshot(docForkThread, 3, 6, "forkxx"))
+	expectSealed(t, ep, docForkThread, 3, []string{"forkxx"})
+	expectSealed(t, ep, docParentThread, 3, []string{"parent"})
+
+	m.applyDocumentPatch(ep, docPatch(docForkThread, 3, 12, "fork2!", 6))
+	expectSealed(t, ep, docForkThread, 4, []string{"forkxx", "fork2!"})
+	expectSealed(t, ep, docParentThread, 3, []string{"parent"})
+}
+
+func TestDocumentFragmentsAssemblePerThread(t *testing.T) {
+	m, ep := docMachine(t)
+	parentPayload, err := rpc.Marshal(docPatch(docParentThread, 0, 6, "parent", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forkPayload, err := rpc.Marshal(docPatch(docForkThread, 0, 6, "forkxx", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	frag := func(thread string, index int, payload []byte) rpc.DocumentFragment {
+		mid := len(payload) / 2
+		var chunk []byte
+		switch index {
+		case 0:
+			chunk = payload[:mid]
+		default:
+			chunk = payload[mid:]
+		}
+		return rpc.DocumentFragment{
+			SchemaVersion: rpc.DocumentSchemaVersion, ThreadID: thread, ItemID: docItem, Generation: docItem,
+			DialectRevision: marksani.DialectRevision, Transaction: docItem + ":1", Method: rpc.MethodDocumentPatch,
+			Index: index, Count: 2, Total: len(payload), Payload: chunk,
+		}
+	}
+	m.applyDocumentFragment(ep, frag(docParentThread, 0, parentPayload))
+	m.applyDocumentFragment(ep, frag(docForkThread, 0, forkPayload))
+	m.applyDocumentFragment(ep, frag(docParentThread, 1, parentPayload))
+	expectSealed(t, ep, docParentThread, 1, []string{"parent"})
+	if view := ep.documentViews(docForkThread)[docItem]; view != nil {
+		t.Fatalf("fork view appeared before its final fragment: %+v", view)
+	}
+	m.applyDocumentFragment(ep, frag(docForkThread, 1, forkPayload))
+	expectSealed(t, ep, docForkThread, 1, []string{"forkxx"})
+	expectSealed(t, ep, docParentThread, 1, []string{"parent"})
+}
+
+func TestDocumentFetchInFlightForParentDoesNotSuppressFork(t *testing.T) {
+	m, ep := docMachine(t)
+	key := func(thread string) ThreadKey { return ThreadKey{Endpoint: ep.id, Thread: thread} }
+	FetchDocument{Thread: key(docParentThread), Item: docItem}.apply(m)
+	FetchDocument{Thread: key(docForkThread), Item: docItem}.apply(m)
+	FetchDocument{Thread: key(docParentThread), Item: docItem}.apply(m)
+
+	var threads []string
+	for _, effect := range m.takeEffects() {
+		call, ok := effect.(callEffect)
+		if !ok {
+			t.Fatalf("effect = %T, want callEffect", effect)
+		}
+		if call.method != rpc.MethodDocumentSnapshot {
+			t.Fatalf("call method = %q, want %q", call.method, rpc.MethodDocumentSnapshot)
+		}
+		params, ok := call.params.(rpc.DocumentSnapshotParams)
+		if !ok {
+			t.Fatalf("call params = %T, want DocumentSnapshotParams", call.params)
+		}
+		threads = append(threads, params.ThreadID)
+	}
+	if len(threads) != 2 || threads[0] != docParentThread || threads[1] != docForkThread {
+		t.Fatalf("snapshot fetch threads = %q, want [%q %q]", threads, docParentThread, docForkThread)
+	}
+}
+
+func TestLateSnapshotForParentDoesNotEnterFork(t *testing.T) {
+	m, ep := docMachine(t)
+	m.applyDocumentSnapshot(ep, docSnapshot(docParentThread, 3, 6, "parent"))
+	m.applyDocumentSnapshot(ep, docSnapshot(docForkThread, 3, 6, "forkxx"))
+	m.applyDocumentPatch(ep, docPatch(docForkThread, 3, 12, "fork2!", 6))
+
+	late, err := rpc.Marshal(docSnapshot(docParentThread, 5, 6, "latep!"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := documentCall{link: ep.link, thread: docParentThread, item: docItem}
+	call.resume(m, resultMsg{endpoint: ep.id, raw: jsontext.Value(late)})
+
+	expectSealed(t, ep, docParentThread, 5, []string{"latep!"})
+	expectSealed(t, ep, docForkThread, 4, []string{"forkxx", "fork2!"})
+}

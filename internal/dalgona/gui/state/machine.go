@@ -72,7 +72,7 @@ type endpointState struct {
 	attach     attachment
 	lane       laneState
 	shared     sharedState
-	documents  map[string]*replicaState
+	documents  map[documentKey]*replicaState
 	version    uint64
 }
 
@@ -146,7 +146,7 @@ func (m *machine) endpoint(id client.EndpointID) *endpointState {
 	if ep, ok := m.endpoints[id]; ok {
 		return ep
 	}
-	ep := &endpointState{id: id, threads: map[string]*threadState{}, responders: map[string]*responder{}, documents: map[string]*replicaState{}}
+	ep := &endpointState{id: id, threads: map[string]*threadState{}, responders: map[string]*responder{}, documents: map[documentKey]*replicaState{}}
 	m.endpoints[id] = ep
 	return ep
 }
