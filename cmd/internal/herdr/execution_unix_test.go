@@ -130,7 +130,7 @@ func testFIFOSurvivingWriterControl(t *testing.T) {
 		_, _ = writer.WriteString("survived\n")
 		_ = writer.Close()
 	}()
-	obs, err := readFIFOUntilEOF(t, reader, 500*time.Millisecond)
+	obs, err := readFIFOUntilEOF(t, reader, fifoAssertWindow)
 	if err != nil || string(obs.data) != "survived\n" {
 		t.Fatalf("surviving writer control: bytes=%q revents=%#x err=%v", obs.data, obs.revents, err)
 	}
@@ -195,10 +195,7 @@ func testFIFOInterruptedReadAndPollControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() {
-		time.Sleep(40 * time.Millisecond)
-		_ = writer.Close()
-	}()
+	t.Cleanup(func() { _ = writer.Close() })
 	var readCalls, pollCalls int
 	hooks := fifoHooks{
 		read: func(fd int, buf []byte) (int, error) {
@@ -211,14 +208,14 @@ func testFIFOInterruptedReadAndPollControl(t *testing.T) {
 		poll: func(fds []unix.PollFd, ms int) (int, error) {
 			pollCalls++
 			if pollCalls == 1 {
-				time.Sleep(15 * time.Millisecond)
+				_ = writer.Close()
 				return 0, unix.EINTR
 			}
 			return unix.Poll(fds, ms)
 		},
 	}
-	obs, err := readFIFOWithHooks(t, reader, 600*time.Millisecond, hooks)
-	if err != nil || !obs.cleanEOF || len(obs.data) != 0 || pollCalls < 1 {
+	obs, err := readFIFOWithHooks(t, reader, fifoAssertWindow, hooks)
+	if err != nil || !obs.cleanEOF || len(obs.data) != 0 || pollCalls < 2 {
 		t.Fatalf("EINTR control: bytes=%q cleanEOF=%t polls=%d err=%v", obs.data, obs.cleanEOF, pollCalls, err)
 	}
 }
