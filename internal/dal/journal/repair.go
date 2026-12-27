@@ -502,10 +502,8 @@ func makeTailLine(item streamedLine, lineOff int64) tailLine {
 	if !item.overlong {
 		raw = slices.Clone(item.raw)
 	}
-	return tailLine{raw: raw, lineOff: lineOff, complete: item.hadNL, overlong: overlongFlag(item)}
+	return tailLine{raw: raw, lineOff: lineOff, complete: item.hadNL, overlong: item.overlong}
 }
-
-func overlongFlag(item streamedLine) bool { return item.overlong }
 
 func readerAtEOF(reader *bufio.Reader, sawEOF bool) (bool, error) {
 	if sawEOF {

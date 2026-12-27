@@ -125,13 +125,14 @@ type Tool interface {
 }
 
 type FileChange struct {
-	Path    string      `json:"path"`
-	PreSHA  string      `json:"pre_sha"`
-	PostSHA string      `json:"post_sha"`
-	PreBlob string      `json:"pre_blob,omitempty"`
-	PreMode fs.FileMode `json:"-"`
-	Pre     []byte      `json:"-"`
-	Post    []byte      `json:"-"`
+	Path         string      `json:"path"`
+	PreSHA       string      `json:"pre_sha"`
+	PostSHA      string      `json:"post_sha"`
+	PreBlob      string      `json:"pre_blob,omitempty"`
+	Pre          []byte      `json:"-"`
+	Post         []byte      `json:"-"`
+	PreMode      fs.FileMode `json:"-"`
+	PreModeKnown bool        `json:"-"`
 }
 
 type Plan struct {
