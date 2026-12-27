@@ -403,6 +403,7 @@ Draft bodies live in separate private files, with 1 MiB per draft and 16 MiB com
 Draft persistence keys include the stable window identifier, `EndpointID`, and draft identifier.
 Restoring two windows cannot overwrite either window's draft for the same endpoint and thread.
 Draft attachment blobs use a separate 64 MiB combined budget and content digests.
+Reusing an existing attachment blob MUST verify its bytes against that digest before the manifest commits.
 A source file can remain referenced only while its identity and digest still match.
 
 At a persistence limit, editing continues in memory with an explicit unsaved indicator.

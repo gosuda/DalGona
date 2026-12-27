@@ -81,24 +81,25 @@ type attachment struct {
 }
 
 type threadState struct {
-	key          ThreadKey
-	interest     map[WindowID]int
-	subscribedAt time.Time
-	childSince   map[string]time.Time
-	cut          threadCut
-	proj         *projection
-	opening      uint64
-	refresh      bool
-	paging       uint64
-	queue        []envelope
-	fetching     uint64
-	err          error
-	pageErr      error
-	missing      bool
-	starting     string
-	sandbox      uint64
-	pages        pageStore
-	version      uint64
+	key             ThreadKey
+	interest        map[WindowID]int
+	subscribedAt    time.Time
+	childSince      map[string]time.Time
+	cut             threadCut
+	proj            *projection
+	opening         uint64
+	refresh         bool
+	paging          uint64
+	queue           []envelope
+	fetching        uint64
+	err             error
+	pageErr         error
+	missing         bool
+	awaitingOutcome bool
+	starting        string
+	sandbox         uint64
+	pages           pageStore
+	version         uint64
 }
 
 func newMachine() *machine {

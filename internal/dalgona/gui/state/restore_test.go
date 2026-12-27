@@ -72,6 +72,32 @@ func sameWindows(a, b []WindowView) bool {
 	return slices.EqualFunc(a, b, func(x, y WindowView) bool { return x.ID == y.ID && slices.Equal(x.Threads, y.Threads) })
 }
 
+func TestSameLengthBlobCorruptionIsRepairedBeforeSaveAcknowledgment(t *testing.T) {
+	dir := t.TempDir()
+	payload := "12345678"
+	synctest.Test(t, func(t *testing.T) {
+		runOwner(t, dir, func(t *testing.T, p *fakePort) {
+			attachment := Attachment{ID: "a", Kind: AttachmentText, Name: "note.txt", Text: payload}
+			p.owner.Submit(PutDraft{Key: localDraft, Draft: Draft{Text: "first", Attachments: []Attachment{attachment}, Revision: 1}})
+			settled(p)
+			name := blobFile([]byte(payload))
+			mustWrite(t, filepath.Join(dir, name), "87654321")
+			p.owner.Submit(PutDraft{Key: localDraft, Draft: Draft{Text: "edited", Attachments: []Attachment{attachment}, Revision: 2}})
+			v := settled(p)
+			if v.Unsaved(localDraft) {
+				t.Fatal("edited draft remained unsaved after its save was acknowledged")
+			}
+			if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != payload {
+				t.Fatalf("blob after save = %q (%v), want original payload %q", got, err, payload)
+			}
+		})
+	})
+	v, _ := restoredView(t, dir)
+	if got := v.Draft(localDraft); got.Text != "edited" || len(got.Attachments) != 1 || got.Attachments[0].Text != payload {
+		t.Fatalf("restored draft = %+v, want edited text and original attachment payload", got)
+	}
+}
+
 func TestRestoreRecreatesWindowsAndDraftsWithoutSendingAnything(t *testing.T) {
 	dir := t.TempDir()
 	saveSession(t, dir)

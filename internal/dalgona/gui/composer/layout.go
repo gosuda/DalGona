@@ -179,29 +179,39 @@ func (d *Dock) metadata(env frame, look dockLook) layout.Widget {
 			if keywords == "" && !unsaved {
 				return chrome.PaintText(gtx, look.shaper, st, help)
 			}
-			var children []layout.FlexChild
-			addPart := func(txt string, style chrome.TextStyle) {
-				if txt == "" {
-					return
-				}
-				if len(children) > 0 {
-					children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(theme.Space3)}.Layout))
-				}
-				children = append(children, layout.Rigid(d.textPart(env, txt, style)))
-			}
-			if unsaved {
-				addPart(labelUnsaved, warn)
-			}
-			if help == helpIdle && keywords != "" {
-				addPart(keywords, st)
-				addPart(help, st)
-			} else {
-				addPart(help, st)
-				addPart(keywords, st)
-			}
+			children := d.metadataChildren(env, help, keywords, unsaved, metadataStyles{normal: st, warning: warn})
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx, children...)
 		})
 	}
+}
+
+type metadataStyles struct {
+	normal  chrome.TextStyle
+	warning chrome.TextStyle
+}
+
+func (d *Dock) metadataChildren(env frame, help, keywords string, unsaved bool, styles metadataStyles) []layout.FlexChild {
+	var children []layout.FlexChild
+	addPart := func(txt string, style chrome.TextStyle) {
+		if txt == "" {
+			return
+		}
+		if len(children) > 0 {
+			children = append(children, layout.Rigid(layout.Spacer{Width: unit.Dp(theme.Space3)}.Layout))
+		}
+		children = append(children, layout.Rigid(d.textPart(env, txt, style)))
+	}
+	if unsaved {
+		addPart(labelUnsaved, styles.warning)
+	}
+	if help == helpIdle && keywords != "" {
+		addPart(keywords, styles.normal)
+		addPart(help, styles.normal)
+		return children
+	}
+	addPart(help, styles.normal)
+	addPart(keywords, styles.normal)
+	return children
 }
 
 func (d *Dock) composerCard(gtx layout.Context, env frame, look dockLook) layout.Dimensions {

@@ -259,6 +259,7 @@ func (m *machine) installSnapshotProjection(ep *endpointState, ts *threadState, 
 	m.meta[ts.key] = meta
 	previous := ts.proj
 	ts.proj, ts.queue, ts.fetching, ts.paging, ts.err, ts.pageErr, ts.missing = newProjection(snap, cut), nil, 0, 0, nil, nil, false
+	ts.awaitingOutcome = snap.ActiveTurnID == "" && len(snap.Thread.Turns) == 0
 	if snapshotNeedsHold(snap) {
 		m.holdFollowUps(ts.key)
 	}
@@ -293,7 +294,9 @@ func (m *machine) establish(ep *endpointState, ts *threadState, result resultMsg
 	m.loadPage(ep, ts)
 	m.loadDetails(ep, ts)
 	m.emit(timerEffect{after: leaseInterval, fire: leaseMsg{thread: ts.key, history: snap.HistoryID}})
-	m.progress(ep, ts)
+	if !ts.awaitingOutcome {
+		m.progress(ep, ts)
+	}
 	return nil
 }
 
@@ -322,11 +325,36 @@ func (c pageCall) resume(m *machine, r resultMsg) {
 		ts.pageErr = r.err
 		return
 	}
-	page, err := decode[rpc.HistoryPage](r.raw)
-	if err == nil {
-		err = ts.proj.mergePage(page)
+	ts.pageErr = mergeHistoryPage(ts.proj, r.raw)
+	if ts.pageErr == nil {
+		m.finishPendingOutcome(ep, ts)
 	}
-	ts.pageErr = err
+}
+
+func mergeHistoryPage(p *projection, raw jsontext.Value) error {
+	page, err := decode[rpc.HistoryPage](raw)
+	if err != nil {
+		return err
+	}
+	return p.mergePage(page)
+}
+
+func (m *machine) finishPendingOutcome(ep *endpointState, ts *threadState) {
+	if !ts.awaitingOutcome || len(ts.proj.turns) == 0 && !ts.proj.complete {
+		return
+	}
+	ts.awaitingOutcome = false
+	if projectionNeedsHold(ts.proj) {
+		m.holdFollowUps(ts.key)
+	}
+	m.progress(ep, ts)
+}
+
+func projectionNeedsHold(p *projection) bool {
+	if len(p.turns) == 0 {
+		return false
+	}
+	return p.turns[len(p.turns)-1].meta.Status != "completed"
 }
 
 func expired(err error) bool {

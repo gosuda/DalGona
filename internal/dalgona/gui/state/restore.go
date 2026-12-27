@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
@@ -434,6 +435,20 @@ type stagedBlob struct {
 	data []byte
 }
 
+type stagedDraft struct {
+	draft savedDraft
+	blobs []stagedBlob
+	bytes int64
+	fits  bool
+}
+
+type draftWriteContext struct {
+	dir     string
+	written map[string]draftDigest
+	plan    *draftWritePlan
+	saved   *manifest
+}
+
 func writeDrafts(dir string, drafts map[DraftKey]Draft, written map[string]draftDigest, saved *manifest) (draftWritePlan, error) {
 	plan := draftWritePlan{
 		committed: map[DraftKey]uint64{},
@@ -441,49 +456,50 @@ func writeDrafts(dir string, drafts map[DraftKey]Draft, written map[string]draft
 		draftLeft: draftBudget,
 		blobLeft:  attachmentBudget,
 	}
+	ctx := draftWriteContext{dir: dir, written: written, plan: &plan, saved: saved}
 	for _, key := range slices.SortedFunc(maps.Keys(drafts), compareDraftKeys) {
 		if len(saved.Drafts) == draftRefLimit {
 			continue
 		}
-		if err := persistSingleDraft(dir, key, drafts[key], written, &plan, saved); err != nil {
+		if err := persistSingleDraft(&ctx, key, drafts[key]); err != nil {
 			return plan, err
 		}
 	}
 	return plan, nil
 }
 
-func persistSingleDraft(dir string, key DraftKey, d Draft, written map[string]draftDigest, plan *draftWritePlan, saved *manifest) error {
-	sd, blobs, blobBytes, fits := stageSavedDraft(key, d, plan.keptBlobs, plan.blobLeft)
-	if !fits {
+func persistSingleDraft(ctx *draftWriteContext, key DraftKey, d Draft) error {
+	staged := stageSavedDraft(key, d, ctx.plan.keptBlobs, ctx.plan.blobLeft)
+	if !staged.fits {
 		return nil
 	}
-	data, err := json.Marshal(sd)
+	data, err := json.Marshal(staged.draft)
 	if err != nil {
 		return err
 	}
-	if len(data) > draftFileLimit || len(data) > plan.draftLeft {
+	if len(data) > draftFileLimit || len(data) > ctx.plan.draftLeft {
 		return nil
 	}
-	for _, b := range blobs {
-		if err := ensureBlob(dir, b.name, b.data); err != nil {
+	for _, b := range staged.blobs {
+		if err := ensureBlob(ctx.dir, b.name, b.data); err != nil {
 			return err
 		}
 	}
 	name := draftFile(key)
-	if err := ensureDraft(dir, name, data, written); err != nil {
+	if err := ensureDraft(ctx.dir, name, data, ctx.written); err != nil {
 		return err
 	}
-	for _, b := range blobs {
-		plan.keptBlobs[b.name] = true
+	for _, b := range staged.blobs {
+		ctx.plan.keptBlobs[b.name] = true
 	}
-	plan.blobLeft -= blobBytes
-	plan.draftLeft -= len(data)
-	plan.committed[key] = d.Revision
-	saved.Drafts = append(saved.Drafts, manifestDraft{Endpoint: string(key.Endpoint), Window: string(key.Window), Thread: key.Thread, File: name})
+	ctx.plan.blobLeft -= staged.bytes
+	ctx.plan.draftLeft -= len(data)
+	ctx.plan.committed[key] = d.Revision
+	ctx.saved.Drafts = append(ctx.saved.Drafts, manifestDraft{Endpoint: string(key.Endpoint), Window: string(key.Window), Thread: key.Thread, File: name})
 	return nil
 }
 
-func stageSavedDraft(key DraftKey, d Draft, kept map[string]bool, blobLeft int64) (savedDraft, []stagedBlob, int64, bool) {
+func stageSavedDraft(key DraftKey, d Draft, kept map[string]bool, blobLeft int64) stagedDraft {
 	sd := savedDraft{
 		Endpoint: string(key.Endpoint), Window: string(key.Window), Thread: key.Thread,
 		Text: d.Text, Attachments: make([]savedAttachment, 0, len(d.Attachments)),
@@ -500,7 +516,7 @@ func stageSavedDraft(key DraftKey, d Draft, kept map[string]bool, blobLeft int64
 		bname := blobFile(payload)
 		if !kept[bname] && !pending[bname] {
 			if int64(len(payload)) > blobLeft-added {
-				return savedDraft{}, nil, 0, false
+				return stagedDraft{}
 			}
 			pending[bname] = true
 			added += int64(len(payload))
@@ -508,13 +524,17 @@ func stageSavedDraft(key DraftKey, d Draft, kept map[string]bool, blobLeft int64
 		}
 		sd.Attachments = append(sd.Attachments, savedAttachment{ID: a.ID, Kind: uint8(a.Kind), Name: a.Name, Media: media, Blob: bname})
 	}
-	return sd, blobs, added, true
+	return stagedDraft{draft: sd, blobs: blobs, bytes: added, fits: true}
 }
 
 func ensureBlob(dir, name string, data []byte) error {
-	info, err := os.Stat(filepath.Join(dir, name))
+	path := filepath.Join(dir, name)
+	info, err := os.Stat(path)
 	if err == nil && info.Mode().IsRegular() && info.Size() == int64(len(data)) {
-		return nil
+		existing, readErr := os.ReadFile(path)
+		if readErr == nil && bytes.Equal(existing, data) {
+			return nil
+		}
 	}
 	return writeAtomic(dir, name, data)
 }

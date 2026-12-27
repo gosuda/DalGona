@@ -710,6 +710,7 @@ Steer now MUST submit one atomic state operation keyed by window, thread, follow
 The state owner MUST keep the composer draft independent and remove the queued item only after admission succeeds.
 The client MUST advance the queue automatically only after a confirmed `completed` turn outcome.
 Interrupted, failed, and unknown turn outcomes MUST hold pending follow-ups across later idle signals and reconnects until the user selects Send next.
+When the completion notice is lost, the resumed client MUST derive the latest outcome from paged history before automatic release.
 Explicit release MUST send one head item while keeping other windows and endpoints independent.
 It MUST remove that item from the queue when admitted.
 A failed send MUST retain the payload in an actionable failure notice.

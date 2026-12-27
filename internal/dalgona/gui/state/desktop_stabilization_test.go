@@ -294,6 +294,46 @@ func requireCommittedWithCleanupDiagnostic(t *testing.T, v *View) {
 	}
 }
 
+func TestReconnectWaitsForPagedFailureBeforeReleasingFollowUps(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		p.handle(methodTurnStart, turnStarted)
+		p.handle(methodPage, func(context.Context, portCall) (any, error) {
+			return rpc.HistoryPage{Turns: []rpc.HistoryTurn{{TurnID: "turn-old", TurnRevision: "rev-old", Status: "failed", ItemsComplete: true}}, PathRevision: "path"}, nil
+		})
+		openStreaming(p, localThread, "working")
+		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "hold me", Revision: 1}})
+		p.lose("local", client.PhaseReconnecting)
+		if err := p.Connect("local"); err != nil {
+			t.Fatal(err)
+		}
+		v := settled(p)
+		if len(p.calls(methodTurnStart)) != 0 || !v.FollowUpsHeld(localDraft) || !slices.Equal(queued(v, localDraft), []string{"hold me"}) {
+			t.Fatalf("reconnect starts=%d held=%t queue=%q, want none, held, [hold me]", len(p.calls(methodTurnStart)), v.FollowUpsHeld(localDraft), queued(v, localDraft))
+		}
+	})
+}
+
+func TestReleaseFollowUpsAfterCompletionWithoutStatus(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		p.handle(methodTurnStart, turnStarted)
+		p.owner.Submit(OpenView{Window: "w1", Thread: localThread})
+		synctest.Wait()
+		p.owner.Submit(Send{Key: localDraft, Draft: Draft{Text: "first", Revision: 1}})
+		synctest.Wait()
+		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "second", Revision: 2}})
+		p.event(p.link("local"), "t1", "turn/completed", turnNote{Turn: liveTurn{ID: "turn-9"}})
+		v := settled(p)
+		if !v.FollowUpsHeld(localDraft) || len(p.calls(methodTurnStart)) != 1 {
+			t.Fatalf("empty completion: starts=%d held=%t, want one initial start and a held queue", len(p.calls(methodTurnStart)), v.FollowUpsHeld(localDraft))
+		}
+		p.owner.Submit(ReleaseFollowUps{Key: localDraft})
+		v = settled(p)
+		if len(p.calls(methodTurnStart)) != 2 || len(v.FollowUps(localDraft)) != 0 || v.FollowUpsHeld(localDraft) {
+			t.Fatalf("explicit release: starts=%d queue=%v held=%t, want two starts, empty queue, unheld", len(p.calls(methodTurnStart)), v.FollowUps(localDraft), v.FollowUpsHeld(localDraft))
+		}
+	})
+}
+
 func TestLateSaveAcknowledgmentClearsOnlyItsCommittedRevision(t *testing.T) {
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
