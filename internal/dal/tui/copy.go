@@ -85,15 +85,21 @@ func (m *model) applyCopy(msg resultMsg) tea.Cmd {
 	if msg.op != "copyLatest" && m.staleListReply(msg) {
 		return nil
 	}
-	wait := m.newCopyWait(response.Thread.Turns)
+	mode := ""
 	if msg.op == "copyLatest" {
-		wait.mode = msg.text
+		mode = msg.text
 	}
+	wait := m.newCopyWaitMode(response.Thread.Turns, mode)
+	wait.mode = mode
 	m.live.copyWait = wait
 	return m.kickCopyWait()
 }
 
 func (m *model) newCopyWait(turns []rpc.Turn) *copyWait {
+	return m.newCopyWaitMode(turns, "")
+}
+
+func (m *model) newCopyWaitMode(turns []rpc.Turn, mode string) *copyWait {
 	wait := &copyWait{threadID: m.thread.id}
 	separator := m.iconSet().separator
 	for ti := len(turns) - 1; ti >= 0; ti-- {
@@ -101,7 +107,7 @@ func (m *model) newCopyWait(turns []rpc.Turn) *copyWait {
 		for ii := len(items) - 1; ii >= 0; ii-- {
 			item := items[ii]
 			switch {
-			case item.Type == rpc.KindAgent && !textinput.Blank(item.Text):
+			case item.Type == rpc.KindAgent && !textinput.Blank(item.Text) && mode != "cmd":
 				wait.seq = append(wait.seq, copySeqEntry{agent: len(wait.items)})
 				wait.items = append(wait.items, item)
 				wait.groups = append(wait.groups, nil)
@@ -131,7 +137,7 @@ func (m *model) kickCopyWait() tea.Cmd {
 			wait.index++
 			continue
 		}
-		return m.fetchDocument(doc)
+		return m.fetchDocumentForCopy(doc)
 	}
 	m.live.copyWait = nil
 	return m.finishCopyWait(wait)

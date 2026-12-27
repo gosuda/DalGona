@@ -315,6 +315,58 @@ func TestDocumentFetchExhaustionResolvesReservation(t *testing.T) {
 	}
 }
 
+func TestDocumentCopyOnlyFetchExhaustionDoesNotPrint(t *testing.T) {
+	t.Parallel()
+	m := rowModel(t, 80)
+	doc := m.docFor("t1", "a1")
+	doc.fetchAttempts = 3
+	m.fetchDocumentForCopy(doc)
+	m.docFetchFailed(doc)
+	if rows := pendingRows(m); len(rows) != 0 {
+		t.Fatalf("copy-only fetch exhaustion printed rows: %q", rows)
+	}
+	if got := entriesHolding(m, "answer unavailable"); got != 0 {
+		t.Fatalf("copy-only fetch exhaustion left %d unavailable-answer entries", got)
+	}
+	if doc.fetching || doc.fetchCopyOnly || doc.fetchFailed {
+		t.Fatalf("copy-only fetch exhaustion left fetch state set: fetching=%t fetchCopyOnly=%t fetchFailed=%t", doc.fetching, doc.fetchCopyOnly, doc.fetchFailed)
+	}
+}
+
+func TestDocumentStaleSnapshotReplyIgnored(t *testing.T) {
+	t.Parallel()
+	m := holdPrints(rowModel(t, 80))
+	snapshot := docSnapshotWire(1, 5,
+		[]rpc.DocumentBlock{docParagraph("a1#0", 0, "hello")}, nil)
+	reply := &docSnapshotReply{threadID: "t1", itemID: "a1", snapshot: &snapshot}
+	m.thread.id = "t2"
+	m = rawUpdate(t, m, resultMsg{op: "docSnapshot", value: reply})
+	if rows := pendingRows(m); len(rows) != 0 {
+		t.Fatalf("stale snapshot reply printed rows: %q", rows)
+	}
+	if doc := m.docByItem("a1"); doc != nil {
+		t.Fatalf("stale snapshot reply created a replica: %+v", doc)
+	}
+	m.thread.id = "t1"
+	doc := m.docFor("t1", "a1")
+	if cmd := m.fetchDocumentForCopy(doc); cmd == nil {
+		t.Fatalf("copy fetch did not start: %+v", doc)
+	}
+	m.thread.id = "t2"
+	m = rawUpdate(t, m, resultMsg{op: "docSnapshot", value: reply})
+	if doc.fetching || doc.fetchCopyOnly || doc.started {
+		t.Fatalf("stale snapshot reply left fetch work active: fetching=%t fetchCopyOnly=%t started=%t doc=%+v", doc.fetching, doc.fetchCopyOnly, doc.started, doc)
+	}
+	if got := entriesHolding(m, "hello"); got != 0 {
+		t.Fatalf("stale snapshot reply rendered %d hello entries", got)
+	}
+	m.thread.id = "t1"
+	m = rawUpdate(t, m, resultMsg{op: "docSnapshot", value: reply})
+	if got := entriesHolding(m, "hello"); got != 1 {
+		t.Fatalf("visible snapshot reply after stale copy fetch rendered %d hello entries, want 1", got)
+	}
+}
+
 func batchMessages(t *testing.T, command tea.Cmd) []tea.Msg {
 	t.Helper()
 	return flatten(command)

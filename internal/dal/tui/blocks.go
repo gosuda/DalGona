@@ -37,6 +37,7 @@ type docState struct {
 	finalHandled  bool
 	started       bool
 	fetching      bool
+	fetchCopyOnly bool
 	fetchFailed   bool
 	retryReset    bool
 	printed       map[string]struct{}
@@ -168,6 +169,9 @@ func (m *model) applyFragmentOutcome(outcome fragOutcome) tea.Cmd {
 	case rpc.MethodDocumentSnapshot:
 		snapshot, err := rpc.DecodeDocumentSnapshot(payload)
 		if err != nil {
+			if outcome.viaRequest {
+				return m.docFetchFailed(m.docFor(outcome.threadID, outcome.itemID))
+			}
 			return nil
 		}
 		if outcome.viaRequest {
@@ -242,12 +246,40 @@ func (m *model) applyFetchedSnapshot(snapshot rpc.DocumentSnapshot) tea.Cmd {
 
 func (m *model) applyDocumentSnapshotMode(snapshot rpc.DocumentSnapshot, fromFetch bool) tea.Cmd {
 	if !m.acceptThread(snapshot.ThreadID) {
+		if fromFetch {
+			m.clearStaleDocFetch(snapshot.ThreadID, snapshot.ItemID)
+		}
 		return nil
 	}
 	doc := m.docFor(snapshot.ThreadID, snapshot.ItemID)
 	if cmd, rejected := m.rejectedSnapshot(doc, snapshot, fromFetch); rejected {
 		return cmd
 	}
+	sealed := m.replaceSnapshotBlocks(doc, snapshot)
+	visible := !fromFetch || !doc.fetchCopyOnly
+	if visible {
+		m.printSealed(doc, sealed)
+	}
+	doc.tail = convertDocumentBlocks(snapshot.Tail)
+	doc.dialect = snapshot.DialectRevision
+	doc.revision = snapshot.Revision
+	doc.through = snapshot.Through
+	doc.final = snapshot.Final
+	doc.started = true
+	doc.fetchFailed = false
+	if visible {
+		if snapshot.Final {
+			doc.finalHandled = true
+		}
+		m.syncDocTail(doc)
+	}
+	if fromFetch {
+		return m.docFetchSucceeded(doc)
+	}
+	return m.advanceCopyWait(doc)
+}
+
+func (m *model) replaceSnapshotBlocks(doc *docState, snapshot rpc.DocumentSnapshot) []marksani.Block {
 	if doc.retryReset {
 		doc.retryReset = false
 		m.consumeRetryForItem(snapshot.ItemID)
@@ -258,23 +290,7 @@ func (m *model) applyDocumentSnapshotMode(snapshot rpc.DocumentSnapshot, fromFet
 	sealed := convertDocumentBlocks(snapshot.Sealed)
 	doc.blocks = nil
 	doc.appendSealed(sealed)
-	m.printSealed(doc, sealed)
-	m.resolveDocumentReservation(doc)
-	doc.tail = convertDocumentBlocks(snapshot.Tail)
-	doc.dialect = snapshot.DialectRevision
-	doc.revision = snapshot.Revision
-	doc.through = snapshot.Through
-	doc.final = snapshot.Final
-	doc.started = true
-	doc.fetchFailed = false
-	if snapshot.Final {
-		doc.finalHandled = true
-	}
-	m.syncDocTail(doc)
-	if fromFetch {
-		return m.docFetchSucceeded(doc)
-	}
-	return m.advanceCopyWait(doc)
+	return sealed
 }
 
 func (m *model) rejectedSnapshot(doc *docState, snapshot rpc.DocumentSnapshot, fromFetch bool) (tea.Cmd, bool) {
@@ -375,6 +391,7 @@ func (m *model) reservationIndex(doc *docState) int {
 }
 
 func (m *model) reserveDocumentPrint(doc *docState) {
+	doc.fetchCopyOnly = false
 	if m.reservationIndex(doc) >= 0 {
 		return
 	}
@@ -509,9 +526,21 @@ func (m *model) reserveAndFetch(doc *docState) tea.Cmd {
 }
 
 func (m *model) fetchDocument(doc *docState) tea.Cmd {
+	return m.fetchDocumentMode(doc, false)
+}
+
+func (m *model) fetchDocumentForCopy(doc *docState) tea.Cmd {
+	return m.fetchDocumentMode(doc, true)
+}
+
+func (m *model) fetchDocumentMode(doc *docState, forCopy bool) tea.Cmd {
 	if doc.fetching {
+		if !forCopy {
+			doc.fetchCopyOnly = false
+		}
 		return nil
 	}
+	doc.fetchCopyOnly = forCopy && m.reservationIndex(doc) < 0
 	doc.fetching = true
 	return m.snapshotCall(doc, rpc.DocumentSnapshotParams{ThreadID: doc.threadID, ItemID: doc.itemID})
 }
@@ -575,15 +604,30 @@ func (m *model) finishDocFetch(doc *docState, success bool) tea.Cmd {
 		doc.fetching = true
 		retry = m.snapshotCall(doc, rpc.DocumentSnapshotParams{ThreadID: doc.threadID, ItemID: doc.itemID})
 	default:
-		doc.fetchFailed = true
-		m.failDocumentPrint(doc)
+		if doc.fetchCopyOnly {
+			doc.fetchAttempts = 0
+		} else {
+			doc.fetchFailed = true
+			m.failDocumentPrint(doc)
+		}
 		advanced = true
 	}
 	var advance tea.Cmd
 	if advanced {
+		doc.fetchCopyOnly = false
 		advance = m.advanceCopyWait(doc)
 	}
 	return tea.Batch(advance, m.pumpDocJobs(), retry)
+}
+
+func (m *model) clearStaleDocFetch(threadID, itemID string) {
+	doc := m.live.docs[docKey(threadID, itemID)]
+	if doc == nil {
+		return
+	}
+	doc.fetching = false
+	doc.fetchCopyOnly = false
+	doc.fetchAttempts = 0
 }
 
 func (m *model) failDocumentPrint(doc *docState) {
@@ -671,6 +715,7 @@ func (m *model) finishDocumentItem(threadID string, item *liveItem) tea.Cmd {
 		return nil
 	}
 	if doc.started && doc.final {
+		m.printSealed(doc, doc.blocks)
 		doc.finalHandled = true
 		return nil
 	}
@@ -714,6 +759,9 @@ func (m *model) applyDocumentResult(msg resultMsg) tea.Cmd {
 func (m *model) applySnapshotResult(msg resultMsg) tea.Cmd {
 	reply, ok := msg.value.(*docSnapshotReply)
 	if !ok || reply.threadID != m.thread.id {
+		if ok {
+			m.clearStaleDocFetch(reply.threadID, reply.itemID)
+		}
 		return nil
 	}
 	doc := m.docFor(reply.threadID, reply.itemID)
@@ -733,7 +781,7 @@ func (m *model) applyFragmentResult(doc *docState, fragment rpc.DocumentFragment
 	outcome := m.receiveFragmentResult(fragment)
 	if outcome.discard {
 		m.live.frag = nil
-		return m.snapshotCall(doc, rpc.DocumentSnapshotParams{ThreadID: doc.threadID, ItemID: doc.itemID})
+		return m.docFetchFailed(doc)
 	}
 	if outcome.done {
 		m.live.frag = nil
@@ -780,7 +828,7 @@ func (m *model) receiveFragmentMode(fragment rpc.DocumentFragment, viaRequest bo
 	}
 	m.live.frag = nil
 	payload := state.payload
-	return fragOutcome{done: true, viaRequest: state.viaRequest, method: state.method, payload: payload}
+	return fragOutcome{done: true, viaRequest: state.viaRequest, method: state.method, payload: payload, threadID: state.threadID, itemID: state.itemID}
 }
 
 func (m *model) fragStateFor(fragment rpc.DocumentFragment, viaRequest bool) (*fragState, fragOutcome, bool) {

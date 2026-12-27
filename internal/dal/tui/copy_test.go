@@ -211,6 +211,173 @@ func TestCopyDropsReplyForAnotherThread(t *testing.T) {
 	}
 }
 
+func historicalCopyTurns() []rpc.Turn {
+	answer := "historical-only-answer\n\n```sh\n" + copyShell + "\n```\n"
+	return []rpc.Turn{
+		{ID: "turn-old", Status: "completed", Items: []rpc.Item{
+			{Type: "agentMessage", ID: "a-old", Text: answer},
+			{Type: "commandExecution", ID: "c-old", Command: copyCommand, Output: "ok"},
+		}},
+	}
+}
+
+func historicalCopyModel(t *testing.T) (model, *treeCaller) {
+	t.Helper()
+	caller := &treeCaller{turns: historicalCopyTurns()}
+	return copyModel(t, caller), caller
+}
+
+func assertHistoricalTranscript(t *testing.T, m model, want int) {
+	t.Helper()
+	for _, text := range []string{"historical-only-answer", copyShell} {
+		if got := entriesHolding(m, text); got != want {
+			t.Fatalf("transcript entries containing %q = %d, want %d", text, got, want)
+		}
+		if want == 0 && strings.Contains(strings.Join(pendingRows(m), "\n"), text) {
+			t.Fatalf("historical text %q queued for printing", text)
+		}
+	}
+}
+
+func snapshotCallCount(caller *treeCaller) int {
+	count := 0
+	for _, method := range callMethods(caller.calls) {
+		if method == rpc.MethodDocumentSnapshot {
+			count++
+		}
+	}
+	return count
+}
+
+func TestCopyLatestCodeFetchesHistoricalSnapshotSilently(t *testing.T) {
+	t.Parallel()
+	m, caller := historicalCopyModel(t)
+	m, command := submitSlash(t, m, "/copy code")
+	m, messages := drainCallResults(t, m, command)
+	if got := clipboardText(t, messages); got != copyShell {
+		t.Fatalf("clipboard = %q, want %q", got, copyShell)
+	}
+	if n := snapshotCallCount(caller); n != 1 {
+		t.Fatalf("snapshot calls = %d, want exactly one", n)
+	}
+	assertHistoricalTranscript(t, m, 0)
+}
+
+func TestForegroundFetchPrintsSnapshotAfterSilentCopyFetch(t *testing.T) {
+	t.Parallel()
+	m, caller := historicalCopyModel(t)
+	m, command := submitSlash(t, m, "/copy code")
+	m, messages := drainCallResults(t, m, command)
+	if got := clipboardText(t, messages); got != copyShell {
+		t.Fatalf("clipboard = %q, want %q", got, copyShell)
+	}
+	assertHistoricalTranscript(t, m, 0)
+	cmd := m.reserveAndFetch(m.docFor("t1", "a-old"))
+	if cmd == nil {
+		t.Fatal("foreground fetch after silent copy fetch returned no command")
+	}
+	m, messages = drainCallResults(t, m, cmd)
+	if len(clipboardTexts(messages)) != 0 {
+		t.Fatal("foreground fetch copied a second time")
+	}
+	if n := snapshotCallCount(caller); n != 2 {
+		t.Fatalf("snapshot calls = %d, want one silent and one foreground", n)
+	}
+	assertHistoricalTranscript(t, m, 1)
+}
+
+func TestCopyCoalescedWithForegroundFetchStillPrintsAndCopies(t *testing.T) {
+	t.Parallel()
+	m, caller := historicalCopyModel(t)
+	m, command := submitSlash(t, m, "/copy code")
+	reply := promptReplyForOp(t, command, "copyLatest")
+	m, snapshotCmd := drive(t, m, reply)
+	if snapshotCmd == nil {
+		t.Fatal("/copy code produced no snapshot command after thread/read")
+	}
+	doc := m.docFor("t1", "a-old")
+	if cmd := m.reserveAndFetch(doc); cmd != nil {
+		t.Fatalf("foreground fetch while the copy fetch was in flight returned a command, want it coalesced")
+	}
+	assertHistoricalTranscript(t, m, 0)
+	m, messages := drainCallResults(t, m, snapshotCmd)
+	if got := clipboardText(t, messages); got != copyShell {
+		t.Fatalf("clipboard = %q, want %q", got, copyShell)
+	}
+	assertHistoricalTranscript(t, m, 1)
+	if n := snapshotCallCount(caller); n != 1 {
+		t.Fatalf("snapshot calls = %d, want exactly one", n)
+	}
+}
+
+func TestCopyCommandSkipsAgentSnapshots(t *testing.T) {
+	t.Parallel()
+	m, caller := historicalCopyModel(t)
+	m, command := submitSlash(t, m, "/copy cmd")
+	m, messages := drainCallResults(t, m, command)
+	if got := clipboardText(t, messages); got != copyCommand {
+		t.Fatalf("clipboard = %q, want %q", got, copyCommand)
+	}
+	if got, want := callMethods(caller.calls), []string{"thread/read"}; !slices.Equal(got, want) {
+		t.Fatalf("calls = %q, want %q", got, want)
+	}
+	assertHistoricalTranscript(t, m, 0)
+}
+
+func TestCopyAfterResumeDoesNotPrintOmittedHistory(t *testing.T) {
+	t.Parallel()
+	turns := historicalCopyTurns()
+	fillerItems := make([]rpc.Item, 0, 210)
+	for i := 0; i < 210; i++ {
+		fillerItems = append(fillerItems, rpc.Item{Type: "userMessage", ID: fmt.Sprintf("filler-%d", i), Text: "filler"})
+	}
+	all := append(append([]rpc.Turn{}, turns...), rpc.Turn{ID: "turn-filler", Status: "completed", Items: fillerItems})
+	caller := &treeCaller{turns: all}
+	m := holdPrints(copyModel(t, caller))
+	m = loadThread(t, m, all...)
+	if entriesHolding(m, "historical-only-answer") != 0 {
+		t.Fatalf("setup: resumed history printed historical-only-answer, want replayResumed to omit it")
+	}
+	m, command := submitSlash(t, m, "/copy code")
+	m, messages := drainCallResults(t, m, command)
+	if got := clipboardText(t, messages); got != copyShell {
+		t.Fatalf("clipboard = %q, want %q", got, copyShell)
+	}
+	assertHistoricalTranscript(t, m, 0)
+	if n := snapshotCallCount(caller); n != 1 {
+		t.Fatalf("snapshot calls = %d, want exactly one", n)
+	}
+}
+
+func TestForegroundFetchCoalescedWithCopyStillPrintsAndCopies(t *testing.T) {
+	t.Parallel()
+	m, caller := historicalCopyModel(t)
+	doc := m.docFor("t1", "a-old")
+	fgCmd := m.reserveAndFetch(doc)
+	if fgCmd == nil {
+		t.Fatal("foreground fetch before copy returned no command")
+	}
+	m, command := submitSlash(t, m, "/copy code")
+	reply := promptReplyForOp(t, command, "copyLatest")
+	m, copyCmd := drive(t, m, reply)
+	m, early := drainCallResults(t, m, copyCmd)
+	if got, want := callMethods(caller.calls), []string{"thread/read"}; !slices.Equal(got, want) {
+		t.Fatalf("calls before foreground reply = %q, want %q", got, want)
+	}
+	if len(clipboardTexts(early)) != 0 {
+		t.Fatal("copy completed before the foreground snapshot reply")
+	}
+	assertHistoricalTranscript(t, m, 0)
+	m, messages := drainCallResults(t, m, fgCmd)
+	if got := clipboardText(t, messages); got != copyShell {
+		t.Fatalf("clipboard = %q, want %q", got, copyShell)
+	}
+	assertHistoricalTranscript(t, m, 1)
+	if n := snapshotCallCount(caller); n != 1 {
+		t.Fatalf("snapshot calls = %d, want exactly one", n)
+	}
+}
+
 type codeCopy struct {
 	lang string
 	text string
