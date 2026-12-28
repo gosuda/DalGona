@@ -52,9 +52,10 @@ type Host struct {
 	refreshes     refreshLedger
 	memoryTimeout time.Duration
 
-	slots    childSlots
-	failures *failureLog
-	spend    *SpendCache
+	slots        childSlots
+	failures     *failureLog
+	spend        *SpendCache
+	provenanceMu sync.Mutex
 }
 
 func (h *Host) SandboxCapabilities() runner.Capabilities {
