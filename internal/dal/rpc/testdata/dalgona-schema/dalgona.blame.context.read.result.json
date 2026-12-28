@@ -1,0 +1,250 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "dalgona/blame/context/read result",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "editId",
+    "applicationId",
+    "workspaceId",
+    "origin",
+    "promptRef",
+    "planRef",
+    "toolCallRef"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "editId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "applicationId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "workspaceId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "repoId": {
+      "type": "string"
+    },
+    "origin": {
+      "type": "object",
+      "required": [
+        "threadId"
+      ],
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "turnId": {
+          "type": "string"
+        },
+        "startSeq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "startHash": {
+          "type": "string"
+        },
+        "callId": {
+          "type": "string"
+        },
+        "invocationId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "promptRef": {
+      "type": "object",
+      "required": [
+        "available",
+        "bytes"
+      ],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        },
+        "itemId": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "hash": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "planRef": {
+      "type": "object",
+      "required": [
+        "available",
+        "itemCount"
+      ],
+      "properties": {
+        "threadId": {
+          "type": "string"
+        },
+        "turnId": {
+          "type": "string"
+        },
+        "callId": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "hash": {
+          "type": "string"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "itemCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "text",
+              "status"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "toolCallRef": {
+      "type": "object",
+      "required": [
+        "threadId",
+        "tool",
+        "outcome"
+      ],
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "turnId": {
+          "type": "string"
+        },
+        "callId": {
+          "type": "string"
+        },
+        "tool": {
+          "type": "string",
+          "minLength": 1
+        },
+        "style": {
+          "type": "string"
+        },
+        "startSeq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "startHash": {
+          "type": "string"
+        },
+        "completedSeq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "completedHash": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "diffs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "op",
+          "capturePolicy"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "op": {
+            "type": "string"
+          },
+          "capturePolicy": {
+            "type": "string",
+            "enum": [
+              "captured",
+              "masked",
+              "excluded",
+              "unavailable"
+            ]
+          },
+          "withheld": {
+            "type": "boolean"
+          },
+          "unavailable": {
+            "type": "boolean"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "diff": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

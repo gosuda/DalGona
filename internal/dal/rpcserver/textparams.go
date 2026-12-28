@@ -50,6 +50,9 @@ var methodTexts = map[string]textExtractor{
 	rpc.MethodHandoff:            directTexts("goal"),
 	rpc.MethodBugBundle:          directTexts("note", "bundlePath", "digest"),
 	rpc.MethodLSPQuery:           directTexts("cwd", "path"),
+	rpc.MethodBlameQuery:         directTexts("workspaceRoot", "path", "commit", "versionId", "expectedSha"),
+	rpc.MethodBlameStatus:        directTexts("workspaceRoot"),
+	rpc.MethodBlameAliasRecord:   directTexts("workspaceRoot", "aliasId", "kind", "targetCommit", "files[].path", "files[].fromPath", "files[].content"),
 	"dalgona/plugin/run":         directTexts("name", "args"),
 }
 

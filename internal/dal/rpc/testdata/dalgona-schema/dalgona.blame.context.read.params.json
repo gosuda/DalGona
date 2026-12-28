@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "dalgona/blame/context/read params",
+  "type": "object",
+  "properties": {
+    "applicationId": {
+      "type": "string"
+    },
+    "editId": {
+      "type": "string"
+    },
+    "includePrompt": {
+      "type": "boolean"
+    },
+    "includePlan": {
+      "type": "boolean"
+    },
+    "includeDiff": {
+      "type": "boolean"
+    },
+    "maxBytes": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,211 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "dalgona/blame/query result",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "workspaceId",
+    "targetKind",
+    "path",
+    "totalBytes",
+    "totalLines",
+    "validUtf8",
+    "lineEnding",
+    "hasFinalNewline",
+    "capturePolicy",
+    "spans"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "workspaceId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "repoId": {
+      "type": "string"
+    },
+    "targetKind": {
+      "type": "string",
+      "enum": [
+        "version",
+        "commit",
+        "working_tree"
+      ]
+    },
+    "path": {
+      "type": "string"
+    },
+    "fileId": {
+      "type": "string"
+    },
+    "versionId": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "contentSha": {
+      "type": "string"
+    },
+    "totalBytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "totalLines": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "validUtf8": {
+      "type": "boolean"
+    },
+    "lineEnding": {
+      "type": "string",
+      "enum": [
+        "none",
+        "lf",
+        "crlf",
+        "cr",
+        "mixed"
+      ]
+    },
+    "hasFinalNewline": {
+      "type": "boolean"
+    },
+    "capturePolicy": {
+      "type": "string",
+      "enum": [
+        "captured",
+        "masked",
+        "excluded",
+        "unavailable"
+      ]
+    },
+    "spans": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "startByte",
+          "endByte",
+          "state",
+          "evidence"
+        ],
+        "properties": {
+          "startByte": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "endByte": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "startLine": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "endLine": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "candidate",
+              "ambiguous",
+              "unknown",
+              "withheld",
+              "unavailable"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "enum": [
+              "splice_lineage",
+              "alias_lineage",
+              "legacy_diff",
+              "correspondence",
+              "unattributed",
+              "policy_withheld",
+              "blob_unavailable"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "sourceVersionId": {
+            "type": "string"
+          },
+          "attributions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "editId",
+                "applicationId",
+                "tool",
+                "outcome",
+                "origin"
+              ],
+              "properties": {
+                "editId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "applicationId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "tool": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "style": {
+                  "type": "string"
+                },
+                "outcome": {
+                  "type": "string"
+                },
+                "origin": {
+                  "type": "object",
+                  "required": [
+                    "threadId"
+                  ],
+                  "properties": {
+                    "threadId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "turnId": {
+                      "type": "string"
+                    },
+                    "startSeq": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "startHash": {
+                      "type": "string"
+                    },
+                    "callId": {
+                      "type": "string"
+                    },
+                    "invocationId": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}
