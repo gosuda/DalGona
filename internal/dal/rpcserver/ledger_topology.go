@@ -66,11 +66,15 @@ func (s *server) undoFiles(ctx context.Context, params jsontext.Value) (jsontext
 	if err != nil {
 		return nil, err
 	}
+	expectedTurnID, turnErr := undoFilesExpectedTurnID(p)
+	if turnErr != nil {
+		return nil, turnErr
+	}
 	thread, err := s.open(ctx, p.ThreadID)
 	if err != nil {
 		return nil, err
 	}
-	res, err := thread.UndoFiles(ctx, p.ExpectedTurnID, p.DryRun)
+	res, err := thread.UndoFiles(ctx, expectedTurnID, p.DryRun)
 	if err != nil {
 		coded, ok := errors.AsType[*rpc.RPCError](undoFilesError(err, p.ThreadID))
 		if !ok {
@@ -93,6 +97,17 @@ func (s *server) undoFiles(ctx context.Context, params jsontext.Value) (jsontext
 	return rpc.Marshal(rpc.UndoFilesResult{TurnID: res.TurnID, Files: entries})
 }
 
+func undoFilesExpectedTurnID(p rpc.UndoFilesParams) (string, error) {
+	expectedTurnID := p.ExpectedTurnID
+	if expectedTurnID == "" {
+		expectedTurnID = p.TurnID
+	}
+	if p.ExpectedTurnID != "" && p.TurnID != "" && p.ExpectedTurnID != p.TurnID {
+		return "", invalidParams("conflicting turn ids")
+	}
+	return expectedTurnID, nil
+}
+
 func decodeUndoFilesParams(params jsontext.Value) (rpc.UndoFilesParams, error) {
 	var p rpc.UndoFilesParams
 	err := decodeParams(params, func(name string, d *jsontext.Decoder) error {
@@ -102,6 +117,8 @@ func decodeUndoFilesParams(params jsontext.Value) (rpc.UndoFilesParams, error) {
 			p.ThreadID, readErr = rpc.ReadString(d)
 		case "expectedTurnId":
 			p.ExpectedTurnID, readErr = rpc.ReadString(d)
+		case "turnId":
+			p.TurnID, readErr = rpc.ReadString(d)
 		case "dryRun":
 			p.DryRun, readErr = rpc.ReadBool(d)
 		default:

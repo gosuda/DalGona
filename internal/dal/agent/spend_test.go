@@ -92,8 +92,8 @@ func TestSpendRespectsClaimedHead(t *testing.T) {
 			{3, 4, 64},
 			{4, 4, 0},
 		} {
-			entry, err := cache.GetOrLoad("test", tc.head, func() ([]event.Seqd, error) {
-				return records[:tc.size], nil
+			entry, err := cache.GetOrLoad("test", tc.head, func() ([]event.Seqd, bool, error) {
+				return records[:tc.size], false, nil
 			})
 			if err != nil || usageWindowTotal(entry) != tc.want {
 				t.Errorf("head %d, %d records: got %d, %v, want %d", tc.head, tc.size, usageWindowTotal(entry), err, tc.want)
@@ -114,7 +114,7 @@ func TestSpendCacheIncompleteLoadDoesNotPoisonLaterLoad(t *testing.T) {
 		{[]event.Seqd{records[0], records[1], records[3]}, 13},
 		{records, 0},
 	} {
-		entry, err := cache.GetOrLoad("test", 4, func() ([]event.Seqd, error) { return tc.rows, nil })
+		entry, err := cache.GetOrLoad("test", 4, func() ([]event.Seqd, bool, error) { return tc.rows, false, nil })
 		if err != nil || usageWindowTotal(entry) != tc.want {
 			t.Fatalf("%d records: got %d, %v, want %d", len(tc.rows), usageWindowTotal(entry), err, tc.want)
 		}
@@ -128,20 +128,20 @@ func TestSpendCacheOlderCompletionDoesNotDisplaceNewerHead(t *testing.T) {
 		hold := make(chan struct{})
 		done := make(chan error, 1)
 		go func() {
-			_, err := cache.GetOrLoad("test", 2, func() ([]event.Seqd, error) {
+			_, err := cache.GetOrLoad("test", 2, func() ([]event.Seqd, bool, error) {
 				<-hold
-				return records[:2], nil
+				return records[:2], false, nil
 			})
 			done <- err
 		}()
 		synctest.Wait()
-		newer, err := cache.GetOrLoad("test", 3, func() ([]event.Seqd, error) { return records[:3], nil })
+		newer, err := cache.GetOrLoad("test", 3, func() ([]event.Seqd, bool, error) { return records[:3], false, nil })
 		close(hold)
 		if olderErr := <-done; err != nil || olderErr != nil || usageWindowTotal(newer) != 64 {
 			t.Fatalf("concurrent loads: spend=%d, errors %v / %v", usageWindowTotal(newer), err, olderErr)
 		}
-		current, err := cache.GetOrLoad("test", 3, func() ([]event.Seqd, error) {
-			return nil, errors.New("older completion displaced the newer head")
+		current, err := cache.GetOrLoad("test", 3, func() ([]event.Seqd, bool, error) {
+			return nil, false, errors.New("older completion displaced the newer head")
 		})
 		if err != nil || usageWindowTotal(current) != 64 {
 			t.Fatalf("current head: spend=%d, %v", usageWindowTotal(current), err)

@@ -1280,7 +1280,7 @@ export class Session {
 		const selection = this.selectionGeneration;
 		const params: JsonValue = {
 			threadId,
-			...(expectedTurnId ? { expectedTurnId } : {}),
+			...(expectedTurnId ? { expectedTurnId, turnId: expectedTurnId } : {}),
 			...(dryRun ? { dryRun: true } : {}),
 		};
 		const result = await this.conn

@@ -434,6 +434,40 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 		});
 	});
 
+	test("UndoFilesPanel reports an empty latest turn and offers another check", async () => {
+		const session = fakeSession();
+		const undoSpy = vi
+			.spyOn(session, "undoFiles")
+			.mockResolvedValueOnce({
+				turnId: "turn-7",
+				files: [{ path: "src/main.go", restoredSha: "1234567890abcdef" }],
+			})
+			.mockRejectedValueOnce(
+				new Error(
+					"undo-files: preview turn no longer matches latest completed turn",
+				),
+			)
+			.mockRejectedValueOnce(new Error("undo-files: no undoable file edits"))
+			.mockResolvedValueOnce({
+				turnId: "turn-9",
+				files: [{ path: "src/new.go", restoredSha: "abcdef1234567890" }],
+			});
+
+		render(UndoFilesPanel, { props: { session, open: true } });
+		expect(await screen.findByText("src/main.go")).toBeTruthy();
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Restore files" }),
+		);
+
+		expect(
+			await screen.findByText("undo-files: no undoable file edits"),
+		).toBeTruthy();
+		const again = screen.getByRole("button", { name: "Check again" });
+		await fireEvent.click(again);
+		expect(await screen.findByText("src/new.go")).toBeTruthy();
+		expect(undoSpy).toHaveBeenNthCalledWith(4, true);
+	});
+
 	test.each(["Rebuild preview", "Submit report"])(
 		"BugPanel keeps %s focused while discarding the reviewed bundle",
 		async (name) => {

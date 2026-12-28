@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -162,6 +163,88 @@ func TestUndoFilesFailsClosedWhenPreBlobWasSecretMasked(t *testing.T) {
 	}
 	if got := mustReadDisk(t, filepath.Join(h.cwd, "cfg.txt")); got != "token=secret-abcd1234\nline=new\n" {
 		t.Fatalf("cfg.txt corrupted on masked pre-image refusal: %q", got)
+	}
+}
+
+func TestUndoFilesValidatesPreImageBeforeRevertedNoop(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, withApproval(config.ApprovalYolo))
+	original := "before\n"
+	h.write("a.txt", original)
+	h.model.push(
+		calls(call{id: "p1", name: "patch", args: patchArgs("a.txt", [2]string{"before", "after"})}),
+		calls(call{id: "p2", name: "patch", args: patchArgs("a.txt", [2]string{"after", "before"})}),
+		text("patched and reverted"),
+	)
+	thread := h.start()
+	h.submit(thread, "edit and revert a")
+	h.waitIdle(thread)
+	turnID := lastTurnID(t, thread)
+	preSHA := snapshot.Digest([]byte(original))
+	if err := os.WriteFile(filepath.Join(h.home, "blobs", preSHA), []byte("damaged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dryRun := range []bool{true, false} {
+		_, err := thread.UndoFiles(t.Context(), turnID, dryRun)
+		if !errors.Is(err, ErrUndoMissingPreImage) {
+			t.Fatalf("UndoFiles(dryRun=%v) err = %v, want ErrUndoMissingPreImage", dryRun, err)
+		}
+	}
+	assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), original)
+}
+
+func TestUndoFilesFailurePreservesConcurrentPermissionChange(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("portable permission bits are unavailable on Windows")
+	}
+	t.Parallel()
+	writeErr := errors.New("injected undo write failure")
+	failWrite := false
+	h := newHarness(t, withApproval(config.ApprovalYolo), func(h *harness) {
+		h.cfg.Runner = func(ctx context.Context, id, name string) (runner.Runner, error) {
+			base, err := h.runner(ctx, id, name)
+			if err != nil {
+				return nil, err
+			}
+			return permissionFailureRunner(base, &failWrite, writeErr), nil
+		}
+	})
+	h.write("a.txt", "before\n")
+	h.model.push(
+		calls(call{id: "p1", name: "patch", args: patchArgs("a.txt", [2]string{"before", "after"})}),
+		text("patched"),
+	)
+	thread := h.start()
+	h.submit(thread, "edit a")
+	h.waitIdle(thread)
+	turnID := lastTurnID(t, thread)
+
+	failWrite = true
+	_, err := thread.UndoFiles(t.Context(), turnID, false)
+	if !errors.Is(err, writeErr) {
+		t.Fatalf("UndoFiles err = %v, want injected write failure", err)
+	}
+	if !strings.Contains(err.Error(), "unresolved path a.txt") {
+		t.Fatalf("UndoFiles err = %v, want concurrent permission drift preserved as unresolved", err)
+	}
+	assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "after\n")
+	if got := recordedMode(t, filepath.Join(h.cwd, "a.txt")); got != 0o600 {
+		t.Fatalf("a.txt mode = %o, want concurrent mode 600", got)
+	}
+}
+
+func permissionFailureRunner(base runner.Runner, failWrite *bool, writeErr error) runner.Runner {
+	return interceptUndoRunner{
+		Runner: base,
+		onWrite: func(path string, _ []byte, _ fs.FileMode) error {
+			if !*failWrite || filepath.Base(path) != "a.txt" {
+				return nil
+			}
+			if err := os.Chmod(path, 0o600); err != nil {
+				return err
+			}
+			return writeErr
+		},
 	}
 }
 

@@ -928,12 +928,12 @@ A row that needs sign-in MUST open the login panel for its provider and MUST sav
 `Unavailable` MUST show the message of the check as the row detail, linked with `aria-describedby`.
 A failed list MUST read `Decider · Unavailable` and MUST retry on activation.
 Only a failed save MAY use the single alert of the panel. List and check failures MUST stay in their rows.
-The usage panel MUST read `dalgona/usage/read`, show model spend, and display up to 24 provider quota rows with an `unavailable` fallback.
+The usage panel MUST read `dalgona/usage/read`, show model spend, and display up to 24 provider quota rows with an `unavailable` fallback. When `incomplete` is true, it MUST state that journal damage can omit spend.
 The flow panel MUST query `dalgona/flow/query` and group callers under `Untouched callers` and `Updated callers`.
 The topology viewer (`/agents`) MUST read `dalgona/topology/read` and render a 2D pan-zoom D2 SVG canvas at 640 px and wider.
 Below 640 px or when D2 rendering fails, the topology viewer MUST fall back to a vertical lane tree.
 The `/btw` drawer MUST open as a scrim-free frosted non-modal dialog and call `dalgona/btw/ask` without mutating thread transcript or prompt history.
-The `/undo-files` panel MUST preview with `dalgona/thread/undoFiles` and pass `expectedTurnId` on confirmation. A stale turn MUST refresh the preview, and `defaultMode` MUST appear explicitly.
+The `/undo-files` panel MUST preview with `dalgona/thread/undoFiles` and pass `expectedTurnId` on confirmation. A stale turn MUST refresh the preview, and `defaultMode` MUST appear explicitly. A failed refresh MUST show its cause and keep `Check again` available. Confirmation MUST send legacy `turnId` with the same value for older SSH daemons.
 The `/bug` panel MUST build a Tier 1 local redacted preview with `dalgona/bug/bundle` and require explicit consent before Tier 2 submission.
 Submission MUST send the reviewed `bundlePath` and `digest` without rebuilding the bundle.
 Changing the note or thread, rebuilding the preview, or attempting submission MUST clear the previous preview and consent. Rebuild preview and Submit report MUST stay mounted and report `aria-disabled` while their requests run.

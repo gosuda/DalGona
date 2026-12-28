@@ -12,6 +12,9 @@
     "expectedTurnId": {
       "type": "string"
     },
+    "turnId": {
+      "type": "string"
+    },
     "dryRun": {
       "type": "boolean"
     }

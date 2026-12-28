@@ -125,3 +125,4 @@ Recovery MUST start at most one worker per thread. A second resume of a thread t
 - Recreating a deleted file MUST restore `pre_mode`, or use `0644` and set `defaultMode` when `pre_mode` is absent.
 - Metadata read errors MUST abort before any file mutation.
 - After a write or remove error, undo MUST inspect disk state, compensate only verified installations, and preserve unrelated edits.
+- Undo cleanup MUST treat permission-only drift as an unrelated edit.

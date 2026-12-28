@@ -206,6 +206,125 @@ func TestOversizedRecordIsolatedToOwnThread(t *testing.T) { //nolint:cyclop,goco
 	})
 }
 
+func TestRepairRefusesUnlinkedGapBeyondMirrorHead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := mustOpen(t, dir)
+	want := [][]byte{event(0), event(1), event(2)}
+	for i, ev := range want {
+		requireAppend(t, store, uint64(i+1), ev)
+	}
+	closeStore(t, store)
+
+	lines := splitPhysicalLines(readFile(t, journalFile(dir)))
+	env3, ok := parseEnvelope(bytes.TrimSuffix(lines[2], []byte{'\n'}))
+	if !ok {
+		t.Fatal("parse line 3 failed")
+	}
+	_, hash4 := specLine(4, env3.hash, event(3))
+	line5, _ := specLine(5, hash4, event(4))
+	writeFile(t, journalFile(dir), slices.Concat(lines[0], lines[2], line5))
+
+	reopened := mustOpen(t, dir)
+	assertDamagedPrefix(t, reopened, "s", want, 4)
+	closeStore(t, reopened)
+}
+
+func TestRepairIgnoresWrongLinkDuplicateAfterVerifiedContinuation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := mustOpen(t, dir)
+	mirrored := [][]byte{event(0), event(1), event(2)}
+	for i, ev := range mirrored {
+		requireAppend(t, store, uint64(i+1), ev)
+	}
+	if err := store.mirror.Close(); err != nil {
+		t.Fatalf("close mirror: %v", err)
+	}
+	continuationEvent := event(3)
+	requireAppendFails(t, store, 4, errMirrorClosed, continuationEvent)
+	_ = store.Close()
+
+	lines := splitPhysicalLines(readFile(t, journalFile(dir)))
+	wrongLink, _ := specLine(4, genesisPrev, []byte(`{"type":"test","branch":"wrong-link"}`))
+	writeFile(t, journalFile(dir), slices.Concat(lines[0], lines[1], lines[1], lines[2], lines[3], wrongLink))
+
+	reopened := mustOpen(t, dir)
+	requireEvents(t, replayEvents(t, reopened, "s"), append(mirrored, continuationEvent))
+	requireHead(t, reopened, 4)
+	closeStore(t, reopened)
+}
+
+func TestRepairAcceptsCRCOnlyDamageCoveredByMirror(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := mustOpen(t, dir)
+	mirrored := [][]byte{event(0), event(1), event(2)}
+	for i, ev := range mirrored {
+		requireAppend(t, store, uint64(i+1), ev)
+	}
+	if err := store.mirror.Close(); err != nil {
+		t.Fatalf("close mirror: %v", err)
+	}
+	tailEvent := event(3)
+	requireAppendFails(t, store, 4, errMirrorClosed, tailEvent)
+	_ = store.Close()
+
+	lines := splitPhysicalLines(readFile(t, journalFile(dir)))
+	lines[1] = corruptCRCField(t, lines[1])
+	lines[2] = corruptCRCField(t, lines[2])
+	writeFile(t, journalFile(dir), slices.Concat(lines[0], lines[1], lines[2], lines[3]))
+
+	reopened := mustOpen(t, dir)
+	requireEvents(t, replayEvents(t, reopened, "s"), append(mirrored, tailEvent))
+	requireHead(t, reopened, 4)
+	closeStore(t, reopened)
+}
+
+func corruptCRCField(t *testing.T, line []byte) []byte {
+	t.Helper()
+	out := slices.Clone(line)
+	marker := []byte(`,"crc":"`)
+	at := bytes.Index(out, marker)
+	if at < 0 {
+		t.Fatal("record has no crc field")
+	}
+	at += len(marker)
+	if out[at] == '0' {
+		out[at] = '1'
+	} else {
+		out[at] = '0'
+	}
+	return out
+}
+
+func TestSharedReplayTypesCompleteOversizedRecordAsDamage(t *testing.T) {
+	t.Parallel()
+	line1, hash1 := specLine(1, genesisPrev, event(0))
+	line2, _ := specLine(2, hash1, event(1))
+	overlong := append(bytes.Repeat([]byte{'x'}, maxLine+1), '\n')
+	data := slices.Concat(line1, overlong, line2)
+	var replayed int
+	cursor := replayCursor{
+		session:  "s",
+		seq:      1,
+		prevHash: genesisPrev,
+		openTail: true,
+		fn: func(uint64, []byte) error {
+			replayed++
+			return nil
+		},
+	}
+	err := replayStream(bytes.NewReader(data), nil, int64(len(data)), &cursor)
+	if replayed != 1 {
+		t.Fatalf("replayed = %d, want valid prefix length 1", replayed)
+	}
+	damage, ok := errors.AsType[*DamageError](err)
+	if !ok || damage.Seq != 2 {
+		t.Fatalf("Replay err = %v, want DamageError at seq 2", err)
+	}
+}
+
 func TestJournalReadErrorRemainsVisibleWithoutRewrite(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

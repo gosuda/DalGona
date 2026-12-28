@@ -249,8 +249,9 @@ func TestUsageWireRoundtrip(t *testing.T) {
 				CachedAt: "2026-12-10T17:00:00Z",
 			},
 		},
+		Incomplete: true,
 	}
-	assertWireRoundtrip(t, want, `"reservePct":10`, `"totalCostUsd":"1.2500"`, `"threadCostUsd":"0.4200"`, `"usedPct":37.5`, `"cachedTokens":40000`)
+	assertWireRoundtrip(t, want, `"reservePct":10`, `"totalCostUsd":"1.2500"`, `"threadCostUsd":"0.4200"`, `"usedPct":37.5`, `"cachedTokens":40000`, `"incomplete":true`)
 }
 
 func assertWireRoundtrip[T Encoder](t *testing.T, want T, needles ...string) {

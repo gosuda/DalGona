@@ -33,6 +33,7 @@ type (
 	UndoFilesParams struct {
 		ThreadID       string `json:"threadId"`
 		ExpectedTurnID string `json:"expectedTurnId,omitzero"`
+		TurnID         string `json:"turnId,omitzero"`
 		DryRun         bool   `json:"dryRun,omitzero"`
 	}
 	UndoFileEntry struct {
@@ -165,6 +166,7 @@ func (p UndoFilesParams) Encode(o *Writer) {
 	o.Open()
 	o.Str("threadId", p.ThreadID)
 	o.OptStr("expectedTurnId", p.ExpectedTurnID)
+	o.OptStr("turnId", p.TurnID)
 	encodeOptBool(o, "dryRun", p.DryRun)
 	o.Close()
 }
@@ -334,11 +336,9 @@ func (p LSPQueryParams) Encode(o *Writer) {
 	o.Str("op", p.Op)
 	o.Str("path", p.Path)
 	encodeOptInt(o, "line", int64(p.Line))
-	encodeOptInt(o, "col", int64(lInt64(p.Col)))
+	encodeOptInt(o, "col", int64(p.Col))
 	o.Close()
 }
-
-func lInt64(v int) int { return v }
 
 func (l LSPLocation) MarshalJSONTo(enc *jsontext.Encoder) error { return marshalTo(enc, l) }
 

@@ -490,7 +490,7 @@ func (b stagedBatch) changes() []tool.FileChange {
 		}
 		out = append(out, tool.FileChange{
 			Path: file.path, PreSHA: fileSHA(file.before, file.exists),
-			PostSHA: fileSHA(file.after, postPresent), PreMode: preMode,
+			PostSHA: fileSHA(file.after, postPresent), PreMode: preMode, PreModeKnown: file.exists,
 			Pre: bytes.Clone(file.before), Post: post,
 		})
 		if file.renameTo != "" {

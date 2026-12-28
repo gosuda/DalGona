@@ -842,6 +842,7 @@ export interface UsageReadResult {
 	readonly threadCostUsd: string;
 	readonly models: readonly ModelSpendRow[];
 	readonly quotas: readonly ProviderQuotaSnapshot[];
+	readonly incomplete?: boolean;
 }
 
 export interface FlowCaller {

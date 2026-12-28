@@ -1130,7 +1130,7 @@ describe("Session humane-harness RPC integration", () => {
 		expect(
 			called.findLast((entry) => entry.method === "dalgona/thread/undoFiles")
 				?.params,
-		).toEqual({ threadId: "t1", expectedTurnId: "turn-0" });
+		).toEqual({ threadId: "t1", expectedTurnId: "turn-0", turnId: "turn-0" });
 
 		failUndo = true;
 		await expect(session.undoFiles(true)).rejects.toThrow("undo failed");

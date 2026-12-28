@@ -2430,12 +2430,14 @@ export function parseUsageReadResponse(value: unknown): UsageReadResult {
 	const rawModels = body["models"] ?? [];
 	const rawQuotas = body["quotas"] ?? [];
 	if (!Array.isArray(rawModels) || !Array.isArray(rawQuotas)) fail(label);
+	const incomplete = optBool(body, "incomplete", label);
 	return {
 		reservePct: requiredNumber(body, "reservePct", label),
 		totalCostUsd: requiredString(body, "totalCostUsd", label),
 		threadCostUsd: requiredString(body, "threadCostUsd", label),
 		models: rawModels.map((entry) => parseSpendRow(entry, label)),
 		quotas: rawQuotas.map((entry) => parseQuotaSnapshot(entry, label)),
+		...(incomplete === undefined ? {} : { incomplete }),
 	};
 }
 

@@ -16,37 +16,33 @@ let loading = $state(false);
 let applying = $state(false);
 let error = $state("");
 
-$effect(() => {
-	if (!open) return;
-	let cancelled = false;
+async function loadPreview(
+	isCancelled: () => boolean = () => false,
+): Promise<void> {
 	loading = true;
 	error = "";
 	preview = null;
-	session
-		.undoFiles(true)
-		.then((result) => {
-			if (!cancelled) preview = result;
-		})
-		.catch((failure: unknown) => {
-			if (!cancelled) error = errorMessage(failure);
-		})
-		.finally(() => {
-			if (!cancelled) loading = false;
-		});
+	try {
+		const result = await session.undoFiles(true);
+		if (!isCancelled()) preview = result;
+	} catch (failure: unknown) {
+		if (!isCancelled()) error = errorMessage(failure);
+	} finally {
+		if (!isCancelled()) loading = false;
+	}
+}
+
+$effect(() => {
+	if (!open) return;
+	let cancelled = false;
+	void loadPreview(() => cancelled);
 	return () => {
 		cancelled = true;
 	};
 });
 
 async function refreshPreviewAfterStaleTurn(): Promise<void> {
-	loading = true;
-	try {
-		preview = await session.undoFiles(true);
-	} catch {
-		preview = null;
-	} finally {
-		loading = false;
-	}
+	await loadPreview();
 }
 
 async function confirmRestore(): Promise<void> {
@@ -109,6 +105,11 @@ async function confirmRestore(): Promise<void> {
 			<button type="button" class="quiet" onclick={() => session.closePanel()}>
 				Close
 			</button>
+			{#if preview === null && !loading}
+				<button type="button" class="quiet" onclick={() => void loadPreview()}>
+					Check again
+				</button>
+			{/if}
 			<button
 				type="button"
 				class="point"

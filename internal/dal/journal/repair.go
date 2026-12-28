@@ -619,8 +619,25 @@ func (r *tailReconciler) step(item tailLine, start uint64) bool {
 		r.inTail = true
 		return true
 	}
-	if env.seq >= uint64(r.baseEmits)+1 && env.seq <= uint64(len(r.scan.emits)) && verifyRecord(item.raw, env.seq, env.prev).kind == lineOK { //nolint:gosec // nonnegative int lengths cannot overflow uint64
-		r.rollbackAmbiguous(env.seq)
+	return r.conflictOrCorrupt(item.raw, env)
+}
+
+func (r *tailReconciler) conflictOrCorrupt(raw []byte, env parsedEnvelope) bool {
+	if env.seq >= uint64(r.baseEmits)+1 && env.seq <= uint64(len(r.scan.emits)) { //nolint:gosec // nonnegative int lengths cannot overflow uint64
+		expectedPrev := genesisPrev
+		if env.seq > 1 {
+			expectedPrev = r.scan.emits[env.seq-2].hash
+		}
+		if env.prev != expectedPrev {
+			return true
+		}
+		if verifyRecord(raw, env.seq, env.prev).kind == lineOK {
+			r.rollbackAmbiguous(env.seq)
+			return false
+		}
+	}
+	if env.seq > uint64(r.baseEmits) { //nolint:gosec // baseEmits is a nonnegative int length
+		r.failCurrent()
 		return false
 	}
 	return r.consumeCorrupt()

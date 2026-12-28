@@ -65,26 +65,33 @@ func (e ToolStarted) validateCommandLine() error {
 
 func validateFileChanges(files []FileChange) error {
 	for i, file := range files {
-		if file.Path == "" {
-			return fmt.Errorf("files[%d]: path must not be empty", i)
-		}
-		if file.PreMode > 0o777 {
-			return fmt.Errorf("files[%d]: pre_mode exceeds 0777", i)
-		}
-		if err := optionalSHA("pre_sha", file.PreSHA); err != nil {
-			return fmt.Errorf("files[%d]: %w", i, err)
-		}
-		if err := optionalSHA("post_sha", file.PostSHA); err != nil {
-			return fmt.Errorf("files[%d]: %w", i, err)
-		}
-		if err := validateBlob("pre_blob", file.PreBlob); err != nil {
-			return fmt.Errorf("files[%d]: %w", i, err)
-		}
-		if err := validateBlob("post_blob", file.PostBlob); err != nil {
+		if err := validateFileChange(file); err != nil {
 			return fmt.Errorf("files[%d]: %w", i, err)
 		}
 	}
 	return nil
+}
+
+func validateFileChange(file FileChange) error {
+	if file.Path == "" {
+		return errors.New("path must not be empty")
+	}
+	if !file.PreModeKnown && file.PreMode != 0 {
+		return errors.New("pre_mode presence is missing")
+	}
+	if file.PreModeKnown && file.PreMode > 0o777 {
+		return errors.New("pre_mode exceeds 0777")
+	}
+	if err := optionalSHA("pre_sha", file.PreSHA); err != nil {
+		return err
+	}
+	if err := optionalSHA("post_sha", file.PostSHA); err != nil {
+		return err
+	}
+	if err := validateBlob("pre_blob", file.PreBlob); err != nil {
+		return err
+	}
+	return validateBlob("post_blob", file.PostBlob)
 }
 
 type ToolProcessBound struct {

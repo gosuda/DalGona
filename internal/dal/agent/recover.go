@@ -395,7 +395,7 @@ func (w *worker) writeRestored(ctx context.Context, file event.FileChange, data 
 		return nil
 	}
 	mode := fs.FileMode(0o644)
-	if file.PreMode != 0 {
+	if file.PreModeKnown {
 		mode = fs.FileMode(file.PreMode).Perm()
 	}
 	if info, statErr := w.t.runner.Stat(ctx, path); statErr == nil {

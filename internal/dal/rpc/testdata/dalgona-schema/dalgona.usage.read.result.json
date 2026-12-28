@@ -19,6 +19,9 @@
     "threadCostUsd": {
       "type": "string"
     },
+    "incomplete": {
+      "type": "boolean"
+    },
     "models": {
       "type": "array",
       "items": {

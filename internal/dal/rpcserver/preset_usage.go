@@ -605,6 +605,7 @@ func (s *server) usageRead(ctx context.Context, params jsontext.Value) (jsontext
 		ThreadCostUSD: agent.FormatCostUSD(spend.threadMicros),
 		Models:        spend.rows,
 		Quotas:        quotas,
+		Incomplete:    spend.incomplete,
 	})
 }
 
@@ -702,16 +703,19 @@ type spendSummary struct {
 	totalMicros  int64
 	threadMicros int64
 	rows         []rpc.ModelSpendRow
+	incomplete   bool
 }
 
 func (s *server) aggregateSpend(cfg config.Config, threadID string) (spendSummary, error) {
 	threads := s.host.AllThreads()
 	sessions := make(map[string]*agent.CachedSessionSpend, len(threads))
+	incomplete := false
 	for _, info := range threads {
 		entry, err := s.host.ThreadSpend(info)
 		if err != nil {
 			return spendSummary{}, err
 		}
+		incomplete = incomplete || info.Damaged || entry.Damaged()
 		sessions[info.ID] = entry
 	}
 	ledger := agent.ReduceSpend(sessions, cfg, threadID)
@@ -730,5 +734,6 @@ func (s *server) aggregateSpend(cfg config.Config, threadID string) (spendSummar
 		totalMicros:  ledger.TotalMicros,
 		threadMicros: ledger.ThreadMicros,
 		rows:         wire,
+		incomplete:   incomplete,
 	}, nil
 }

@@ -203,6 +203,10 @@ $effect(() => {
 					</div>
 				</dl>
 
+				{#if data.incomplete}
+					<p class="incomplete" role="status">Journal damage may omit recorded spend.</p>
+				{/if}
+
 				<section class="usage-section" aria-label="Model spend">
 					<h3>Model spend</h3>
 					{#if data.models.length === 0}
@@ -542,6 +546,11 @@ $effect(() => {
 		gap: var(--space-2);
 		font-size: var(--size-caption);
 		color: var(--dim);
+	}
+
+	.incomplete {
+		color: var(--failed-text);
+		font-weight: var(--weight-strong);
 	}
 
 	.dim {

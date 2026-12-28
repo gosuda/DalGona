@@ -364,7 +364,7 @@ func assertRevertedForkUsage(t *testing.T, c *wireClient, parentID, childID stri
 	}
 }
 
-func TestUsageReadExcludesRevertedAndInheritedForkSpendAndRejectsOversizedRecords(t *testing.T) {
+func TestUsageReadExcludesRevertedAndInheritedForkSpendAndMarksOversizedRecordsIncomplete(t *testing.T) {
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Models = map[string]config.ModelSpec{
 		"openai/gpt-test": {Price: &model.Price{InputMicros: 1_000_000, OutputMicros: 2_000_000}},
@@ -394,9 +394,10 @@ func TestUsageReadExcludesRevertedAndInheritedForkSpendAndRejectsOversizedRecord
 
 	bigThread := startThread(t, r, c, nil)
 	appendOversizedJournalLine(t, r.home, bigThread)
-	res := c.call(rpc.MethodUsageRead, map[string]any{})
-	if res.Error == nil {
-		t.Fatalf("usage/read with oversized journal line succeeded (%s), want a journal read error", res.Result)
+	var oversized rpc.UsageReadResult
+	c.ok(rpc.MethodUsageRead, map[string]any{}, &oversized)
+	if !oversized.Incomplete {
+		t.Fatalf("usage/read with oversized journal line incomplete = false, want true: %+v", oversized)
 	}
 }
 
@@ -426,22 +427,33 @@ func TestUsageReadStopsAtDamagedRecordWithoutCachingThePrefix(t *testing.T) {
 	}
 	damaged := bytes.Replace(original, []byte(marker), []byte("edited second prompt"), 1)
 	c := r.connect()
-	for _, tc := range []struct {
-		records []byte
-		cost    string
-		input   int64
-	}{
-		{damaged, "1.0000", 1_000_000},
-		{original, "2.0000", 2_000_000},
+	for _, tc := range []usageJournalCase{
+		{damaged, "1.0000", 1_000_000, true},
+		{original, "2.0000", 2_000_000, false},
 	} {
-		if err := os.WriteFile(path, tc.records, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		var got rpc.UsageReadResult
-		c.ok(rpc.MethodUsageRead, map[string]any{"threadId": id}, &got)
-		if got.TotalCostUSD != tc.cost || got.ThreadCostUSD != tc.cost || len(got.Models) != 1 || got.Models[0].InputTokens != tc.input {
-			t.Errorf("verified spend = %s/%s, models %+v; want %s for %d input tokens", got.TotalCostUSD, got.ThreadCostUSD, got.Models, tc.cost, tc.input)
-		}
+		assertUsageReadJournalCase(t, c, path, id, tc)
+	}
+}
+
+type usageJournalCase struct {
+	records    []byte
+	cost       string
+	input      int64
+	incomplete bool
+}
+
+func assertUsageReadJournalCase(t *testing.T, c *wireClient, path, id string, tc usageJournalCase) {
+	t.Helper()
+	if err := os.WriteFile(path, tc.records, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got rpc.UsageReadResult
+	c.ok(rpc.MethodUsageRead, map[string]any{"threadId": id}, &got)
+	if got.TotalCostUSD != tc.cost || got.ThreadCostUSD != tc.cost || len(got.Models) != 1 || got.Models[0].InputTokens != tc.input {
+		t.Errorf("verified spend = %s/%s, models %+v; want %s for %d input tokens", got.TotalCostUSD, got.ThreadCostUSD, got.Models, tc.cost, tc.input)
+	}
+	if got.Incomplete != tc.incomplete {
+		t.Errorf("incomplete = %v, want %v", got.Incomplete, tc.incomplete)
 	}
 }
 

@@ -743,10 +743,10 @@ func testUndoDeletedFileModesAndLegacyFallback(t *testing.T) { //nolint:cyclop /
 		event.ToolStarted{
 			TurnID: "t-legacy", CallID: "c-leg", Tool: "patch", Class: "edit", Args: jsontext.Value(`{}`),
 			Files: []event.FileChange{
-				{Path: "run.sh", PreSHA: snapshot.Digest([]byte("#!/bin/sh\necho hi\n")), PreMode: 0o755, PreBlob: mustPutBlob(t, h, "#!/bin/sh\necho hi\n")},
-				{Path: "secret.key", PreSHA: snapshot.Digest([]byte("private\n")), PreMode: 0o600, PreBlob: mustPutBlob(t, h, "private\n")},
+				{Path: "run.sh", PreSHA: snapshot.Digest([]byte("#!/bin/sh\necho hi\n")), PreMode: 0o755, PreModeKnown: true, PreBlob: mustPutBlob(t, h, "#!/bin/sh\necho hi\n")},
+				{Path: "secret.key", PreSHA: snapshot.Digest([]byte("private\n")), PreMode: 0o600, PreModeKnown: true, PreBlob: mustPutBlob(t, h, "private\n")},
 				{Path: "legacy.txt", PreSHA: legacySHA, PreBlob: legacyBlob},
-				{Path: "keep.sh", PreSHA: snapshot.Digest([]byte("old\n")), PreMode: 0o750, PreBlob: mustPutBlob(t, h, "old\n"), PostSHA: snapshot.Digest([]byte("new\n"))},
+				{Path: "keep.sh", PreSHA: snapshot.Digest([]byte("old\n")), PreMode: 0o750, PreModeKnown: true, PreBlob: mustPutBlob(t, h, "old\n"), PostSHA: snapshot.Digest([]byte("new\n"))},
 			},
 		},
 		event.ToolCompleted{CallID: "c-leg", OK: true, Output: "ok", Recovered: "none"},
@@ -857,8 +857,8 @@ func testRecoverRestoresMissingExecutableMode(t *testing.T) {
 	seeded = append(seeded, event.ToolStarted{
 		TurnID: "t", CallID: "e1", Tool: "patch", Class: "edit", Args: jsontext.Value(`{}`),
 		Files: []event.FileChange{
-			{Path: "tool.sh", PreSHA: scriptSHA, PreMode: 0o755, PreBlob: scriptBlob},
-			{Path: "other.txt", PreSHA: otherSHA, PreMode: 0o644, PreBlob: otherBlob, PostSHA: snapshot.Digest([]byte("changed\n"))},
+			{Path: "tool.sh", PreSHA: scriptSHA, PreMode: 0o755, PreModeKnown: true, PreBlob: scriptBlob},
+			{Path: "other.txt", PreSHA: otherSHA, PreMode: 0o644, PreModeKnown: true, PreBlob: otherBlob, PostSHA: snapshot.Digest([]byte("changed\n"))},
 		},
 	})
 	h.seed(seeded...)

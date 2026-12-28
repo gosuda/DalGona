@@ -32,7 +32,7 @@ func TestLedgerTopologyDTOsRoundTrip(t *testing.T) {
 	t.Parallel()
 	assertLedgerWireRoundTrip(t, BtwAskParams{ThreadID: "thr-1", Question: "why?"}, `"threadId":"thr-1"`, `"question":"why?"`)
 	assertLedgerWireRoundTrip(t, BtwAskResult{Answer: "because", Model: "smol"}, `"answer":"because"`, `"model":"smol"`)
-	assertLedgerWireRoundTrip(t, UndoFilesParams{ThreadID: "thr-1", ExpectedTurnID: "turn-2", DryRun: true}, `"threadId":"thr-1"`, `"expectedTurnId":"turn-2"`, `"dryRun":true`)
+	assertLedgerWireRoundTrip(t, UndoFilesParams{ThreadID: "thr-1", ExpectedTurnID: "turn-2", TurnID: "turn-2", DryRun: true}, `"threadId":"thr-1"`, `"expectedTurnId":"turn-2"`, `"turnId":"turn-2"`, `"dryRun":true`)
 	assertLedgerWireRoundTrip(t, UndoFileEntry{Path: "a.go", RestoredSHA: strings.Repeat("a", 64), DefaultMode: true}, `"path":"a.go"`, `"defaultMode":true`, `"restoredSha":"`)
 	assertLedgerWireRoundTrip(t, UndoFilesResult{
 		TurnID: "turn-2",

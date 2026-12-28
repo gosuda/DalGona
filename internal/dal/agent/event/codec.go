@@ -323,6 +323,34 @@ func (r *objectReader) uint64(name string) uint64 {
 	return decoded
 }
 
+func (r *objectReader) fileMode(name string) (uint32, bool) {
+	if r.err != nil {
+		return 0, false
+	}
+	raw, ok := r.fields[name]
+	if !ok {
+		return 0, false
+	}
+	token, err := scalarToken(raw)
+	if err != nil {
+		r.err = err
+		return 0, false
+	}
+	base := 10
+	if token.Kind() == jsontext.KindString {
+		base = 8
+	} else if token.Kind() != jsontext.KindNumber {
+		r.err = errors.New("must be a permission number or octal string")
+		return 0, false
+	}
+	value, err := strconv.ParseUint(token.String(), base, 32)
+	if err != nil {
+		r.err = fmt.Errorf("must be permission bits: %w", err)
+		return 0, false
+	}
+	return uint32(value), true
+}
+
 func (r *objectReader) boolean(name string) bool {
 	if r.err != nil {
 		return false
