@@ -187,3 +187,37 @@ func TestLateSnapshotForParentDoesNotEnterFork(t *testing.T) {
 	expectSealed(t, ep, docParentThread, 5, []string{"latep!"})
 	expectSealed(t, ep, docForkThread, 4, []string{"forkxx", "fork2!"})
 }
+
+func TestDocumentSnapshotPagingDoesNotDisturbLiveFragments(t *testing.T) {
+	m, ep := docMachine(t)
+	snapshotPayload, err := rpc.Marshal(docSnapshot(docParentThread, 2, 8, "snaped"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	patchPayload, err := rpc.Marshal(docPatch(docParentThread, 0, 6, "live!!", 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fragment := func(method, transaction string, index int, payload []byte) rpc.DocumentFragment {
+		mid := len(payload) / 2
+		chunk := payload[mid:]
+		if index == 0 {
+			chunk = payload[:mid]
+		}
+		return rpc.DocumentFragment{
+			SchemaVersion: rpc.DocumentSchemaVersion, ThreadID: docParentThread, ItemID: docItem, Generation: docItem,
+			DialectRevision: marksani.DialectRevision, Transaction: transaction, Method: method,
+			Index: index, Count: 2, Total: len(payload), Payload: chunk,
+		}
+	}
+	st := ep.replica(docParentThread, docItem)
+	call := documentCall{link: ep.link, thread: docParentThread, item: docItem}
+	snapshotFirst := fragment(rpc.MethodDocumentSnapshot, "snapshot:1", 0, snapshotPayload)
+	call.resumeFragment(m, ep, st, &snapshotFirst)
+	m.applyDocumentFragment(ep, fragment(rpc.MethodDocumentPatch, "patch:1", 0, patchPayload))
+	m.applyDocumentFragment(ep, fragment(rpc.MethodDocumentPatch, "patch:1", 1, patchPayload))
+	expectSealed(t, ep, docParentThread, 1, []string{"live!!"})
+	snapshotSecond := fragment(rpc.MethodDocumentSnapshot, "snapshot:1", 1, snapshotPayload)
+	call.resumeFragment(m, ep, st, &snapshotSecond)
+	expectSealed(t, ep, docParentThread, 2, []string{"snaped"})
+}

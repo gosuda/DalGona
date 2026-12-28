@@ -178,7 +178,13 @@ async function copyBlock(block: DocBlock): Promise<void> {
 			{onReadFigure}
 		/>
 	{:else if run.kind === "code"}
-		<code>{@render styledText(run)}</code>
+		{#if run.link !== undefined && isSafeHttpUrl(run.link)}
+			<a href={run.link} target="_blank" rel="noopener noreferrer" title={run.title}
+				><code>{@render styledText(run)}</code></a
+			>
+		{:else}
+			<code>{@render styledText(run)}</code>
+		{/if}
 	{:else if run.link !== undefined && isSafeHttpUrl(run.link)}
 		<a href={run.link} target="_blank" rel="noopener noreferrer" title={run.title}
 			>{@render styledText(run)}</a

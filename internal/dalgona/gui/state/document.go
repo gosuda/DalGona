@@ -24,15 +24,16 @@ type DocumentReplica struct {
 type documentKey struct{ thread, item string }
 
 type replicaState struct {
-	threadID string
-	dialect  int
-	revision uint64
-	through  int
-	final    bool
-	sealed   []marksani.Block
-	tail     []marksani.Block
-	frags    fragments
-	fetching bool
+	threadID      string
+	dialect       int
+	revision      uint64
+	through       int
+	final         bool
+	sealed        []marksani.Block
+	tail          []marksani.Block
+	frags         fragments
+	snapshotFrags fragments
+	fetching      bool
 }
 
 func (s *replicaState) view(item string) *DocumentReplica {
@@ -219,7 +220,7 @@ func resetReplicaFetch(st *replicaState) {
 		return
 	}
 	st.fetching = false
-	st.frags.Reset()
+	st.snapshotFrags.Reset()
 }
 
 func (c documentCall) stopStale(ep *endpointState) {
@@ -230,10 +231,10 @@ func (c documentCall) stopStale(ep *endpointState) {
 }
 
 func (c documentCall) resumeFragment(m *machine, ep *endpointState, st *replicaState, frag *rpc.DocumentFragment) {
-	result, ferr := st.frags.Add(*frag)
+	result, ferr := st.snapshotFrags.Add(*frag)
 	if ferr != nil {
 		st.fetching = false
-		st.frags.Reset()
+		st.snapshotFrags.Reset()
 		m.requestDocument(ep, c.thread, c.item)
 		return
 	}

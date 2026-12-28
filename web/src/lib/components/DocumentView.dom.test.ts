@@ -1067,3 +1067,34 @@ describe("ReviewView document rendering", () => {
 		expect(container.querySelector("h3")?.textContent).toBe("Reviewed");
 	});
 });
+
+describe("DocumentView linked inline code", () => {
+	test("preserves the destination when a link label is inline code", () => {
+		const document = view([
+			{
+				id: `${ITEM}#0`,
+				kind: "paragraph",
+				span: { start: 0, end: 4 },
+				runs: [
+					run("code", 0, {
+						kind: "code",
+						link: "https://example.com/api",
+						linkStart: 0,
+						title: "API",
+					}),
+				],
+			},
+		]);
+		const { container } = render(DocumentView, {
+			props: {
+				threadId: THREAD,
+				itemId: ITEM,
+				document,
+				fallbackText: "raw",
+			},
+		});
+		const anchor = container.querySelector("a");
+		expect(anchor?.getAttribute("href")).toBe("https://example.com/api");
+		expect(anchor?.querySelector("code")?.textContent).toBe("code");
+	});
+});
