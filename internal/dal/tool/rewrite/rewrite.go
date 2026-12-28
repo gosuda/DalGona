@@ -2,6 +2,7 @@ package rewrite
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
@@ -146,7 +147,7 @@ func (e Editor) Plan(ctx context.Context, call tool.Call, env tool.Env) (tool.Pl
 		return tool.Plan{}, err
 	}
 	if got.files == 0 {
-		return noMatch(a.Pattern), nil
+		return noMatch(env, a.Pattern), nil
 	}
 	if err := checkLimits(got.files, got.edits); err != nil {
 		return tool.Plan{}, err
@@ -327,14 +328,43 @@ func summarise(files []changed) (string, []patch.ReplacedFile) {
 	fmt.Fprintf(&summary, "rewrite: %d replacements in %d files\n", total, len(files))
 	for _, file := range files {
 		fmt.Fprintf(&summary, "%s: %d replacements\n", file.path, len(file.edits))
-		replaced = append(replaced, patch.ReplacedFile{Path: file.path, Before: file.src, After: file.post, Splices: splicesOf(file.src, file.edits)})
+		replaced = append(replaced, patch.ReplacedFile{
+			Path:        file.path,
+			Before:      file.src,
+			After:       file.post,
+			Splices:     splicesOf(file.src, file.edits),
+			ByteSplices: byteSplicesOf(file.edits),
+		})
 	}
 	return summary.String(), replaced
 }
 
-func noMatch(shown string) tool.Plan {
+func byteSplicesOf(edits []edit) []tool.ByteSplice {
+	sorted := slices.Clone(edits)
+	slices.SortFunc(sorted, func(a, b edit) int {
+		return cmp.Compare(a.start, b.start)
+	})
+	out := make([]tool.ByteSplice, 0, len(sorted))
+	for _, item := range sorted {
+		out = append(out, tool.ByteSplice{
+			Offset:   item.start,
+			Deleted:  item.end - item.start,
+			Inserted: len(item.text),
+		})
+	}
+	return out
+}
+
+func noMatch(env tool.Env, shown string) tool.Plan {
 	return tool.Plan{
-		Apply: func(context.Context) (tool.Result, error) {
+		Apply: func(ctx context.Context) (tool.Result, error) {
+			if env.RecordReceipt != nil {
+				_, _ = env.RecordReceipt(ctx, tool.EditReceipt{
+					Style:   "rewrite",
+					Outcome: tool.ReceiptNoop,
+					Commit:  tool.CommitNone,
+				})
+			}
 			return tool.Result{Output: []byte("No matches for " + shown), OK: true}, nil
 		},
 		Discard: func() {},

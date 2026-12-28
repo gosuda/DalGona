@@ -11,10 +11,11 @@ import (
 )
 
 type ReplacedFile struct {
-	Path    string
-	Before  []byte
-	After   []byte
-	Splices []snapshot.Splice
+	Path        string
+	Before      []byte
+	After       []byte
+	Splices     []snapshot.Splice
+	ByteSplices []tool.ByteSplice
 }
 
 func PlanReplace(ctx context.Context, env tool.Env, summary string, replaced []ReplacedFile) (tool.Plan, error) {
@@ -92,8 +93,12 @@ func stageReplaced(ctx context.Context, env tool.Env, item ReplacedFile) (*stage
 	if bytes.Equal(item.Before, item.After) {
 		return nil, nil
 	}
+	byteSplices := slices.Clone(item.ByteSplices)
+	if len(byteSplices) == 0 {
+		byteSplices = tool.DiffByteSplices(current, item.After)
+	}
 	return &stagedFile{
 		path: display, absolute: absolute, before: current, after: bytes.Clone(item.After),
-		exists: true, mode: mode, splices: slices.Clone(item.Splices), sound: true,
+		exists: true, mode: mode, splices: slices.Clone(item.Splices), byteSplices: byteSplices, sound: true,
 	}, nil
 }
