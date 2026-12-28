@@ -126,3 +126,14 @@ Recovery MUST start at most one worker per thread. A second resume of a thread t
 - Metadata read errors MUST abort before any file mutation.
 - After a write or remove error, undo MUST inspect disk state, compensate only verified installations, and preserve unrelated edits.
 - Undo cleanup MUST treat permission-only drift as an unrelated edit.
+
+## Provenance and undo receipts
+
+- Before capturing `pre_blob` or `post_blob`, the host MUST check workspace and configured provenance exclusion patterns.
+- An excluded path MUST write zero content blobs and MUST record `capture_policy` as `excluded` without byte splices.
+- When recovery verifies, replays, or restores an edit call, it MUST record an `edit.applied` receipt reflecting the settled disk state.
+- A started edit call without `tool.completed` or `edit.applied` remains `indeterminate` and MUST NOT claim installation.
+- An unsuccessful `tool.completed` without commit metadata does not prove zero installation when `hashline` metadata reports `partial` or `complete`.
+- `Thread.UndoFiles` MUST record an `edit.applied` receipt with `tool` set to `undo` and `restores_application_id` naming the undone application.
+- Replay of provenance journals and `aliases.jsonl` MUST be idempotent and MUST reject conflicting payload fingerprints under one identifier.
+- On a damaged thread journal or damaged `aliases.jsonl`, provenance queries MUST project only the verified prefix and expose `damagedSeq`.
