@@ -87,6 +87,9 @@ A string anywhere inside an object or array location reports the field of that l
 |`dalgona/thread/handoff`|`goal`|
 |`dalgona/bug/bundle`|`note`|
 |`dalgona/lsp/query`|`cwd`, `path`|
+|`dalgona/blame/query`|`workspaceRoot`, `path`, `commit`, `versionId`, `expectedSha`|
+|`dalgona/blame/status`|`workspaceRoot`|
+|`dalgona/blame/alias/record`|`workspaceRoot`, `aliasId`, `kind`, `targetCommit`, `files[i].path`, `files[i].fromPath`, `files[i].content`|
 |`dalgona/plugin/run`|`name`, `args`|
 
 Each location rejects NUL with `disallowed_control`.
@@ -216,6 +219,11 @@ A client MAY validate every message against the schemas. A client MUST ignore an
 | `dalgona/mcp/reconnect {threadId?, name?}` | `{version, reconnected, restartRequired, servers}`. Reconnects one or all configured MCP servers and reports refreshed health rows. |
 | `dalgona/plugin/commands {}` | `{commands}`. Lists registered Starlark plugin commands with their names and descriptions. |
 | `dalgona/plugin/run {threadId, name, args?}` | `{status, prints, value?, error?}`. Runs a named Starlark plugin command against a thread and returns its output. |
+| `dalgona/blame/query {workspaceRoot?, threadId?, path?, versionId?, commit?, expectedSha?, startByte?, endByte?, startLine?, endLine?}` | `BlameQueryResult`. Queries byte and 1-based line attribution for an immutable `versionId`, a `commit` and `path`, or a working-tree `path`. Span states are `exact`, `candidate`, `ambiguous`, `unknown`, `withheld`, or `unavailable`. Correspondence without version lineage returns `candidate` or `ambiguous` and never `exact`. Excluded paths write zero blobs and return `withheld`. Mixing byte and line bounds returns `-32602`. Missing targets or `expectedSha` mismatches return `-32600`. |
+| `dalgona/change/read {applicationId?, editId?, threadId?, callId?, startSeq?}` | `ChangeReadResult`. Returns the producing edit, application, journal origin, outcome, interference, and per-path installation details. `startSeq` disambiguates repeated `callId` values across turns. Missing targets return `-32600`. |
+| `dalgona/blame/context/read {applicationId?, editId?, includePrompt?, includePlan?, includeDiff?, maxBytes?}` | `BlameContextReadResult`. Returns masked intent pointers `promptRef`, `planRef`, and `toolCallRef`. By default, it omits prompt text, plan items, and diffs so zero unrequested transcript or source bytes leave the host. Opted-in payloads honor `maxBytes` up to 262144 bytes and withhold excluded paths. |
+| `dalgona/blame/status {workspaceRoot?, threadId?}` | `BlameStatusResult`. Reports scoped thread, edit, application, version, file, alias, and excluded-path counts plus verified prefix watermarks and `damagedSeq` markers. |
+| `dalgona/blame/alias/record {workspaceRoot?, threadId?, aliasId?, kind, targetCommit, sourceCommits?, parentCommits?, files}` | `BlameAliasRecordResult`. Appends an idempotent `blame.alias_recorded` binding for `commit`, `squash`, `rebase`, `amend`, `cherry_pick`, or `post_rewrite`. Identical `aliasId` replays return `replayed: true`. Conflicting payloads under an existing `aliasId` return `-32600` without partial mutation. Conflict-resolution or manual bytes remain `unknown`. |
 
 `thread/clear`, `thread/revert`, `thread/fork`, `turn/start`, and `dalgona/thread/leaf/set` require an idle thread. A running thread MUST give `-32600` `thread <id> is running`.
 
