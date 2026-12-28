@@ -53,7 +53,7 @@ func TestRepairMissingLinePreservesUnmirroredContinuation(t *testing.T) {
 	disk.Write(chain.lines[2])
 	disk.Write(chain.lines[3])
 
-	scan, badSeq, err := streamJournalScan(bytes.NewReader(disk.Bytes()))
+	scan, badSeq, err := scanJournalReader(bytes.NewReader(disk.Bytes()), int64(disk.Len()))
 	if err != nil {
 		t.Fatalf("streamJournalScan: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestRepairConsecutiveMirrorCoveredCorruptionsPreservesContinuation(t *testi
 	disk.Write(corrupt(chain.lines[2]))
 	disk.Write(chain.lines[3])
 
-	scan, badSeq, err := streamJournalScan(bytes.NewReader(disk.Bytes()))
+	scan, badSeq, err := scanJournalReader(bytes.NewReader(disk.Bytes()), int64(disk.Len()))
 	if err != nil {
 		t.Fatalf("streamJournalScan: %v", err)
 	}
@@ -101,13 +101,17 @@ func TestRepairDuplicateLineMarksAmbiguousContinuationDamaged(t *testing.T) {
 	t.Parallel()
 	chain := makeSyntheticChain(4)
 	si, fetch := chain.mirrorUpTo(3)
+	altEv := []byte(`{"type":"note","n":404}`)
+	altHash := hexOfSum(hashRecord(chain.hashes[2], 4, altEv))
+	altLine := encodeLine(nil, 4, chain.hashes[2], altHash, altEv)
 	var disk bytes.Buffer
 	disk.Write(chain.lines[0])
 	disk.Write(chain.lines[2])
 	disk.Write(chain.lines[2])
 	disk.Write(chain.lines[3])
+	disk.Write(altLine)
 
-	scan, badSeq, err := streamJournalScan(bytes.NewReader(disk.Bytes()))
+	scan, badSeq, err := scanJournalReader(bytes.NewReader(disk.Bytes()), int64(disk.Len()))
 	if err != nil {
 		t.Fatalf("streamJournalScan: %v", err)
 	}
@@ -127,7 +131,7 @@ func TestRepairFinalOverlongFragmentAsTornTail(t *testing.T) {
 	disk.WriteString(strings.Repeat("x", maxLine+64))
 
 	si, fetch := chain.mirrorUpTo(1)
-	scan, badSeq, err := streamJournalScan(bytes.NewReader(disk.Bytes()))
+	scan, badSeq, err := scanJournalReader(bytes.NewReader(disk.Bytes()), int64(disk.Len()))
 	if err != nil {
 		t.Fatalf("streamJournalScan: %v", err)
 	}
@@ -149,7 +153,7 @@ func TestOverlongLineRecoversFromMirrorOrMarksDamagedWithoutUnboundedBuffer(t *t
 	disk.Write(chain.lines[2])
 
 	fullIndex, fullFetch := chain.mirrorUpTo(3)
-	scan, badSeq, err := streamJournalScan(bytes.NewReader(disk.Bytes()))
+	scan, badSeq, err := scanJournalReader(bytes.NewReader(disk.Bytes()), int64(disk.Len()))
 	if err != nil {
 		t.Fatalf("streamJournalScan full mirror: %v", err)
 	}
@@ -161,7 +165,7 @@ func TestOverlongLineRecoversFromMirrorOrMarksDamagedWithoutUnboundedBuffer(t *t
 	}
 
 	partialIndex, partialFetch := chain.mirrorUpTo(1)
-	scan2, badSeq2, err := streamJournalScan(bytes.NewReader(disk.Bytes()))
+	scan2, badSeq2, err := scanJournalReader(bytes.NewReader(disk.Bytes()), int64(disk.Len()))
 	if err != nil {
 		t.Fatalf("streamJournalScan partial mirror: %v", err)
 	}

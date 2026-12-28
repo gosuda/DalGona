@@ -386,31 +386,86 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 		expect(session.composerInsertion?.text).toBe("Use Effect Schema");
 	});
 
-	test("UndoFilesPanel previews dry-run first and restores only on confirm", async () => {
+	test("UndoFilesPanel previews dry-run first, shows fallback mode, and refreshes stale preview", async () => {
 		const session = fakeSession();
-		const undoSpy = vi.spyOn(session, "undoFiles").mockResolvedValue({
-			turnId: "turn-7",
-			files: [
-				{
-					path: "src/main.go",
-					restoredSha: "1234567890abcdef",
-					restoredMode: "0600",
-					modeFallback: true,
-				},
-			],
-		});
+		const undoSpy = vi
+			.spyOn(session, "undoFiles")
+			.mockResolvedValueOnce({
+				turnId: "turn-7",
+				files: [
+					{
+						path: "src/main.go",
+						restoredSha: "1234567890abcdef",
+						defaultMode: true,
+					},
+				],
+			})
+			.mockRejectedValueOnce(
+				new Error(
+					"undo-files: preview turn no longer matches latest completed turn",
+				),
+			)
+			.mockResolvedValueOnce({
+				turnId: "turn-8",
+				files: [{ path: "src/next.go", restoredSha: "abcdef1234567890" }],
+			})
+			.mockResolvedValueOnce({
+				turnId: "turn-8",
+				files: [{ path: "src/next.go", restoredSha: "abcdef1234567890" }],
+			});
 
 		render(UndoFilesPanel, { props: { session, open: true } });
 		expect(await screen.findByText("src/main.go")).toBeTruthy();
+		expect(screen.getByText("mode 0644 (default)")).toBeTruthy();
 		expect(undoSpy).toHaveBeenCalledExactlyOnceWith(true);
-		expect(screen.getByText("mode 0600 (original mode missing)")).toBeTruthy();
+
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Restore files" }),
+		);
+		expect(await screen.findByText("src/next.go")).toBeTruthy();
+		expect(undoSpy).toHaveBeenNthCalledWith(2, false, "turn-7");
+		expect(undoSpy).toHaveBeenNthCalledWith(3, true);
 
 		await fireEvent.click(
 			screen.getByRole("button", { name: "Restore files" }),
 		);
 		await waitFor(() => {
-			expect(undoSpy).toHaveBeenCalledWith(false, "turn-7");
+			expect(undoSpy).toHaveBeenNthCalledWith(4, false, "turn-8");
 		});
+	});
+
+	test("UndoFilesPanel reports an empty latest turn and offers another check", async () => {
+		const session = fakeSession();
+		const undoSpy = vi
+			.spyOn(session, "undoFiles")
+			.mockResolvedValueOnce({
+				turnId: "turn-7",
+				files: [{ path: "src/main.go", restoredSha: "1234567890abcdef" }],
+			})
+			.mockRejectedValueOnce(
+				new Error(
+					"undo-files: preview turn no longer matches latest completed turn",
+				),
+			)
+			.mockRejectedValueOnce(new Error("undo-files: no undoable file edits"))
+			.mockResolvedValueOnce({
+				turnId: "turn-9",
+				files: [{ path: "src/new.go", restoredSha: "abcdef1234567890" }],
+			});
+
+		render(UndoFilesPanel, { props: { session, open: true } });
+		expect(await screen.findByText("src/main.go")).toBeTruthy();
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Restore files" }),
+		);
+
+		expect(
+			await screen.findByText("undo-files: no undoable file edits"),
+		).toBeTruthy();
+		const again = screen.getByRole("button", { name: "Check again" });
+		await fireEvent.click(again);
+		expect(await screen.findByText("src/new.go")).toBeTruthy();
+		expect(undoSpy).toHaveBeenNthCalledWith(4, true);
 	});
 
 	test.each(["Rebuild preview", "Submit report"])(

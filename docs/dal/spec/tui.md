@@ -908,7 +908,7 @@ All shared slash panels MUST obey the 78-cell panel width cap and fixed panel ro
 `/usage` MUST degrade `unavailable`, `error`, or missing provider quotas cleanly as dim `unavailable` text without broken bars.
 `/btw` MUST NOT commit transcript rows, append prompt history, or change scrollback state.
 `/btw` MUST let the user copy the answer with `c` or insert a quote into the composer with `i`.
-`/undo-files` MUST run `dryRun: true` first and MUST NOT restore files until the user confirms an armed panel.
+`/undo-files` MUST run `dryRun: true` first and send the preview `turnId` as `expectedTurnId` on armed confirmation. Fallback modes MUST display `mode 0644 (default)`.
 `/bug` MUST create the redacted local bundle with `submit: false` first and MUST require an armed Enter before calling `submit: true`.
 
 A panel that sends one of these requests MUST refuse it in the same way when a turn starts after the panel opened. The rewind list and its confirm MUST NOT send a request while a turn is working or waiting. They MUST show `rewind is unavailable while a turn is <word>; wait for it to finish or interrupt it first`.

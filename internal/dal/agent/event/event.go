@@ -125,12 +125,13 @@ type Usage struct {
 }
 
 type FileChange struct {
-	Path     string
-	PreSHA   string
-	PostSHA  string
-	PreMode  string
-	PreBlob  *BlobRef
-	PostBlob *BlobRef
+	Path         string
+	PreSHA       string
+	PostSHA      string
+	PreMode      uint32
+	PreModeKnown bool
+	PreBlob      *BlobRef
+	PostBlob     *BlobRef
 }
 
 type Spill struct {

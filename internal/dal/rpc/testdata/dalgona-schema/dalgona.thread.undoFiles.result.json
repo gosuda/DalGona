@@ -25,10 +25,7 @@
           "restoredSha": {
             "type": "string"
           },
-          "restoredMode": {
-            "type": "string"
-          },
-          "modeFallback": {
+          "defaultMode": {
             "type": "boolean"
           }
         }

@@ -129,10 +129,10 @@ type FileChange struct {
 	PreSHA       string      `json:"pre_sha"`
 	PostSHA      string      `json:"post_sha"`
 	PreBlob      string      `json:"pre_blob,omitempty"`
-	Pre          []byte      `json:"-"`
-	Post         []byte      `json:"-"`
 	PreMode      fs.FileMode `json:"-"`
 	PreModeKnown bool        `json:"-"`
+	Pre          []byte      `json:"-"`
+	Post         []byte      `json:"-"`
 }
 
 type Plan struct {

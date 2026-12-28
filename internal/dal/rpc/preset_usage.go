@@ -144,6 +144,7 @@ type (
 		ThreadCostUSD string                  `json:"threadCostUsd"`
 		Models        []ModelSpendRow         `json:"models"`
 		Quotas        []ProviderQuotaSnapshot `json:"quotas"`
+		Incomplete    bool                    `json:"incomplete,omitzero"`
 	}
 )
 
@@ -335,6 +336,7 @@ func (r UsageReadResult) Encode(o *Writer) {
 	o.Str("threadCostUsd", r.ThreadCostUSD)
 	encodeSlice(o, "models", r.Models)
 	encodeSlice(o, "quotas", r.Quotas)
+	encodeOptBool(o, "incomplete", r.Incomplete)
 	o.Close()
 }
 

@@ -238,14 +238,14 @@ func TestUndoFilesPanelPreviewsDryRunThenRestoresExplicitly(t *testing.T) {
 	}
 	h.answer(dryCall, rpc.UndoFilesResult{
 		TurnID: "turn-9",
-		Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "abcdef1234567890"}},
+		Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "abcdef1234567890", DefaultMode: true}},
 	})
-	h.want("Turn turn-9 · 1 file ready to restore", "main.go · abcdef123456")
+	h.want("Turn turn-9 · 1 file ready to restore", "main.go · abcdef123456 · mode 0644 (default)")
 	h.take()
 	h.click("Restore files")
 	applyCall := h.call(rpc.MethodUndoFiles)
-	if got := params[rpc.UndoFilesParams](t, applyCall); got.DryRun {
-		t.Fatalf("explicit restore must pass dryRun=false: %+v", got)
+	if got := params[rpc.UndoFilesParams](t, applyCall); got.DryRun || got.ExpectedTurnID != "turn-9" {
+		t.Fatalf("explicit restore must pass dryRun=false and expectedTurnId=turn-9: %+v", got)
 	}
 	h.answer(applyCall, rpc.UndoFilesResult{
 		TurnID: "turn-9",

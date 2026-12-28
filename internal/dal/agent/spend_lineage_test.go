@@ -51,8 +51,8 @@ func makeLineageSession(id, forkOf string, turns []lineageTurnSpec, revertAfterS
 
 func mustLoadSpend(t *testing.T, cache *agent.SpendCache, id string, headSeq uint64, records []event.Seqd) *agent.CachedSessionSpend {
 	t.Helper()
-	got, err := cache.GetOrLoad(id, headSeq, func() ([]event.Seqd, error) {
-		return records, nil
+	got, err := cache.GetOrLoad(id, headSeq, func() ([]event.Seqd, bool, error) {
+		return records, false, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -127,9 +127,9 @@ func TestSpendIsolatesUnrelatedLineagesIncompletePrefixesAndWarmCache(t *testing
 	}
 
 	parentWarm := mustLoadSpend(t, cache, "parent", 8, parentFull)
-	childWarm, err := cache.GetOrLoad("child", 7, func() ([]event.Seqd, error) {
+	childWarm, err := cache.GetOrLoad("child", 7, func() ([]event.Seqd, bool, error) {
 		t.Fatal("expected warm cache hit for child")
-		return nil, nil
+		return nil, false, nil
 	})
 	if err != nil {
 		t.Fatal(err)

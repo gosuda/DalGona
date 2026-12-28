@@ -203,7 +203,7 @@ func TestUndoFilesRestoresLastTurnEdits(t *testing.T) {
 	}
 
 	var applied rpc.UndoFilesResult
-	c.ok(rpc.MethodUndoFiles, map[string]any{"threadId": threadID, "dryRun": false}, &applied)
+	c.ok(rpc.MethodUndoFiles, map[string]any{"threadId": threadID, "turnId": dry.TurnID, "dryRun": false}, &applied)
 	if len(applied.Files) != 1 || applied.Files[0].RestoredSHA == "" {
 		t.Fatalf("undoFiles = %+v", applied)
 	}

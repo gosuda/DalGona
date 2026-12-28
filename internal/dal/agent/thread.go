@@ -74,9 +74,9 @@ type Thread struct {
 	effortSlot     chan struct{}
 	mailMu         sync.Mutex
 	output         outputRelay
+	onUndoAdmit    func()
 	skipped        *skippedCompaction
 	images         verifiedImages
-	undoAdmitHook  func()
 }
 
 type actor struct {
@@ -89,6 +89,7 @@ type actor struct {
 	seededSubs         map[chan Update]*atomic.Bool
 	activeDeltas       activeDeltas
 	busy               bool
+	undoing            bool
 	undoOwner          uint64
 	undoSeq            uint64
 	closing            bool

@@ -842,6 +842,7 @@ export interface UsageReadResult {
 	readonly threadCostUsd: string;
 	readonly models: readonly ModelSpendRow[];
 	readonly quotas: readonly ProviderQuotaSnapshot[];
+	readonly incomplete?: boolean;
 }
 
 export interface FlowCaller {
@@ -874,8 +875,7 @@ export interface BtwAskResult {
 export interface UndoFileEntry {
 	readonly path: string;
 	readonly restoredSha: string;
-	readonly restoredMode?: string;
-	readonly modeFallback?: boolean;
+	readonly defaultMode?: boolean;
 }
 
 export interface UndoFilesResult {

@@ -58,6 +58,11 @@ type CachedSessionSpend struct {
 	headSeq uint64
 	forkOf  string
 	active  []spendActiveUsage
+	damaged bool
+}
+
+func (s *CachedSessionSpend) Damaged() bool {
+	return s != nil && s.damaged
 }
 
 type SpendCache struct {
@@ -78,7 +83,7 @@ func (c *SpendCache) Stats() (hits, misses int64) {
 	return c.hits.Load(), c.misses.Load()
 }
 
-func (c *SpendCache) GetOrLoad(id string, headSeq uint64, load func() ([]event.Seqd, error)) (*CachedSessionSpend, error) {
+func (c *SpendCache) GetOrLoad(id string, headSeq uint64, load func() ([]event.Seqd, bool, error)) (*CachedSessionSpend, error) {
 	if c != nil {
 		c.mu.Lock()
 		cached := c.sessions[id]
@@ -89,11 +94,12 @@ func (c *SpendCache) GetOrLoad(id string, headSeq uint64, load func() ([]event.S
 		}
 		c.misses.Add(1)
 	}
-	records, err := load()
+	records, damaged, err := load()
 	if err != nil {
 		return nil, err
 	}
 	entry := SummarizeSessionEvents(records, headSeq)
+	entry.damaged = damaged
 	if c != nil && headSeq != 0 && entry.headSeq == headSeq {
 		c.publish(id, entry)
 	}
@@ -312,12 +318,12 @@ func (h *Host) ThreadSpend(info ThreadInfo) (*CachedSessionSpend, error) {
 }
 
 func (c *SpendCache) loadJournal(store *journal.Store, id string, head uint64) (*CachedSessionSpend, error) {
-	return c.GetOrLoad(id, head, func() ([]event.Seqd, error) {
+	return c.GetOrLoad(id, head, func() ([]event.Seqd, bool, error) {
 		return replayJournalSessionEvents(store, id)
 	})
 }
 
-func replayJournalSessionEvents(store *journal.Store, sessionID string) ([]event.Seqd, error) {
+func replayJournalSessionEvents(store *journal.Store, sessionID string) ([]event.Seqd, bool, error) {
 	var records []event.Seqd
 	err := store.Replay(sessionID, func(seq uint64, raw []byte) error {
 		ev, decErr := event.Decode(raw)
@@ -327,11 +333,12 @@ func replayJournalSessionEvents(store *journal.Store, sessionID string) ([]event
 		records = append(records, event.Seqd{Seq: seq, Event: ev})
 		return nil
 	})
+	damaged := false
 	if err != nil {
-		damage, damaged := errors.AsType[*journal.DamageError](err)
-		if !damaged || damage.LineTooLong {
-			return nil, fmt.Errorf("usage: replay %s: %w", sessionID, err)
+		if _, isDamage := errors.AsType[*journal.DamageError](err); !isDamage {
+			return nil, false, fmt.Errorf("usage: replay %s: %w", sessionID, err)
 		}
+		damaged = true
 	}
-	return records, nil
+	return records, damaged, nil
 }

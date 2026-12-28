@@ -76,37 +76,22 @@ func validateFileChange(file FileChange) error {
 	if file.Path == "" {
 		return errors.New("path must not be empty")
 	}
+	if !file.PreModeKnown && file.PreMode != 0 {
+		return errors.New("pre_mode presence is missing")
+	}
+	if file.PreModeKnown && file.PreMode > 0o777 {
+		return errors.New("pre_mode exceeds 0777")
+	}
 	if err := optionalSHA("pre_sha", file.PreSHA); err != nil {
 		return err
 	}
 	if err := optionalSHA("post_sha", file.PostSHA); err != nil {
 		return err
 	}
-	if err := validatePreMode(file); err != nil {
-		return err
-	}
 	if err := validateBlob("pre_blob", file.PreBlob); err != nil {
 		return err
 	}
 	return validateBlob("post_blob", file.PostBlob)
-}
-
-func validatePreMode(file FileChange) error {
-	if file.PreMode == "" {
-		return nil
-	}
-	if file.PreSHA == "" {
-		return errors.New("pre_mode needs pre_sha")
-	}
-	if len(file.PreMode) != 4 {
-		return errors.New("pre_mode must use four octal digits")
-	}
-	for _, digit := range file.PreMode {
-		if digit < '0' || digit > '7' {
-			return errors.New("pre_mode must use four octal digits")
-		}
-	}
-	return nil
 }
 
 type ToolProcessBound struct {

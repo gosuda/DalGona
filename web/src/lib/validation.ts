@@ -2430,12 +2430,14 @@ export function parseUsageReadResponse(value: unknown): UsageReadResult {
 	const rawModels = body["models"] ?? [];
 	const rawQuotas = body["quotas"] ?? [];
 	if (!Array.isArray(rawModels) || !Array.isArray(rawQuotas)) fail(label);
+	const incomplete = optBool(body, "incomplete", label);
 	return {
 		reservePct: requiredNumber(body, "reservePct", label),
 		totalCostUsd: requiredString(body, "totalCostUsd", label),
 		threadCostUsd: requiredString(body, "threadCostUsd", label),
 		models: rawModels.map((entry) => parseSpendRow(entry, label)),
 		quotas: rawQuotas.map((entry) => parseQuotaSnapshot(entry, label)),
+		...(incomplete === undefined ? {} : { incomplete }),
 	};
 }
 
@@ -2499,12 +2501,11 @@ export function parseUndoFilesResponse(value: unknown): UndoFilesResult {
 	if (!Array.isArray(rawFiles)) fail(label);
 	const files: UndoFileEntry[] = rawFiles.map((entry) => {
 		const row = object(entry, label);
-		const restoredMode = optStrictString(row, "restoredMode", label);
+		const defaultMode = optBool(row, "defaultMode", label);
 		return {
 			path: requiredString(row, "path", label),
 			restoredSha: requiredString(row, "restoredSha", label),
-			...(restoredMode === undefined ? {} : { restoredMode }),
-			...(row["modeFallback"] === true ? { modeFallback: true } : {}),
+			...(defaultMode === undefined ? {} : { defaultMode }),
 		};
 	});
 	return {
