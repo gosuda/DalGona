@@ -114,7 +114,9 @@ func TestDraftEraseReportsCacheLostAfterSave(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", cache)
 	t.Setenv("LOCALAPPDATA", cache)
 	t.Setenv("HOME", cache)
-	m := humaneModel(t, new(humaneCaller), t.TempDir())
+	ws := t.TempDir()
+	assertAbsentDraftEraseQuiet(t, ws)
+	m := humaneModel(t, new(humaneCaller), ws)
 	m = typeKeys(t, m, "x")
 	if err := os.Rename(cache, cache+".saved"); err != nil {
 		t.Fatal(err)
@@ -129,6 +131,48 @@ func TestDraftEraseReportsCacheLostAfterSave(t *testing.T) {
 			assertContains(t, stripANSI(cleared.View().Content), "Ctrl+C again to exit")
 			cleared, _ = drive(t, cleared, hintExpiredMsg{id: cleared.hint.id})
 		}
+		assertContains(t, stripANSI(cleared.View().Content), "Draft removal failed")
 		assertContains(t, stripANSI(cleared.View().Content), cache)
+	}
+}
+
+func assertAbsentDraftEraseQuiet(t *testing.T, ws string) {
+	t.Helper()
+	m := humaneModel(t, new(humaneCaller), ws)
+	m = typeKeys(t, m, "x")
+	draftPath, ok := workspaceDraftPath("", ws)
+	if !ok {
+		t.Fatal("expected workspaceDraftPath")
+	}
+	if err := os.Remove(draftPath); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []tea.KeyPressMsg{press(tea.KeyBackspace, 0, ""), press('c', tea.ModCtrl, "")} {
+		quiet, _ := drive(t, m, key)
+		if quiet.noticeError {
+			t.Fatalf("absent draft under valid cache parent reported error %q", quiet.notice)
+		}
+	}
+}
+
+func TestMissingDraftFollowsDirectorySymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "real-drafts")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "drafts")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if !isGenuineMissingDraft(filepath.Join(link, "current.txt"), os.ErrNotExist) {
+		t.Fatal("valid directory symlink was not accepted as a usable drafts parent")
+	}
+	regular := filepath.Join(root, "regular-drafts")
+	if err := os.WriteFile(regular, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if isGenuineMissingDraft(filepath.Join(regular, "current.txt"), os.ErrNotExist) {
+		t.Fatal("regular-file drafts parent was accepted as usable")
 	}
 }

@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -619,6 +620,7 @@ type browserCapture struct {
 	consumed int
 	ticker   *time.Ticker
 	stop     chan struct{}
+	done     chan struct{}
 }
 
 func newBrowserCapture(method LoginMethod, onURL func(string)) (*browserCapture, error) {
@@ -631,34 +633,50 @@ func newBrowserCapture(method LoginMethod, onURL func(string)) (*browserCapture,
 		return nil, fmt.Errorf("claudesub: chmod browser dir: %w", err)
 	}
 	sink := filepath.Join(dir, "urls")
-	helper := filepath.Join(dir, "browser")
+	helperName := "browser"
+	if runtime.GOOS == "windows" {
+		helperName = "browser.cmd"
+	}
+	helper := filepath.Join(dir, helperName)
 	if err := writeBrowserHelper(helper, method, sink); err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, err
 	}
-	c := &browserCapture{dir: dir, sink: sink, helper: helper, onURL: onURL, stop: make(chan struct{})}
+	c := &browserCapture{dir: dir, sink: sink, helper: helper, onURL: onURL, stop: make(chan struct{}), done: make(chan struct{})}
 	c.startPoll(method)
 	return c, nil
 }
 
 func writeBrowserHelper(helper string, method LoginMethod, sink string) error {
-	script := "#!/bin/sh\nexit 0\n"
-	if method == LoginMethodBrowser {
-		quoted := "'" + strings.ReplaceAll(sink, "'", "'\\''") + "'"
-		script = fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$1\" >> %s\n", quoted)
-	}
+	script := browserHelperScript(method, sink)
 	if err := os.WriteFile(helper, []byte(script), 0o700); err != nil { //nolint:gosec // G306: executable helper script requires owner exec bit
 		return fmt.Errorf("claudesub: write browser helper: %w", err)
 	}
 	return nil
 }
 
+func browserHelperScript(method LoginMethod, sink string) string {
+	if runtime.GOOS == "windows" {
+		if method == LoginMethodBrowser {
+			return "@echo off\r\nsetlocal DisableDelayedExpansion\r\nif not \"%~2\"==\"\" goto :raw\r\nset \"u=%~1\"\r\ngoto :out\r\n:raw\r\nset \"u=%*\"\r\n:out\r\nsetlocal EnableDelayedExpansion\r\n>>\"%~dp0urls\" echo(!u!\r\n"
+		}
+		return "@echo off\r\nexit /b 0\r\n"
+	}
+	if method == LoginMethodBrowser {
+		quoted := "'" + strings.ReplaceAll(sink, "'", "'\\''") + "'"
+		return fmt.Sprintf("#!/bin/sh\nprintf '%%s\\n' \"$1\" >> %s\n", quoted)
+	}
+	return "#!/bin/sh\nexit 0\n"
+}
+
 func (c *browserCapture) startPoll(method LoginMethod) {
 	if method != LoginMethodBrowser || c.onURL == nil {
+		close(c.done)
 		return
 	}
 	c.ticker = time.NewTicker(50 * time.Millisecond)
 	go func() {
+		defer close(c.done)
 		for {
 			select {
 			case <-c.stop:
@@ -697,6 +715,7 @@ func (c *browserCapture) close() {
 		c.ticker.Stop()
 	}
 	close(c.stop)
+	<-c.done
 	disposed := c.dir + "-disposed"
 	if os.Rename(c.dir, disposed) == nil {
 		_ = os.RemoveAll(disposed)

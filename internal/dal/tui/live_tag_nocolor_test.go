@@ -65,6 +65,7 @@ func requireColourOffLiveRow(t *testing.T, profile colorprofile.Profile, profile
 	run.waitFor(t, "live row with elapsed", func(_, screen string) bool {
 		return strings.Contains(screen, "Working") && strings.Contains(screen, "12s")
 	})
+	requireLogicalColourOffLiveRow(t, run)
 	requireCellAttrs(t, run, "Working", emulatorBold|emulatorReverse, "tag")
 	y, x := liveRowCells(t, run, "12s")
 	for i, attrs := range liveRowAttrs(run, y, x, 3) {
@@ -90,5 +91,16 @@ func TestColourOffKeepsLiveTagReverseOnDumbTerminal(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) { requireColourOffLiveRow(t, profile, profileFirst) })
 			})
 		}
+	}
+}
+
+func requireLogicalColourOffLiveRow(t *testing.T, run *emulatedRun) {
+	t.Helper()
+	logical := run.read(func(m model) any { return m.liveRow() }).(string)
+	if !strings.Contains(logical, "\x1b[1;7m") || !strings.Contains(stripANSI(logical), "Working") || !strings.Contains(stripANSI(logical), "12s") {
+		t.Fatalf("logical liveRow diverged under colour off: %q", logical)
+	}
+	if colourSGR(t, logical) {
+		t.Fatalf("logical liveRow emitted colour sequence: %q", logical)
 	}
 }

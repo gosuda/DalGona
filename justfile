@@ -387,6 +387,7 @@ desktop-check-gui:
         exit 1
     fi
     go build -tags "$tags" -trimpath -o /dev/null ./cmd/dalgona-gui
+    "{{just_executable()}}" --justfile "{{justfile()}}" verify-native-focused
 
 [positional-arguments]
 desktop-smoke backend:
@@ -663,6 +664,46 @@ verify-native-build:
 
 verify-native-test:
     go test -count=1 ./...
+
+verify-native-focused:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    run_checked() {
+        local pkg="$1" pattern="$2" count="$3"
+        shift 3
+        local out
+        if ! out=$(go test -v -count="$count" -timeout=180s "$pkg" -run "$pattern" 2>&1); then
+            printf '%s\n' "$out"
+            exit 1
+        fi
+        printf '%s\n' "$out"
+        local name
+        for name in "$@"; do
+            grep -F -- "--- PASS: $name (" <<<"$out" >/dev/null
+        done
+    }
+    case "$(go env GOOS)" in
+        linux)
+            SECONDS=0
+            run_checked ./cmd/internal/herdr '^(TestTimeoutStopsDescendants|TestWaitDelayStopsDescendantAfterLeaderExits|TestFIFODrainControlsAndCleanup)$' 1 TestTimeoutStopsDescendants TestWaitDelayStopsDescendantAfterLeaderExits TestFIFODrainControlsAndCleanup
+            printf 'verify-native-focused: linux passed 3 Herdr suites in %ds\n' "$SECONDS"
+            ;;
+        darwin)
+            SECONDS=0
+            run_checked ./cmd/internal/herdr '^(TestTimeoutStopsDescendants|TestWaitDelayStopsDescendantAfterLeaderExits|TestFIFODrainControlsAndCleanup)$' 5 TestTimeoutStopsDescendants TestWaitDelayStopsDescendantAfterLeaderExits TestFIFODrainControlsAndCleanup
+            printf 'verify-native-focused: darwin passed 3 Herdr suites in %ds\n' "$SECONDS"
+            ;;
+        windows)
+            SECONDS=0
+            run_checked ./internal/dal/app '^TestBackgroundJobSurvivesModelSwitchOnSameThread$' 3 TestBackgroundJobSurvivesModelSwitchOnSameThread
+            run_checked ./internal/dal/syntax '^TestQueryFlowMaskedPathRejectsLiteralCollisionAndSymbolOverride$' 1 TestQueryFlowMaskedPathRejectsLiteralCollisionAndSymbolOverride
+            run_checked ./internal/dal/tui '^(TestToolSummaryLinksLiteralButNotSynthesizedFileName|TestDraftEraseReportsCacheLostAfterSave|TestColourOffKeepsLiveTagReverseOnDumbTerminal)$' 3 TestToolSummaryLinksLiteralButNotSynthesizedFileName TestDraftEraseReportsCacheLostAfterSave TestColourOffKeepsLiveTagReverseOnDumbTerminal
+            run_checked ./internal/dal/model/claudesub '^(TestIsolatedConfigDirAndEnvSanitization|TestAuthStatusNegativeControlsAndLogin)$' 1 TestIsolatedConfigDirAndEnvSanitization TestAuthStatusNegativeControlsAndLogin
+            run_checked ./internal/dal/model/cursor '^TestZeroTokenResourceExhaustedRotatesConversationIDAndPersists$' 1 TestZeroTokenResourceExhaustedRotatesConversationIDAndPersists
+            run_checked ./internal/dalgona/daemon '^(TestWindowsFileURIPathDropsSlashBeforeDriveLetter|TestFileURIToPathReturnsRootRelativePathOnHost)$' 1 TestWindowsFileURIPathDropsSlashBeforeDriveLetter TestFileURIToPathReturnsRootRelativePathOnHost
+            printf 'verify-native-focused: windows passed 10 native suites in %ds\n' "$SECONDS"
+            ;;
+    esac
 
 verify-shared: hashline-model spec-style docs-links web-check cf-check
 

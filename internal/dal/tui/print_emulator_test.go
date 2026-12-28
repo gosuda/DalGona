@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,8 +35,11 @@ func (w *lockedNewline) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.raw = append(w.raw, p...)
-	text := bytes.ReplaceAll(p, []byte("\r\n"), []byte("\n"))
-	text = bytes.ReplaceAll(text, []byte("\n"), []byte("\r\n"))
+	text := p
+	if runtime.GOOS != "windows" {
+		text = bytes.ReplaceAll(p, []byte("\r\n"), []byte("\n"))
+		text = bytes.ReplaceAll(text, []byte("\n"), []byte("\r\n"))
+	}
 	if _, err := w.em.Write(text); err != nil {
 		return 0, err
 	}

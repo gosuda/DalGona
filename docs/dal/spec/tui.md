@@ -573,7 +573,10 @@ Only unmodified left clicks on visible targets act. Clicking the composer MUST p
 The client MUST measure the clicked cell from the start of the text, after the diagnostic and prompt on that row.
 Click a completion to select it and click it again to complete as Tab does.
 
-The wheel scrolls review or the panel under the pointer. A picker moves its window three rows and keeps its cursor on the nearest visible item. Other panels use their navigation keys.
+The wheel scrolls review or the panel under the pointer. A picker moves its window three rows and keeps its cursor on the nearest visible item.
+A selectable panel wheel MUST clamp at its first and last rows. Arrow keys MUST wrap that selection.
+Panels without a selection MUST support Home or `g` for the top and End or `G` for the bottom.
+Ctrl+U and Ctrl+D MUST move those panels by half a page.
 
 Clicking a picker row selects it and invokes Enter. Settings rows take focus without saving. Basic question options use Enter for single selection and Space for multiple selection.
 Structured Ask options use Space and MUST ignore clicks while editing, steering, viewing a sub-panel, or waiting at `0:00`.
@@ -1007,6 +1010,7 @@ That summary MUST batch rapid worker updates on a 150 ms timer and MUST schedule
 A worker entering `Waiting` attention MUST flush immediately ahead of the 150 ms batch timer.
 Subagent dock updates MUST NOT rewrite committed transcript rows or vary dock height across ticks.
 In the `/agents` panel, pressing `o` or `Ctrl+O` MUST open the full-screen topology viewer in review.
+In `/agents`, `g` MUST select Graph and `c` MUST select Cards.
 On local Kitty or iTerm2 terminals at least 80 columns wide, the topology viewer MUST render D2 via `internal/dal/diagram`.
 SSH, `tmux`, `screen`, narrow windows under 80 columns, and terminals without image graphics MUST use the Unicode lane-tree fallback.
 
