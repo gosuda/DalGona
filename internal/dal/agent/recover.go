@@ -150,7 +150,12 @@ func (w *worker) recoverStarted(ctx context.Context, v view, state event.ToolSta
 	if err != nil {
 		return err
 	}
-	p := &prepared{call: event.ToolCall{ID: state.CallID, Name: state.Tool}, tool: item, class: item.Class(), args: args, execID: state.ExecID}
+	startSeq, startHash := startedOriginFromView(v, state.CallID)
+	p := &prepared{
+		call: event.ToolCall{ID: state.CallID, Name: state.Tool}, tool: item, class: item.Class(),
+		args: args, execID: state.ExecID, startSeq: startSeq, startHash: startHash,
+		files: startedFiles(v, state.CallID), invocation: state.Invocation,
+	}
 	p.verdict = verdict{allow: true, unsandboxed: w.settings.Approval == config.ApprovalYolo}
 	switch item.Class() {
 	case tool.ClassExec:
@@ -268,12 +273,24 @@ func (w *worker) recoverEdit(ctx context.Context, v view, p *prepared) error {
 	}
 	switch {
 	case matched.post:
-		_, err := w.t.appendEvents(context.WithoutCancel(ctx), event.ToolCompleted{CallID: p.call.ID, OK: true, Output: editReplayed, Recovered: recoveredReplay})
+		completed := event.ToolCompleted{CallID: p.call.ID, OK: true, Output: editReplayed, Recovered: recoveredReplay}
+		records := []event.Event{completed}
+		states := make([]tool.PathState, len(files))
+		for i, fc := range files {
+			states[i] = tool.PathState{Path: fc.Path, State: tool.PathAfter}
+		}
+		if editEv, ok := w.buildRecoveryEditEvent(recoveryReceiptInput{
+			view: v, callID: p.call.ID, toolName: p.call.Name, outcome: "complete",
+			commit: tool.CommitComplete, files: files, states: states,
+		}); ok {
+			records = []event.Event{editEv, completed}
+		}
+		_, err := w.t.appendEvents(context.WithoutCancel(ctx), records...)
 		return err
 	case matched.pre:
 		return w.replanEdit(ctx, p)
 	default:
-		return w.restoreEdit(ctx, p.call.ID, files, matched.current)
+		return w.restoreEdit(ctx, v, p, files, matched.current)
 	}
 }
 
@@ -311,6 +328,7 @@ func (w *worker) replanEdit(ctx context.Context, p *prepared) error {
 		return w.finishRecovered(ctx, p)
 	}
 	env := w.baseEnv(runner.Sandbox{Mode: runner.SandboxOff})
+	w.attachProvenanceEnv(&env, p)
 	plan, err := editor.Plan(ctx, p.toolCall(), env)
 	if err != nil {
 		return w.completeRecovered(ctx, p.call.ID, err.Error(), recoveredReplay)
@@ -330,7 +348,7 @@ func (w *worker) fileSHA(ctx context.Context, path string) (string, error) {
 	return snapshot.Digest(data), nil
 }
 
-func (w *worker) restoreEdit(ctx context.Context, callID string, files []event.FileChange, current []string) error {
+func (w *worker) restoreEdit(ctx context.Context, v view, p *prepared, files []event.FileChange, current []string) error {
 	var changed []string
 	var targets []event.FileChange
 	for i, file := range files {
@@ -356,8 +374,23 @@ func (w *worker) restoreEdit(ctx context.Context, callID string, files []event.F
 			return err
 		}
 	}
+	w.recordRestoredEditProvenance(ctx, v, p, files)
 	output := "interrupted: files changed during recovery: " + strings.Join(changed, ", ")
-	return w.completeRecovered(ctx, callID, output, recoveredStopped)
+	return w.completeRecovered(ctx, p.call.ID, output, recoveredStopped)
+}
+
+func (w *worker) recordRestoredEditProvenance(ctx context.Context, v view, p *prepared, files []event.FileChange) {
+	states, serr := w.pathStates(ctx, files)
+	if serr != nil {
+		return
+	}
+	editEv, ok := w.buildRecoveryEditEvent(recoveryReceiptInput{
+		view: v, callID: p.call.ID, toolName: p.call.Name, outcome: "restored",
+		commit: tool.CommitRestored, files: files, states: states,
+	})
+	if ok {
+		_, _ = w.t.appendEvents(context.WithoutCancel(ctx), editEv)
+	}
 }
 
 func (w *worker) preImage(file event.FileChange) ([]byte, error) { //nolint:cyclop // blob, inline, masked, creation, and absent preimages are ordered recovery states

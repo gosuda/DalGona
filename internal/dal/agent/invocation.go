@@ -205,7 +205,16 @@ func (w *worker) completeIndeterminate(ctx context.Context, v view, callID strin
 	if err != nil {
 		return fmt.Errorf("agent: indeterminate outcome of %s: %w", callID, err)
 	}
-	_, err = w.t.appendEvents(ctx, event.ToolCompleted{CallID: callID, Output: invocationIndeterminate, Recovered: recoveredStopped, Meta: meta})
+	completed := event.ToolCompleted{CallID: callID, Output: invocationIndeterminate, Recovered: recoveredStopped, Meta: meta}
+	records := []event.Event{completed}
+	if editEv, ok := w.buildRecoveryEditEvent(recoveryReceiptInput{
+		view: v, callID: callID, toolName: files.Tool, style: started.Style,
+		invocationID: started.Identity, outcome: "indeterminate", commit: tool.CommitUnknown,
+		files: files.Files, states: states,
+	}); ok {
+		records = []event.Event{editEv, completed}
+	}
+	_, err = w.t.appendEvents(ctx, records...)
 	return err
 }
 
