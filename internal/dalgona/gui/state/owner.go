@@ -31,6 +31,7 @@ type Owner struct {
 	cancels     map[uint64]context.CancelFunc
 	saves       chan restoreImage
 	saving      sync.WaitGroup
+	persistGate func(restoreImage)
 }
 
 type linkScope struct {
@@ -183,8 +184,10 @@ func (o *Owner) save(img restoreImage) {
 
 func (o *Owner) persist(written map[string]draftDigest) {
 	for img := range o.saves {
-		unsaved, err := writeRestore(o.stateDir, img, written)
-		o.post(savedMsg{unsaved: unsaved, err: err})
+		if o.persistGate != nil {
+			o.persistGate(img)
+		}
+		o.post(writeRestore(o.stateDir, img, written))
 	}
 }
 

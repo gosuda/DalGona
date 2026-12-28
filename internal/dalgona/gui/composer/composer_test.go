@@ -881,14 +881,18 @@ func TestQueuedFollowUpSteerNowAndModArrowUpRecall(t *testing.T) {
 	if !slices.Equal(edits, []state.EditFollowUp{{Key: testKey, ID: 12}}) {
 		t.Fatalf("Mod+ArrowUp edits = %+v, want latest queued ID 12", edits)
 	}
+	h.typeText("newer draft")
 	h.click("Steer now")
-	removed := intentsOf[state.RemoveFollowUp](h)
-	steers := intentsOf[state.Steer](h)
-	if !slices.Equal(removed, []state.RemoveFollowUp{{Key: testKey, ID: 11}}) {
-		t.Fatalf("Steer now remove = %+v", removed)
+	if removed := intentsOf[state.RemoveFollowUp](h); len(removed) != 0 {
+		t.Fatalf("Steer now emitted pre-admission RemoveFollowUp = %+v", removed)
 	}
-	if len(steers) != 1 || steers[0].Draft.Text != "first queued" {
-		t.Fatalf("Steer now steer = %+v", steers)
+	if steers := intentsOf[state.Steer](h); len(steers) != 0 {
+		t.Fatalf("Steer now emitted separate Steer = %+v", steers)
+	}
+	queuedSteers := intentsOf[state.SteerFollowUp](h)
+	want := []state.SteerFollowUp{{Key: testKey, ID: 11, Turn: "turn-1"}}
+	if !slices.Equal(queuedSteers, want) || h.text() != "newer draft" {
+		t.Fatalf("Steer now = %+v with editor %q, want %+v and newer draft kept", queuedSteers, h.text(), want)
 	}
 }
 

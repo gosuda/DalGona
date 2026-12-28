@@ -1,11 +1,13 @@
 package scripthost
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -138,6 +140,35 @@ func TestHardenedGitEnvSanitizesAndAppendsConfig(t *testing.T) {
 		if got[k] != v {
 			t.Fatalf("HardenedGitEnv[%s] = %q, want %q", k, got[k], v)
 		}
+	}
+}
+
+func TestConcurrentWorktreeCreateRemoveStaysRegistered(t *testing.T) {
+	t.Parallel()
+	dir := initIgnoredTrackedRepo(t)
+	const workers = 16
+	const rounds = 40
+	parent := t.TempDir()
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for worker := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for round := range rounds {
+				wtDir := filepath.Join(parent, fmt.Sprintf("wt-%d-%d", worker, round))
+				if err := CreateWorktree(t.Context(), dir, wtDir, "HEAD"); err != nil {
+					errs <- fmt.Errorf("worker %d round %d: %w", worker, round, err)
+					return
+				}
+				RemoveWorktree(dir, wtDir)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 }
 

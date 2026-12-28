@@ -242,6 +242,34 @@ func (m *machine) openFailed(ep *endpointState, ts *threadState, err error) {
 	}
 }
 
+func snapshotNeedsHold(snap rpc.HistorySnapshot) bool {
+	if snap.ActiveTurnID != "" || len(snap.Thread.Turns) == 0 {
+		return false
+	}
+	return snap.Thread.Turns[len(snap.Thread.Turns)-1].Status != "completed"
+}
+
+func (m *machine) installSnapshotProjection(ep *endpointState, ts *threadState, snap rpc.HistorySnapshot, call openCall) {
+	cut, _ := rpc.ParseDecimal(snap.CutOrdinal)
+	meta := m.meta[ts.key]
+	if !call.roleWritten {
+		meta.effort = snap.ReasoningEffort
+	}
+	meta.turnEffort = nil
+	m.meta[ts.key] = meta
+	previous := ts.proj
+	ts.proj, ts.queue, ts.fetching, ts.paging, ts.err, ts.pageErr, ts.missing = newProjection(snap, cut), nil, 0, 0, nil, nil, false
+	if snapshotNeedsHold(snap) {
+		m.holdFollowUps(ts.key)
+	}
+	ts.awaitingInitialPage = snap.ActiveTurnID == "" && len(snap.Thread.Turns) == 0
+	m.reconcileRequests(ep, ts, previous)
+	ts.pages = pageStore{}
+	if ts.starting != snap.ActiveTurnID {
+		ts.starting = ""
+	}
+}
+
 func (m *machine) establish(ep *endpointState, ts *threadState, result resultMsg, call openCall) error {
 	snap, err := decode[rpc.HistorySnapshot](result.raw)
 	if err != nil {
@@ -255,19 +283,7 @@ func (m *machine) establish(ep *endpointState, ts *threadState, result resultMsg
 	if err != nil {
 		return err
 	}
-	meta := m.meta[ts.key]
-	if !call.roleWritten {
-		meta.effort = snap.ReasoningEffort
-	}
-	meta.turnEffort = nil
-	m.meta[ts.key] = meta
-	previous := ts.proj
-	ts.proj, ts.queue, ts.fetching, ts.paging, ts.err, ts.pageErr, ts.missing = newProjection(snap, cut), nil, 0, 0, nil, nil, false
-	m.reconcileRequests(ep, ts, previous)
-	ts.pages = pageStore{}
-	if ts.starting != snap.ActiveTurnID {
-		ts.starting = ""
-	}
+	m.installSnapshotProjection(ep, ts, snap, call)
 	m.touch(ts)
 	m.stamp(ep, ts, result.at)
 	for _, e := range apply {
@@ -275,7 +291,7 @@ func (m *machine) establish(ep *endpointState, ts *threadState, result resultMsg
 			return err
 		}
 	}
-	m.loadPage(ep, ts)
+	m.beginInitialHistoryPage(ep, ts)
 	m.loadDetails(ep, ts)
 	m.emit(timerEffect{after: leaseInterval, fire: leaseMsg{thread: ts.key, history: snap.HistoryID}})
 	m.progress(ep, ts)
@@ -292,26 +308,57 @@ func (m *machine) loadPage(ep *endpointState, ts *threadState) {
 	m.touch(ts)
 }
 
+func (m *machine) beginInitialHistoryPage(ep *endpointState, ts *threadState) {
+	if ts.proj.activeTurn != "" || len(ts.proj.turns) > 0 {
+		ts.awaitingInitialPage = false
+	}
+	m.loadPage(ep, ts)
+	if ts.paging == 0 {
+		ts.awaitingInitialPage = false
+	}
+}
+
 func (c pageCall) resume(m *machine, r resultMsg) {
 	ep, ts, ok := m.current(c.key, c.link)
 	if !ok || ts.paging != r.ticket || ts.proj == nil || ts.proj.historyID != c.history {
 		return
 	}
 	ts.paging = 0
+	wasInitial := ts.awaitingInitialPage
+	ts.awaitingInitialPage = false
 	m.touch(ts)
 	if expired(r.err) {
 		m.open(ep, ts)
 		return
 	}
-	if r.err != nil {
-		ts.pageErr = r.err
-		return
-	}
-	page, err := decode[rpc.HistoryPage](r.raw)
+	m.applyPageResult(ep, ts, r, wasInitial)
+}
+
+func (m *machine) applyPageResult(ep *endpointState, ts *threadState, r resultMsg, wasInitial bool) {
+	err := r.err
 	if err == nil {
-		err = ts.proj.mergePage(page)
+		var page rpc.HistoryPage
+		page, err = decode[rpc.HistoryPage](r.raw)
+		if err == nil {
+			err = ts.proj.mergePage(page)
+		}
 	}
 	ts.pageErr = err
+	if wasInitial {
+		m.settleInitialPageFollowUps(ep, ts, err)
+	}
+}
+
+func (m *machine) settleInitialPageFollowUps(ep *endpointState, ts *threadState, pageErr error) {
+	if pageErr != nil {
+		m.holdFollowUps(ts.key)
+		return
+	}
+	if ts.proj.activeTurn == "" && len(ts.proj.turns) > 0 && ts.proj.turns[len(ts.proj.turns)-1].meta.Status != "completed" {
+		m.holdFollowUps(ts.key)
+		return
+	}
+	m.progress(ep, ts)
 }
 
 func expired(err error) bool {

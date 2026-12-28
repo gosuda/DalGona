@@ -403,6 +403,7 @@ Draft bodies live in separate private files, with 1 MiB per draft and 16 MiB com
 Draft persistence keys include the stable window identifier, `EndpointID`, and draft identifier.
 Restoring two windows cannot overwrite either window's draft for the same endpoint and thread.
 Draft attachment blobs use a separate 64 MiB combined budget and content digests.
+Reusing an existing attachment blob MUST verify its bytes against that digest before the manifest commits.
 A source file can remain referenced only while its identity and digest still match.
 
 At a persistence limit, editing continues in memory with an explicit unsaved indicator.
@@ -420,7 +421,11 @@ Each draft reference has `endpoint`, `window`, `thread`, and `file`.
 The file name is the first 16 bytes of the SHA-256 digest of the draft key, in hexadecimal, with the suffix `.draft`.
 A draft file contains its key, its text, and its attachments.
 The client writes each file to a temporary file, syncs it, and renames it.
-It writes the draft files before the manifest. It removes unreferenced draft files after the manifest.
+It writes attachment `.blob` files by SHA-256 digest and `.draft` files before the manifest.
+It removes unreferenced `.draft` and `.blob` files only after the manifest commits.
+Restore reads legacy inline attachments during migration before the next manifest commit replaces them.
+Each modified draft MUST remain marked unsaved in `View.Unsaved` until `restore.json` commits that exact revision.
+A post-commit cleanup error MUST surface a diagnostic notice without marking committed drafts unsaved.
 Restore refuses a manifest with an unknown version or more references than the limits, and shows one notice.
 Restore skips a draft file that is damaged, too large, or names a different key.
 It shows one notice for each skipped draft. Each notice names the thread, the endpoint, and the file.

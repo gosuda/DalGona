@@ -455,8 +455,8 @@ An invalid or oversized candidate MUST remain recoverable without modifying comm
 | Alt+Enter | Running turn | Queue typed text as a follow-up. |
 | ArrowUp | Start, without selection | Recall the previous sent message. |
 | ArrowDown | End or recall browsing, without selection | Recall the next message or restore the draft. |
-| Escape | Running turn | Arm the two-second interrupt guard. |
-| Escape twice | Within that guard | Interrupt the turn. |
+| Escape | Running turn | Arm the two-second interrupt guard for the displayed turn. |
+| Escape twice | Same displayed turn within that guard | Interrupt that displayed turn. |
 | Escape | Rate-limit wait | Interrupt immediately. |
 | Escape | Idle thread | Leave the draft unchanged. |
 | Ctrl+G | Message field | Edit the draft in `$VISUAL` or `$EDITOR` and restore the draft on error. |
@@ -469,6 +469,9 @@ Recall MUST preserve the original draft until the user edits or sends its replac
 Command and file-completion keys MUST take precedence when their lists own selection.
 An active IME composition MUST take precedence over all actions in this table.
 
+Steer and interrupt intents MUST carry the displayed turn identifier.
+Admission MUST reject a steer or interrupt whose turn ended or changed, preserve unsent draft text, and send no RPC.
+The Escape interrupt guard MUST reset whenever the displayed turn changes while keeping immediate rate-limit interruption.
 Send MUST combine typed text, pasted text, and images in that order.
 Empty typed text MUST NOT produce an empty text item.
 Text attachments MUST retain their order and boundaries in the resulting message.
@@ -703,9 +706,15 @@ Each window's queue MUST contain at most 32 items and 256 KiB of UTF-8 text.
 Exceeding either bound MUST preserve the field and show a queue-full error.
 A full queue notice MUST tell the user to wait for the active turn to finish.
 
-The client MUST send the next item only after the shared reducer permits progression.
-It MUST remove that item from the queue before starting its send.
+Steer now MUST submit one atomic state operation keyed by window, thread, follow-up identifier, and displayed turn.
+The state owner MUST keep the composer draft independent and remove the queued item only after admission succeeds.
+The client MUST advance the queue automatically only after a confirmed `completed` turn outcome.
+Interrupted, failed, and unknown turn outcomes MUST hold pending follow-ups across later idle signals and reconnects until the user selects Send next.
+When the completion notice is lost, the resumed client MUST derive the latest outcome from paged history before automatic release.
+Explicit release MUST send one head item while keeping other windows and endpoints independent.
+It MUST remove that item from the queue when admitted.
 A failed send MUST retain the payload in an actionable failure notice.
+A failed explicit release MUST restore the hold before any later automatic advance.
 An explicit safe retry MUST send that payload once.
 An uncertain result MUST require reconciliation before any repeat.
 Reconnect of one endpoint MUST retain the remaining queue for the same `(EndpointID, windowId, threadId)`.

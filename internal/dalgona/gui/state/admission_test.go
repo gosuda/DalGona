@@ -59,7 +59,7 @@ func TestSteerTargetsTheRunningTurnAndIsRefusedWithoutOne(t *testing.T) {
 		p.owner.Submit(Steer{Key: localDraft, Draft: Draft{Text: "go left", Revision: 1}})
 		expectSteerRefused(t, p)
 		p.event(p.link("local"), "t1", "turn/started", turnNote{Turn: liveTurn{ID: "turn-1", Status: turnInProgress}})
-		p.owner.Submit(Steer{Key: localDraft, Draft: Draft{Text: "go left", Revision: 1}})
+		p.owner.Submit(Steer{Key: localDraft, Draft: Draft{Text: "go left", Revision: 1}, Turn: "turn-1"})
 		v := settled(p)
 		steers := p.calls(methodTurnSteer)
 		if !oneReceipted(steers) || len(p.calls(methodTurnStart)) != 0 {

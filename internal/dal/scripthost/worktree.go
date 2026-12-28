@@ -21,7 +21,10 @@ var (
 	ErrNotGitRepo    = errors.New("scripthost: workspace is not a git repository")
 )
 
-const worktreeCleanupTimeout = 10 * time.Second
+const (
+	worktreeCleanupTimeout = 10 * time.Second
+	worktreeLockName       = "dalgona-worktree.lock"
+)
 
 func HardenedGitEnv(base, extraEnv []string, extraConfig ...[2]string) []string {
 	if base == nil {
@@ -237,16 +240,47 @@ func joinGitZ(paths [][]byte) []byte {
 }
 
 func CreateWorktree(ctx context.Context, repoDir, wtDir, commitSHA string) error {
-	_, err := gitRun(ctx, repoDir, nil, "worktree", "add", "--detach", wtDir, commitSHA)
-	return err
+	return withWorktreeAdminLock(ctx, repoDir, func() error {
+		_, err := gitRun(ctx, repoDir, nil, "worktree", "add", "--detach", wtDir, commitSHA)
+		return err
+	})
 }
 
 func RemoveWorktree(repoDir, wtDir string) {
 	ctx, cancel := context.WithTimeout(context.Background(), worktreeCleanupTimeout)
 	defer cancel()
-	_, _ = gitRun(ctx, repoDir, nil, "worktree", "remove", "--force", wtDir)
-	_ = os.RemoveAll(wtDir)
-	_, _ = gitRun(ctx, repoDir, nil, "worktree", "prune")
+	_ = withWorktreeAdminLock(ctx, repoDir, func() error {
+		_, removeErr := gitRun(ctx, repoDir, nil, "worktree", "remove", "--force", wtDir)
+		_ = os.RemoveAll(wtDir)
+		if removeErr != nil {
+			_, _ = gitRun(ctx, repoDir, nil, "worktree", "prune")
+		}
+		return nil
+	})
+}
+
+func withWorktreeAdminLock(ctx context.Context, repoDir string, run func() error) error {
+	commonDir, err := gitCommonDir(ctx, repoDir)
+	if err != nil {
+		return err
+	}
+	unlock, err := lockWorktreeFile(commonDir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(run(), unlock())
+}
+
+func gitCommonDir(ctx context.Context, repoDir string) (string, error) {
+	out, err := gitRun(ctx, repoDir, nil, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	dir := strings.TrimSpace(string(out))
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(repoDir, dir)
+	}
+	return filepath.Clean(dir), nil
 }
 
 func (wt NodeWorktree) CapturePatch(ctx context.Context, ws RecipeWorkspace, node Node) ([]byte, error) {

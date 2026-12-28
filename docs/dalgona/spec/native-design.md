@@ -143,6 +143,7 @@ The native client MUST register these shared motion, tracking, and chrome bindin
 
 | Shared token | Native constant | Native value |
 |---|---|---|
+| `controlHeightCoarse` | `theme.ControlHeightCoarse` | `44 dp` |
 | `trackingDisplay` | `theme.TrackingDisplay` | `-0.022` |
 | `trackingTitle` | `theme.TrackingTitle` | `-0.015` |
 | `trackingBody` | `theme.TrackingBody` | `-0.005` |

@@ -229,9 +229,10 @@ func (a *Archive) Layout(gtx layout.Context, host shell.Env) layout.Dimensions {
 	if clicked(gtx, &a.risk.retry, a.risk.loading) {
 		a.risk.load(a.hub, &a.work, b, a.target.Thread, a.riskGen)
 	}
-	running := activeTurn(env.View, a.target) != ""
+	turn := activeTurn(env.View, a.target)
+	running := turn != ""
 	if clicked(gtx, &a.stop, !running) {
-		env.Submit(state.Interrupt{Window: env.Window, Thread: a.target})
+		env.Submit(state.Interrupt{Window: env.Window, Thread: a.target, Turn: turn})
 	}
 	a.pull.update(gtx, pullWork{hub: a.hub, work: &a.work, view: env.View}, b, a.target.Thread)
 	off := a.blocked(b, running) != ""

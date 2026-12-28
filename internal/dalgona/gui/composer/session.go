@@ -16,18 +16,31 @@ const (
 	settleDelay     = 120 * time.Millisecond
 )
 
-type interruptGuard struct{ until time.Time }
+type interruptGuard struct {
+	until time.Time
+	turn  string
+}
 
-func (g *interruptGuard) escape(now time.Time, rateLimited bool) bool {
-	if rateLimited || now.Before(g.until) {
-		g.until = time.Time{}
+func (g *interruptGuard) sync(turn string) {
+	if turn == "" || g.turn != turn {
+		*g = interruptGuard{}
+	}
+}
+
+func (g *interruptGuard) escape(now time.Time, turn string, rateLimited bool) bool {
+	if turn == "" {
+		*g = interruptGuard{}
+		return false
+	}
+	if rateLimited || (g.turn == turn && now.Before(g.until)) {
+		*g = interruptGuard{}
 		return true
 	}
-	g.until = now.Add(interruptWindow)
+	*g = interruptGuard{until: now.Add(interruptWindow), turn: turn}
 	return false
 }
 
-func (g interruptGuard) armed(now time.Time) bool { return now.Before(g.until) }
+func (g interruptGuard) armed(now time.Time) bool { return g.turn != "" && now.Before(g.until) }
 
 type recall struct {
 	browsing int

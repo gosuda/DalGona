@@ -63,11 +63,12 @@ const (
 )
 
 const (
-	BorderWidth   Dp = 1
-	FocusWidth    Dp = 2
-	FocusOffset   Dp = 2
-	ControlHeight Dp = 36
-	TargetMin     Dp = 24
+	BorderWidth         Dp = 1
+	FocusWidth          Dp = 2
+	FocusOffset         Dp = 2
+	ControlHeight       Dp = 36
+	ControlHeightCoarse Dp = 44
+	TargetMin           Dp = 24
 )
 
 const (
