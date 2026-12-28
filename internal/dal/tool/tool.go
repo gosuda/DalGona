@@ -52,22 +52,25 @@ type Masker interface {
 	Unmask(text string) string
 	UnmaskStrict(text string) (string, error)
 }
+
 type MemoryCap struct {
 	Path     string
 	MaxBytes int
 }
 
 type Env struct {
-	Runner    runner.Runner
-	Cwd       string
-	Home      string
-	Sandbox   runner.Sandbox
-	Masker    Masker
-	Snapshots *snapshot.Store
-	Evidence  snapshot.Evidence
-	Memory    MemoryCap
-	WebSearch model.WebSearcher
-	WebModel  string
+	Runner         runner.Runner
+	Cwd            string
+	Home           string
+	Sandbox        runner.Sandbox
+	Masker         Masker
+	Snapshots      *snapshot.Store
+	Evidence       snapshot.Evidence
+	Memory         MemoryCap
+	WebSearch      model.WebSearcher
+	WebModel       string
+	ExcludeCapture func(path string) bool
+	RecordReceipt  func(ctx context.Context, receipt EditReceipt) (string, error)
 }
 
 func IsLocalRunner(run runner.Runner) bool {

@@ -80,13 +80,21 @@ func (r fileResolver) applySimultaneous(doc document, edits []edit) error {
 	})
 	file := r.file
 	file.after = bytes.Clone(file.before)
+	var rawSplices []tool.ByteSplice
 	for _, item := range replacements {
 		if item.noop(file.before) {
 			continue
 		}
 		file.after = spliceBytes(file.after, item)
 		file.splices = append(file.splices, item.splice)
+		rawSplices = append(rawSplices, tool.ByteSplice{
+			Offset:   item.start,
+			Deleted:  item.end - item.start,
+			Inserted: len(item.body),
+		})
 	}
+	slices.Reverse(rawSplices)
+	file.byteSplices = rawSplices
 	return nil
 }
 
@@ -113,6 +121,7 @@ func (r fileResolver) applySequential(edits []edit) error {
 			r.file.after = spliceBytes(r.file.after, replacement)
 		}
 	}
+	r.file.byteSplices = tool.DiffByteSplices(r.file.before, r.file.after)
 	return nil
 }
 
