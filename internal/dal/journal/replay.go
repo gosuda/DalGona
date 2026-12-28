@@ -102,6 +102,7 @@ type replayCursor struct {
 	seq         uint64
 	prevHash    string
 	fn          func(uint64, []byte) error
+	recordFn    func(uint64, string, []byte) error
 	openTail    bool
 	collectFrom uint64
 	records     []emitRec
@@ -189,6 +190,11 @@ func (c *replayCursor) replayLine(line []byte, hadNL bool) error {
 	}
 	if c.fn != nil {
 		if err := c.fn(verified.seq, verified.ev); err != nil {
+			return err
+		}
+	}
+	if c.recordFn != nil {
+		if err := c.recordFn(verified.seq, verified.hash, verified.ev); err != nil {
 			return err
 		}
 	}

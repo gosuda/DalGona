@@ -249,6 +249,8 @@ func foldEventRest(s *State, seq uint64, e Event) error {
 		return foldMailEvent(s, e)
 	case TypeGuardAction, TypeThreadPresetSet, TypeThreadRoleSet:
 		return foldGuardPresetEvent(s, seq, e)
+	case TypeEditApplied, TypeBlameAliasRecorded:
+		return foldProvenanceEvent(s, e)
 	default:
 		return fmt.Errorf("event: fold: unknown type %q", e.Type())
 	}
