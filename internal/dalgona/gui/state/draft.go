@@ -160,8 +160,14 @@ func (m *machine) enqueue(key DraftKey, d Draft) {
 
 func (m *machine) holdFollowUps(thread ThreadKey) {
 	for key, queue := range m.queues {
-		if key.thread() == thread && len(queue) > 0 {
-			m.heldQueues[key] = true
+		if key.thread() != thread || len(queue) == 0 {
+			continue
+		}
+		m.heldQueues[key] = true
+		for _, mu := range m.mutations {
+			if mu.key == key && mu.method == methodTurnStart && mu.holdOnFailure {
+				mu.holdRearmed = true
+			}
 		}
 	}
 }

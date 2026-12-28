@@ -332,6 +332,36 @@ func TestSettledSteerDoesNotSendFollowUpBeforePagedOutcome(t *testing.T) {
 	})
 }
 
+func TestLateReleasedStartPreservesOutcomeHold(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		respond := make(chan struct{})
+		p.handle(methodTurnStart, func(ctx context.Context, _ portCall) (any, error) {
+			select {
+			case <-respond:
+				return map[string]any{"turn": map[string]string{"id": "turn-next", "status": turnInProgress}}, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		})
+		openStreaming(p, localThread, "working")
+		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "first", Revision: 1}})
+		p.owner.Submit(Enqueue{Key: localDraft, Draft: Draft{Text: "second", Revision: 2}})
+		link := p.link("local")
+		p.event(link, "t1", "turn/completed", turnNote{Turn: liveTurn{ID: "turn-1", Status: "failed"}})
+		settled(p)
+		p.owner.Submit(ReleaseFollowUps{Key: localDraft})
+		synctest.Wait()
+		p.event(link, "t1", "turn/started", turnNote{Turn: liveTurn{ID: "turn-next", Status: turnInProgress}})
+		p.event(link, "t1", "turn/completed", turnNote{Turn: liveTurn{ID: "turn-next", Status: "interrupted"}})
+		synctest.Wait()
+		close(respond)
+		v := settled(p)
+		if len(p.calls(methodTurnStart)) != 1 || !v.FollowUpsHeld(localDraft) || !slices.Equal(queued(v, localDraft), []string{"second"}) {
+			t.Fatalf("late failed start: starts=%d held=%t queue=%q, want one, held, [second]", len(p.calls(methodTurnStart)), v.FollowUpsHeld(localDraft), queued(v, localDraft))
+		}
+	})
+}
+
 func TestDismissedFailedReleaseKeepsFollowUpsHeld(t *testing.T) {
 	withOwner(t, func(t *testing.T, p *fakePort) {
 		starts := 0

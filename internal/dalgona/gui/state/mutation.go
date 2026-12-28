@@ -42,6 +42,7 @@ type mutation struct {
 	startSandbox  string
 	receipt       bool
 	holdOnFailure bool
+	holdRearmed   bool
 	state         MutationState
 	link          client.Link
 	ticket        uint64
@@ -196,7 +197,7 @@ func (m *machine) succeed(mu *mutation, raw jsontext.Value) {
 	if ts == nil {
 		return
 	}
-	if mu.holdOnFailure {
+	if mu.holdOnFailure && !mu.holdRearmed {
 		delete(m.heldQueues, mu.key)
 	}
 	if mu.method == methodTurnStart && ts.proj != nil {
