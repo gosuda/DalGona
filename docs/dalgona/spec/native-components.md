@@ -538,7 +538,7 @@ Escape MUST close the list and preserve the field.
 Recall and follow-up editing MUST reopen matching commands.
 
 Text after a space MUST hide command matches.
-Except for `/run` and `/sandbox`, Enter in that state MUST preserve the field and open no panel.
+Except for `/run`, `/sandbox`, and `/blame`, Enter in that state MUST preserve the field and open no panel.
 A leading `//` MUST lose one slash on send, steer, and queue paths.
 A second slash inside the first word MUST make the input ordinary text.
 For example, `/etc/hosts` MUST remain message text.
@@ -590,6 +590,7 @@ The native client MUST add these compact panel commands.
 | `/preset` | Choose a model preset through `dalgona/preset/list` and `dalgona/preset/set` or configure the Decider. |
 | `/usage` | Inspect thread spend and 24-provider quotas through `dalgona/usage/read`. |
 | `/flow` | Inspect updated and untouched callers through `dalgona/flow/query`. |
+| `/blame [path[:L1-L2]]` | Inspect workspace provenance, attribution spans, and two-tier edit receipts through `dalgona/blame/*` and `dalgona/change/read`. |
 | `/agents` | Inspect subagent topology and status through `dalgona/topology/read` and C43. |
 | `/btw` | Ask a zero-journal side question through `chrome.FrostedBar` and `dalgona/btw/ask`. |
 | `/undo-files` | Preview changed files, show fallback `0644` modes, and pass `expectedTurnId` to `dalgona/thread/undoFiles` on confirmation. |
@@ -964,7 +965,10 @@ The block MUST expose only visible changes or the displayed reason for an omitte
 Back MUST restore focus and selection to the opened file if its button remains in the list.
 The preview MUST keep the same change selected, even on initial display, when earlier changes arrive or sibling changes move.
 If that change is missing, the view MUST retain `Back` and report the change unavailable.
-`Quote` and `Callers` MUST NOT act on another file in that state.
+`Quote`, `Callers`, and `Blame` MUST NOT act on another file in that state.
+Inline diff cards and `/changes` MUST expose a `Blame` action that opens `/blame` scoped to the file path.
+Opening `/blame` without a path MUST query `dalgona/blame/status` and load zero prompt, plan, or diff bytes.
+Inspecting a span receipt MUST read `dalgona/change/read` first and load `dalgona/blame/context/read` only on explicit opt-in.
 
 ## C19: Full output review
 
