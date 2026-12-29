@@ -1,0 +1,42 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "dalgona/blame/query params",
+  "type": "object",
+  "properties": {
+    "workspaceRoot": {
+      "type": "string"
+    },
+    "threadId": {
+      "type": "string"
+    },
+    "path": {
+      "type": "string"
+    },
+    "versionId": {
+      "type": "string"
+    },
+    "commit": {
+      "type": "string"
+    },
+    "expectedSha": {
+      "type": "string"
+    },
+    "startByte": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "endByte": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "startLine": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "endLine": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false
+}

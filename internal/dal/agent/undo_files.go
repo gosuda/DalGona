@@ -208,6 +208,9 @@ func (t *Thread) UndoFiles(ctx context.Context, expectedTurnID string, dryRun bo
 	if err = t.applyUndoPlans(ctx, plans); err != nil {
 		return UndoFilesResult{}, err
 	}
+	if rerr := t.recordUndoApplied(ctx, turnID, plans); rerr != nil {
+		t.host.log.Warn("agent: record undo provenance", "thread", t.id, "turn", turnID, "error", rerr)
+	}
 	return UndoFilesResult{TurnID: turnID, Files: entries}, nil
 }
 

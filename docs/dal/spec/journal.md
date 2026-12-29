@@ -147,3 +147,14 @@ An image MUST be stored as a blob, whatever its size.
 ## Thread overrides
 
 Thread-scoped preset and role overrides MUST append `thread.preset_set` (`event.ThreadPresetSet`) or `thread.role_set` (`event.ThreadRoleSet`) to the journal. These events MUST NOT mutate global `config.toml` or `settings.toml`. A `reset` event MUST restore inheritance from the global configuration.
+
+## Provenance alias log
+
+Commit-alias bindings live in `<home>/provenance/aliases.jsonl`.
+Each line uses the same `seq`, `prev`, `hash`, `crc`, and `ev` record framing as `journal.jsonl`.
+Every `ev` object MUST carry type `blame.alias_recorded` with `schema_version` set to `1`.
+`Append` MUST validate each event, compute the next SHA-256 link and CRC32-Castagnoli checksum, and `fsync` the file.
+Every append MUST hold a home-scoped interprocess lock across head verification, identity checking, and synced append.
+Replay MUST verify sequence continuity, CRC values, and the SHA-256 chain from the first record.
+When a record fails verification, replay MUST expose only the verified prefix and report the first damaged sequence.
+Provenance projections are disposable in-memory views rebuilt from thread journals, verified blobs, and `aliases.jsonl`.

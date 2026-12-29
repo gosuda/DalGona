@@ -77,6 +77,7 @@ func init() {
 	maps.Copy(methods, deciderMethods())
 	maps.Copy(methods, flowASTMethods())
 	maps.Copy(methods, ledgerTopologyMethods())
+	maps.Copy(methods, blameMethods())
 	coverMutations(methods)
 }
 

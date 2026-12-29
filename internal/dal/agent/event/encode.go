@@ -45,6 +45,8 @@ func eventMembersRest(e Event) ([]member, error) {
 		return mailMembers(e)
 	case TypeGuardAction, TypeThreadPresetSet, TypeThreadRoleSet:
 		return guardPresetMembers(e)
+	case TypeEditApplied, TypeBlameAliasRecorded:
+		return provenanceMembers(e)
 	default:
 		return nil, fmt.Errorf("event: unknown event type %q", e.Type())
 	}

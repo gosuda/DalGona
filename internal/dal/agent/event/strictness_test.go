@@ -62,6 +62,8 @@ var requiredMemberRows = []struct {
 	{`{"type":"guard.action","turn_id":"t","kind":"loop_wrapup"}`, []string{"turn_id", "kind"}},
 	{`{"type":"thread.preset_set","preset":"Focus","reset":false}`, []string{"preset", "reset"}},
 	{`{"type":"thread.role_set","role":"advisor","model":"openai/gpt-6-astra","reset":false}`, []string{"role", "reset"}},
+	{`{"type":"edit.applied","schema_version":1,"edit_id":"e1","application_id":"a1","workspace_id":"w1","origin_thread_id":"s1","tool":"patch","outcome":"noop","commit_state":"none","paths":[]}`, []string{"schema_version", "edit_id", "application_id", "workspace_id", "origin_thread_id", "tool", "outcome", "commit_state", "paths"}},
+	{`{"type":"blame.alias_recorded","schema_version":1,"alias_id":"al1","workspace_id":"w1","kind":"commit","target_commit":"abc1234","files":[{"path":"a.txt"}]}`, []string{"schema_version", "alias_id", "workspace_id", "kind", "target_commit", "files"}},
 }
 
 func withoutMember(t *testing.T, raw, name string) string {

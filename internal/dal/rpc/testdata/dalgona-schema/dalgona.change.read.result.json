@@ -1,0 +1,219 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "dalgona/change/read result",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "editId",
+    "applicationId",
+    "workspaceId",
+    "origin",
+    "tool",
+    "outcome",
+    "commitState",
+    "installed",
+    "paths"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "editId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "applicationId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "workspaceId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "repoId": {
+      "type": "string"
+    },
+    "origin": {
+      "type": "object",
+      "required": [
+        "threadId"
+      ],
+      "properties": {
+        "threadId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "turnId": {
+          "type": "string"
+        },
+        "startSeq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "startHash": {
+          "type": "string"
+        },
+        "callId": {
+          "type": "string"
+        },
+        "invocationId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "tool": {
+      "type": "string",
+      "minLength": 1
+    },
+    "style": {
+      "type": "string"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "commitState": {
+      "type": "string",
+      "enum": [
+        "none",
+        "restored",
+        "complete",
+        "partial",
+        "unknown"
+      ]
+    },
+    "installed": {
+      "type": "boolean"
+    },
+    "legacy": {
+      "type": "boolean"
+    },
+    "interference": {
+      "type": "string",
+      "enum": [
+        "coordinated_conflict",
+        "external_interference"
+      ]
+    },
+    "supersededBy": {
+      "type": "string"
+    },
+    "restoresApplicationId": {
+      "type": "string"
+    },
+    "recordedAt": {
+      "type": "string"
+    },
+    "paths": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "op",
+          "pathState",
+          "installed",
+          "totalBytes",
+          "capturePolicy"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fromPath": {
+            "type": "string"
+          },
+          "fileId": {
+            "type": "string"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update",
+              "delete",
+              "rename"
+            ]
+          },
+          "pathState": {
+            "type": "string",
+            "enum": [
+              "before",
+              "after",
+              "unknown"
+            ]
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "parentVersionId": {
+            "type": "string"
+          },
+          "resultVersionId": {
+            "type": "string"
+          },
+          "preSha": {
+            "type": "string"
+          },
+          "postSha": {
+            "type": "string"
+          },
+          "observedSha": {
+            "type": "string"
+          },
+          "totalBytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "capturePolicy": {
+            "type": "string",
+            "enum": [
+              "captured",
+              "masked",
+              "excluded",
+              "unavailable"
+            ]
+          },
+          "splices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "beforeOffset",
+                "beforeLen",
+                "afterOffset",
+                "afterLen"
+              ],
+              "properties": {
+                "beforeOffset": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "beforeLen": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "afterOffset": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "afterLen": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

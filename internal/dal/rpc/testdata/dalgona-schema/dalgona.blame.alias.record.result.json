@@ -1,0 +1,106 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "dalgona/blame/alias/record result",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "aliasId",
+    "workspaceId",
+    "kind",
+    "targetCommit",
+    "replayed",
+    "files"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "aliasId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "workspaceId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "repoId": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": [
+        "commit",
+        "squash",
+        "rebase",
+        "amend",
+        "cherry_pick",
+        "post_rewrite"
+      ]
+    },
+    "targetCommit": {
+      "type": "string",
+      "minLength": 1
+    },
+    "replayed": {
+      "type": "boolean"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "op",
+          "capturePolicy",
+          "survivingCount"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "fromPath": {
+            "type": "string"
+          },
+          "fileId": {
+            "type": "string"
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "create",
+              "update",
+              "delete",
+              "rename"
+            ]
+          },
+          "sourceVersionId": {
+            "type": "string"
+          },
+          "resultVersionId": {
+            "type": "string"
+          },
+          "blobSha": {
+            "type": "string"
+          },
+          "capturePolicy": {
+            "type": "string",
+            "enum": [
+              "captured",
+              "masked",
+              "excluded",
+              "unavailable"
+            ]
+          },
+          "survivingCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

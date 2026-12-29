@@ -419,29 +419,40 @@ func forkBatch(created event.SessionCreated, source forkSource) []event.Event {
 	}
 	renumbered := make(map[uint64]uint64, len(source.events))
 	for _, item := range source.events {
-		switch value := item.Event.(type) {
-		case event.SessionCreated, event.RunnerBound,
-			event.MailOutgoing, event.MailReceived, event.MailConsumed, event.MailSettled, event.MailRunSet,
-			event.MailAutoStarted, event.MailHumanReset, event.MailHopAdvanced, event.MailHeld:
+		mapped, keep := mapForkBatchEvent(item.Event, renumbered, uint64(len(batch))+1)
+		if !keep {
 			continue
-		case event.TurnStarted:
-			value.MailHop = 0
-			batch = append(batch, value)
-		case event.ChildSpawned:
-			value.MailHop = 0
-			batch = append(batch, value)
-		case event.Compaction:
-			value.FirstKeptSeq = firstKeptAfter(renumbered, value.FirstKeptSeq, uint64(len(batch))+1)
-			batch = append(batch, value)
-		case event.AssistantMessage:
-			value.ContextSeq = lastAtOrBefore(renumbered, value.ContextSeq)
-			batch = append(batch, value)
-		default:
-			batch = append(batch, item.Event)
 		}
+		batch = append(batch, mapped)
 		renumbered[item.Seq] = uint64(len(batch))
 	}
 	return batch
+}
+
+func mapForkBatchEvent(ev event.Event, renumbered map[uint64]uint64, nextSeq uint64) (event.Event, bool) {
+	switch value := ev.(type) {
+	case event.SessionCreated, event.RunnerBound,
+		event.MailOutgoing, event.MailReceived, event.MailConsumed, event.MailSettled, event.MailRunSet,
+		event.MailAutoStarted, event.MailHumanReset, event.MailHopAdvanced, event.MailHeld:
+		return nil, false
+	case event.TurnStarted:
+		value.MailHop = 0
+		return value, true
+	case event.ChildSpawned:
+		value.MailHop = 0
+		return value, true
+	case event.Compaction:
+		value.FirstKeptSeq = firstKeptAfter(renumbered, value.FirstKeptSeq, nextSeq)
+		return value, true
+	case event.AssistantMessage:
+		value.ContextSeq = lastAtOrBefore(renumbered, value.ContextSeq)
+		return value, true
+	case event.EditApplied:
+		value.Inherited = true
+		return value, true
+	default:
+		return ev, true
+	}
 }
 
 func firstKeptAfter(renumbered map[uint64]uint64, old, fallback uint64) uint64 {
