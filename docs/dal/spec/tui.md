@@ -832,6 +832,7 @@ Kitty and iTerm2 MUST receive PNG images with alpha. Kitty MUST delete the image
 | `/preset [name]` | `dalgona/preset/list` picker for 3-role presets, or `dalgona/preset/set` when a name is given |
 | `/usage [refresh]` | `dalgona/usage/read` panel showing thread and total USD spend plus provider quota bars |
 | `/flow [symbol\|path]` | `dalgona/flow/query` panel listing 1-hop `Untouched` and `Updated` callers |
+| `/blame [path[:L1-L2]]` | `dalgona/blame/status` or `dalgona/blame/query` panel with `dalgona/change/read` receipt detail and opt-in `dalgona/blame/context/read` payloads |
 | `/agents` | `dalgona/topology/read` panel showing workers and opening the topology review via `o` or `Ctrl+O` |
 | `/btw [question]` | Zero-journal `dalgona/btw/ask` modal that does not alter transcript rows, scrollback, or prompt history |
 | `/undo-files` | `dalgona/thread/undoFiles` dry-run preview followed by an armed confirmation before restoring files |
