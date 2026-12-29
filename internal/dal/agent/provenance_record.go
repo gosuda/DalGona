@@ -412,39 +412,39 @@ func matchPathPreAncestry(paths []event.AppliedPath, rel, postSHA string) (strin
 	return "", ""
 }
 
-func (t *Thread) buildUndoAppliedPath(proj *provenanceProjection, cwd, wsID, appID, turnID string, plan undoPlan) event.AppliedPath { //nolint:revive // undo path builder needs projection, workspace context, undone turn, and plan
-	rel := cleanRelSlashPath(cwd, plan.relPath)
-	preSHA := ""
+func undoPlanOpAndHashes(plan undoPlan) (op, preSHA, postSHA string) {
 	if plan.liveExisted {
 		preSHA = snapshot.Digest(plan.liveData)
 	}
-	op := "update"
-	postSHA := plan.restoredSHA
-	totalBytes := len(plan.data)
 	if plan.remove {
-		op = "delete"
-		postSHA = ""
-		totalBytes = 0
-	} else if !plan.liveExisted {
-		op = "create"
+		return "delete", preSHA, ""
 	}
+	if !plan.liveExisted {
+		return "create", preSHA, plan.restoredSHA
+	}
+	return "update", preSHA, plan.restoredSHA
+}
+
+func undoCaptureAndSplices(host *Host, cwd, rel string, plan undoPlan) (string, int, []event.AppliedSplice) {
+	if host.IsProvenanceExcluded(cwd, rel) {
+		return event.CaptureExcluded, 0, nil
+	}
+	if plan.remove {
+		return event.CaptureCaptured, 0, nil
+	}
+	return event.CaptureCaptured, len(plan.data), toEventSplices(tool.DiffByteSplices(plan.liveData, plan.data))
+}
+
+func (t *Thread) buildUndoAppliedPath(proj *provenanceProjection, cwd, wsID, appID, turnID string, plan undoPlan) event.AppliedPath { //nolint:revive // undo path builder needs projection, workspace context, undone turn, and plan
+	rel := cleanRelSlashPath(cwd, plan.relPath)
+	op, preSHA, postSHA := undoPlanOpAndHashes(plan)
 	fileID, parentVer := proj.resolveLineageForPath(wsID, appID, rel, "", op, preSHA)
 	if op == "create" {
-		if origFileID, origParent := findUndoneTurnPreAncestry(proj, t.id, turnID, rel, postSHA); origFileID != "" {
-			fileID = origFileID
-			if parentVer == "" {
-				parentVer = origParent
-			}
-		}
+		origFileID, origParent := findUndoneTurnPreAncestry(proj, t.id, turnID, rel, postSHA)
+		fileID = cmp.Or(origFileID, fileID)
+		parentVer = cmp.Or(parentVer, origParent)
 	}
-	pol := event.CaptureCaptured
-	var splices []event.AppliedSplice
-	if t.host.IsProvenanceExcluded(cwd, rel) {
-		pol = event.CaptureExcluded
-		totalBytes = 0
-	} else if !plan.remove {
-		splices = toEventSplices(tool.DiffByteSplices(plan.liveData, plan.data))
-	}
+	pol, totalBytes, splices := undoCaptureAndSplices(t.host, cwd, rel, plan)
 	resVer := ""
 	if !plan.remove {
 		resVer = mintVersionID(appID, rel, postSHA)
