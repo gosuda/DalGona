@@ -75,15 +75,23 @@ function resetDrillDown(): void {
 	loadingDiff = false;
 }
 
+function backToSpans(): void {
+	loadSeq += 1;
+	loading = false;
+	error = "";
+	resetDrillDown();
+}
+
 async function loadStatus(): Promise<void> {
 	const seq = ++loadSeq;
 	resetDrillDown();
+	queryResult = null;
+	statusResult = null;
 	loading = true;
 	error = "";
 	try {
 		const next = await session.readBlameStatus();
 		if (seq !== loadSeq) return;
-		queryResult = null;
 		statusResult = next;
 	} catch (failure) {
 		if (seq === loadSeq) {
@@ -103,6 +111,8 @@ async function loadPath(rawSpec: string): Promise<void> {
 	}
 	const seq = ++loadSeq;
 	resetDrillDown();
+	queryResult = null;
+	statusResult = null;
 	loading = true;
 	error = "";
 	try {
@@ -128,10 +138,12 @@ async function openSpanReceipt(
 	spanIndex: number,
 	nextCandidateIndex: number,
 ): Promise<void> {
+	if (loading) return;
 	const currentQuery = queryResult;
 	const span = currentQuery?.spans[spanIndex];
 	const attr = span?.attributions?.[nextCandidateIndex];
 	if (currentQuery === null || span === undefined || attr === undefined) return;
+	const targetPath = currentQuery.path;
 	const seq = ++loadSeq;
 	promptSeq += 1;
 	diffSeq += 1;
@@ -142,11 +154,8 @@ async function openSpanReceipt(
 	loading = true;
 	error = "";
 	try {
-		const next = await session.readChange(
-			attr.applicationId,
-			currentQuery.path,
-		);
-		if (seq !== loadSeq) return;
+		const next = await session.readChange(attr.applicationId, targetPath);
+		if (seq !== loadSeq || queryResult?.path !== targetPath) return;
 		selectedSpanIndex = spanIndex;
 		candidateIndex = nextCandidateIndex;
 		detail = next;
@@ -260,7 +269,13 @@ const activeSpan = $derived(
 const activeCandidates = $derived(activeSpan?.attributions ?? []);
 
 $effect(() => {
-	if (!open) return;
+	if (!open) {
+		loading = false;
+		loadingPrompt = false;
+		loadingDiff = false;
+		error = "";
+		return;
+	}
 	const nextPath = session.blameTarget?.path ?? "";
 	pathSpec = nextPath;
 	statusResult = null;
@@ -342,7 +357,7 @@ $effect(() => {
 						<button
 							type="button"
 							class="quiet"
-							onclick={() => resetDrillDown()}
+							onclick={() => backToSpans()}
 						>
 							Back to spans
 						</button>
@@ -558,6 +573,7 @@ $effect(() => {
 											<button
 												type="button"
 												class="quiet"
+												aria-disabled={loading ? "true" : undefined}
 												onclick={() => void openSpanReceipt(idx, 0)}
 											>
 												{span.attributions.length > 1

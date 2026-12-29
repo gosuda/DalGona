@@ -25,6 +25,8 @@ import SubagentDock from "#lib/components/SubagentDock.svelte";
 import { Session } from "#lib/session.svelte.ts";
 import type {
 	BlameContextReadResult,
+	BlameQueryResult,
+	BlameStatusResult,
 	ChangeReadResult,
 	FileChange,
 	ProviderQuotaSnapshot,
@@ -1150,6 +1152,234 @@ describe("Humane Harness Svelte 5 panels and views", () => {
 			screen.getByRole("button", { name: "Load prompt and plan" }),
 		);
 		expect(await screen.findByText("Verified app-2 prompt")).toBeTruthy();
+	});
+
+	test("BlamePanel clears stale spans when switching targets or loading index status", async () => {
+		const session = fakeSession();
+		session.blameTarget = { path: "src/a.ts" };
+		const pendingB = Promise.withResolvers<BlameQueryResult>();
+		const pendingStatus = Promise.withResolvers<BlameStatusResult>();
+		vi.spyOn(session, "queryBlame").mockImplementation((targetPath) => {
+			if (targetPath === "src/b.ts") return pendingB.promise;
+			return Promise.resolve({
+				schemaVersion: 1,
+				workspaceId: "ws-1",
+				targetKind: "working_tree",
+				path: "src/a.ts",
+				totalBytes: 16,
+				totalLines: 1,
+				validUtf8: true,
+				lineEnding: "lf",
+				hasFinalNewline: true,
+				capturePolicy: "captured",
+				spans: [
+					{
+						startByte: 0,
+						endByte: 16,
+						startLine: 1,
+						endLine: 1,
+						state: "exact",
+						evidence: "splice_lineage",
+						attributions: [
+							{
+								editId: "edit-a",
+								applicationId: "app-a",
+								tool: "edit",
+								outcome: "installed",
+								origin: { threadId: "t-1", turnId: "turn-1" },
+							},
+						],
+					},
+				],
+			});
+		});
+		const changeSpy = vi.spyOn(session, "readChange");
+		vi.spyOn(session, "readBlameStatus").mockReturnValue(pendingStatus.promise);
+
+		render(BlamePanel, { props: { session, open: true } });
+		expect(
+			await screen.findByRole("button", { name: "Inspect receipt" }),
+		).toBeTruthy();
+
+		const input = screen.getByLabelText("File path or range (optional)");
+		await fireEvent.input(input, { target: { value: "src/b.ts" } });
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Inspect blame" }),
+		);
+		expect(
+			screen.queryByRole("button", { name: "Inspect receipt" }),
+		).toBeNull();
+		expect(screen.queryByText("src/a.ts")).toBeNull();
+		expect(screen.getByText("Loading provenance…")).toBeTruthy();
+		expect(changeSpy).not.toHaveBeenCalled();
+
+		pendingB.resolve({
+			schemaVersion: 1,
+			workspaceId: "ws-1",
+			targetKind: "working_tree",
+			path: "src/b.ts",
+			totalBytes: 24,
+			totalLines: 2,
+			validUtf8: true,
+			lineEnding: "lf",
+			hasFinalNewline: true,
+			capturePolicy: "captured",
+			spans: [
+				{
+					startByte: 0,
+					endByte: 24,
+					startLine: 1,
+					endLine: 2,
+					state: "exact",
+					evidence: "splice_lineage",
+					attributions: [
+						{
+							editId: "edit-b",
+							applicationId: "app-b",
+							tool: "apply_patch",
+							outcome: "installed",
+							origin: { threadId: "t-1", turnId: "turn-2" },
+						},
+					],
+				},
+			],
+		});
+		expect(await screen.findByText("src/b.ts")).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole("button", { name: "Index status" }));
+		expect(
+			screen.queryByRole("button", { name: "Inspect receipt" }),
+		).toBeNull();
+		expect(screen.queryByText("src/b.ts")).toBeNull();
+
+		pendingStatus.resolve({
+			schemaVersion: 1,
+			threadCount: 1,
+			damagedThreadCount: 0,
+			editCount: 1,
+			applicationCount: 1,
+			installedApplicationCount: 1,
+			legacyApplicationCount: 0,
+			versionCount: 1,
+			fileCount: 1,
+			excludedPathCount: 0,
+			aliasCount: 0,
+			threads: [],
+			aliasWatermark: { status: "ok", verifiedSeq: 0, aliasCount: 0 },
+		});
+		expect(await screen.findByText("Provenance index")).toBeTruthy();
+	});
+
+	test("BlamePanel invalidates pending receipt reads when returning to spans", async () => {
+		const session = fakeSession();
+		session.blameTarget = { path: "src/main.ts" };
+		vi.spyOn(session, "queryBlame").mockResolvedValue({
+			schemaVersion: 1,
+			workspaceId: "ws-1",
+			targetKind: "working_tree",
+			path: "src/main.ts",
+			totalBytes: 32,
+			totalLines: 2,
+			validUtf8: true,
+			lineEnding: "lf",
+			hasFinalNewline: true,
+			capturePolicy: "captured",
+			spans: [
+				{
+					startByte: 0,
+					endByte: 32,
+					startLine: 1,
+					endLine: 2,
+					state: "ambiguous",
+					evidence: "correspondence",
+					attributions: [
+						{
+							editId: "edit-1",
+							applicationId: "app-1",
+							tool: "edit",
+							outcome: "installed",
+							origin: { threadId: "t-1", turnId: "turn-1" },
+						},
+						{
+							editId: "edit-2",
+							applicationId: "app-2",
+							tool: "apply_patch",
+							outcome: "installed",
+							origin: { threadId: "t-2", turnId: "turn-2" },
+						},
+					],
+				},
+			],
+		});
+		const pendingApp2 = Promise.withResolvers<ChangeReadResult>();
+		vi.spyOn(session, "readChange").mockImplementation((applicationId) => {
+			if (applicationId === "app-2") return pendingApp2.promise;
+			return Promise.resolve({
+				schemaVersion: 1,
+				editId: "edit-1",
+				applicationId: "app-1",
+				workspaceId: "ws-1",
+				origin: { threadId: "t-1", turnId: "turn-1" },
+				tool: "edit",
+				outcome: "installed",
+				commitState: "complete",
+				installed: true,
+				paths: [
+					{
+						path: "src/main.ts",
+						op: "update",
+						pathState: "after",
+						installed: true,
+						totalBytes: 32,
+						capturePolicy: "captured",
+					},
+				],
+			});
+		});
+
+		render(BlamePanel, { props: { session, open: true } });
+		await fireEvent.click(
+			await screen.findByRole("button", { name: "Inspect receipts (2)" }),
+		);
+		expect(await screen.findByText("Receipt app-1")).toBeTruthy();
+
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Next candidate" }),
+		);
+		await fireEvent.click(
+			screen.getByRole("button", { name: "Back to spans" }),
+		);
+		const inspectBtn = screen.getByRole("button", {
+			name: "Inspect receipts (2)",
+		});
+		expect(inspectBtn.hasAttribute("aria-disabled")).toBe(false);
+
+		pendingApp2.resolve({
+			schemaVersion: 1,
+			editId: "edit-2",
+			applicationId: "app-2",
+			workspaceId: "ws-1",
+			origin: { threadId: "t-2", turnId: "turn-2" },
+			tool: "apply_patch",
+			outcome: "installed",
+			commitState: "complete",
+			installed: true,
+			paths: [
+				{
+					path: "src/main.ts",
+					op: "update",
+					pathState: "after",
+					installed: true,
+					totalBytes: 32,
+					capturePolicy: "captured",
+				},
+			],
+		});
+		await tick();
+		expect(screen.queryByText("Receipt app-2")).toBeNull();
+		expect(
+			screen.getByRole("region", { name: "File provenance spans" }),
+		).toBeTruthy();
 	});
 
 	test("DiffCard and ChangedFilesDrawer expose Blame inspection triggers", async () => {
