@@ -21,12 +21,13 @@ import (
 )
 
 type recordedBlameRPC struct {
-	mu          sync.Mutex
-	methods     []string
-	queryParams rpc.BlameQueryParams
-	showParams  rpc.ChangeReadParams
-	ctxParams   rpc.BlameContextReadParams
-	aliasParams rpc.BlameAliasRecordParams
+	mu           sync.Mutex
+	methods      []string
+	queryParams  rpc.BlameQueryParams
+	showParams   rpc.ChangeReadParams
+	ctxParams    rpc.BlameContextReadParams
+	statusParams rpc.BlameStatusParams
+	aliasParams  rpc.BlameAliasRecordParams
 }
 
 func (r *recordedBlameRPC) dial(t *testing.T) func(context.Context) (io.ReadWriteCloser, error) {
@@ -55,12 +56,23 @@ func (r *recordedBlameRPC) dispatch(method string, params jsontext.Value) (jsont
 	case rpc.MethodBlameContextRead:
 		return r.handleContextRead(params)
 	case rpc.MethodBlameStatus:
-		return jsontext.Value(`{"schemaVersion":1,"workspaceId":"ws-1","threadCount":2,"damagedThreadCount":1,"editCount":3,"applicationCount":3,"installedApplicationCount":2,"legacyApplicationCount":0,"versionCount":2,"fileCount":1,"aliasCount":1,"excludedPathCount":0,"threads":[{"threadId":"th-bad","status":"damaged","headSeq":5,"verifiedSeq":4,"damagedSeq":5}],"aliasWatermark":{"status":"ok","verifiedSeq":1,"aliasCount":1}}`), nil
+		return r.handleStatus(params)
 	case rpc.MethodBlameAliasRecord:
 		return r.handleAlias(params)
 	default:
 		return nil, fmt.Errorf("unexpected method %s", method)
 	}
+}
+
+func (r *recordedBlameRPC) handleStatus(params jsontext.Value) (jsontext.Value, error) {
+	var p rpc.BlameStatusParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	r.statusParams = p
+	r.mu.Unlock()
+	return jsontext.Value(`{"schemaVersion":1,"workspaceId":"ws-1","threadCount":2,"damagedThreadCount":1,"editCount":3,"applicationCount":3,"installedApplicationCount":2,"legacyApplicationCount":0,"versionCount":2,"fileCount":1,"aliasCount":1,"excludedPathCount":0,"threads":[{"threadId":"th-bad","status":"damaged","headSeq":5,"verifiedSeq":4,"damagedSeq":5}],"aliasWatermark":{"status":"ok","verifiedSeq":1,"aliasCount":1}}`), nil
 }
 
 func (r *recordedBlameRPC) handleQuery(params jsontext.Value) (jsontext.Value, error) {
@@ -137,6 +149,60 @@ func TestBlameCLIQueryAndLazyShowContract(t *testing.T) {
 	assertQuerySanitizedAndLazy(t, rec, stdout.String())
 	verifyBlameShowDefaultLazy(t, env, rec, &stdout, &stderr)
 	verifyBlameShowOptInContext(t, env, rec, &stdout, &stderr)
+}
+
+func TestBlameCLIThreadWorkspaceResolution(t *testing.T) {
+	t.Parallel()
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := &recordedBlameRPC{}
+	var stdout, stderr bytes.Buffer
+	env := CLIEnv{
+		Product: config.ProductDal,
+		Dial:    rec.dial(t),
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	}
+
+	assertThreadOmitsImplicitWorkspace(t, env, rec)
+	assertExplicitDirAndDefaultCwd(t, env, rec, cwd)
+}
+
+func runBlameOK(t *testing.T, env CLIEnv, args ...string) {
+	t.Helper()
+	if code := RunCLI(t.Context(), env, args); code != 0 {
+		t.Fatalf("args %v failed with code %d", args, code)
+	}
+}
+
+func assertThreadOmitsImplicitWorkspace(t *testing.T, env CLIEnv, rec *recordedBlameRPC) {
+	t.Helper()
+	runBlameOK(t, env, "blame", "main.go", "--thread", "th-project-b")
+	if rec.queryParams.WorkspaceRoot != "" || rec.queryParams.ThreadID != "th-project-b" {
+		t.Fatalf("query params with --thread = %+v", rec.queryParams)
+	}
+	runBlameOK(t, env, "blame", "status", "--thread", "th-project-b")
+	if rec.statusParams.WorkspaceRoot != "" || rec.statusParams.ThreadID != "th-project-b" {
+		t.Fatalf("status params with --thread = %+v", rec.statusParams)
+	}
+	runBlameOK(t, env, "blame", "alias", "--kind", "commit", "--target", "c100", "--file", "main.go", "--thread", "th-project-b")
+	if rec.aliasParams.WorkspaceRoot != "" || rec.aliasParams.ThreadID != "th-project-b" {
+		t.Fatalf("alias params with --thread = %+v", rec.aliasParams)
+	}
+}
+
+func assertExplicitDirAndDefaultCwd(t *testing.T, env CLIEnv, rec *recordedBlameRPC, cwd string) {
+	t.Helper()
+	runBlameOK(t, env, "blame", "main.go", "--thread", "th-project-b", "-C", "/explicit")
+	if rec.queryParams.WorkspaceRoot != "/explicit" || rec.queryParams.ThreadID != "th-project-b" {
+		t.Fatalf("query params with --thread and -C = %+v", rec.queryParams)
+	}
+	runBlameOK(t, env, "blame", "main.go")
+	if rec.queryParams.WorkspaceRoot != cwd || rec.queryParams.ThreadID != "" {
+		t.Fatalf("default query params = %+v, want cwd %q", rec.queryParams, cwd)
+	}
 }
 
 func assertQuerySanitizedAndLazy(t *testing.T, rec *recordedBlameRPC, output string) {

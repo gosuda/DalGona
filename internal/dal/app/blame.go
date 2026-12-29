@@ -59,8 +59,9 @@ func (env CLIEnv) blameRootUsage() error {
 	return errUsage
 }
 
-func (env CLIEnv) resolveBlameWorkspace(explicit string) (string, error) {
-	if explicit != "" || env.Remote != "" {
+func (env CLIEnv) resolveBlameWorkspace(explicit, threadID string) (string, error) {
+	explicit = strings.TrimSpace(explicit)
+	if explicit != "" || env.Remote != "" || strings.TrimSpace(threadID) != "" {
 		return explicit, nil
 	}
 	cwd, err := os.Getwd()
@@ -144,7 +145,7 @@ func (env CLIEnv) buildBlameQueryParams(cmdName string, f blameQueryFlags, pos [
 	if problem := checkBlameQueryFlags(f, pos); problem != "" {
 		return rpc.BlameQueryParams{}, false, env.flagProblem(cmdName, problem)
 	}
-	root, err := env.resolveBlameWorkspace(f.dir)
+	root, err := env.resolveBlameWorkspace(f.dir, f.threadID)
 	if err != nil {
 		return rpc.BlameQueryParams{}, false, err
 	}
@@ -357,7 +358,7 @@ func (env CLIEnv) blameStatus(ctx context.Context, args []string) error {
 	if len(pos) > 0 {
 		return env.flagProblem(cmdName, fmt.Sprintf("unexpected argument %q", pos[0]))
 	}
-	root, err := env.resolveBlameWorkspace(dir)
+	root, err := env.resolveBlameWorkspace(dir, threadID)
 	if err != nil {
 		return err
 	}
@@ -455,7 +456,7 @@ func (env CLIEnv) buildBlameAliasParams(cmdName string, f blameAliasFlags, pos [
 	if len(pos) > 0 || f.kind == "" || f.target == "" || len(f.files) == 0 {
 		return rpc.BlameAliasRecordParams{}, false, env.flagProblem(cmdName, "--kind, --target, and at least one --file are required")
 	}
-	root, err := env.resolveBlameWorkspace(f.dir)
+	root, err := env.resolveBlameWorkspace(f.dir, f.threadID)
 	if err != nil {
 		return rpc.BlameAliasRecordParams{}, false, err
 	}
