@@ -659,6 +659,9 @@ func (m *model) applyHumaneResult(msg resultMsg) (tea.Cmd, bool) {
 }
 
 func (m *model) applyHumaneInfoResult(msg resultMsg) bool {
+	if m.applyBlameInfoResult(msg) {
+		return true
+	}
 	switch msg.op {
 	case "usageRead":
 		m.applyUsageRead(msg)

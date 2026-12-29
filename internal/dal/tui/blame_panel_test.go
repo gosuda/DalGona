@@ -1,0 +1,229 @@
+package tui
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/gosuda/dalgona/internal/dal/rpc"
+)
+
+type blameTestCaller struct {
+	humaneCaller
+	blameStatus  rpc.BlameStatusResult
+	blameQuery   rpc.BlameQueryResult
+	changesByApp map[string]rpc.ChangeReadResult
+	contextByApp map[string]rpc.BlameContextReadResult
+}
+
+func (c *blameTestCaller) Call(ctx context.Context, method string, params, result any) error {
+	c.calls = append(c.calls, callRecord{method: method, params: params})
+	switch method {
+	case rpc.MethodBlameStatus:
+		*result.(*rpc.BlameStatusResult) = c.blameStatus
+		return nil
+	case rpc.MethodBlameQuery:
+		*result.(*rpc.BlameQueryResult) = c.blameQuery
+		return nil
+	case rpc.MethodChangeRead:
+		p := params.(rpc.ChangeReadParams)
+		*result.(*rpc.ChangeReadResult) = c.changesByApp[p.ApplicationID]
+		return nil
+	case rpc.MethodBlameContextRead:
+		p := params.(rpc.BlameContextReadParams)
+		*result.(*rpc.BlameContextReadResult) = c.contextByApp[p.ApplicationID]
+		return nil
+	default:
+		c.calls = c.calls[:len(c.calls)-1]
+		return c.humaneCaller.Call(ctx, method, params, result)
+	}
+}
+
+func (c *blameTestCaller) calledMethods() []string {
+	out := make([]string, len(c.calls))
+	for i, rec := range c.calls {
+		out[i] = rec.method
+	}
+	return out
+}
+
+func newBlameFixtureCaller() *blameTestCaller {
+	return &blameTestCaller{
+		blameStatus: rpc.BlameStatusResult{
+			SchemaVersion:             1,
+			ThreadCount:               3,
+			DamagedThreadCount:        1,
+			EditCount:                 5,
+			ApplicationCount:          4,
+			InstalledApplicationCount: 3,
+			VersionCount:              4,
+			FileCount:                 2,
+			AliasCount:                1,
+			Threads: []rpc.BlameThreadWatermark{
+				{ThreadID: "th-damaged", Status: "damaged", HeadSeq: 9, VerifiedSeq: 8, DamagedSeq: 9},
+			},
+			AliasWatermark: rpc.BlameAliasWatermark{Status: "ok", VerifiedSeq: 2, AliasCount: 1},
+		},
+		blameQuery: rpc.BlameQueryResult{
+			SchemaVersion: 1,
+			WorkspaceID:   "ws-1",
+			TargetKind:    "worktree",
+			Path:          "src/main.go",
+			TotalLines:    20,
+			TotalBytes:    410,
+			CapturePolicy: "full",
+			Spans: []rpc.BlameSpan{
+				{
+					StartByte: 0, EndByte: 200, StartLine: 1, EndLine: 10,
+					State: "ambiguous", Evidence: "correspondence",
+					Attributions: []rpc.BlameAttribution{
+						{EditID: "ed-1", ApplicationID: "app-1", Tool: "patch\x1b[31m", Outcome: "complete", Origin: rpc.BlameOriginRef{ThreadID: "th-alpha123456789", StartSeq: 4}},
+						{EditID: "ed-2", ApplicationID: "app-2", Tool: "rewrite", Outcome: "complete", Origin: rpc.BlameOriginRef{ThreadID: "th-beta", StartSeq: 8}},
+					},
+				},
+				{
+					StartByte: 200, EndByte: 410, StartLine: 11, EndLine: 20,
+					State: "withheld", Evidence: "excluded_path", Reason: "matched provenance-ignore",
+				},
+			},
+		},
+		changesByApp: map[string]rpc.ChangeReadResult{
+			"app-1": {
+				SchemaVersion: 1, EditID: "ed-1", ApplicationID: "app-1", WorkspaceID: "ws-1",
+				Origin: rpc.BlameOriginRef{ThreadID: "th-alpha", TurnID: "tu-1", CallID: "call-1", StartSeq: 4},
+				Tool:   "patch", Style: "replace", Outcome: "complete", CommitState: "complete", Installed: true,
+				Paths: []rpc.ChangePathDetail{{Path: "src/main.go", Op: "update", PathState: "after", Installed: true, TotalBytes: 200, CapturePolicy: "full"}},
+			},
+			"app-2": {
+				SchemaVersion: 1, EditID: "ed-2", ApplicationID: "app-2", WorkspaceID: "ws-1",
+				Origin: rpc.BlameOriginRef{ThreadID: "th-beta", TurnID: "tu-2", CallID: "call-2", StartSeq: 8},
+				Tool:   "rewrite", Outcome: "complete", CommitState: "complete", Installed: true,
+				Paths: []rpc.ChangePathDetail{{Path: "src/main.go", Op: "update", PathState: "after", Installed: true, TotalBytes: 200, CapturePolicy: "full"}},
+			},
+		},
+		contextByApp: map[string]rpc.BlameContextReadResult{
+			"app-1": {
+				SchemaVersion: 1, EditID: "ed-1", ApplicationID: "app-1", WorkspaceID: "ws-1",
+				PromptRef:   rpc.BlamePromptRef{Available: true, Bytes: 19, Text: "harden parser spans"},
+				PlanRef:     rpc.BlamePlanRef{Available: true, ItemCount: 1, Items: []rpc.BlameTodoItem{{Status: "completed", Text: "update main.go"}}},
+				ToolCallRef: rpc.BlameToolCallRef{ThreadID: "th-alpha", Tool: "patch", Outcome: "complete"},
+				Diffs:       []rpc.BlameDiffEntry{{Path: "src/main.go", Op: "update", CapturePolicy: "full", Diff: "@@ -1 +1 @@\n-old\n+new"}},
+			},
+		},
+	}
+}
+
+func TestBlamePanelStatusAndInlinePathPrompt(t *testing.T) {
+	t.Parallel()
+	caller := newBlameFixtureCaller()
+	m := humaneModel(t, caller, "/work")
+
+	m, cmd := submitSlash(t, m, "/blame")
+	m = runCommand(t, m, cmd, "/blame produced no command")
+	if !slices.Equal(caller.calledMethods(), []string{rpc.MethodBlameStatus}) {
+		t.Fatalf("initial /blame calls = %v, want only blame/status", caller.calledMethods())
+	}
+	assertContains(t, dockText(m), "Agent blame · status", "1 damaged", "th-damaged")
+
+	m, _ = drive(t, m, press('o', 0, "o"))
+	if !m.infoTyping() {
+		t.Fatal("pressing o in blame status did not enter path input mode")
+	}
+	for _, r := range "src/main.go:L1-10" {
+		m, _ = drive(t, m, press(r, 0, string(r)))
+	}
+	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
+	m = runCommand(t, m, cmd, "submitting path produced no query command")
+
+	last := caller.calls[len(caller.calls)-1]
+	qp, ok := last.params.(rpc.BlameQueryParams)
+	if last.method != rpc.MethodBlameQuery || !ok || qp.Path != "src/main.go" || *qp.StartLine != 1 || *qp.EndLine != 10 {
+		t.Fatalf("blame query call = %#v", last)
+	}
+}
+
+func TestBlamePanelLazyDrillDownAndCandidateStepping(t *testing.T) {
+	t.Parallel()
+	caller := newBlameFixtureCaller()
+	m := humaneModel(t, caller, "/work")
+
+	m, cmd := submitSlash(t, m, "/blame src/main.go")
+	m = runCommand(t, m, cmd, "/blame src/main.go produced no command")
+	rendered := dockText(m)
+	if strings.Contains(rendered, "\x1b[31m") {
+		t.Fatalf("unsanitized escape sequence leaked into dock: %q", rendered)
+	}
+	assertContains(t, rendered, "[ambiguous]", "+1 more", "[withheld]")
+	if slices.Contains(caller.calledMethods(), rpc.MethodChangeRead) || slices.Contains(caller.calledMethods(), rpc.MethodBlameContextRead) {
+		t.Fatalf("span list leaked eager calls: %v", caller.calledMethods())
+	}
+
+	m = verifyLazyDetailAndContextKeys(t, m, caller)
+	verifyCandidateSwitchAndBackToSpans(t, m, caller)
+}
+
+func verifyLazyDetailAndContextKeys(t *testing.T, m model, caller *blameTestCaller) model {
+	t.Helper()
+	caller.calls = nil
+	m, cmd := drive(t, m, press(tea.KeyEnter, 0, ""))
+	m = runCommand(t, m, cmd, "Enter on attributed span produced no change/read")
+	if !slices.Equal(caller.calledMethods(), []string{rpc.MethodChangeRead}) {
+		t.Fatalf("Enter on span called %v, want only dalgona/change/read", caller.calledMethods())
+	}
+	assertContains(t, dockText(m), "Edit receipt · app-1", "Candidate 1 of 2", "press p to load", "press d to load")
+
+	m, cmd = drive(t, m, press('p', 0, "p"))
+	m = runCommand(t, m, cmd, "pressing p produced no context/read")
+	cp := caller.calls[len(caller.calls)-1].params.(rpc.BlameContextReadParams)
+	if !cp.IncludePrompt || !cp.IncludePlan || cp.IncludeDiff || cp.MaxBytes != blameDefaultMaxBytes {
+		t.Fatalf("p context params = %+v", cp)
+	}
+	assertContains(t, dockText(m), "harden parser spans", "[completed] update main.go")
+
+	m, cmd = drive(t, m, press('d', 0, "d"))
+	m = runCommand(t, m, cmd, "pressing d produced no context/read")
+	dp := caller.calls[len(caller.calls)-1].params.(rpc.BlameContextReadParams)
+	if !dp.IncludeDiff || !dp.IncludePrompt {
+		t.Fatalf("d context params = %+v", dp)
+	}
+	assertContains(t, dockText(m), "@@ -1 +1 @@")
+	return m
+}
+
+func verifyCandidateSwitchAndBackToSpans(t *testing.T, m model, caller *blameTestCaller) {
+	t.Helper()
+	caller.calls = nil
+	m, cmd := drive(t, m, press(']', 0, "]"))
+	m = runCommand(t, m, cmd, "pressing ] produced no candidate change/read")
+	if !slices.Equal(caller.calledMethods(), []string{rpc.MethodChangeRead}) {
+		t.Fatalf("candidate step calls = %v, want only change/read", caller.calledMethods())
+	}
+	assertContains(t, dockText(m), "Edit receipt · app-2", "Candidate 2 of 2")
+
+	caller.calls = nil
+	m, _ = drive(t, m, press('b', 0, "b"))
+	if len(caller.calls) != 0 {
+		t.Fatalf("returning to cached span list made unexpected RPC calls: %v", caller.calledMethods())
+	}
+	assertContains(t, dockText(m), "Agent blame · src/main.go", "[ambiguous]")
+}
+
+func TestBlameSlashPathCompletionInsertsBarePath(t *testing.T) {
+	t.Parallel()
+	caller := &fileSearchCaller{hits: []fileHit{{Path: "src/blame_target.go"}}}
+	m := newTestModel(caller, Options{Cwd: "/work"})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+
+	m, command := typeCommand(t, m, "/blame sr")
+	m = runFileSearch(t, m, command)
+	if popup := m.input.popup; popup == nil || popup.kind != popupFile || !popup.barePath || len(popup.items) != 1 {
+		t.Fatalf("popup for /blame sr = %+v, want barePath popupFile with 1 item", popup)
+	}
+	m, _ = drive(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
+	if got := m.input.composer.Expanded(); got != "/blame src/blame_target.go " {
+		t.Fatalf("completed /blame draft = %q, want %q", got, "/blame src/blame_target.go ")
+	}
+}
