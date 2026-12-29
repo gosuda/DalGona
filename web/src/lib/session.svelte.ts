@@ -114,8 +114,12 @@ import type {
 	ApprovalDecision,
 	ApprovalRequest,
 	AuthFlowKind,
+	BlameContextReadResult,
+	BlameQueryResult,
+	BlameStatusResult,
 	BtwAskResult,
 	BugBundleResult,
+	ChangeReadResult,
 	ConnectionState,
 	EffortPick,
 	FileChange,
@@ -170,9 +174,13 @@ import {
 	parseAuthCancelResponse,
 	parseAuthLogoutResponse,
 	parseAuthStatusResponse,
+	parseBlameContextReadResponse,
+	parseBlameQueryResponse,
+	parseBlameStatusResponse,
 	parseBtwAskResponse,
 	parseBugBundleResponse,
 	parseCapabilitiesReadResponse,
+	parseChangeReadResponse,
 	parseConfigReadResponse,
 	parseDeciderCheckResponse,
 	parseDeciderListResponse,
@@ -386,6 +394,7 @@ export class Session {
 	panelTurnId: string | null = $state(null);
 	flowTarget: { readonly symbol?: string; readonly path?: string } | null =
 		$state(null);
+	blameTarget: { readonly path?: string } | null = $state(null);
 	composerInsertion: { readonly id: number; readonly text: string } | null =
 		$state(null);
 	desktopNotifications: DesktopNotifications = $state(
@@ -878,6 +887,7 @@ export class Session {
 		this.panel = null;
 		this.panelTurnId = null;
 		this.flowTarget = null;
+		this.blameTarget = null;
 	}
 
 	openFlow(symbol?: string, path?: string): void {
@@ -886,6 +896,12 @@ export class Session {
 			...(path ? { path } : {}),
 		};
 		this.openPanel("flow");
+	}
+
+	openBlame(path?: string): void {
+		const trimmed = path?.trim() ?? "";
+		this.blameTarget = trimmed !== "" ? { path: trimmed } : null;
+		this.openPanel("blame");
 	}
 
 	insertIntoComposer(text: string): void {
@@ -1248,6 +1264,80 @@ export class Session {
 		return this.conn
 			.requireClient()
 			.call("dalgona/flow/query", params, parseFlowQueryResponse);
+	}
+
+	async readBlameStatus(): Promise<BlameStatusResult> {
+		this.requireThread();
+		const params: JsonValue =
+			this.fileSearchRoot === null ? {} : { cwd: this.fileSearchRoot };
+		return this.conn
+			.requireClient()
+			.call("dalgona/blame/status", params, parseBlameStatusResponse);
+	}
+
+	async queryBlame(
+		path: string,
+		options?: {
+			readonly startLine?: number;
+			readonly endLine?: number;
+			readonly commit?: string;
+		},
+	): Promise<BlameQueryResult> {
+		this.requireThread();
+		const params: JsonValue = {
+			path,
+			...(this.fileSearchRoot === null ? {} : { cwd: this.fileSearchRoot }),
+			...(options?.startLine !== undefined
+				? { startLine: options.startLine }
+				: {}),
+			...(options?.endLine !== undefined ? { endLine: options.endLine } : {}),
+			...(options?.commit ? { commit: options.commit } : {}),
+		};
+		return this.conn
+			.requireClient()
+			.call("dalgona/blame/query", params, parseBlameQueryResponse);
+	}
+
+	async readChange(
+		applicationId: string,
+		path?: string,
+	): Promise<ChangeReadResult> {
+		this.requireThread();
+		const params: JsonValue = {
+			applicationId,
+			...(this.fileSearchRoot === null ? {} : { cwd: this.fileSearchRoot }),
+			...(path ? { path } : {}),
+		};
+		return this.conn
+			.requireClient()
+			.call("dalgona/change/read", params, parseChangeReadResponse);
+	}
+
+	async readBlameContext(options: {
+		readonly applicationId: string;
+		readonly path?: string;
+		readonly includePrompt?: boolean;
+		readonly includePlan?: boolean;
+		readonly includeDiff?: boolean;
+		readonly maxBytes?: number;
+	}): Promise<BlameContextReadResult> {
+		this.requireThread();
+		const params: JsonValue = {
+			applicationId: options.applicationId,
+			...(this.fileSearchRoot === null ? {} : { cwd: this.fileSearchRoot }),
+			...(options.path ? { path: options.path } : {}),
+			...(options.includePrompt ? { includePrompt: true } : {}),
+			...(options.includePlan ? { includePlan: true } : {}),
+			...(options.includeDiff ? { includeDiff: true } : {}),
+			maxBytes: options.maxBytes ?? 65536,
+		};
+		return this.conn
+			.requireClient()
+			.call(
+				"dalgona/blame/context/read",
+				params,
+				parseBlameContextReadResponse,
+			);
 	}
 
 	async searchSymbols(

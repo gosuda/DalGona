@@ -79,6 +79,7 @@ const threadRequiredPanels: ReadonlySet<PanelKind> = new Set([
 	"mail",
 	"review",
 	"flow",
+	"blame",
 	"agents",
 	"btw",
 	"undo-files",
@@ -103,6 +104,7 @@ const connectionRequiredPanels: ReadonlySet<PanelKind> = new Set([
 	"preset",
 	"usage",
 	"flow",
+	"blame",
 	"agents",
 	"btw",
 	"undo-files",
@@ -130,6 +132,7 @@ const panelTitles: Readonly<Partial<Record<PanelKind, string>>> = {
 	keys: "Show keyboard shortcuts",
 	usage: "Usage and quotas",
 	flow: "Inspect symbol callers",
+	blame: "Inspect edit receipts",
 	agents: "Subagent topology",
 	btw: "Ask a side question",
 	"undo-files": "Undo file edits",
@@ -167,6 +170,7 @@ const panelGroups: Readonly<Record<PanelKind, PaletteCommandGroup>> = {
 	copy: "thread",
 	review: "review",
 	flow: "review",
+	blame: "review",
 	"undo-files": "review",
 };
 
