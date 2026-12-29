@@ -792,3 +792,256 @@ func appendMaskedLegacyCall(t *testing.T, thread *Thread, postSHA string, masked
 		t.Fatal(err)
 	}
 }
+
+func TestProvenanceReview1_DeclinedEditsWithRepeatedCallIDsStayDistinct(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, withApproval(config.ApprovalAsk))
+	h.write("f.txt", "base\n")
+	thread := h.start()
+	sub := thread.Subscribe()
+	defer thread.Unsubscribe(sub)
+
+	p1 := replacePayload(replaceChange{Path: "f.txt", Old: "base", New: "declined-1"})
+	p2 := replacePayload(replaceChange{Path: "f.txt", Old: "base", New: "declined-2"})
+	h.model.push(
+		calls(call{id: "dup-decline", name: "patch", args: p1}), text("stopped-1"),
+		calls(call{id: "dup-decline", name: "patch", args: p2}), text("stopped-2"),
+	)
+	h.submit(thread, "turn one declined")
+	req1 := waitApprovalPrompt(t, sub)
+	if err := thread.Answer(req1.RequestID, ReplyDecline); err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(thread)
+
+	h.submit(thread, "turn two declined")
+	req2 := waitApprovalPrompt(t, sub)
+	if err := thread.Answer(req2.RequestID, ReplyDecline); err != nil {
+		t.Fatal(err)
+	}
+	h.waitIdle(thread)
+
+	st, err := h.host.BlameStatus(t.Context(), BlameStatusParams{WorkspaceRoot: h.cwd})
+	if err != nil || st.ApplicationCount != 2 {
+		t.Fatalf("BlameStatus after repeated declined call IDs = %+v, %v", st, err)
+	}
+	pAccept := replacePayload(replaceChange{Path: "f.txt", Old: "base\n", New: "accepted\n"})
+	h.model.push(calls(call{id: "dup-decline", name: "patch", args: pAccept}), text("done"))
+	h.submit(thread, "turn three accepted")
+	req3 := waitApprovalPrompt(t, sub)
+	if aerr := thread.Answer(req3.RequestID, ReplyAccept); aerr != nil {
+		t.Fatal(aerr)
+	}
+	h.waitIdle(thread)
+
+	q := mustQueryLine(t, h.host, h.cwd, "f.txt", 1)
+	requireSingleExactOrigin(t, q.Spans, thread.ID(), "dup-decline")
+}
+
+func TestProvenanceReview2_LegacyCreatePrecedingDurableEditsPreservesLineage(t *testing.T) {
+	t.Parallel()
+	h := newProvenanceHarness(t)
+	thread := h.start()
+
+	initial := []byte("legacy-head\nline-a\nline-b\n")
+	postSHA := snapshot.Digest(initial)
+	postRef, err := h.host.maskedBlob(initial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.write("chron.txt", string(initial))
+	_, err = thread.appendEvents(
+		t.Context(),
+		event.TurnStarted{TurnID: "t-legacy-create"},
+		event.AssistantMessage{
+			ItemID: "a-lc", TurnID: "t-legacy-create", StopReason: "tool_calls",
+			ToolCalls: []event.ToolCall{{ID: "c-lc", Name: "patch", Args: jsontext.Value(`{}`)}},
+		},
+		event.ToolStarted{
+			CallID: "c-lc", TurnID: "t-legacy-create", Tool: "patch", Args: jsontext.Value(`{}`), Class: "edit",
+			Files: []event.FileChange{{Path: "chron.txt", PostSHA: postSHA, PostBlob: postRef}},
+		},
+		event.ToolCompleted{CallID: "c-lc", OK: true, Output: "ok", Recovered: "none"},
+		event.TurnCompleted{TurnID: "t-legacy-create", Status: "completed"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	e1 := replacePayload(replaceChange{Path: "chron.txt", Old: "line-a\n", New: "line-a-edited\n"})
+	e2 := replacePayload(replaceChange{Path: "chron.txt", Old: "line-b\n", New: "line-b-edited\n"})
+	h.model.push(
+		calls(call{id: "c-dur-1", name: "patch", args: e1}), text("edit 1"),
+		calls(call{id: "c-dur-2", name: "patch", args: e2}), text("edit 2"),
+	)
+	h.submit(thread, "durable edit one")
+	h.waitIdle(thread)
+	h.submit(thread, "durable edit two")
+	h.waitIdle(thread)
+
+	q1 := mustQueryLine(t, h.host, h.cwd, "chron.txt", 1)
+	if len(q1.Spans) != 1 || q1.Spans[0].State != AttrExact || q1.Spans[0].Attributions[0].Origin.CallID != "c-lc" {
+		t.Fatalf("line 1 lost legacy create attribution: %+v", q1.Spans)
+	}
+	q2 := mustQueryLine(t, h.host, h.cwd, "chron.txt", 2)
+	requireSingleExactOrigin(t, q2.Spans, thread.ID(), "c-dur-1")
+	q3 := mustQueryLine(t, h.host, h.cwd, "chron.txt", 3)
+	requireSingleExactOrigin(t, q3.Spans, thread.ID(), "c-dur-2")
+}
+
+func TestProvenanceReview3_MultiEditTurnUndoRestoresPreTurnAncestry(t *testing.T) {
+	t.Parallel()
+	h := newProvenanceHarness(t)
+	thread := h.start()
+
+	initBody := "alpha\nbeta\n"
+	pCreate := replacePayload(replaceChange{Path: "multi.txt", Create: strPtr(initBody)})
+	pEdit1 := replacePayload(replaceChange{Path: "multi.txt", Old: "alpha\n", New: "alpha-1\n"})
+	pEdit2 := replacePayload(replaceChange{Path: "multi.txt", Old: "beta\n", New: "beta-2\n"})
+	h.model.push(
+		calls(call{id: "c-init", name: "patch", args: pCreate}), text("created"),
+		calls(call{id: "c-m1", name: "patch", args: pEdit1}),
+		calls(call{id: "c-m2", name: "patch", args: pEdit2}), text("twice edited"),
+	)
+	h.submit(thread, "create file")
+	h.waitIdle(thread)
+	h.submit(thread, "edit file twice in one turn")
+	h.waitIdle(thread)
+
+	preview, err := thread.UndoFiles(t.Context(), "", true)
+	if err != nil {
+		t.Fatalf("UndoFiles dryRun: %v", err)
+	}
+	if _, uerr := thread.UndoFiles(t.Context(), preview.TurnID, false); uerr != nil {
+		t.Fatalf("UndoFiles apply: %v", uerr)
+	}
+	q1 := mustQueryLine(t, h.host, h.cwd, "multi.txt", 1)
+	q2 := mustQueryLine(t, h.host, h.cwd, "multi.txt", 2)
+	a1 := requireSingleExactOrigin(t, q1.Spans, thread.ID(), "c-init")
+	a2 := requireSingleExactOrigin(t, q2.Spans, thread.ID(), "c-init")
+	if a1.Tool == "undo" || a2.Tool == "undo" {
+		t.Fatalf("undo stole original author attribution: a1=%+v a2=%+v", a1, a2)
+	}
+}
+
+func TestProvenanceReview4_AliasRejectsStaleInlineSourceBytes(t *testing.T) {
+	t.Parallel()
+	h := newProvenanceHarness(t)
+	thread := h.start()
+
+	pCreate := replacePayload(replaceChange{Path: "inline.txt", Create: strPtr("one\n")})
+	h.model.push(calls(call{id: "c-orig", name: "patch", args: pCreate}), text("created"))
+	h.submit(thread, "create inline.txt")
+	h.waitIdle(thread)
+
+	cr, err := h.host.ChangeRead(t.Context(), ChangeReadParams{ThreadID: thread.ID(), CallID: "c-orig"})
+	if err != nil || len(cr.Paths) != 1 {
+		t.Fatalf("ChangeRead = %+v, %v", cr, err)
+	}
+	verID := cr.Paths[0].ResultVersionID
+
+	_, err = h.host.BlameAliasRecord(t.Context(), BlameAliasRecordParams{
+		WorkspaceRoot: h.cwd,
+		Kind:          event.AliasKindSquash,
+		TargetCommit:  "1111111111111111111111111111111111111111",
+		Files: []BlameAliasFileInput{{
+			Path:            "inline.txt",
+			Op:              "update",
+			SourceVersionID: verID,
+			Content:         "xxx\n",
+			Sources: []BlameAliasSourceInput{{
+				VersionID: verID,
+				Content:   "xxx\n",
+			}},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("BlameAliasRecord: %v", err)
+	}
+	q, err := h.host.BlameQuery(t.Context(), BlameQueryParams{
+		WorkspaceRoot: h.cwd,
+		Path:          "inline.txt",
+		Commit:        "1111111111111111111111111111111111111111",
+	})
+	if err != nil {
+		t.Fatalf("BlameQuery commit: %v", err)
+	}
+	if len(q.Spans) != 1 || q.Spans[0].State != AttrUnknown {
+		t.Fatalf("stale inline source produced false attribution: %+v", q.Spans)
+	}
+}
+
+func TestProvenanceReview5_ContextReadSharesMaxBytesBudget(t *testing.T) {
+	t.Parallel()
+	h := newProvenanceHarness(t)
+	thread := h.start()
+
+	pCreate := replacePayload(replaceChange{Path: "budget.txt", Create: strPtr("hello budget world\n")})
+	todoPayload := `{"todos":[{"content":"first todo plan item","status":"in_progress"}]}`
+	h.model.push(
+		calls(
+			call{id: "c-todo", name: "todo", args: todoPayload},
+			call{id: "c-bud", name: "patch", args: pCreate},
+		),
+		text("done"),
+	)
+	h.submit(thread, "long user prompt exceeding twelve bytes")
+	h.waitIdle(thread)
+
+	cr, err := h.host.ChangeRead(t.Context(), ChangeReadParams{ThreadID: thread.ID(), CallID: "c-bud"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.host.BlameContextRead(t.Context(), BlameContextParams{
+		ApplicationID: cr.ApplicationID,
+		IncludePrompt: true,
+		IncludePlan:   true,
+		IncludeDiff:   true,
+		MaxBytes:      20,
+	})
+	if err != nil {
+		t.Fatalf("BlameContextRead: %v", err)
+	}
+	total := len(res.PromptRef.Text)
+	for _, item := range res.PlanRef.Items {
+		total += len(item.Text)
+	}
+	for _, d := range res.Diffs {
+		total += len(d.Diff)
+	}
+	if total > 20 {
+		t.Fatalf("combined context payload = %d bytes, want <= 20 (prompt=%d plan=%d diffs=%d)", total, len(res.PromptRef.Text), len(res.PlanRef.Items), len(res.Diffs))
+	}
+}
+
+func TestProvenanceReview6_DisjointDuplicateLineCandidatesExcludeMiddleEdits(t *testing.T) {
+	t.Parallel()
+	h := newProvenanceHarness(t)
+	thread := h.start()
+
+	pCreate := replacePayload(replaceChange{Path: "dup.txt", Create: strPtr("dup\norig-mid\ndup\n")})
+	pMid := replacePayload(replaceChange{Path: "dup.txt", Old: "orig-mid\n", New: "edited-mid\n"})
+	h.model.push(
+		calls(call{id: "c-dup-init", name: "patch", args: pCreate}), text("created"),
+		calls(call{id: "c-mid-only", name: "patch", args: pMid}), text("edited middle"),
+	)
+	h.submit(thread, "create surrounding duplicates")
+	h.waitIdle(thread)
+	h.submit(thread, "edit middle line only")
+	h.waitIdle(thread)
+
+	midChange, err := h.host.ChangeRead(t.Context(), ChangeReadParams{ThreadID: thread.ID(), CallID: "c-mid-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.write("dup.txt", "dup\n")
+	q := mustQueryLine(t, h.host, h.cwd, "dup.txt", 1)
+	if len(q.Spans) != 1 || q.Spans[0].State != AttrAmbiguous {
+		t.Fatalf("expected ambiguous duplicate attribution, got %+v", q.Spans)
+	}
+	for _, attr := range q.Spans[0].Attributions {
+		if attr.ApplicationID == midChange.ApplicationID {
+			t.Fatalf("unrelated middle-line edit %s leaked into duplicate-line candidates: %+v", midChange.ApplicationID, q.Spans[0].Attributions)
+		}
+	}
+}
