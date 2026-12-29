@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -61,8 +62,18 @@ func (env CLIEnv) blameRootUsage() error {
 
 func (env CLIEnv) resolveBlameWorkspace(explicit, threadID string) (string, error) {
 	explicit = strings.TrimSpace(explicit)
-	if explicit != "" || env.Remote != "" || strings.TrimSpace(threadID) != "" {
+	if env.Remote != "" {
 		return explicit, nil
+	}
+	if explicit != "" {
+		abs, err := filepath.Abs(explicit)
+		if err != nil {
+			return "", fmt.Errorf("-C %s: %w", explicit, err)
+		}
+		return abs, nil
+	}
+	if strings.TrimSpace(threadID) != "" {
+		return "", nil
 	}
 	cwd, err := os.Getwd()
 	if err != nil {

@@ -30,7 +30,8 @@ type blamePanelState struct {
 	spanCursor    int
 	candIdx       int
 	changeResult  *rpc.ChangeReadResult
-	contextRes    *rpc.BlameContextReadResult
+	promptContext *rpc.BlameContextReadResult
+	diffContext   *rpc.BlameContextReadResult
 	promptLoaded  bool
 	diffLoaded    bool
 	pendingPrompt bool
@@ -212,7 +213,8 @@ func (m *model) applyBlameQuery(msg resultMsg) {
 	st.mode = blameModeSpans
 	st.queryResult = res
 	st.changeResult = nil
-	st.contextRes = nil
+	st.promptContext = nil
+	st.diffContext = nil
 	st.promptLoaded = false
 	st.diffLoaded = false
 	st.pendingPrompt = false
@@ -264,19 +266,33 @@ func (m *model) applyBlameContext(msg resultMsg) {
 		return
 	}
 	res, ok := decodeInfoReply[rpc.BlameContextReadResult](m, infoBlame, msg, "Blame context failed", "Blame context")
+	st := m.ensureBlameState()
 	if !ok {
+		st.pendingPrompt = false
+		st.pendingDiff = false
 		m.info.status = ""
+		m.info.actions = blameDetailActions(st)
 		return
 	}
 	m.info.status = ""
-	st := m.ensureBlameState()
 	if st.changeResult == nil || res.ApplicationID != st.changeResult.ApplicationID {
 		return
 	}
-	st.promptLoaded = st.pendingPrompt
-	st.diffLoaded = st.pendingDiff
-	st.contextRes = res
+	storeLoadedBlameSection(st, res)
 	m.refreshBlameDetailView(true)
+}
+
+func storeLoadedBlameSection(st *blamePanelState, res *rpc.BlameContextReadResult) {
+	if st.pendingPrompt {
+		st.promptContext = res
+		st.promptLoaded = true
+	}
+	if st.pendingDiff {
+		st.diffContext = res
+		st.diffLoaded = true
+	}
+	st.pendingPrompt = false
+	st.pendingDiff = false
 }
 
 func (m *model) refreshBlameDetailView(scrollToBottom bool) {
@@ -389,7 +405,8 @@ func (m *model) drillIntoSelectedSpan(st *blamePanelState) tea.Cmd {
 
 func (m *model) fetchBlameCandidate(st *blamePanelState, attr rpc.BlameAttribution) tea.Cmd {
 	st.changeResult = nil
-	st.contextRes = nil
+	st.promptContext = nil
+	st.diffContext = nil
 	st.promptLoaded = false
 	st.diffLoaded = false
 	st.pendingPrompt = false
@@ -415,9 +432,9 @@ func (m *model) blameDetailKey(key string, st *blamePanelState) tea.Cmd {
 	case "c":
 		return m.copyDetailAppID(st)
 	case "p":
-		return m.requestBlameContext(st, true, st.diffLoaded)
+		return m.requestBlameSection(st, true)
 	case "d":
-		return m.requestBlameContext(st, st.promptLoaded, true)
+		return m.requestBlameSection(st, false)
 	case "[", "]":
 		return m.stepBlameCandidate(st, key == "]")
 	}
@@ -432,15 +449,15 @@ func (m *model) copyDetailAppID(st *blamePanelState) tea.Cmd {
 	return tea.SetClipboard(st.changeResult.ApplicationID)
 }
 
-func (m *model) requestBlameContext(st *blamePanelState, wantPrompt, wantDiff bool) tea.Cmd {
+func (m *model) requestBlameSection(st *blamePanelState, promptSection bool) tea.Cmd {
 	if st.changeResult == nil {
 		return nil
 	}
-	if wantPrompt == st.promptLoaded && wantDiff == st.diffLoaded && st.contextRes != nil {
+	if (promptSection && st.promptLoaded) || (!promptSection && st.diffLoaded) {
 		return nil
 	}
-	st.pendingPrompt = wantPrompt
-	st.pendingDiff = wantDiff
+	st.pendingPrompt = promptSection
+	st.pendingDiff = !promptSection
 	seq := m.nextInfoSeq()
 	m.info.seq = seq
 	m.info.loading = true
@@ -449,9 +466,9 @@ func (m *model) requestBlameContext(st *blamePanelState, wantPrompt, wantDiff bo
 	params := rpc.BlameContextReadParams{
 		ApplicationID: st.changeResult.ApplicationID,
 		EditID:        st.changeResult.EditID,
-		IncludePrompt: wantPrompt,
-		IncludePlan:   wantPrompt,
-		IncludeDiff:   wantDiff,
+		IncludePrompt: promptSection,
+		IncludePlan:   promptSection,
+		IncludeDiff:   !promptSection,
 		MaxBytes:      blameDefaultMaxBytes,
 	}
 	return m.callSeq(seq, "blameContext", rpc.MethodBlameContextRead, params, new(rpc.BlameContextReadResult))
@@ -642,13 +659,13 @@ func (m *model) renderDetailContext(st *blamePanelState) []string {
 	var out []string
 	if !st.promptLoaded {
 		out = append(out, th.paint(roleDim, "Prompt/plan: press p to load"))
-	} else if st.contextRes != nil {
-		out = append(out, m.renderPromptAndPlan(st.contextRes)...)
+	} else if st.promptContext != nil {
+		out = append(out, m.renderPromptAndPlan(st.promptContext)...)
 	}
 	if !st.diffLoaded {
 		out = append(out, th.paint(roleDim, "Unified diff: press d to load"))
-	} else if st.contextRes != nil {
-		out = append(out, m.renderDiffEntries(st.contextRes.Diffs)...)
+	} else if st.diffContext != nil {
+		out = append(out, m.renderDiffEntries(st.diffContext.Diffs)...)
 	}
 	return out
 }

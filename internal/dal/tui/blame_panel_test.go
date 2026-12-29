@@ -43,12 +43,32 @@ func (c *blameTestCaller) Call(ctx context.Context, method string, params, resul
 		return nil
 	case rpc.MethodBlameContextRead:
 		p := params.(rpc.BlameContextReadParams)
-		*result.(*rpc.BlameContextReadResult) = c.contextByApp[p.ApplicationID]
+		*result.(*rpc.BlameContextReadResult) = filterBlameContextReply(c.contextByApp[p.ApplicationID], p)
 		return nil
 	default:
 		c.calls = c.calls[:len(c.calls)-1]
 		return c.humaneCaller.Call(ctx, method, params, result)
 	}
+}
+
+func filterBlameContextReply(src rpc.BlameContextReadResult, p rpc.BlameContextReadParams) rpc.BlameContextReadResult {
+	out := rpc.BlameContextReadResult{
+		SchemaVersion: src.SchemaVersion,
+		EditID:        src.EditID,
+		ApplicationID: src.ApplicationID,
+		WorkspaceID:   src.WorkspaceID,
+		ToolCallRef:   src.ToolCallRef,
+	}
+	if p.IncludePrompt {
+		out.PromptRef = src.PromptRef
+	}
+	if p.IncludePlan {
+		out.PlanRef = src.PlanRef
+	}
+	if p.IncludeDiff && !p.IncludePrompt {
+		out.Diffs = src.Diffs
+	}
+	return out
 }
 
 func (c *blameTestCaller) calledMethods() []string {
@@ -174,6 +194,13 @@ func TestBlamePanelLazyDrillDownAndCandidateStepping(t *testing.T) {
 	verifyCandidateSwitchAndBackToSpans(t, m, caller)
 }
 
+func assertContextCallFlags(t *testing.T, p rpc.BlameContextReadParams, wantPrompt, wantDiff bool) {
+	t.Helper()
+	if p.IncludePrompt != wantPrompt || p.IncludePlan != wantPrompt || p.IncludeDiff != wantDiff || p.MaxBytes != blameDefaultMaxBytes {
+		t.Fatalf("context params = %+v, want prompt=%t diff=%t", p, wantPrompt, wantDiff)
+	}
+}
+
 func verifyLazyDetailAndContextKeys(t *testing.T, m model, caller *blameTestCaller) model {
 	t.Helper()
 	caller.calls = nil
@@ -187,19 +214,38 @@ func verifyLazyDetailAndContextKeys(t *testing.T, m model, caller *blameTestCall
 	m, cmd = drive(t, m, press('p', 0, "p"))
 	m = runCommand(t, m, cmd, "pressing p produced no context/read")
 	cp := caller.calls[len(caller.calls)-1].params.(rpc.BlameContextReadParams)
-	if !cp.IncludePrompt || !cp.IncludePlan || cp.IncludeDiff || cp.MaxBytes != blameDefaultMaxBytes {
-		t.Fatalf("p context params = %+v", cp)
-	}
+	assertContextCallFlags(t, cp, true, false)
 	assertContains(t, dockText(m), "harden parser spans", "[completed] update main.go")
 
 	m, cmd = drive(t, m, press('d', 0, "d"))
 	m = runCommand(t, m, cmd, "pressing d produced no context/read")
 	dp := caller.calls[len(caller.calls)-1].params.(rpc.BlameContextReadParams)
-	if !dp.IncludeDiff || !dp.IncludePrompt {
-		t.Fatalf("d context params = %+v", dp)
-	}
-	assertContains(t, dockText(m), "@@ -1 +1 @@")
+	assertContextCallFlags(t, dp, false, true)
+	assertContains(t, dockText(m), "harden parser spans", "[completed] update main.go", "@@ -1 +1 @@")
 	return m
+}
+
+func TestBlamePanelDiffThenPromptPreservesBothSections(t *testing.T) {
+	t.Parallel()
+	caller := newBlameFixtureCaller()
+	m := humaneModel(t, caller, "/work")
+
+	m, cmd := submitSlash(t, m, "/blame src/main.go")
+	m = runCommand(t, m, cmd, "/blame src/main.go produced no command")
+	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
+	m = runCommand(t, m, cmd, "Enter on span produced no change/read")
+
+	m, cmd = drive(t, m, press('d', 0, "d"))
+	m = runCommand(t, m, cmd, "pressing d produced no context/read")
+	dp := caller.calls[len(caller.calls)-1].params.(rpc.BlameContextReadParams)
+	assertContextCallFlags(t, dp, false, true)
+	assertContains(t, dockText(m), "@@ -1 +1 @@", "press p to load")
+
+	m, cmd = drive(t, m, press('p', 0, "p"))
+	m = runCommand(t, m, cmd, "pressing p produced no context/read")
+	cp := caller.calls[len(caller.calls)-1].params.(rpc.BlameContextReadParams)
+	assertContextCallFlags(t, cp, true, false)
+	assertContains(t, dockText(m), "harden parser spans", "[completed] update main.go", "@@ -1 +1 @@")
 }
 
 func verifyCandidateSwitchAndBackToSpans(t *testing.T, m model, caller *blameTestCaller) {

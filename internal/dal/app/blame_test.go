@@ -133,6 +133,7 @@ func (r *recordedBlameRPC) calledMethods() []string {
 
 func TestBlameCLIQueryAndLazyShowContract(t *testing.T) {
 	t.Parallel()
+	workDir := t.TempDir()
 	rec := &recordedBlameRPC{}
 	var stdout, stderr bytes.Buffer
 	env := CLIEnv{
@@ -142,11 +143,11 @@ func TestBlameCLIQueryAndLazyShowContract(t *testing.T) {
 		Stderr:  &stderr,
 	}
 
-	code := RunCLI(t.Context(), env, []string{"blame", "main.go", "-L", "1,2", "-C", "/work"})
+	code := RunCLI(t.Context(), env, []string{"blame", "main.go", "-L", "1,2", "-C", workDir})
 	if code != 0 || stderr.Len() != 0 {
 		t.Fatalf("blame query code=%d stderr=%q", code, stderr.String())
 	}
-	assertQuerySanitizedAndLazy(t, rec, stdout.String())
+	assertQuerySanitizedAndLazy(t, rec, stdout.String(), workDir)
 	verifyBlameShowDefaultLazy(t, env, rec, &stdout, &stderr)
 	verifyBlameShowOptInContext(t, env, rec, &stdout, &stderr)
 }
@@ -168,6 +169,7 @@ func TestBlameCLIThreadWorkspaceResolution(t *testing.T) {
 
 	assertThreadOmitsImplicitWorkspace(t, env, rec)
 	assertExplicitDirAndDefaultCwd(t, env, rec, cwd)
+	assertRelativeDirOnStatusAndAlias(t, env, rec, cwd)
 }
 
 func runBlameOK(t *testing.T, env CLIEnv, args ...string) {
@@ -195,23 +197,47 @@ func assertThreadOmitsImplicitWorkspace(t *testing.T, env CLIEnv, rec *recordedB
 
 func assertExplicitDirAndDefaultCwd(t *testing.T, env CLIEnv, rec *recordedBlameRPC, cwd string) {
 	t.Helper()
-	runBlameOK(t, env, "blame", "main.go", "--thread", "th-project-b", "-C", "/explicit")
-	if rec.queryParams.WorkspaceRoot != "/explicit" || rec.queryParams.ThreadID != "th-project-b" {
+	explicitDir := t.TempDir()
+	runBlameOK(t, env, "blame", "main.go", "--thread", "th-project-b", "-C", explicitDir)
+	if rec.queryParams.WorkspaceRoot != explicitDir || rec.queryParams.ThreadID != "th-project-b" {
 		t.Fatalf("query params with --thread and -C = %+v", rec.queryParams)
+	}
+	runBlameOK(t, env, "blame", "main.go", "-C", "./relsub")
+	if want := filepath.Join(cwd, "relsub"); rec.queryParams.WorkspaceRoot != want {
+		t.Fatalf("relative -C workspaceRoot = %q, want %q", rec.queryParams.WorkspaceRoot, want)
 	}
 	runBlameOK(t, env, "blame", "main.go")
 	if rec.queryParams.WorkspaceRoot != cwd || rec.queryParams.ThreadID != "" {
 		t.Fatalf("default query params = %+v, want cwd %q", rec.queryParams, cwd)
 	}
+	remoteEnv := env
+	remoteEnv.Remote = "box"
+	runBlameOK(t, remoteEnv, "blame", "main.go", "-C", "./remote-rel")
+	if rec.queryParams.WorkspaceRoot != "./remote-rel" {
+		t.Fatalf("remote relative -C workspaceRoot = %q, want ./remote-rel", rec.queryParams.WorkspaceRoot)
+	}
 }
 
-func assertQuerySanitizedAndLazy(t *testing.T, rec *recordedBlameRPC, output string) {
+func assertRelativeDirOnStatusAndAlias(t *testing.T, env CLIEnv, rec *recordedBlameRPC, cwd string) {
+	t.Helper()
+	want := filepath.Join(cwd, "relsub")
+	runBlameOK(t, env, "blame", "status", "-C", "./relsub")
+	if rec.statusParams.WorkspaceRoot != want {
+		t.Fatalf("status relative -C workspaceRoot = %q, want %q", rec.statusParams.WorkspaceRoot, want)
+	}
+	runBlameOK(t, env, "blame", "alias", "--kind", "commit", "--target", "c100", "--file", "main.go", "-C", "./relsub")
+	if rec.aliasParams.WorkspaceRoot != want {
+		t.Fatalf("alias relative -C workspaceRoot = %q, want %q", rec.aliasParams.WorkspaceRoot, want)
+	}
+}
+
+func assertQuerySanitizedAndLazy(t *testing.T, rec *recordedBlameRPC, output, wantRoot string) {
 	t.Helper()
 	if strings.Contains(output, "\x1b") || !strings.Contains(output, "app-1 (patch · thread th-123456789 · seq 7)") {
 		t.Fatalf("unexpected human query output: %q", output)
 	}
 	p := rec.queryParams
-	if p.Path != "main.go" || p.WorkspaceRoot != "/work" || *p.StartLine != 1 || *p.EndLine != 2 {
+	if p.Path != "main.go" || p.WorkspaceRoot != wantRoot || *p.StartLine != 1 || *p.EndLine != 2 {
 		t.Fatalf("unexpected query params: %+v", p)
 	}
 	if slices.Contains(rec.calledMethods(), rpc.MethodBlameContextRead) {
