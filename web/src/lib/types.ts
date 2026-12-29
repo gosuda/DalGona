@@ -990,3 +990,271 @@ export interface McpConfigWriteResult {
 	readonly version: string;
 	readonly restartRequiredServers: readonly string[];
 }
+
+export type BlameTargetKind = "version" | "commit" | "working_tree";
+
+export type BlameLineEnding = "none" | "lf" | "crlf" | "cr" | "mixed";
+
+export type BlameCapturePolicy =
+	| "captured"
+	| "masked"
+	| "excluded"
+	| "unavailable";
+
+export type BlameSpanState =
+	| "exact"
+	| "candidate"
+	| "ambiguous"
+	| "unknown"
+	| "withheld"
+	| "unavailable";
+
+export type BlameSpanEvidence =
+	| "splice_lineage"
+	| "alias_lineage"
+	| "legacy_diff"
+	| "correspondence"
+	| "unattributed"
+	| "policy_withheld"
+	| "blob_unavailable";
+
+export interface BlameOrigin {
+	readonly threadId: string;
+	readonly turnId?: string;
+	readonly startSeq?: number;
+	readonly startHash?: string;
+	readonly callId?: string;
+	readonly invocationId?: string;
+}
+
+export interface BlameAttribution {
+	readonly editId: string;
+	readonly applicationId: string;
+	readonly tool: string;
+	readonly style?: string;
+	readonly outcome: string;
+	readonly origin: BlameOrigin;
+}
+
+export interface BlameSpan {
+	readonly startByte: number;
+	readonly endByte: number;
+	readonly startLine?: number;
+	readonly endLine?: number;
+	readonly state: BlameSpanState;
+	readonly evidence: BlameSpanEvidence;
+	readonly reason?: string;
+	readonly sourceVersionId?: string;
+	readonly attributions?: readonly BlameAttribution[];
+}
+
+export interface BlameQueryResult {
+	readonly schemaVersion: 1;
+	readonly workspaceId: string;
+	readonly repoId?: string;
+	readonly targetKind: BlameTargetKind;
+	readonly path: string;
+	readonly fileId?: string;
+	readonly versionId?: string;
+	readonly commit?: string;
+	readonly contentSha?: string;
+	readonly totalBytes: number;
+	readonly totalLines: number;
+	readonly validUtf8: boolean;
+	readonly lineEnding: BlameLineEnding;
+	readonly hasFinalNewline: boolean;
+	readonly capturePolicy: BlameCapturePolicy;
+	readonly spans: readonly BlameSpan[];
+}
+
+export type BlameCommitState =
+	| "none"
+	| "restored"
+	| "complete"
+	| "partial"
+	| "unknown";
+
+export type BlameInterference =
+	| "coordinated_conflict"
+	| "external_interference";
+
+export type BlamePathOp = "create" | "update" | "delete" | "rename";
+
+export type BlamePathState = "before" | "after" | "unknown";
+
+export interface BlameSplice {
+	readonly beforeOffset: number;
+	readonly beforeLen: number;
+	readonly afterOffset: number;
+	readonly afterLen: number;
+}
+
+export interface ChangePathEntry {
+	readonly path: string;
+	readonly fromPath?: string;
+	readonly fileId?: string;
+	readonly op: BlamePathOp;
+	readonly pathState: BlamePathState;
+	readonly installed: boolean;
+	readonly outcome?: string;
+	readonly parentVersionId?: string;
+	readonly resultVersionId?: string;
+	readonly preSha?: string;
+	readonly postSha?: string;
+	readonly observedSha?: string;
+	readonly totalBytes: number;
+	readonly capturePolicy: BlameCapturePolicy;
+	readonly splices?: readonly BlameSplice[];
+}
+
+export interface ChangeReadResult {
+	readonly schemaVersion: 1;
+	readonly editId: string;
+	readonly applicationId: string;
+	readonly workspaceId: string;
+	readonly repoId?: string;
+	readonly origin: BlameOrigin;
+	readonly tool: string;
+	readonly style?: string;
+	readonly outcome: string;
+	readonly commitState: BlameCommitState;
+	readonly installed: boolean;
+	readonly legacy?: boolean;
+	readonly interference?: BlameInterference;
+	readonly supersededBy?: string;
+	readonly restoresApplicationId?: string;
+	readonly recordedAt?: string;
+	readonly paths: readonly ChangePathEntry[];
+}
+
+export interface BlamePromptRef {
+	readonly threadId?: string;
+	readonly turnId?: string;
+	readonly itemId?: string;
+	readonly seq?: number;
+	readonly hash?: string;
+	readonly kind?: string;
+	readonly available: boolean;
+	readonly bytes: number;
+	readonly truncated?: boolean;
+	readonly text?: string;
+}
+
+export interface BlamePlanItem {
+	readonly text: string;
+	readonly status: string;
+}
+
+export interface BlamePlanRef {
+	readonly threadId?: string;
+	readonly turnId?: string;
+	readonly callId?: string;
+	readonly seq?: number;
+	readonly hash?: string;
+	readonly available: boolean;
+	readonly itemCount: number;
+	readonly truncated?: boolean;
+	readonly items?: readonly BlamePlanItem[];
+}
+
+export interface BlameToolCallRef {
+	readonly threadId: string;
+	readonly turnId?: string;
+	readonly callId?: string;
+	readonly tool: string;
+	readonly style?: string;
+	readonly startSeq?: number;
+	readonly startHash?: string;
+	readonly completedSeq?: number;
+	readonly completedHash?: string;
+	readonly outcome: string;
+}
+
+export interface BlameDiffEntry {
+	readonly path: string;
+	readonly op: string;
+	readonly capturePolicy: BlameCapturePolicy;
+	readonly withheld?: boolean;
+	readonly unavailable?: boolean;
+	readonly truncated?: boolean;
+	readonly diff?: string;
+}
+
+export interface BlameContextReadResult {
+	readonly schemaVersion: 1;
+	readonly editId: string;
+	readonly applicationId: string;
+	readonly workspaceId: string;
+	readonly repoId?: string;
+	readonly origin: BlameOrigin;
+	readonly promptRef: BlamePromptRef;
+	readonly planRef: BlamePlanRef;
+	readonly toolCallRef: BlameToolCallRef;
+	readonly diffs?: readonly BlameDiffEntry[];
+}
+
+export interface BlameThreadWatermark {
+	readonly threadId: string;
+	readonly status: string;
+	readonly headSeq: number;
+	readonly verifiedSeq: number;
+	readonly verifiedHash?: string;
+	readonly damagedSeq?: number;
+}
+
+export interface BlameAliasWatermark {
+	readonly status: string;
+	readonly verifiedSeq: number;
+	readonly verifiedHash?: string;
+	readonly damagedSeq?: number;
+	readonly aliasCount: number;
+}
+
+export interface BlameStatusResult {
+	readonly schemaVersion: 1;
+	readonly workspaceId?: string;
+	readonly repoId?: string;
+	readonly threadCount: number;
+	readonly damagedThreadCount: number;
+	readonly editCount: number;
+	readonly applicationCount: number;
+	readonly installedApplicationCount: number;
+	readonly legacyApplicationCount: number;
+	readonly versionCount: number;
+	readonly fileCount: number;
+	readonly aliasCount: number;
+	readonly excludedPathCount: number;
+	readonly threads: readonly BlameThreadWatermark[];
+	readonly aliasWatermark: BlameAliasWatermark;
+}
+
+export type BlameAliasKind =
+	| "commit"
+	| "squash"
+	| "rebase"
+	| "amend"
+	| "cherry_pick"
+	| "post_rewrite";
+
+export interface BlameAliasFileEntry {
+	readonly path: string;
+	readonly fromPath?: string;
+	readonly fileId?: string;
+	readonly op: BlamePathOp;
+	readonly sourceVersionId?: string;
+	readonly resultVersionId?: string;
+	readonly blobSha?: string;
+	readonly capturePolicy: BlameCapturePolicy;
+	readonly survivingCount: number;
+}
+
+export interface BlameAliasRecordResult {
+	readonly schemaVersion: 1;
+	readonly aliasId: string;
+	readonly workspaceId: string;
+	readonly repoId?: string;
+	readonly kind: BlameAliasKind;
+	readonly targetCommit: string;
+	readonly replayed: boolean;
+	readonly files: readonly BlameAliasFileEntry[];
+}
