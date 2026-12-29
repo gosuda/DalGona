@@ -240,19 +240,26 @@ func TestBlamePanelIgnoresStaleRepliesAfterCloseOrPanelSwitch(t *testing.T) {
 	if m.info != nil {
 		t.Fatalf("Esc did not close blame panel: %+v", m.info)
 	}
-	m, _ = drive(t, m, resultMsg{op: "blameQuery", seq: seq, err: errors.New("stale failure")})
-	if m.info != nil {
-		t.Fatalf("stale failed blameQuery reopened info panel: %+v", m.info)
+	for _, op := range []string{"blameQuery", "blameChange", "blameContext"} {
+		m, _ = drive(t, m, resultMsg{op: op, seq: seq, err: errors.New("stale failure")})
+		if m.info != nil {
+			t.Fatalf("stale failed %s reopened info panel: %+v", op, m.info)
+		}
 	}
 
 	m, _ = submitSlash(t, m, "/blame src/main.go")
 	staleSeq := m.info.seq
-	m, flowCmd := submitSlash(t, m, "/flow")
-	m = runCommand(t, m, flowCmd, "/flow produced no command")
+	m, _ = drive(t, m, press(tea.KeyEsc, 0, ""))
+	m, _ = submitSlash(t, m, "/bug")
+	if m.info == nil || m.info.kind != infoBug {
+		t.Fatalf("expected /bug info panel, got %+v", m.info)
+	}
 	wantActions := slices.Clone(m.info.actions)
-	m, _ = drive(t, m, resultMsg{op: "blameQuery", seq: staleSeq, err: errors.New("stale failure")})
-	if m.info == nil || m.info.kind != infoFlow || !slices.Equal(m.info.actions, wantActions) {
-		t.Fatalf("stale blameQuery mutated active panel: kind=%v actions=%v", m.info.kind, m.info.actions)
+	for _, op := range []string{"blameQuery", "blameChange", "blameContext"} {
+		m, _ = drive(t, m, resultMsg{op: op, seq: staleSeq, err: errors.New("stale failure")})
+		if m.info == nil || m.info.kind != infoBug || !slices.Equal(m.info.actions, wantActions) {
+			t.Fatalf("stale %s mutated active panel: kind=%v actions=%v", op, m.info.kind, m.info.actions)
+		}
 	}
 }
 
