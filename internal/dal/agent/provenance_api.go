@@ -315,7 +315,7 @@ func (p *provenanceProjection) buildBlameContext(app *projectedApp, params Blame
 	if params.IncludePlan {
 		remaining = max(remaining-usedPlan, 0)
 	}
-	callRef := p.resolveToolCallRef(td, e)
+	callRef := p.resolveToolCallRef(td, app)
 	var diffs []BlameDiffEntry
 	if params.IncludeDiff {
 		diffs, err = p.resolveBoundedDiffs(app, remaining)
@@ -452,6 +452,10 @@ func (p *provenanceProjection) extractTodoItems(st event.ToolStarted) ([]event.T
 	if err := acc.Apply(4, stCopy); err != nil {
 		return nil, false
 	}
+	completed := event.ToolCompleted{CallID: st.CallID, OK: true, Recovered: "none"}
+	if err := acc.Apply(5, completed); err != nil {
+		return nil, false
+	}
 	return acc.Todos, len(acc.Todos) > 0
 }
 
@@ -493,7 +497,8 @@ func appendBoundedTodoItem(res *boundedTodoResult, masked, status string, maxByt
 	return true
 }
 
-func (p *provenanceProjection) resolveToolCallRef(td *threadReplayData, e event.EditApplied) BlameToolCallRef {
+func (p *provenanceProjection) resolveToolCallRef(td *threadReplayData, app *projectedApp) BlameToolCallRef {
+	e := app.event
 	ref := BlameToolCallRef{
 		ThreadID:  e.OriginThreadID,
 		TurnID:    e.OriginTurnID,
@@ -507,9 +512,16 @@ func (p *provenanceProjection) resolveToolCallRef(td *threadReplayData, e event.
 	if td == nil || e.CallID == "" {
 		return ref
 	}
+	return scanToolCompletionRef(td, e, app.receiptSeq, ref)
+}
+
+func scanToolCompletionRef(td *threadReplayData, e event.EditApplied, receiptSeq uint64, ref BlameToolCallRef) BlameToolCallRef {
 	for i, rec := range td.records {
-		if rec.Seq <= e.OriginStartSeq {
+		if rec.Seq <= max(e.OriginStartSeq, receiptSeq) {
 			continue
+		}
+		if completionScanBoundary(rec.Event, e.OriginTurnID) {
+			break
 		}
 		if done, ok := rec.Event.(event.ToolCompleted); ok && done.CallID == e.CallID {
 			ref.CompletedSeq = rec.Seq
@@ -518,6 +530,19 @@ func (p *provenanceProjection) resolveToolCallRef(td *threadReplayData, e event.
 		}
 	}
 	return ref
+}
+
+func completionScanBoundary(ev event.Event, originTurnID string) bool {
+	if originTurnID == "" {
+		return false
+	}
+	if started, ok := ev.(event.TurnStarted); ok {
+		return started.TurnID != originTurnID
+	}
+	if completed, ok := ev.(event.TurnCompleted); ok {
+		return completed.TurnID == originTurnID
+	}
+	return false
 }
 
 func (p *provenanceProjection) resolveBoundedDiffs(app *projectedApp, maxBytes int) ([]BlameDiffEntry, error) {
@@ -880,6 +905,16 @@ func (p *provenanceProjection) queryBoundCommitNode( //nolint:revive // internal
 		return withheldQueryResult(node.workspaceID, node.repoID, "commit", node.path, node.fileID, node.versionID, commit), nil
 	}
 	rawBytes, hasRaw := readGitCommitFile(ctx, canonicalRoot, commit, rel)
+	if hasRaw && node.contentSHA != "" {
+		sha := snapshot.Digest(rawBytes)
+		if sha != node.contentSHA {
+			return p.formatRawBytesResult(rawSnapshotQuerySpec{
+				wsID: node.workspaceID, repoID: node.repoID, targetKind: "commit", path: maskPathSafe(p.host, rel),
+				commit: commit, sha: sha, rawBytes: rawBytes,
+				spans: p.correspondenceSpansForSHA(node.workspaceID, sha, len(rawBytes)),
+			}, params)
+		}
+	}
 	if !hasRaw {
 		rawBytes, hasRaw = p.loadNodeRawBytes(ctx, params, node)
 	}

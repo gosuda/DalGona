@@ -84,6 +84,7 @@ func TestProvenanceEventsRoundTripAndFold(t *testing.T) {
 			ResultVersionID: "ver-2",
 			BlobSHA:         digest,
 			CapturePolicy:   event.CaptureCaptured,
+			TotalBytes:      12,
 			SurvivingSpans: []event.AliasSurvivingSpan{{
 				TargetStart:     0,
 				TargetEnd:       12,

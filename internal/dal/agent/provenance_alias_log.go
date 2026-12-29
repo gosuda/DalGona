@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 )
 
 var aliasGenesisPrev = strings.Repeat("0", 64)
@@ -235,10 +236,15 @@ func unquoteJSONString(val jsontext.Value) (string, bool) {
 	return tok.String(), true
 }
 
-func appendAliasLogRecord(home string, alias event.BlameAliasRecorded) (bool, error) {
+func appendAliasLogRecord(home string, alias event.BlameAliasRecorded) (replayed bool, err error) {
 	if home == "" {
 		return false, errors.New("provenance: missing journal home directory")
 	}
+	release, err := lockAliasLog(home)
+	if err != nil {
+		return false, err
+	}
+	defer func() { err = errors.Join(err, release()) }()
 	replayed, prev, nextSeq, err := checkExistingAliasRecords(home, alias)
 	if err != nil || replayed {
 		return replayed, err
@@ -252,6 +258,23 @@ func appendAliasLogRecord(home string, alias event.BlameAliasRecorded) (bool, er
 		return false, err
 	}
 	return false, nil
+}
+
+func lockAliasLog(home string) (func() error, error) {
+	if err := os.MkdirAll(filepath.Dir(aliasLogPath(home)), 0o700); err != nil {
+		return nil, err
+	}
+	path := aliasLogPath(home) + ".lock"
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := fsutil.LockExclusive(file); err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return func() error {
+		return errors.Join(fsutil.UnlockExclusive(file), file.Close())
+	}, nil
 }
 
 func checkExistingAliasRecords(home string, alias event.BlameAliasRecorded) (bool, string, uint64, error) { //nolint:revive // internal helper returns replay status, previous hash, and next sequence

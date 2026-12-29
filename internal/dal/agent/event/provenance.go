@@ -259,12 +259,16 @@ type AliasFileBinding struct {
 	ResultVersionID string
 	BlobSHA         string
 	CapturePolicy   string
+	TotalBytes      int
 	SurvivingSpans  []AliasSurvivingSpan
 }
 
 func (b AliasFileBinding) Validate() error {
 	if err := b.validateHeader(); err != nil {
 		return err
+	}
+	if b.TotalBytes < 0 {
+		return errors.New("alias file total_bytes must not be negative")
 	}
 	if b.CapturePolicy == CaptureExcluded && len(b.SurvivingSpans) > 0 {
 		return errors.New("excluded alias file binding must not carry surviving_spans")
@@ -465,6 +469,9 @@ func aliasFileBindingValue(b AliasFileBinding) jsontext.Value {
 	fields = optionalString(fields, "result_version_id", b.ResultVersionID)
 	fields = optionalString(fields, "blob_sha", b.BlobSHA)
 	fields = optionalString(fields, "capture_policy", b.CapturePolicy)
+	if b.TotalBytes > 0 {
+		fields = append(fields, field("total_bytes", intValue(b.TotalBytes)))
+	}
 	if len(b.SurvivingSpans) > 0 {
 		fields = append(fields, field("surviving_spans", arrayValue(b.SurvivingSpans, aliasSurvivingSpanValue)))
 	}
@@ -644,6 +651,7 @@ func decodeAliasFileBinding(raw jsontext.Value) (AliasFileBinding, error) {
 		ResultVersionID: r.str("result_version_id"),
 		BlobSHA:         r.str("blob_sha"),
 		CapturePolicy:   r.str("capture_policy"),
+		TotalBytes:      r.number("total_bytes"),
 		SurvivingSpans:  spans,
 	}
 	return out, r.err

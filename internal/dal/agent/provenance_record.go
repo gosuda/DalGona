@@ -490,6 +490,9 @@ func (h *Host) BlameAliasRecord(ctx context.Context, params BlameAliasRecordPara
 	}
 	wsID, repoID, canonicalRoot := ResolveWorkspaceIdentity(wsRoot)
 	aliasID := cmp.Or(strings.TrimSpace(params.AliasID), mintAliasID(wsID, params.Kind, params.TargetCommit, params.SourceCommits))
+	if existing, ok := proj.aliasesByID[aliasID]; ok {
+		params = aliasParamsWithRecordedSources(params, existing)
+	}
 	benv := aliasBuildEnv{proj: proj, wsRoot: canonicalRoot, wsID: wsID, aliasID: aliasID, params: params}
 	bindings, fileResults, err := h.buildAliasBindings(ctx, benv)
 	if err != nil {
@@ -527,6 +530,20 @@ func (h *Host) BlameAliasRecord(ctx context.Context, params BlameAliasRecordPara
 		Replayed:      replayed,
 		Files:         fileResults,
 	}, nil
+}
+
+func aliasParamsWithRecordedSources(params BlameAliasRecordParams, existing event.BlameAliasRecorded) BlameAliasRecordParams {
+	out := params
+	out.Files = slices.Clone(params.Files)
+	for i := range out.Files {
+		if i >= len(existing.Files) {
+			break
+		}
+		if out.Files[i].SourceVersionID == "" {
+			out.Files[i].SourceVersionID = existing.Files[i].SourceVersionID
+		}
+	}
+	return out
 }
 
 func (p *provenanceProjection) validateAliasCandidate(alias event.BlameAliasRecorded) error {
@@ -608,6 +625,10 @@ func (h *Host) buildCapturedAliasBinding( //nolint:revive // internal helper com
 		return event.AliasFileBinding{}, BlameAliasFileResult{}, perr
 	}
 	spans := benv.proj.computeAliasSurviving(ctx, benv, fi, rel, fromRel, srcNode, srcCommit, tgt)
+	totalBytes := 0
+	if tgt.hasData {
+		totalBytes = len(tgt.data)
+	}
 	fb := event.AliasFileBinding{
 		Path:            maskPathSafe(h, rel),
 		FromPath:        maskPathSafe(h, fromRel),
@@ -617,6 +638,7 @@ func (h *Host) buildCapturedAliasBinding( //nolint:revive // internal helper com
 		ResultVersionID: resVer,
 		BlobSHA:         tgt.sha,
 		CapturePolicy:   pol,
+		TotalBytes:      totalBytes,
 		SurvivingSpans:  spans,
 	}
 	return fb, aliasBindingResult(fb), nil
@@ -866,9 +888,7 @@ func appendNonOverlappingSpans(primary, extra []event.AliasSurvivingSpan) []even
 	}
 	out := slices.Clone(primary)
 	for _, cand := range extra {
-		if !spanOverlapsAny(cand, out) {
-			out = append(out, cand)
-		}
+		out = append(out, uncoveredSpanPieces(cand, out)...)
 	}
 	slices.SortFunc(out, func(a, b event.AliasSurvivingSpan) int {
 		return cmp.Compare(a.TargetStart, b.TargetStart)
@@ -876,13 +896,62 @@ func appendNonOverlappingSpans(primary, extra []event.AliasSurvivingSpan) []even
 	return coalesceSurvivingSpans(out)
 }
 
-func spanOverlapsAny(cand event.AliasSurvivingSpan, existing []event.AliasSurvivingSpan) bool {
-	for _, ex := range existing {
-		if cand.TargetStart < ex.TargetEnd && cand.TargetEnd > ex.TargetStart {
-			return true
+func uncoveredSpanPieces(cand event.AliasSurvivingSpan, existing []event.AliasSurvivingSpan) []event.AliasSurvivingSpan {
+	covering := overlappingSurvivingSpans(cand, existing)
+	if len(covering) == 0 {
+		return []event.AliasSurvivingSpan{cand}
+	}
+	slices.SortFunc(covering, func(a, b event.AliasSurvivingSpan) int {
+		return cmp.Compare(a.TargetStart, b.TargetStart)
+	})
+	var out []event.AliasSurvivingSpan
+	cursor := cand.TargetStart
+	for _, ex := range covering {
+		if ex.TargetEnd <= cursor {
+			continue
+		}
+		if ex.TargetStart > cursor {
+			if piece, ok := adjustedSpanPiece(cand, cursor, min(ex.TargetStart, cand.TargetEnd)); ok {
+				out = append(out, piece)
+			}
+		}
+		cursor = max(cursor, ex.TargetEnd)
+		if cursor >= cand.TargetEnd {
+			return out
 		}
 	}
-	return false
+	if piece, ok := adjustedSpanPiece(cand, cursor, cand.TargetEnd); ok {
+		out = append(out, piece)
+	}
+	return out
+}
+
+func overlappingSurvivingSpans(cand event.AliasSurvivingSpan, existing []event.AliasSurvivingSpan) []event.AliasSurvivingSpan {
+	covering := make([]event.AliasSurvivingSpan, 0, len(existing))
+	for _, ex := range existing {
+		if cand.TargetStart < ex.TargetEnd && cand.TargetEnd > ex.TargetStart {
+			covering = append(covering, ex)
+		}
+	}
+	return covering
+}
+
+func adjustedSpanPiece(cand event.AliasSurvivingSpan, start, end int) (event.AliasSurvivingSpan, bool) {
+	if start >= end {
+		return event.AliasSurvivingSpan{}, false
+	}
+	if start == cand.TargetStart && end == cand.TargetEnd {
+		return cand, true
+	}
+	if cand.SourceEnd-cand.SourceStart != cand.TargetEnd-cand.TargetStart || len(cand.CandidateSourceRanges) > 0 {
+		return event.AliasSurvivingSpan{}, false
+	}
+	piece := cand
+	piece.TargetStart = start
+	piece.TargetEnd = end
+	piece.SourceStart = cand.SourceStart + start - cand.TargetStart
+	piece.SourceEnd = piece.SourceStart + end - start
+	return piece, true
 }
 
 func readBoundedDiskFile(abs string) ([]byte, error) {

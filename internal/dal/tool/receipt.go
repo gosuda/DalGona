@@ -101,7 +101,7 @@ func DiffByteSplices(before, after []byte) []ByteSplice {
 	bLines := splitRawLines(before)
 	aLines := splitRawLines(after)
 	var out []ByteSplice
-	appendAnchoredSplices(&out, before, after, bLines, aLines)
+	appendAnchoredSplices(&out, anchoredSpliceInput{before: before, after: after, bLines: bLines, aLines: aLines, bEmptyAt: len(before), aEmptyAt: len(after)})
 	if !VerifyByteSplices(before, after, out) {
 		return []ByteSplice{singleTrimmedSplice(before, after, 0, len(before), 0, len(after))}
 	}
@@ -132,21 +132,34 @@ func splitRawLines(data []byte) []rawLineSlice {
 	return lines
 }
 
-func appendAnchoredSplices(out *[]ByteSplice, before, after []byte, bLines, aLines []rawLineSlice) {
-	pre := commonLinePrefix(bLines, aLines)
-	bRem := bLines[pre:]
-	aRem := aLines[pre:]
+type anchoredSpliceInput struct {
+	before   []byte
+	after    []byte
+	bLines   []rawLineSlice
+	aLines   []rawLineSlice
+	bEmptyAt int
+	aEmptyAt int
+}
+
+func appendAnchoredSplices(out *[]ByteSplice, in anchoredSpliceInput) {
+	pre := commonLinePrefix(in.bLines, in.aLines)
+	bRem := in.bLines[pre:]
+	aRem := in.aLines[pre:]
 	suf := commonLineSuffix(bRem, aRem)
 	bMid := bRem[:len(bRem)-suf]
 	aMid := aRem[:len(aRem)-suf]
 	if len(bMid) == 0 && len(aMid) == 0 {
 		return
 	}
+	bEnd := regionEnd(in.bLines, in.bEmptyAt)
+	aEnd := regionEnd(in.aLines, in.aEmptyAt)
+	bMidEnd := middleEnd(in.bLines, suf, bEnd)
+	aMidEnd := middleEnd(in.aLines, suf, aEnd)
 	anchors := uniqueLineAnchors(bMid, aMid)
 	if len(anchors) == 0 {
-		bStart, bEnd := sliceByteBounds(bMid, bLines, pre, len(before))
-		aStart, aEnd := sliceByteBounds(aMid, aLines, pre, len(after))
-		sp := singleTrimmedSplice(before, after, bStart, bEnd, aStart, aEnd)
+		bStart, bEnd := sliceByteBounds(bMid, emptyPosition(in.bLines, pre, bMidEnd))
+		aStart, aEnd := sliceByteBounds(aMid, emptyPosition(in.aLines, pre, aMidEnd))
+		sp := singleTrimmedSplice(in.before, in.after, bStart, bEnd, aStart, aEnd)
 		if sp.Deleted > 0 || sp.Inserted > 0 {
 			*out = append(*out, sp)
 		}
@@ -154,21 +167,39 @@ func appendAnchoredSplices(out *[]ByteSplice, before, after []byte, bLines, aLin
 	}
 	bCur, aCur := 0, 0
 	for _, anc := range anchors {
-		appendAnchoredSplices(out, before, after, bMid[bCur:anc.bIdx], aMid[aCur:anc.aIdx])
+		appendAnchoredSplices(out, anchoredSpliceInput{before: in.before, after: in.after, bLines: bMid[bCur:anc.bIdx], aLines: aMid[aCur:anc.aIdx], bEmptyAt: bMid[anc.bIdx].start, aEmptyAt: aMid[anc.aIdx].start})
 		bCur = anc.bIdx + 1
 		aCur = anc.aIdx + 1
 	}
-	appendAnchoredSplices(out, before, after, bMid[bCur:], aMid[aCur:])
+	appendAnchoredSplices(out, anchoredSpliceInput{before: in.before, after: in.after, bLines: bMid[bCur:], aLines: aMid[aCur:], bEmptyAt: bMidEnd, aEmptyAt: aMidEnd})
 }
 
-func sliceByteBounds(sub, full []rawLineSlice, offset, fallbackEnd int) (int, int) {
+func regionEnd(lines []rawLineSlice, emptyAt int) int {
+	if len(lines) > 0 {
+		return lines[len(lines)-1].end
+	}
+	return emptyAt
+}
+
+func middleEnd(lines []rawLineSlice, suffix, end int) int {
+	if suffix > 0 {
+		return lines[len(lines)-suffix].start
+	}
+	return end
+}
+
+func emptyPosition(lines []rawLineSlice, index, end int) int {
+	if index < len(lines) {
+		return lines[index].start
+	}
+	return end
+}
+
+func sliceByteBounds(sub []rawLineSlice, emptyAt int) (int, int) {
 	if len(sub) > 0 {
 		return sub[0].start, sub[len(sub)-1].end
 	}
-	if offset < len(full) {
-		return full[offset].start, full[offset].start
-	}
-	return fallbackEnd, fallbackEnd
+	return emptyAt, emptyAt
 }
 
 func commonLinePrefix(b, a []rawLineSlice) int {

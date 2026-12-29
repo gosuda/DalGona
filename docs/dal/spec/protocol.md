@@ -225,6 +225,8 @@ A client MAY validate every message against the schemas. A client MUST ignore an
 | `dalgona/blame/status {workspaceRoot?, threadId?}` | `BlameStatusResult`. Reports scoped thread, edit, application, version, file, alias, and excluded-path counts plus verified prefix watermarks and `damagedSeq` markers. |
 | `dalgona/blame/alias/record {workspaceRoot?, threadId?, aliasId?, kind, targetCommit, sourceCommits?, parentCommits?, files}` | `BlameAliasRecordResult`. Appends an idempotent `blame.alias_recorded` binding for `commit`, `squash`, `rebase`, `amend`, `cherry_pick`, or `post_rewrite`. Identical `aliasId` replays return `replayed: true`. Conflicting payloads under an existing `aliasId` return `-32600` without partial mutation. Conflict-resolution or manual bytes remain `unknown`. |
 
+A commit query MUST NOT apply a bound version's spans when the commit bytes digest differs from the binding. It MUST fall back to correspondence attribution. Alias replay with implicit sources MUST resolve against the originally recorded source binding. For `includePlan`, a completed `todo` call MUST supply its validated items to `planRef`. Parent surviving spans MUST retain their uncovered portions when primary spans overlap them.
+
 `thread/clear`, `thread/revert`, `thread/fork`, `turn/start`, and `dalgona/thread/leaf/set` require an idle thread. A running thread MUST give `-32600` `thread <id> is running`.
 
 A client MUST handle `dalgona/auth/completed` (`{transactionId, target, provider, state, success, error?}`) as follows. On `success` true, it MUST close the login panel, show `Signed in to <provider>`, and request `model/list` again. On `state` `failed`, it MUST keep the panel open and show `error` beside the active flow. A client MUST NOT promise that a turn resumes after a login.
@@ -418,7 +420,7 @@ An approval request MUST NOT start the execution clock or admit command output.
 Command deltas MUST contain complete UTF-8 scalars and belong to a running call.
 A prepared call MUST replace its proposed arguments, including any deferred reference.
 Replay MUST include a declined nested call exactly once even when no start was sent.
-Each call ID MUST produce one completion per turn. A later turn MAY reuse that ID.
+Each call ID MUST produce one completion per turn. A later turn MAY reuse that ID. Blame context MUST resolve completions within the originating turn or after the receipt position.
 A private question MUST NOT expose arguments, answers or spill references through tool details.
 
 The tool class sets the item kind. Class `exec` gives `commandExecution`. Class `edit` gives `fileChange` with one change per file. Class `remote` gives `mcpToolCall` with the tool name `<server>__<tool>` after the MCP name rule. Any other tool gives `dynamicToolCall`. A call that completes without a start, with a `decline` or `cancel` decision, has status `declined` for `commandExecution` and `fileChange`. For other kinds, that call has status `failed`. Its output is the decline reason.

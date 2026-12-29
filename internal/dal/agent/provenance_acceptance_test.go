@@ -1045,3 +1045,180 @@ func TestProvenanceReview6_DisjointDuplicateLineCandidatesExcludeMiddleEdits(t *
 		}
 	}
 }
+
+func TestProvenanceReview6_AliasRetryUsesRecordedSourceAfterLaterEdits(t *testing.T) {
+	t.Parallel()
+	h := newProvenanceHarness(t)
+	h.write("retry.txt", "base\n")
+	first := replacePayload(replaceChange{Path: "retry.txt", Old: "base\n", New: "one\n"})
+	second := replacePayload(replaceChange{Path: "retry.txt", Old: "one\n", New: "two\n"})
+	h.model.push(
+		calls(call{id: "c-first", name: "patch", args: first}), text("first"),
+		calls(call{id: "c-second", name: "patch", args: second}), text("second"),
+	)
+	thread := h.start()
+	h.submit(thread, "first edit")
+	h.waitIdle(thread)
+
+	params := BlameAliasRecordParams{
+		WorkspaceRoot: h.cwd, AliasID: "alias-retry", Kind: event.AliasKindCommit,
+		TargetCommit: "c-retry", Files: []BlameAliasFileInput{{Path: "retry.txt", Content: "one\n"}},
+	}
+	initial, err := h.host.BlameAliasRecord(t.Context(), params)
+	if err != nil || initial.Replayed {
+		t.Fatalf("initial BlameAliasRecord = %+v, %v", initial, err)
+	}
+	h.submit(thread, "second edit")
+	h.waitIdle(thread)
+	retry, err := h.host.BlameAliasRecord(t.Context(), params)
+	if err != nil || !retry.Replayed {
+		t.Fatalf("retry BlameAliasRecord = %+v, %v", retry, err)
+	}
+}
+
+func TestProvenanceReview6_DeclinedCompletionRefsStayWithinTheirTurn(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, withApproval(config.ApprovalAsk))
+	h.write("f.txt", "base\n")
+	thread := h.start()
+	sub := thread.Subscribe()
+	defer thread.Unsubscribe(sub)
+
+	runRepeatedDeclinedCalls(t, h, thread, sub)
+
+	proj, err := h.host.buildProvenanceProjection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var declined []*projectedApp
+	for _, app := range proj.appOrder {
+		if app.event.Outcome == "declined" {
+			declined = append(declined, app)
+		}
+	}
+	if len(declined) != 2 {
+		t.Fatalf("declined applications = %d, want 2", len(declined))
+	}
+	res, err := proj.buildBlameContext(declined[1], BlameContextParams{ApplicationID: declined[1].event.ApplicationID}, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ToolCallRef.CompletedSeq <= declined[1].receiptSeq {
+		t.Fatalf("second declined completion = %+v, receipt seq %d", res.ToolCallRef, declined[1].receiptSeq)
+	}
+	first, err := proj.buildBlameContext(declined[0], BlameContextParams{ApplicationID: declined[0].event.ApplicationID}, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.ToolCallRef.CompletedSeq == first.ToolCallRef.CompletedSeq {
+		t.Fatalf("repeated declined calls share completion %d: first %+v second %+v", res.ToolCallRef.CompletedSeq, first.ToolCallRef, res.ToolCallRef)
+	}
+}
+
+func runRepeatedDeclinedCalls(t *testing.T, h *harness, thread *Thread, sub <-chan Update) {
+	t.Helper()
+	payload1 := replacePayload(replaceChange{Path: "f.txt", Old: "base", New: "declined-1"})
+	payload2 := replacePayload(replaceChange{Path: "f.txt", Old: "base", New: "declined-2"})
+	h.model.push(
+		calls(call{id: "dup-scope", name: "patch", args: payload1}), text("stopped-1"),
+		calls(call{id: "dup-scope", name: "patch", args: payload2}), text("stopped-2"),
+	)
+	for _, prompt := range []string{"decline first", "decline second"} {
+		h.submit(thread, prompt)
+		req := waitApprovalPrompt(t, sub)
+		if err := thread.Answer(req.RequestID, ReplyDecline); err != nil {
+			t.Fatal(err)
+		}
+		h.waitIdle(thread)
+	}
+}
+
+func TestProvenanceReview6_ForkedThreadEditsStayOwnedAfterSecondFork(t *testing.T) {
+	t.Parallel()
+	h := newProvenanceHarness(t)
+	h.write("forked.txt", "base\n")
+	root := h.start()
+	forked, err := root.Fork(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeThread(t, forked)
+	payload := replacePayload(replaceChange{Path: "forked.txt", Old: "base\n", New: "fork edit\n"})
+	h.model.push(calls(call{id: "fork-edit-call", name: "patch", args: payload}), text("edited"))
+	h.submit(forked, "edit in fork")
+	h.waitIdle(forked)
+
+	before, err := h.host.BlameStatus(t.Context(), BlameStatusParams{WorkspaceRoot: h.cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grandchild, err := forked.Fork(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeThread(t, grandchild)
+	after, err := h.host.BlameStatus(t.Context(), BlameStatusParams{WorkspaceRoot: h.cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.ApplicationCount != before.ApplicationCount {
+		t.Fatalf("second fork minted applications: before=%d after=%d", before.ApplicationCount, after.ApplicationCount)
+	}
+	q := mustQueryLine(t, h.host, h.cwd, "forked.txt", 1)
+	requireSingleExactOrigin(t, q.Spans, forked.ID(), "fork-edit-call")
+}
+
+func TestProvenanceReview6_MaskedRecoverySpansAreUnavailable(t *testing.T) {
+	t.Parallel()
+	store, err := auth.Load(t.Context(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secretVal = "sk-live-secret-value-123456" //nolint:gosec // synthetic test-only secret
+	if err = store.SetAPIKey("openai", secretVal); err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, func(h *harness) { h.cfg.Auth = store })
+	pre := []byte("public\n")
+	post := []byte("key=" + secretVal + "\n")
+	preRef, err := h.host.maskedBlob(pre)
+	if err != nil {
+		t.Fatal(err)
+	}
+	postRef, err := h.host.maskedBlob(post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicRef, err := h.host.maskedBlob([]byte("public\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.write("secret.env", string(post))
+
+	create := event.FileChange{
+		Path: "secret.env", PostSHA: snapshot.Digest([]byte("public\n")), PostBlob: publicRef,
+	}
+	edit := event.FileChange{
+		Path: "secret.env", PreSHA: snapshot.Digest(pre), PreBlob: preRef,
+		PostSHA: snapshot.Digest(post), PostBlob: postRef,
+	}
+	h.seed(prefix(openTurn("go"), []event.Event{
+		assistantCall("c-create", "patch", `{"changes":[{"path":"secret.env","create":"public\\n"}]}`),
+		startedCall("c-create", "patch", "edit", `{}`, create),
+		event.ToolCompleted{CallID: "c-create", OK: true, Recovered: "none"},
+		assistantCall("c-edit", "patch", `{"changes":[{"path":"secret.env","old":"public\\n","new":"secret"}]}`),
+	}, approved("c-edit", "edit"), []event.Event{
+		startedCall("c-edit", "patch", "edit", `{}`, edit),
+	})...)
+	h.recoverSession()
+
+	q := mustQueryLine(t, h.host, h.cwd, "secret.env", 1)
+	for _, sp := range q.Spans {
+		if sp.State == AttrExact {
+			t.Fatalf("masked recovery copied exact attribution: %+v", q.Spans)
+		}
+	}
+	if len(q.Spans) == 0 {
+		t.Fatal("masked recovery query returned no spans")
+	}
+}

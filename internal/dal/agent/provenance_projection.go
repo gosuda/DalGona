@@ -18,6 +18,7 @@ type projectedApp struct {
 	fingerprint string
 	legacy      bool
 	order       uint64
+	receiptSeq  uint64
 	preBlobs    map[string]*event.BlobRef
 	postBlobs   map[string]*event.BlobRef
 }
@@ -319,12 +320,12 @@ func compareTimelineEntries(a, b timelineEntry) int {
 
 func (p *provenanceProjection) applyTimelineEntry(item timelineEntry) error {
 	if item.durable != nil {
-		return p.registerEditApplied(item.durable.edit, false, item.durable.preBlobs, item.durable.postBlobs)
+		return p.registerEditApplied(item.durable.edit, false, item.seq, item.durable.preBlobs, item.durable.postBlobs)
 	}
 	leg := item.legacy
 	app := p.synthesizeLegacyEdit(leg.ctx, leg.seq, leg.startHash, leg.st)
 	preMap, postMap := singleCallBlobMaps(leg.ctx.td.created.Cwd, leg.st.Files)
-	return p.registerEditApplied(app, true, preMap, postMap)
+	return p.registerEditApplied(app, true, leg.seq, preMap, postMap)
 }
 
 type threadToolBlobIndex struct {
@@ -364,7 +365,7 @@ func collectThreadToolBlobs(td *threadReplayData) threadToolBlobIndex {
 	return idx
 }
 
-func (p *provenanceProjection) registerEditApplied(edit event.EditApplied, legacy bool, preBlobs, postBlobs map[string]*event.BlobRef) error {
+func (p *provenanceProjection) registerEditApplied(edit event.EditApplied, legacy bool, receiptSeq uint64, preBlobs, postBlobs map[string]*event.BlobRef) error {
 	fp := edit.Fingerprint()
 	if existing, ok := p.appsByID[edit.ApplicationID]; ok {
 		if existing.fingerprint != fp {
@@ -386,6 +387,7 @@ func (p *provenanceProjection) registerEditApplied(edit event.EditApplied, legac
 		fingerprint: fp,
 		legacy:      legacy,
 		order:       p.nextOrder,
+		receiptSeq:  receiptSeq,
 		preBlobs:    preBlobs,
 		postBlobs:   postBlobs,
 	}
@@ -471,9 +473,7 @@ func (p *provenanceProjection) applyInstalledPath(app *projectedApp, ap event.Ap
 		postBlob:          lookupBlobMap(app.postBlobs, ap.Path, ap.FromPath),
 		order:             app.order,
 	}
-	if app.legacy && len(ap.Splices) == 0 && ap.CapturePolicy != event.CaptureExcluded {
-		node.unavailableReason = legacyUnavailableReason(ap.CapturePolicy)
-	}
+	node.unavailableReason = sparseVersionUnavailableReason(app.legacy, ap)
 	p.versions[node.versionID] = node
 	if node.contentSHA != "" {
 		shaKey := wsPathKey(edit.WorkspaceID, node.contentSHA)
@@ -483,6 +483,16 @@ func (p *provenanceProjection) applyInstalledPath(app *projectedApp, ap event.Ap
 		fileID: ap.FileID, versionID: node.versionID, path: ap.Path,
 		contentSHA: ap.PostSHA, capturePol: ap.CapturePolicy, order: app.order,
 	}
+}
+
+func sparseVersionUnavailableReason(legacy bool, ap event.AppliedPath) string {
+	if len(ap.Splices) > 0 || ap.CapturePolicy == event.CaptureExcluded {
+		return ""
+	}
+	if !legacy && ap.CapturePolicy == event.CaptureCaptured {
+		return ""
+	}
+	return legacyUnavailableReason(ap.CapturePolicy)
 }
 
 func lookupBlobMap(m map[string]*event.BlobRef, path, fromPath string) *event.BlobRef {
@@ -556,18 +566,44 @@ func matchRestoredPathParent(paths []event.AppliedPath, ap event.AppliedPath) st
 
 func (p *provenanceProjection) collectOriginTurnCalls() map[string]string {
 	origin := make(map[string]string)
+	depths := make(map[string]int)
+	depthOf := make(map[string]int, len(p.threads))
+	for i := range p.threads {
+		p.threadDepth(&p.threads[i], depthOf)
+	}
 	for i := range p.threads {
 		td := &p.threads[i]
-		if td.created.ForkOf != "" {
-			continue
-		}
+		depth := depthOf[td.id]
 		for _, rec := range td.records {
 			if st, ok := rec.Event.(event.ToolStarted); ok {
-				origin[st.TurnID+"\x00"+st.CallID] = td.id
+				key := st.TurnID + "\x00" + st.CallID
+				if priorDepth, exists := depths[key]; exists && priorDepth <= depth {
+					continue
+				}
+				origin[key] = td.id
+				depths[key] = depth
 			}
 		}
 	}
 	return origin
+}
+
+func (p *provenanceProjection) threadDepth(td *threadReplayData, memo map[string]int) int {
+	if depth, ok := memo[td.id]; ok {
+		return depth
+	}
+	depth := 0
+	if td.created.ForkOf != "" {
+		depth = 1
+		for i := range p.threads {
+			if p.threads[i].id == td.created.ForkOf {
+				depth = 1 + p.threadDepth(&p.threads[i], memo)
+				break
+			}
+		}
+	}
+	memo[td.id] = depth
+	return depth
 }
 
 type legacyThreadOutcomes struct {
@@ -1035,6 +1071,9 @@ func (p *provenanceProjection) loadUnmaskedJournalBlob(sha, policy string) ([]by
 }
 
 func (p *provenanceProjection) inferAliasTotalBytes(fb event.AliasFileBinding) int {
+	if fb.TotalBytes > 0 {
+		return fb.TotalBytes
+	}
 	if data, ok := p.loadUnmaskedJournalBlob(fb.BlobSHA, fb.CapturePolicy); ok {
 		return len(data)
 	}
