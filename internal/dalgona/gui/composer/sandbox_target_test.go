@@ -8,6 +8,7 @@ import (
 	"gioui.org/io/key"
 
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
 
@@ -34,5 +35,22 @@ func TestSandboxCommandRefusesAmbiguousDraftEndpoint(t *testing.T) {
 	}
 	if h.text() != typed || !h.showsPrefix("Open a thread on the intended endpoint") {
 		t.Fatalf("draft %q, notice %q", h.text(), h.dock.notice.text)
+	}
+}
+
+func TestBlameCommandDispatchesTargetAndEnforcesOpenThread(t *testing.T) {
+	h := idleHarness(t, Host{})
+	h.typeText("/blame internal/a.go:L10-L20")
+	h.press(key.NameReturn, 0)
+	want := shell.Route{Panel: "blame", Thread: testThreadKey, Context: "internal/a.go:L10-L20"}
+	if len(h.routes) != 1 || h.routes[0] != want || h.text() != "" {
+		t.Fatalf("routes=%+v text=%q, want %+v and cleared editor", h.routes, h.text(), want)
+	}
+	h.env.Thread = state.ThreadKey{}
+	h.frame()
+	h.typeText("/blame internal/a.go")
+	h.press(key.NameReturn, 0)
+	if len(h.routes) != 1 || h.text() != "/blame internal/a.go" || h.dock.notice.text != shell.ReasonNeedsThread {
+		t.Fatalf("without thread: routes=%+v text=%q notice=%q", h.routes, h.text(), h.dock.notice.text)
 	}
 }
