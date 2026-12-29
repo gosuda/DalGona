@@ -38,3 +38,33 @@ func TestLoginRequiredPreservesProvider(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestPanelBlameMessagesPreserveLiterals(t *testing.T) {
+	for _, tc := range []struct {
+		got  string
+		want string
+	}{
+		{messages.PanelBlameFailed("journal damaged"), "Could not load agent blame: journal damaged"},
+		{messages.PanelBlameContextFailed("diff omitted"), "Could not load receipt context: diff omitted"},
+		{messages.PanelBlameInvalidRange("L9-L2"), `Invalid line range "L9-L2"; use path:L1-L2.`},
+		{messages.PanelBlameStatusSummary(4, 3, 5, 2), "Edits 4 · Installed 3/5 · Files 2"},
+		{messages.PanelBlameStatusWatermarks(2, 0, 1, 3), "Threads 2 · Damaged 0 · Aliases 1 · Excluded 3"},
+		{messages.PanelBlameThreadWatermark("thread-1", "verified", 12, 12), "thread-1 · verified · verified 12/12"},
+		{messages.PanelBlameFileHeader("src/a.go", 1, 1, "full"), "src/a.go · 1 line · 1 byte · full"},
+		{messages.PanelBlameFileHeader("src/a.go", 12, 240, "full"), "src/a.go · 12 lines · 240 bytes · full"},
+		{messages.PanelBlameSpanRange(10, 10, 0, 20), "L10"},
+		{messages.PanelBlameSpanRange(10, 20, 0, 40), "L10–L20"},
+		{messages.PanelBlameSpanRange(0, 0, 4, 18), "B4..18"},
+		{messages.PanelBlameAttributionHeadline("apply_patch", "app-1", 0), "apply_patch · app-1"},
+		{messages.PanelBlameAttributionHeadline("apply_patch", "app-1", 2), "apply_patch · app-1 +2 more"},
+		{messages.PanelBlameReceiptSummary("apply_patch", "applied", "committed", true), "apply_patch · applied · committed · installed"},
+		{messages.PanelBlameReceiptFlags(true, "external_edit", "app-2", "app-0"), "Receipt flags: legacy · interference external_edit · superseded by app-2 · restores app-0"},
+		{messages.PanelBlameReceiptFlags(false, "", "", ""), ""},
+		{messages.PanelBlamePathRow("src/a.go", "modify", "installed", 1), "src/a.go · modify · installed · 1 splice"},
+		{messages.PanelInspectBlame("src/a.go", "L10–L20", "apply_patch", "app-1"), "@src/a.go:L10–L20 inspect edit receipt app-1 (apply_patch)"},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("got %q, want %q", tc.got, tc.want)
+		}
+	}
+}

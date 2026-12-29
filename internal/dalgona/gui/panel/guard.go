@@ -5,11 +5,9 @@ package panel
 import (
 	"gioui.org/layout"
 
-	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
-
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
-
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
@@ -20,7 +18,7 @@ var titles = map[string]string{
 	"resume": "Open an earlier thread", "new": "Start a new thread?", "compact": "Compact the context", "clear": "Clear the model context?",
 	"fork": "Fork at a turn", "tree": "Move to another branch", "revert": "Rewind to a turn",
 	"advisor": "Advisor", "mail": "Mail", "review": "Review changes", "changes": "Changes",
-	"preset": "Preset", "usage": "Usage", "flow": "Callers", "agents": "Agents",
+	"preset": "Preset", "usage": "Usage", "flow": "Callers", "blame": "Agent blame", "agents": "Agents",
 	"btw": "Side question", "undo-files": "Undo files", "bug": "Report a bug",
 	"handoff": "Handoff", "copy": "Copy output", "keywords": "Keywords",
 }
