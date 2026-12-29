@@ -2,6 +2,7 @@ package rpcserver
 
 import (
 	"encoding/json/jsontext"
+	json "encoding/json/v2"
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dal/config"
@@ -29,8 +30,18 @@ func TestHistoryOpenOmitsResolvedAutoPickAfterInterrupt(t *testing.T) {
 	}
 	c.ok("turn/interrupt", rpc.TurnInterruptParams{ThreadID: id, TurnID: turn}, nil)
 	c.await("turn/completed", nil)
-	var idle map[string]jsontext.Value
-	native.ok("dalgona/history/open", params, &idle)
+	previous := active.HistoryID
+	idle := eventually(t, "idle history without a resolved pick", func() (map[string]jsontext.Value, bool) {
+		polling := map[string]any{"threadId": id, "replaceHistoryId": previous}
+		var candidate map[string]jsontext.Value
+		native.ok("dalgona/history/open", polling, &candidate)
+		if err := json.Unmarshal(candidate["historyId"], &previous); err != nil {
+			t.Fatal(err)
+		}
+		_, hasLevel := candidate["turnEffort"]
+		_, hasAuto := candidate["turnEffortAuto"]
+		return candidate, !hasLevel && !hasAuto
+	})
 	if string(idle["reasoningEffort"]) != `"auto"` {
 		t.Fatalf("lost configured mode after interrupt: %s", idle["reasoningEffort"])
 	}
