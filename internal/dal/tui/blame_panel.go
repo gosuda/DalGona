@@ -249,6 +249,7 @@ func (m *model) applyBlameChange(msg resultMsg) {
 	res, ok := decodeInfoReply[rpc.ChangeReadResult](m, infoBlame, msg, "Edit receipt failed", "Change receipt")
 	if !ok {
 		m.info.status = ""
+		m.info.actions = []string{"b spans · o open file · s status · Esc close"}
 		return
 	}
 	m.info.status = ""
@@ -345,7 +346,7 @@ func (m *model) activateBlamePathPrompt() {
 }
 
 func (m *model) blameStatusKey(key string) tea.Cmd {
-	if key == "r" {
+	if key == "r" || key == "s" {
 		return m.openBlameStatus()
 	}
 	return nil

@@ -729,6 +729,10 @@ func (m *model) popupEnter(popup *completion) (tea.Cmd, bool) {
 		m.input.popup = nil
 		return nil, false
 	}
+	if popup.barePath && (len(popup.items) == 0 || popup.query == "status") {
+		m.input.popup = nil
+		return nil, false
+	}
 	if len(popup.items) == 0 {
 		return nil, popup.kind == popupFile
 	}

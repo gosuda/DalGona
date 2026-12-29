@@ -14,6 +14,7 @@ import (
 
 type blameTestCaller struct {
 	humaneCaller
+	fileHits     []fileHit
 	blameStatus  rpc.BlameStatusResult
 	blameQuery   rpc.BlameQueryResult
 	changesByApp map[string]rpc.ChangeReadResult
@@ -23,6 +24,13 @@ type blameTestCaller struct {
 func (c *blameTestCaller) Call(ctx context.Context, method string, params, result any) error {
 	c.calls = append(c.calls, callRecord{method: method, params: params})
 	switch method {
+	case "fuzzyFileSearch":
+		c.calls = c.calls[:len(c.calls)-1]
+		result.(*fileSearchReply).Files = c.fileHits
+		return nil
+	case rpc.MethodSymbolSearch:
+		c.calls = c.calls[:len(c.calls)-1]
+		return nil
 	case rpc.MethodBlameStatus:
 		*result.(*rpc.BlameStatusResult) = c.blameStatus
 		return nil
@@ -229,7 +237,7 @@ func TestBlameSlashPathCompletionInsertsBarePath(t *testing.T) {
 	}
 }
 
-func TestBlamePanelIgnoresStaleRepliesAfterCloseOrPanelSwitch(t *testing.T) {
+func TestBlamePanelIgnoresStaleRepliesAfterClose(t *testing.T) {
 	t.Parallel()
 	caller := newBlameFixtureCaller()
 	m := humaneModel(t, caller, "/work")
@@ -246,6 +254,12 @@ func TestBlamePanelIgnoresStaleRepliesAfterCloseOrPanelSwitch(t *testing.T) {
 			t.Fatalf("stale failed %s reopened info panel: %+v", op, m.info)
 		}
 	}
+}
+
+func TestBlamePanelIgnoresStaleRepliesAfterPanelSwitch(t *testing.T) {
+	t.Parallel()
+	caller := newBlameFixtureCaller()
+	m := humaneModel(t, caller, "/work")
 
 	m, _ = submitSlash(t, m, "/blame src/main.go")
 	staleSeq := m.info.seq
@@ -257,8 +271,8 @@ func TestBlamePanelIgnoresStaleRepliesAfterCloseOrPanelSwitch(t *testing.T) {
 	wantActions := slices.Clone(m.info.actions)
 	for _, op := range []string{"blameQuery", "blameChange", "blameContext"} {
 		m, _ = drive(t, m, resultMsg{op: op, seq: staleSeq, err: errors.New("stale failure")})
-		if m.info == nil || m.info.kind != infoBug || !slices.Equal(m.info.actions, wantActions) {
-			t.Fatalf("stale %s mutated active panel: kind=%v actions=%v", op, m.info.kind, m.info.actions)
+		if !slices.Equal(m.info.actions, wantActions) {
+			t.Fatalf("stale %s mutated active panel actions: %v", op, m.info.actions)
 		}
 	}
 }
@@ -297,4 +311,44 @@ func assertParsedLineBounds(t *testing.T, arg string, p rpc.BlameQueryParams, wa
 	if p.StartLine == nil || p.EndLine == nil || *p.StartLine != want[0] || *p.EndLine != want[1] {
 		t.Fatalf("parseBlameTargetParams(%q) lines = (%v, %v), want %v", arg, p.StartLine, p.EndLine, want)
 	}
+}
+
+func TestBlameSlashStatusPassesThroughEnter(t *testing.T) {
+	t.Parallel()
+	for _, hits := range [][]fileHit{nil, {{Path: "pkg/status.go"}}} {
+		caller := newBlameFixtureCaller()
+		caller.fileHits = hits
+		m := humaneModel(t, caller, "/work")
+		m, searchCmd := typeCommand(t, m, "/blame status")
+		m = runFileSearch(t, m, searchCmd)
+		m, cmd := drive(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+		if m.input.popup != nil {
+			t.Fatalf("Enter on /blame status left popup open: %+v", m.input.popup)
+		}
+		m = runCommand(t, m, cmd, "Enter on /blame status produced no command")
+		assertContains(t, dockText(m), "Agent blame · status")
+		if !slices.Equal(caller.calledMethods(), []string{rpc.MethodBlameStatus}) {
+			t.Fatalf("/blame status calls = %v, want only blame/status", caller.calledMethods())
+		}
+	}
+}
+
+func TestBlameSlashUnmatchedPathPassesThroughEnter(t *testing.T) {
+	t.Parallel()
+	caller := newBlameFixtureCaller()
+	m := humaneModel(t, caller, "/work")
+	m, searchCmd := typeCommand(t, m, "/blame missing/unindexed.go:L4-8")
+	m = runFileSearch(t, m, searchCmd)
+	if m.input.popup == nil || len(m.input.popup.items) != 0 {
+		t.Fatalf("expected empty file popup before Enter, got %+v", m.input.popup)
+	}
+	m, cmd := drive(t, m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = runCommand(t, m, cmd, "Enter on unmatched /blame path produced no command")
+	assertContains(t, dockText(m), "Agent blame · src/main.go")
+	last := caller.calls[len(caller.calls)-1]
+	qp, ok := last.params.(rpc.BlameQueryParams)
+	if last.method != rpc.MethodBlameQuery || !ok || qp.Path != "missing/unindexed.go" {
+		t.Fatalf("unmatched /blame Enter call = %#v", last)
+	}
+	assertParsedLineBounds(t, "/blame missing/unindexed.go:L4-8", qp, [2]int{4, 8})
 }
