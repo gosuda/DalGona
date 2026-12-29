@@ -161,23 +161,33 @@ async function openSpanReceipt(
 
 async function loadPromptAndPlan(): Promise<void> {
 	const currentDetail = detail;
-	if (currentDetail === null || loadingPrompt) return;
+	if (currentDetail === null || loading || loadingPrompt) return;
+	const targetApplicationId = currentDetail.applicationId;
 	const seq = ++promptSeq;
 	loadingPrompt = true;
 	error = "";
 	try {
 		const next = await session.readBlameContext({
-			applicationId: currentDetail.applicationId,
+			applicationId: targetApplicationId,
 			...(queryResult !== null ? { path: queryResult.path } : {}),
 			includePrompt: true,
 			includePlan: true,
 			maxBytes: 65536,
 		});
-		if (seq === promptSeq) {
+		if (
+			seq === promptSeq &&
+			!loading &&
+			detail?.applicationId === targetApplicationId &&
+			next.applicationId === targetApplicationId
+		) {
 			promptContext = next;
 		}
 	} catch (failure) {
-		if (seq === promptSeq) {
+		if (
+			seq === promptSeq &&
+			!loading &&
+			detail?.applicationId === targetApplicationId
+		) {
 			error = errorMessage(failure);
 		}
 	} finally {
@@ -187,22 +197,32 @@ async function loadPromptAndPlan(): Promise<void> {
 
 async function loadDiffContext(): Promise<void> {
 	const currentDetail = detail;
-	if (currentDetail === null || loadingDiff) return;
+	if (currentDetail === null || loading || loadingDiff) return;
+	const targetApplicationId = currentDetail.applicationId;
 	const seq = ++diffSeq;
 	loadingDiff = true;
 	error = "";
 	try {
 		const next = await session.readBlameContext({
-			applicationId: currentDetail.applicationId,
+			applicationId: targetApplicationId,
 			...(queryResult !== null ? { path: queryResult.path } : {}),
 			includeDiff: true,
 			maxBytes: 65536,
 		});
-		if (seq === diffSeq) {
+		if (
+			seq === diffSeq &&
+			!loading &&
+			detail?.applicationId === targetApplicationId &&
+			next.applicationId === targetApplicationId
+		) {
 			diffContext = next;
 		}
 	} catch (failure) {
-		if (seq === diffSeq) {
+		if (
+			seq === diffSeq &&
+			!loading &&
+			detail?.applicationId === targetApplicationId
+		) {
 			error = errorMessage(failure);
 		}
 	} finally {
@@ -427,7 +447,7 @@ $effect(() => {
 						<button
 							type="button"
 							class="quiet"
-							aria-disabled={loadingPrompt ? "true" : undefined}
+							aria-disabled={loading || loadingPrompt ? "true" : undefined}
 							onclick={() => void loadPromptAndPlan()}
 						>
 							{loadingPrompt ? "Loading prompt…" : "Load prompt and plan"}
@@ -435,7 +455,7 @@ $effect(() => {
 						<button
 							type="button"
 							class="quiet"
-							aria-disabled={loadingDiff ? "true" : undefined}
+							aria-disabled={loading || loadingDiff ? "true" : undefined}
 							onclick={() => void loadDiffContext()}
 						>
 							{loadingDiff ? "Loading diff…" : "Load diff"}
