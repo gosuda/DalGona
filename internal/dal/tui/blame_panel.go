@@ -22,17 +22,19 @@ const (
 )
 
 type blamePanelState struct {
-	mode         blameMode
-	targetArg    string
-	queryParams  rpc.BlameQueryParams
-	statusResult *rpc.BlameStatusResult
-	queryResult  *rpc.BlameQueryResult
-	spanCursor   int
-	candIdx      int
-	changeResult *rpc.ChangeReadResult
-	contextRes   *rpc.BlameContextReadResult
-	promptLoaded bool
-	diffLoaded   bool
+	mode          blameMode
+	targetArg     string
+	queryParams   rpc.BlameQueryParams
+	statusResult  *rpc.BlameStatusResult
+	queryResult   *rpc.BlameQueryResult
+	spanCursor    int
+	candIdx       int
+	changeResult  *rpc.ChangeReadResult
+	contextRes    *rpc.BlameContextReadResult
+	promptLoaded  bool
+	diffLoaded    bool
+	pendingPrompt bool
+	pendingDiff   bool
 }
 
 func (m *model) blameCommand(argument string) tea.Cmd {
@@ -107,9 +109,20 @@ func parseBlameTargetParams(cwd, threadID, arg string) (rpc.BlameQueryParams, er
 	return params, nil
 }
 
+func hasWindowsDrivePrefix(raw string) bool {
+	if len(raw) < 2 || raw[1] != ':' || !isASCIIAlphaByte(raw[0]) {
+		return false
+	}
+	return len(raw) == 2 || raw[2] == '\\' || raw[2] == '/'
+}
+
+func isASCIIAlphaByte(ch byte) bool {
+	return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+}
+
 func splitBlamePathAndLines(raw string) (string, [2]int, error) {
 	idx := strings.LastIndexByte(raw, ':')
-	if idx <= 0 {
+	if idx <= 0 || (idx == 1 && hasWindowsDrivePrefix(raw)) {
 		return raw, [2]int{}, nil
 	}
 	tail := strings.TrimSpace(raw[idx+1:])
@@ -185,8 +198,12 @@ func (m *model) applyBlameStatus(msg resultMsg) {
 }
 
 func (m *model) applyBlameQuery(msg resultMsg) {
+	if m.staleInfoReply(infoBlame, msg.seq) {
+		return
+	}
 	res, ok := decodeInfoReply[rpc.BlameQueryResult](m, infoBlame, msg, "Blame query failed", "Blame query")
 	if !ok {
+		m.info.status = ""
 		m.info.actions = []string{"o open file · s status · Esc close"}
 		return
 	}
@@ -198,6 +215,8 @@ func (m *model) applyBlameQuery(msg resultMsg) {
 	st.contextRes = nil
 	st.promptLoaded = false
 	st.diffLoaded = false
+	st.pendingPrompt = false
+	st.pendingDiff = false
 	m.showBlameSpanList(0)
 }
 
@@ -224,8 +243,12 @@ func (m *model) showBlameSpanList(cursor int) {
 }
 
 func (m *model) applyBlameChange(msg resultMsg) {
+	if m.staleInfoReply(infoBlame, msg.seq) {
+		return
+	}
 	res, ok := decodeInfoReply[rpc.ChangeReadResult](m, infoBlame, msg, "Edit receipt failed", "Change receipt")
 	if !ok {
+		m.info.status = ""
 		return
 	}
 	m.info.status = ""
@@ -236,8 +259,12 @@ func (m *model) applyBlameChange(msg resultMsg) {
 }
 
 func (m *model) applyBlameContext(msg resultMsg) {
+	if m.staleInfoReply(infoBlame, msg.seq) {
+		return
+	}
 	res, ok := decodeInfoReply[rpc.BlameContextReadResult](m, infoBlame, msg, "Blame context failed", "Blame context")
 	if !ok {
+		m.info.status = ""
 		return
 	}
 	m.info.status = ""
@@ -245,6 +272,8 @@ func (m *model) applyBlameContext(msg resultMsg) {
 	if st.changeResult == nil || res.ApplicationID != st.changeResult.ApplicationID {
 		return
 	}
+	st.promptLoaded = st.pendingPrompt
+	st.diffLoaded = st.pendingDiff
 	st.contextRes = res
 	m.refreshBlameDetailView(true)
 }
@@ -362,6 +391,8 @@ func (m *model) fetchBlameCandidate(st *blamePanelState, attr rpc.BlameAttributi
 	st.contextRes = nil
 	st.promptLoaded = false
 	st.diffLoaded = false
+	st.pendingPrompt = false
+	st.pendingDiff = false
 	seq := m.nextInfoSeq()
 	m.info.seq = seq
 	m.info.loading = true
@@ -407,8 +438,8 @@ func (m *model) requestBlameContext(st *blamePanelState, wantPrompt, wantDiff bo
 	if wantPrompt == st.promptLoaded && wantDiff == st.diffLoaded && st.contextRes != nil {
 		return nil
 	}
-	st.promptLoaded = wantPrompt
-	st.diffLoaded = wantDiff
+	st.pendingPrompt = wantPrompt
+	st.pendingDiff = wantDiff
 	seq := m.nextInfoSeq()
 	m.info.seq = seq
 	m.info.loading = true
@@ -417,9 +448,9 @@ func (m *model) requestBlameContext(st *blamePanelState, wantPrompt, wantDiff bo
 	params := rpc.BlameContextReadParams{
 		ApplicationID: st.changeResult.ApplicationID,
 		EditID:        st.changeResult.EditID,
-		IncludePrompt: st.promptLoaded,
-		IncludePlan:   st.promptLoaded,
-		IncludeDiff:   st.diffLoaded,
+		IncludePrompt: wantPrompt,
+		IncludePlan:   wantPrompt,
+		IncludeDiff:   wantDiff,
 		MaxBytes:      blameDefaultMaxBytes,
 	}
 	return m.callSeq(seq, "blameContext", rpc.MethodBlameContextRead, params, new(rpc.BlameContextReadResult))

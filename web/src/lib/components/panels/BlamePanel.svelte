@@ -38,11 +38,12 @@ let loadingPrompt = $state(false);
 let loadingDiff = $state(false);
 let error = $state("");
 let loadSeq = 0;
-let contextSeq = 0;
+let promptSeq = 0;
+let diffSeq = 0;
 
 function parsePathSpec(raw: string): ParsedSpec {
 	const trimmed = raw.trim();
-	const match = /^(.+):(\d+)(?:-(\d+))?$/.exec(trimmed);
+	const match = /^(.+):[Ll]?(\d+)(?:-[Ll]?(\d+))?$/.exec(trimmed);
 	if (match === null) {
 		return { path: trimmed };
 	}
@@ -63,7 +64,8 @@ function parsePathSpec(raw: string): ParsedSpec {
 }
 
 function resetDrillDown(): void {
-	contextSeq += 1;
+	promptSeq += 1;
+	diffSeq += 1;
 	selectedSpanIndex = null;
 	candidateIndex = 0;
 	detail = null;
@@ -131,7 +133,8 @@ async function openSpanReceipt(
 	const attr = span?.attributions?.[nextCandidateIndex];
 	if (currentQuery === null || span === undefined || attr === undefined) return;
 	const seq = ++loadSeq;
-	contextSeq += 1;
+	promptSeq += 1;
+	diffSeq += 1;
 	promptContext = null;
 	diffContext = null;
 	loadingPrompt = false;
@@ -159,7 +162,7 @@ async function openSpanReceipt(
 async function loadPromptAndPlan(): Promise<void> {
 	const currentDetail = detail;
 	if (currentDetail === null || loadingPrompt) return;
-	const seq = ++contextSeq;
+	const seq = ++promptSeq;
 	loadingPrompt = true;
 	error = "";
 	try {
@@ -170,22 +173,22 @@ async function loadPromptAndPlan(): Promise<void> {
 			includePlan: true,
 			maxBytes: 65536,
 		});
-		if (seq === contextSeq) {
+		if (seq === promptSeq) {
 			promptContext = next;
 		}
 	} catch (failure) {
-		if (seq === contextSeq) {
+		if (seq === promptSeq) {
 			error = errorMessage(failure);
 		}
 	} finally {
-		if (seq === contextSeq) loadingPrompt = false;
+		if (seq === promptSeq) loadingPrompt = false;
 	}
 }
 
 async function loadDiffContext(): Promise<void> {
 	const currentDetail = detail;
 	if (currentDetail === null || loadingDiff) return;
-	const seq = ++contextSeq;
+	const seq = ++diffSeq;
 	loadingDiff = true;
 	error = "";
 	try {
@@ -195,15 +198,15 @@ async function loadDiffContext(): Promise<void> {
 			includeDiff: true,
 			maxBytes: 65536,
 		});
-		if (seq === contextSeq) {
+		if (seq === diffSeq) {
 			diffContext = next;
 		}
 	} catch (failure) {
-		if (seq === contextSeq) {
+		if (seq === diffSeq) {
 			error = errorMessage(failure);
 		}
 	} finally {
-		if (seq === contextSeq) loadingDiff = false;
+		if (seq === diffSeq) loadingDiff = false;
 	}
 }
 
@@ -250,7 +253,8 @@ $effect(() => {
 	}
 	return () => {
 		loadSeq += 1;
-		contextSeq += 1;
+		promptSeq += 1;
+		diffSeq += 1;
 	};
 });
 </script>

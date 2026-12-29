@@ -74,6 +74,17 @@ func (c *completion) refilter(query string, machines bool) {
 	c.cursor = min(c.cursor, max(0, len(c.items)-1))
 }
 
+func (c *completion) isModelMentionQuery() bool {
+	return !c.barePath && strings.HasPrefix(c.query, modelMentionPrefix)
+}
+
+func (m *model) modelPopupHint(c *completion) string {
+	if len(m.thread.models) == 0 && len(c.roles) == 0 {
+		return "Sign in with /login or use /preset."
+	}
+	return "Try another model name."
+}
+
 func (m *model) popupHint() string {
 	c := m.input.popup
 	switch {
@@ -81,11 +92,8 @@ func (m *model) popupHint() string {
 		return c.notice
 	case c.kind == popupCommand:
 		return noCommand
-	case !c.barePath && strings.HasPrefix(c.query, modelMentionPrefix):
-		if len(m.thread.models) == 0 && len(c.roles) == 0 {
-			return "Sign in with /login or use /preset."
-		}
-		return "Try another model name."
+	case c.isModelMentionQuery():
+		return m.modelPopupHint(c)
 	case c.search.seq == 0:
 		return "Type a file or symbol name."
 	default:
@@ -279,14 +287,14 @@ func (m *model) openFilePopup(query string, barePath bool) tea.Cmd {
 
 func (m *model) refreshThreadMentions() tea.Cmd {
 	popup := m.input.popup
-	if popup == nil || popup.kind != popupFile || popup.barePath || !strings.HasPrefix(popup.query, modelMentionPrefix) {
+	if popup == nil || popup.kind != popupFile || !popup.isModelMentionQuery() {
 		return nil
 	}
 	return m.syncPopup(true)
 }
 
 func (m *model) lookupMention(popup *completion) tea.Cmd {
-	if !popup.barePath && strings.HasPrefix(popup.query, modelMentionPrefix) {
+	if popup.isModelMentionQuery() {
 		popup.refreshMentions(m.thread.models)
 		if popup.roleSeq == 0 && m.thread.id != "" {
 			popup.roleSeq = popup.seq
@@ -423,10 +431,15 @@ func querySymbolMatches(ctx context.Context, client caller, cwd, base, suffix st
 }
 
 func splitAtRange(query string) (string, string) {
-	idx := strings.IndexByte(query, ':')
-	if idx <= 0 {
+	searchFrom := 0
+	if hasWindowsDrivePrefix(query) {
+		searchFrom = 2
+	}
+	rel := strings.IndexByte(query[searchFrom:], ':')
+	if rel < 0 || searchFrom+rel == 0 {
 		return query, ""
 	}
+	idx := searchFrom + rel
 	tail := query[idx+1:]
 	if !isLineRangeToken(tail) {
 		return query, ""

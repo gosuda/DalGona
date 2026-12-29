@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -225,5 +226,68 @@ func TestBlameSlashPathCompletionInsertsBarePath(t *testing.T) {
 	m, _ = drive(t, m, tea.KeyPressMsg{Code: tea.KeyTab})
 	if got := m.input.composer.Expanded(); got != "/blame src/blame_target.go " {
 		t.Fatalf("completed /blame draft = %q, want %q", got, "/blame src/blame_target.go ")
+	}
+}
+
+func TestBlamePanelIgnoresStaleRepliesAfterCloseOrPanelSwitch(t *testing.T) {
+	t.Parallel()
+	caller := newBlameFixtureCaller()
+	m := humaneModel(t, caller, "/work")
+
+	m, _ = submitSlash(t, m, "/blame src/main.go")
+	seq := m.info.seq
+	m, _ = drive(t, m, press(tea.KeyEsc, 0, ""))
+	if m.info != nil {
+		t.Fatalf("Esc did not close blame panel: %+v", m.info)
+	}
+	m, _ = drive(t, m, resultMsg{op: "blameQuery", seq: seq, err: errors.New("stale failure")})
+	if m.info != nil {
+		t.Fatalf("stale failed blameQuery reopened info panel: %+v", m.info)
+	}
+
+	m, _ = submitSlash(t, m, "/blame src/main.go")
+	staleSeq := m.info.seq
+	m, flowCmd := submitSlash(t, m, "/flow")
+	m = runCommand(t, m, flowCmd, "/flow produced no command")
+	wantActions := slices.Clone(m.info.actions)
+	m, _ = drive(t, m, resultMsg{op: "blameQuery", seq: staleSeq, err: errors.New("stale failure")})
+	if m.info == nil || m.info.kind != infoFlow || !slices.Equal(m.info.actions, wantActions) {
+		t.Fatalf("stale blameQuery mutated active panel: kind=%v actions=%v", m.info.kind, m.info.actions)
+	}
+}
+
+func TestParseBlameTargetParamsPreservesWindowsDriveLetters(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		arg       string
+		wantPath  string
+		wantLines [2]int
+	}{
+		{arg: `C:\work\main.go`, wantPath: `C:\work\main.go`},
+		{arg: `C:/work/main.go`, wantPath: `C:/work/main.go`},
+		{arg: `C:\work\main.go:L5-12`, wantPath: `C:\work\main.go`, wantLines: [2]int{5, 12}},
+		{arg: `d:/repo/pkg/a.go:8`, wantPath: `d:/repo/pkg/a.go`, wantLines: [2]int{8, 8}},
+	} {
+		p, err := parseBlameTargetParams(`C:\work`, "th-1", tc.arg)
+		if err != nil || p.Path != tc.wantPath {
+			t.Fatalf("parseBlameTargetParams(%q) = (%+v, %v), want path %q", tc.arg, p, err, tc.wantPath)
+		}
+		assertParsedLineBounds(t, tc.arg, p, tc.wantLines)
+	}
+	if _, err := parseBlameTargetParams(`C:\work`, "th-1", `C:\work\main.go:notarange`); err == nil {
+		t.Fatal("expected invalid range suffix after Windows path to fail")
+	}
+}
+
+func assertParsedLineBounds(t *testing.T, arg string, p rpc.BlameQueryParams, want [2]int) {
+	t.Helper()
+	if want[0] == 0 {
+		if p.StartLine != nil || p.EndLine != nil {
+			t.Fatalf("parseBlameTargetParams(%q) unexpected lines: %+v", arg, p)
+		}
+		return
+	}
+	if p.StartLine == nil || p.EndLine == nil || *p.StartLine != want[0] || *p.EndLine != want[1] {
+		t.Fatalf("parseBlameTargetParams(%q) lines = (%v, %v), want %v", arg, p.StartLine, p.EndLine, want)
 	}
 }

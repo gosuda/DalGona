@@ -52,27 +52,23 @@ func (m *model) slashArgumentCommand(name, argument string) (tea.Cmd, bool) {
 	}
 }
 
+var humaneSlashHandlers = map[string]func(*model, string) tea.Cmd{
+	"preset":  (*model).presetCommand,
+	"usage":   (*model).usageCommand,
+	"flow":    (*model).flowCommand,
+	"blame":   (*model).blameCommand,
+	"btw":     (*model).btwCommand,
+	"bug":     (*model).bugCommand,
+	"handoff": (*model).handoffCommand,
+	"run":     (*model).runCommand,
+}
+
 func (m *model) slashHumaneCommand(name, argument string) (tea.Cmd, bool) {
-	switch name {
-	case "preset":
-		return m.presetCommand(argument), true
-	case "usage":
-		return m.usageCommand(argument), true
-	case "flow":
-		return m.flowCommand(argument), true
-	case "blame":
-		return m.blameCommand(argument), true
-	case "btw":
-		return m.btwCommand(argument), true
-	case "bug":
-		return m.bugCommand(argument), true
-	case "handoff":
-		return m.handoffCommand(argument), true
-	case "run":
-		return m.runCommand(argument), true
-	default:
+	handler, ok := humaneSlashHandlers[name]
+	if !ok {
 		return nil, false
 	}
+	return handler(m, argument), true
 }
 
 func (m *model) localSlashCommand(name, argument string) (tea.Cmd, bool) {

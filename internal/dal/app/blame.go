@@ -95,7 +95,7 @@ func (env CLIEnv) blameQuery(ctx context.Context, args []string) error {
 	}
 	defer session.close(env)
 	var result rpc.BlameQueryResult
-	if err := session.client.Call(ctx, rpc.MethodBlameQuery, params, &result); err != nil {
+	if err = session.client.Call(ctx, rpc.MethodBlameQuery, params, &result); err != nil {
 		return err
 	}
 	if asJSON {
@@ -158,7 +158,7 @@ func (env CLIEnv) buildBlameQueryParams(cmdName string, f blameQueryFlags, pos [
 	if len(pos) == 1 {
 		params.Path = pos[0]
 	}
-	if err := applyBlameRanges(&params, f.lines, f.byteRange); err != nil {
+	if err = applyBlameRanges(&params, f.lines, f.byteRange); err != nil {
 		return rpc.BlameQueryParams{}, false, env.flagProblem(cmdName, err.Error())
 	}
 	return params, f.asJSON, nil
@@ -251,7 +251,7 @@ func (env CLIEnv) blameShow(ctx context.Context, args []string) error {
 	changeParams := rpc.ChangeReadParams{
 		ApplicationID: f.appID, EditID: f.editID, ThreadID: f.threadID, CallID: f.callID, StartSeq: f.startSeq,
 	}
-	if err := session.client.Call(ctx, rpc.MethodChangeRead, changeParams, &change); err != nil {
+	if err = session.client.Call(ctx, rpc.MethodChangeRead, changeParams, &change); err != nil {
 		return err
 	}
 	contextRes, err := fetchOptionalBlameContext(ctx, session, change.ApplicationID, f)
@@ -371,7 +371,7 @@ func (env CLIEnv) callBlameStatus(ctx context.Context, params rpc.BlameStatusPar
 	}
 	defer session.close(env)
 	var result rpc.BlameStatusResult
-	if err := session.client.Call(ctx, rpc.MethodBlameStatus, params, &result); err != nil {
+	if err = session.client.Call(ctx, rpc.MethodBlameStatus, params, &result); err != nil {
 		return err
 	}
 	if asJSON {
@@ -406,7 +406,7 @@ func (env CLIEnv) blameAlias(ctx context.Context, args []string) error {
 	}
 	defer session.close(env)
 	var result rpc.BlameAliasRecordResult
-	if err := session.client.Call(ctx, rpc.MethodBlameAliasRecord, params, &result); err != nil {
+	if err = session.client.Call(ctx, rpc.MethodBlameAliasRecord, params, &result); err != nil {
 		return err
 	}
 	if asJSON {
