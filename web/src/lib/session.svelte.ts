@@ -1267,9 +1267,12 @@ export class Session {
 	}
 
 	async readBlameStatus(): Promise<BlameStatusResult> {
-		this.requireThread();
-		const params: JsonValue =
-			this.fileSearchRoot === null ? {} : { cwd: this.fileSearchRoot };
+		const threadId = this.requireThread();
+		const root = this.fileSearchRoot;
+		const params: JsonValue = {
+			threadId,
+			...(root !== null && root !== "" ? { workspaceRoot: root } : {}),
+		};
 		return this.conn
 			.requireClient()
 			.call("dalgona/blame/status", params, parseBlameStatusResponse);
@@ -1283,10 +1286,12 @@ export class Session {
 			readonly commit?: string;
 		},
 	): Promise<BlameQueryResult> {
-		this.requireThread();
+		const threadId = this.requireThread();
+		const root = this.fileSearchRoot;
 		const params: JsonValue = {
+			threadId,
 			path,
-			...(this.fileSearchRoot === null ? {} : { cwd: this.fileSearchRoot }),
+			...(root !== null && root !== "" ? { workspaceRoot: root } : {}),
 			...(options?.startLine !== undefined
 				? { startLine: options.startLine }
 				: {}),
@@ -1300,13 +1305,11 @@ export class Session {
 
 	async readChange(
 		applicationId: string,
-		path?: string,
+		_path?: string,
 	): Promise<ChangeReadResult> {
 		this.requireThread();
 		const params: JsonValue = {
 			applicationId,
-			...(this.fileSearchRoot === null ? {} : { cwd: this.fileSearchRoot }),
-			...(path ? { path } : {}),
 		};
 		return this.conn
 			.requireClient()
@@ -1324,8 +1327,6 @@ export class Session {
 		this.requireThread();
 		const params: JsonValue = {
 			applicationId: options.applicationId,
-			...(this.fileSearchRoot === null ? {} : { cwd: this.fileSearchRoot }),
-			...(options.path ? { path: options.path } : {}),
 			...(options.includePrompt ? { includePrompt: true } : {}),
 			...(options.includePlan ? { includePlan: true } : {}),
 			...(options.includeDiff ? { includeDiff: true } : {}),
