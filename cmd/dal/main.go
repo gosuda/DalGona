@@ -162,7 +162,7 @@ func scanHostFlags(args []string) config.Flags {
 }
 
 func isSubcommand(args []string) bool {
-	return len(args) == 0 || slices.Contains([]string{"login", "logout", "models", "export", "run"}, args[0])
+	return len(args) == 0 || slices.Contains([]string{"login", "logout", "models", "export", "blame", "run"}, args[0])
 }
 
 func stopScanningFlags(arg string) bool {
@@ -231,7 +231,7 @@ func openLog(home string) (*slog.Logger, func() error, error) {
 	}
 	file, err := os.OpenFile(filepath.Join(home, "dal.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open dal.log: %w", err)
+		return nil, nil, fmt.Errorf("open dal.log: %w", file, err)
 	}
 	return slog.New(slog.NewTextHandler(file, &slog.HandlerOptions{Level: slog.LevelInfo})), file.Close, nil
 }

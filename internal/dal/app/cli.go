@@ -125,6 +125,8 @@ func (env CLIEnv) runSubcommand(ctx context.Context, args []string) (int, bool) 
 		return env.exit(env.models(ctx)), true
 	case "export":
 		return env.exit(env.export(ctx, args[1:])), true
+	case "blame":
+		return env.exit(env.blame(ctx, args[1:])), true
 	default:
 		return 0, false
 	}
