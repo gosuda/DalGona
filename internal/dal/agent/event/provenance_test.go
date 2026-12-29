@@ -90,6 +90,11 @@ func TestProvenanceEventsRoundTripAndFold(t *testing.T) {
 				SourceVersionID: "ver-1",
 				SourceStart:     0,
 				SourceEnd:       12,
+				Ambiguous:       true,
+				CandidateSourceRanges: []event.AliasSourceRange{
+					{Start: 0, End: 4},
+					{Start: 8, End: 12},
+				},
 			}},
 		}},
 	}

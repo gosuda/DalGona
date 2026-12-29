@@ -200,14 +200,27 @@ func (e EditApplied) Fingerprint() string {
 	return hex.EncodeToString(sum[:])
 }
 
+type AliasSourceRange struct {
+	Start int
+	End   int
+}
+
+func (r AliasSourceRange) Validate() error {
+	if r.Start < 0 || r.End <= r.Start {
+		return errors.New("candidate source range bounds must satisfy 0 <= start < end")
+	}
+	return nil
+}
+
 type AliasSurvivingSpan struct {
-	TargetStart         int
-	TargetEnd           int
-	SourceVersionID     string
-	SourceStart         int
-	SourceEnd           int
-	Ambiguous           bool
-	CandidateVersionIDs []string
+	TargetStart           int
+	TargetEnd             int
+	SourceVersionID       string
+	SourceStart           int
+	SourceEnd             int
+	Ambiguous             bool
+	CandidateVersionIDs   []string
+	CandidateSourceRanges []AliasSourceRange
 }
 
 func (s AliasSurvivingSpan) Validate() error {
@@ -219,6 +232,20 @@ func (s AliasSurvivingSpan) Validate() error {
 	}
 	if !s.Ambiguous && s.SourceVersionID == "" {
 		return errors.New("unambiguous surviving span requires source_version_id")
+	}
+	return validateCandidateSourceRanges(s.CandidateSourceRanges)
+}
+
+func validateCandidateSourceRanges(ranges []AliasSourceRange) error {
+	prevEnd := 0
+	for _, r := range ranges {
+		if err := r.Validate(); err != nil {
+			return err
+		}
+		if r.Start < prevEnd {
+			return errors.New("candidate source ranges must be ordered and non-overlapping")
+		}
+		prevEnd = r.End
 	}
 	return nil
 }
@@ -458,7 +485,17 @@ func aliasSurvivingSpanValue(s AliasSurvivingSpan) jsontext.Value {
 	if len(s.CandidateVersionIDs) > 0 {
 		fields = append(fields, field("candidate_version_ids", arrayValue(s.CandidateVersionIDs, stringValue)))
 	}
+	if len(s.CandidateSourceRanges) > 0 {
+		fields = append(fields, field("candidate_source_ranges", arrayValue(s.CandidateSourceRanges, aliasSourceRangeValue)))
+	}
 	return objectValue(fields...)
+}
+
+func aliasSourceRangeValue(r AliasSourceRange) jsontext.Value {
+	return objectValue(
+		field("start", intValue(r.Start)),
+		field("end", intValue(r.End)),
+	)
 }
 
 func decodeProvenanceEvent(kind string, r *objectReader) (Event, error) {
@@ -621,14 +658,38 @@ func decodeAliasSurvivingSpan(raw jsontext.Value) (AliasSurvivingSpan, error) {
 	for _, req := range []string{"target_start", "target_end", "source_start", "source_end"} {
 		r.require(req)
 	}
+	var candRanges []AliasSourceRange
+	r.array("candidate_source_ranges", func(item jsontext.Value) error {
+		cr, cerr := decodeAliasSourceRange(item)
+		if cerr == nil {
+			candRanges = append(candRanges, cr)
+		}
+		return cerr
+	})
 	out := AliasSurvivingSpan{
-		TargetStart:         r.number("target_start"),
-		TargetEnd:           r.number("target_end"),
-		SourceVersionID:     r.str("source_version_id"),
-		SourceStart:         r.number("source_start"),
-		SourceEnd:           r.number("source_end"),
-		Ambiguous:           r.boolean("ambiguous"),
-		CandidateVersionIDs: r.stringList("candidate_version_ids"),
+		TargetStart:           r.number("target_start"),
+		TargetEnd:             r.number("target_end"),
+		SourceVersionID:       r.str("source_version_id"),
+		SourceStart:           r.number("source_start"),
+		SourceEnd:             r.number("source_end"),
+		Ambiguous:             r.boolean("ambiguous"),
+		CandidateVersionIDs:   r.stringList("candidate_version_ids"),
+		CandidateSourceRanges: candRanges,
+	}
+	return out, r.err
+}
+
+func decodeAliasSourceRange(raw jsontext.Value) (AliasSourceRange, error) {
+	fields, err := decodeObject(raw)
+	if err != nil {
+		return AliasSourceRange{}, err
+	}
+	r := objectReader{fields: fields}
+	r.require("start")
+	r.require("end")
+	out := AliasSourceRange{
+		Start: r.number("start"),
+		End:   r.number("end"),
 	}
 	return out, r.err
 }

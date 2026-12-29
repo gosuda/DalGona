@@ -291,37 +291,37 @@ func appendUnanchoredRegion(
 	sourceVersionID string,
 	sLines, tLines []indexedTextLine,
 ) {
-	srcBoundsByText := indexDuplicateSourceBounds(sLines)
+	srcRangesByText := indexDuplicateSourceRanges(sLines)
 	for _, tl := range tLines {
 		if strings.TrimSpace(tl.text) == "" {
 			continue
 		}
-		bounds, exists := srcBoundsByText[tl.text]
+		ranges, exists := srcRangesByText[tl.text]
 		if !exists {
 			continue
 		}
+		var candRanges []event.AliasSourceRange
+		if len(ranges) > 1 {
+			candRanges = slices.Clone(ranges)
+		}
 		*out = append(*out, event.AliasSurvivingSpan{
-			TargetStart:     tl.start,
-			TargetEnd:       tl.end,
-			SourceVersionID: sourceVersionID,
-			SourceStart:     bounds[0],
-			SourceEnd:       bounds[1],
-			Ambiguous:       true,
+			TargetStart:           tl.start,
+			TargetEnd:             tl.end,
+			SourceVersionID:       sourceVersionID,
+			SourceStart:           ranges[0].Start,
+			SourceEnd:             ranges[len(ranges)-1].End,
+			Ambiguous:             true,
+			CandidateSourceRanges: candRanges,
 		})
 	}
 }
 
-func indexDuplicateSourceBounds(sLines []indexedTextLine) map[string][2]int {
-	bounds := make(map[string][2]int, len(sLines))
+func indexDuplicateSourceRanges(sLines []indexedTextLine) map[string][]event.AliasSourceRange {
+	ranges := make(map[string][]event.AliasSourceRange, len(sLines))
 	for _, sl := range sLines {
-		cur, ok := bounds[sl.text]
-		if !ok {
-			bounds[sl.text] = [2]int{sl.start, sl.end}
-			continue
-		}
-		bounds[sl.text] = [2]int{min(cur[0], sl.start), max(cur[1], sl.end)}
+		ranges[sl.text] = append(ranges[sl.text], event.AliasSourceRange{Start: sl.start, End: sl.end})
 	}
-	return bounds
+	return ranges
 }
 
 type indexedAnchor struct {

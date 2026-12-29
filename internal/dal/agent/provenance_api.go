@@ -300,18 +300,25 @@ func resolveContextMaxBytes(requested int) (int, error) {
 func (p *provenanceProjection) buildBlameContext(app *projectedApp, params BlameContextParams, maxBytes int) (BlameContextResult, error) {
 	e := app.event
 	td := p.threadsByID[e.OriginThreadID]
-	promptRef, err := p.resolvePromptRef(td, e.OriginTurnID, params.IncludePrompt, maxBytes)
+	remaining := maxBytes
+	promptRef, err := p.resolvePromptRef(td, e.OriginTurnID, params.IncludePrompt, remaining)
 	if err != nil {
 		return BlameContextResult{}, err
 	}
-	planRef, err := p.resolvePlanRef(td, e.OriginStartSeq, params.IncludePlan, maxBytes)
+	if params.IncludePrompt {
+		remaining = max(remaining-len(promptRef.Text), 0)
+	}
+	planRef, usedPlan, err := p.resolvePlanRef(td, e.OriginStartSeq, params.IncludePlan, remaining)
 	if err != nil {
 		return BlameContextResult{}, err
+	}
+	if params.IncludePlan {
+		remaining = max(remaining-usedPlan, 0)
 	}
 	callRef := p.resolveToolCallRef(td, e)
 	var diffs []BlameDiffEntry
 	if params.IncludeDiff {
-		diffs, err = p.resolveBoundedDiffs(app, maxBytes)
+		diffs, err = p.resolveBoundedDiffs(app, remaining)
 		if err != nil {
 			return BlameContextResult{}, err
 		}
@@ -374,21 +381,21 @@ func (p *provenanceProjection) resolvePromptRef(td *threadReplayData, turnID str
 	return BlamePromptRef{ThreadID: td.id, TurnID: turnID}, nil
 }
 
-func (p *provenanceProjection) resolvePlanRef(td *threadReplayData, cutoffSeq uint64, include bool, maxBytes int) (BlamePlanRef, error) {
+func (p *provenanceProjection) resolvePlanRef(td *threadReplayData, cutoffSeq uint64, include bool, maxBytes int) (BlamePlanRef, int, error) {
 	if td == nil {
-		return BlamePlanRef{}, nil
+		return BlamePlanRef{}, 0, nil
 	}
 	ref, items := p.findLastTodoPlan(td, cutoffSeq)
 	if !ref.Available || !include {
-		return ref, nil
+		return ref, 0, nil
 	}
-	maskedItems, truncated, err := p.maskAndBoundTodoItems(items, maxBytes)
+	res, err := p.maskAndBoundTodoItems(items, maxBytes)
 	if err != nil {
-		return BlamePlanRef{}, err
+		return BlamePlanRef{}, 0, err
 	}
-	ref.Items = maskedItems
-	ref.Truncated = truncated
-	return ref, nil
+	ref.Items = res.items
+	ref.Truncated = res.truncated
+	return ref, res.used, nil
 }
 
 func (p *provenanceProjection) findLastTodoPlan(td *threadReplayData, cutoffSeq uint64) (BlamePlanRef, []event.TodoItem) {
@@ -448,28 +455,42 @@ func (p *provenanceProjection) extractTodoItems(st event.ToolStarted) ([]event.T
 	return acc.Todos, len(acc.Todos) > 0
 }
 
-func (p *provenanceProjection) maskAndBoundTodoItems(items []event.TodoItem, maxBytes int) ([]event.TodoItem, bool, error) {
-	var out []event.TodoItem
-	used := 0
-	truncated := false
+type boundedTodoResult struct {
+	items     []event.TodoItem
+	used      int
+	truncated bool
+}
+
+func (p *provenanceProjection) maskAndBoundTodoItems(items []event.TodoItem, maxBytes int) (boundedTodoResult, error) {
+	if maxBytes <= 0 {
+		return boundedTodoResult{truncated: len(items) > 0}, nil
+	}
+	var res boundedTodoResult
 	for _, item := range items {
 		masked, err := p.host.mask(item.Text)
 		if err != nil {
-			return nil, false, err
+			return boundedTodoResult{}, err
 		}
-		if used+len(masked) > maxBytes {
-			rem := max(maxBytes-used, 0)
-			if rem > 0 {
-				cut, _ := truncateUTF8Bounded(masked, rem)
-				out = append(out, event.TodoItem{Text: cut, Status: item.Status})
-			}
-			truncated = true
+		if appendBoundedTodoItem(&res, masked, item.Status, maxBytes) {
 			break
 		}
-		used += len(masked)
-		out = append(out, event.TodoItem{Text: masked, Status: item.Status})
 	}
-	return out, truncated, nil
+	return res, nil
+}
+
+func appendBoundedTodoItem(res *boundedTodoResult, masked, status string, maxBytes int) bool {
+	if res.used+len(masked) <= maxBytes {
+		res.used += len(masked)
+		res.items = append(res.items, event.TodoItem{Text: masked, Status: status})
+		return false
+	}
+	if rem := max(maxBytes-res.used, 0); rem > 0 {
+		cut, _ := truncateUTF8Bounded(masked, rem)
+		res.used += len(cut)
+		res.items = append(res.items, event.TodoItem{Text: cut, Status: status})
+	}
+	res.truncated = true
+	return true
 }
 
 func (p *provenanceProjection) resolveToolCallRef(td *threadReplayData, e event.EditApplied) BlameToolCallRef {

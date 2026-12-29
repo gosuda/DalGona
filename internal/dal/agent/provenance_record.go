@@ -187,13 +187,40 @@ func isFileChangeBlobMasked(fc event.FileChange) bool {
 	return preMasked || postMasked
 }
 
-func (w *worker) buildDeclinedEditEvent(p *prepared, planned []tool.FileChange) event.EditApplied {
+func (t *Thread) currentJournalHead() (uint64, string) {
+	type headAnchor struct {
+		seq  uint64
+		hash string
+	}
+	res, err := ask(context.Background(), t, func(a *actor) headAnchor {
+		var out headAnchor
+		if n := len(a.records); n > 0 {
+			out.seq = a.records[n-1].Seq
+		}
+		if n := len(a.hashes); n > 0 {
+			out.hash = a.hashes[n-1]
+		}
+		return out
+	})
+	if err != nil {
+		return 0, ""
+	}
+	return res.seq, res.hash
+}
+
+func (w *worker) buildDeclinedEditEvent(p *prepared, requestID string, planned []tool.FileChange) event.EditApplied {
 	wsID, repoID, cwd := ResolveWorkspaceIdentity(w.t.created.Cwd)
 	style := ""
 	if prof, ok := profileOf(p.tool); ok {
 		style = prof.Style
 	}
-	editID := mintEditID(w.t.id, p.startSeq, p.startHash, p.call.ID, p.call.Name)
+	var editID string
+	if p.startSeq > 0 {
+		editID = mintEditID(w.t.id, p.startSeq, p.startHash, p.call.ID, p.call.Name)
+	} else {
+		anchorSeq, anchorHash := w.t.currentJournalHead()
+		editID = mintDeclinedEditID(w.t.id, w.turnID, requestID, anchorSeq, anchorHash, p.call.ID, p.call.Name)
+	}
 	appID := mintApplicationID(editID, 1, "declined")
 	paths := make([]event.AppliedPath, 0, len(planned))
 	for _, fc := range planned {
@@ -328,7 +355,7 @@ func (t *Thread) recordUndoApplied(ctx context.Context, turnID string, plans []u
 	appID := mintApplicationID(editID, 1, "complete")
 	paths := make([]event.AppliedPath, 0, len(plans))
 	for _, plan := range plans {
-		paths = append(paths, t.buildUndoAppliedPath(proj, cwd, wsID, appID, plan))
+		paths = append(paths, t.buildUndoAppliedPath(proj, cwd, wsID, appID, turnID, plan))
 	}
 	ev := event.EditApplied{
 		SchemaVersion:         event.ProvenanceSchemaVersion,
@@ -353,14 +380,39 @@ func (t *Thread) recordUndoApplied(ctx context.Context, turnID string, plans []u
 func findLastInstalledTurnApp(proj *provenanceProjection, threadID, turnID string) string {
 	var found string
 	for _, app := range proj.appOrder {
-		if app.event.OriginThreadID == threadID && app.event.OriginTurnID == turnID {
+		if app.event.OriginThreadID == threadID && app.event.OriginTurnID == turnID && app.event.Tool != "undo" {
 			found = app.event.ApplicationID
 		}
 	}
 	return found
 }
 
-func (t *Thread) buildUndoAppliedPath(proj *provenanceProjection, cwd, wsID, appID string, plan undoPlan) event.AppliedPath {
+func findUndoneTurnPreAncestry(proj *provenanceProjection, threadID, turnID, rel, postSHA string) (string, string) {
+	for _, app := range proj.appOrder {
+		if !isTurnNonUndoApp(app.event, threadID, turnID) {
+			continue
+		}
+		if fid, pver := matchPathPreAncestry(app.event.Paths, rel, postSHA); fid != "" {
+			return fid, pver
+		}
+	}
+	return "", ""
+}
+
+func matchPathPreAncestry(paths []event.AppliedPath, rel, postSHA string) (string, string) {
+	for _, up := range paths {
+		if (up.Path != rel && up.FromPath != rel) || up.FileID == "" {
+			continue
+		}
+		if postSHA != "" && up.PreSHA == postSHA {
+			return up.FileID, up.ParentVersionID
+		}
+		return up.FileID, ""
+	}
+	return "", ""
+}
+
+func (t *Thread) buildUndoAppliedPath(proj *provenanceProjection, cwd, wsID, appID, turnID string, plan undoPlan) event.AppliedPath { //nolint:revive // undo path builder needs projection, workspace context, undone turn, and plan
 	rel := cleanRelSlashPath(cwd, plan.relPath)
 	preSHA := ""
 	if plan.liveExisted {
@@ -377,6 +429,14 @@ func (t *Thread) buildUndoAppliedPath(proj *provenanceProjection, cwd, wsID, app
 		op = "create"
 	}
 	fileID, parentVer := proj.resolveLineageForPath(wsID, appID, rel, "", op, preSHA)
+	if op == "create" {
+		if origFileID, origParent := findUndoneTurnPreAncestry(proj, t.id, turnID, rel, postSHA); origFileID != "" {
+			fileID = origFileID
+			if parentVer == "" {
+				parentVer = origParent
+			}
+		}
+	}
 	pol := event.CaptureCaptured
 	var splices []event.AppliedSplice
 	if t.host.IsProvenanceExcluded(cwd, rel) {
@@ -760,13 +820,16 @@ func matchInlineAliasSourceBytes(srcNode *versionNode, srcCommit string, sources
 }
 
 func matchesInlineSource(s BlameAliasSourceInput, raw []byte, srcNode *versionNode, srcCommit string) bool {
-	if s.VersionID != "" && s.VersionID == srcNode.versionID {
-		return true
+	if srcNode.contentSHA != "" && snapshot.Digest(raw) != srcNode.contentSHA {
+		return false
 	}
-	if s.Commit != "" && s.Commit == srcCommit {
-		return true
+	if s.VersionID != "" {
+		return s.VersionID == srcNode.versionID
 	}
-	return srcNode.contentSHA != "" && snapshot.Digest(raw) == srcNode.contentSHA
+	if s.Commit != "" {
+		return srcCommit != "" && s.Commit == srcCommit
+	}
+	return srcNode.contentSHA != ""
 }
 
 func (p *provenanceProjection) mergeParentBaseSpans( //nolint:revive // internal helper combines primary and parent commit surviving spans

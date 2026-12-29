@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/journal"
@@ -186,59 +187,144 @@ func (h *Host) replayThreadForProvenance(head journal.SessionHead) (threadReplay
 }
 
 type rawReceiptEntry struct {
-	td        *threadReplayData
-	seq       uint64
 	edit      event.EditApplied
 	preBlobs  map[string]*event.BlobRef
 	postBlobs map[string]*event.BlobRef
 }
 
+type rawLegacyEntry struct {
+	ctx       legacyThreadOutcomes
+	seq       uint64
+	startHash string
+	st        event.ToolStarted
+}
+
+type timelineEntry struct {
+	td            *threadReplayData
+	seq           uint64
+	effectiveTime time.Time
+	inherited     bool
+	durable       *rawReceiptEntry
+	legacy        *rawLegacyEntry
+}
+
 func (p *provenanceProjection) ingestThreads() error {
-	var receipts []rawReceiptEntry
-	coveredCalls := make(map[string]bool)
+	coveredCalls := p.collectCoveredReceiptCalls()
+	originTurns := p.collectOriginTurnCalls()
+	var timeline []timelineEntry
 	for i := range p.threads {
-		td := &p.threads[i]
-		blobs := collectThreadToolBlobs(td)
-		for _, rec := range td.records {
+		timeline = append(timeline, collectThreadTimeline(&p.threads[i], coveredCalls, originTurns)...)
+	}
+	slices.SortStableFunc(timeline, compareTimelineEntries)
+	for _, item := range timeline {
+		if err := p.applyTimelineEntry(item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *provenanceProjection) collectCoveredReceiptCalls() map[string]bool {
+	covered := make(map[string]bool)
+	for i := range p.threads {
+		for _, rec := range p.threads[i].records {
 			edit, ok := rec.Event.(event.EditApplied)
 			if !ok {
 				continue
 			}
-			coveredCalls[callLookupKey(edit.OriginThreadID, edit.CallID, edit.OriginStartSeq)] = true
-			coveredCalls[edit.OriginThreadID+"\x00"+edit.OriginTurnID+"\x00"+edit.CallID] = true
-			preB, postB := blobs.lookup(edit.OriginStartSeq, edit.CallID)
-			receipts = append(receipts, rawReceiptEntry{
-				td:        td,
-				seq:       rec.Seq,
-				edit:      edit,
-				preBlobs:  preB,
-				postBlobs: postB,
-			})
+			covered[callLookupKey(edit.OriginThreadID, edit.CallID, edit.OriginStartSeq)] = true
+			covered[edit.OriginThreadID+"\x00"+edit.OriginTurnID+"\x00"+edit.CallID] = true
 		}
 	}
-	slices.SortStableFunc(receipts, compareRawReceipts)
-	for _, entry := range receipts {
-		if err := p.registerEditApplied(entry.edit, false, entry.preBlobs, entry.postBlobs); err != nil {
-			return err
-		}
-	}
-	return p.ingestLegacyThreads(coveredCalls)
+	return covered
 }
 
-func compareRawReceipts(a, b rawReceiptEntry) int {
-	if a.edit.Inherited != b.edit.Inherited {
-		if a.edit.Inherited {
+func collectThreadTimeline(td *threadReplayData, covered map[string]bool, originTurns map[string]string) []timelineEntry {
+	blobs := collectThreadToolBlobs(td)
+	wsID, repoID, _ := ResolveWorkspaceIdentity(td.created.Cwd)
+	lctx := legacyThreadOutcomes{td: td, wsID: wsID, repoID: repoID}
+	lctx.completions, lctx.declines, lctx.invocations = indexLegacyCallOutcomes(td.records)
+
+	var out []timelineEntry
+	var monotonic time.Time
+	for idx, rec := range td.records {
+		if edit, ok := rec.Event.(event.EditApplied); ok {
+			preB, postB := blobs.lookup(edit.OriginStartSeq, edit.CallID)
+			eff := advanceMonotonicTime(&monotonic, edit.RecordedAt, edit.Inherited)
+			out = append(out, timelineEntry{
+				td:            td,
+				seq:           rec.Seq,
+				effectiveTime: eff,
+				inherited:     edit.Inherited,
+				durable:       &rawReceiptEntry{edit: edit, preBlobs: preB, postBlobs: postB},
+			})
+			continue
+		}
+		st, ok := shouldImportLegacyCall(td, rec, covered, originTurns)
+		if !ok {
+			continue
+		}
+		rawAt := legacyRecordedAt(st, lctx.completions[rec.Seq])
+		eff := advanceMonotonicTime(&monotonic, rawAt, false)
+		out = append(out, timelineEntry{
+			td:            td,
+			seq:           rec.Seq,
+			effectiveTime: eff,
+			legacy:        &rawLegacyEntry{ctx: lctx, seq: rec.Seq, startHash: td.hashes[idx], st: st},
+		})
+	}
+	return out
+}
+
+func legacyRecordedAt(st event.ToolStarted, done event.ToolCompleted) time.Time {
+	if !done.CompletedAt.IsZero() {
+		return done.CompletedAt.UTC()
+	}
+	if !st.StartedAt.IsZero() {
+		return st.StartedAt.UTC()
+	}
+	return time.Time{}
+}
+
+func advanceMonotonicTime(last *time.Time, candidate time.Time, inherited bool) time.Time {
+	c := candidate
+	if !c.IsZero() {
+		c = c.UTC()
+	}
+	if inherited {
+		return c
+	}
+	if c.Before(*last) {
+		return *last
+	}
+	*last = c
+	return c
+}
+
+func compareTimelineEntries(a, b timelineEntry) int {
+	if a.inherited != b.inherited {
+		if a.inherited {
 			return 1
 		}
 		return -1
 	}
-	if !a.edit.RecordedAt.IsZero() && !b.edit.RecordedAt.IsZero() && !a.edit.RecordedAt.Equal(b.edit.RecordedAt) {
-		return a.edit.RecordedAt.Compare(b.edit.RecordedAt)
+	if !a.effectiveTime.Equal(b.effectiveTime) {
+		return a.effectiveTime.Compare(b.effectiveTime)
 	}
 	if c := cmp.Compare(a.td.id, b.td.id); c != 0 {
 		return c
 	}
 	return cmp.Compare(a.seq, b.seq)
+}
+
+func (p *provenanceProjection) applyTimelineEntry(item timelineEntry) error {
+	if item.durable != nil {
+		return p.registerEditApplied(item.durable.edit, false, item.durable.preBlobs, item.durable.postBlobs)
+	}
+	leg := item.legacy
+	app := p.synthesizeLegacyEdit(leg.ctx, leg.seq, leg.startHash, leg.st)
+	preMap, postMap := singleCallBlobMaps(leg.ctx.td.created.Cwd, leg.st.Files)
+	return p.registerEditApplied(app, true, preMap, postMap)
 }
 
 type threadToolBlobIndex struct {
@@ -420,29 +506,52 @@ func legacyUnavailableReason(policy string) string {
 }
 
 func (p *provenanceProjection) findRestoredTargetVersion(edit event.EditApplied, ap event.AppliedPath) string {
-	if edit.Tool != "undo" || ap.PostSHA == "" || edit.RestoresApplicationID == "" {
+	if edit.Tool != "undo" || ap.PostSHA == "" {
 		return ""
 	}
-	undone := p.appsByID[edit.RestoresApplicationID]
-	if undone == nil {
+	undoneTurnID := p.resolveUndoneTurnID(edit)
+	if ver := p.findTurnPathParent(edit.OriginThreadID, undoneTurnID, ap); ver != "" {
+		return ver
+	}
+	if undone := p.appsByID[edit.RestoresApplicationID]; undone != nil {
+		return matchRestoredPathParent(undone.event.Paths, ap)
+	}
+	return ""
+}
+
+func (p *provenanceProjection) resolveUndoneTurnID(edit event.EditApplied) string {
+	if undone := p.appsByID[edit.RestoresApplicationID]; undone != nil && undone.event.OriginTurnID != "" {
+		return undone.event.OriginTurnID
+	}
+	return edit.OriginTurnID
+}
+
+func (p *provenanceProjection) findTurnPathParent(threadID, turnID string, ap event.AppliedPath) string {
+	if turnID == "" {
 		return ""
 	}
-	for _, up := range undone.event.Paths {
-		if up.Path == ap.Path && up.PreSHA == ap.PostSHA && up.ParentVersionID != "" {
-			return up.ParentVersionID
+	for _, cand := range p.appOrder {
+		if !isTurnNonUndoApp(cand.event, threadID, turnID) {
+			continue
+		}
+		if ver := matchRestoredPathParent(cand.event.Paths, ap); ver != "" {
+			return ver
 		}
 	}
 	return ""
 }
 
-func (p *provenanceProjection) ingestLegacyThreads(coveredCalls map[string]bool) error {
-	ancestorCalls := p.collectOriginTurnCalls()
-	for i := range p.threads {
-		if err := p.ingestLegacyThread(&p.threads[i], coveredCalls, ancestorCalls); err != nil {
-			return err
+func isTurnNonUndoApp(ce event.EditApplied, threadID, turnID string) bool {
+	return ce.Tool != "undo" && ce.OriginThreadID == threadID && ce.OriginTurnID == turnID
+}
+
+func matchRestoredPathParent(paths []event.AppliedPath, ap event.AppliedPath) string {
+	for _, up := range paths {
+		if (up.Path == ap.Path || up.FromPath == ap.Path) && up.PreSHA == ap.PostSHA && up.ParentVersionID != "" {
+			return up.ParentVersionID
 		}
 	}
-	return nil
+	return ""
 }
 
 func (p *provenanceProjection) collectOriginTurnCalls() map[string]string {
@@ -468,24 +577,6 @@ type legacyThreadOutcomes struct {
 	completions map[uint64]event.ToolCompleted
 	declines    map[uint64]bool
 	invocations map[uint64]string
-}
-
-func (p *provenanceProjection) ingestLegacyThread(td *threadReplayData, covered map[string]bool, originTurns map[string]string) error {
-	wsID, repoID, _ := ResolveWorkspaceIdentity(td.created.Cwd)
-	ctx := legacyThreadOutcomes{td: td, wsID: wsID, repoID: repoID}
-	ctx.completions, ctx.declines, ctx.invocations = indexLegacyCallOutcomes(td.records)
-	for idx, rec := range td.records {
-		st, ok := shouldImportLegacyCall(td, rec, covered, originTurns)
-		if !ok {
-			continue
-		}
-		app := p.synthesizeLegacyEdit(ctx, rec.Seq, td.hashes[idx], st)
-		preMap, postMap := singleCallBlobMaps(td.created.Cwd, st.Files)
-		if err := p.registerEditApplied(app, true, preMap, postMap); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func shouldImportLegacyCall(td *threadReplayData, rec event.Seqd, covered map[string]bool, originTurns map[string]string) (event.ToolStarted, bool) {
@@ -1048,28 +1139,53 @@ func relabelAliasEvidence(spans []rawSpan) []rawSpan {
 func (p *provenanceProjection) collectAmbiguousCandidates(sv event.AliasSurvivingSpan, visiting map[string]bool) []string {
 	seen := make(map[string]bool)
 	var out []string
-	addFromVersion := func(verID string, start, end int) {
-		spans := p.resolveVersionSpans(verID, visiting)
-		if end > start {
-			spans = sliceRawSpans(spans, start, end, 0)
-		}
-		for _, sp := range spans {
-			for _, id := range sp.appIDs {
-				if id != "" && !seen[id] {
-					seen[id] = true
-					out = append(out, id)
-				}
-			}
-		}
-	}
-	if sv.SourceVersionID != "" {
-		addFromVersion(sv.SourceVersionID, sv.SourceStart, sv.SourceEnd)
-	}
+	p.collectSourceVersionCandidates(sv, visiting, seen, &out)
 	for _, vid := range sv.CandidateVersionIDs {
-		addFromVersion(vid, 0, 0)
+		p.appendVersionSpanCandidates(vid, 0, 0, visiting, seen, &out)
 	}
 	slices.Sort(out)
 	return out
+}
+
+func (p *provenanceProjection) collectSourceVersionCandidates(
+	sv event.AliasSurvivingSpan,
+	visiting, seen map[string]bool,
+	out *[]string,
+) {
+	if sv.SourceVersionID == "" {
+		return
+	}
+	if len(sv.CandidateSourceRanges) == 0 {
+		p.appendVersionSpanCandidates(sv.SourceVersionID, sv.SourceStart, sv.SourceEnd, visiting, seen, out)
+		return
+	}
+	for _, r := range sv.CandidateSourceRanges {
+		p.appendVersionSpanCandidates(sv.SourceVersionID, r.Start, r.End, visiting, seen, out)
+	}
+}
+
+func (p *provenanceProjection) appendVersionSpanCandidates( //nolint:revive // internal accumulator passes version bounds and visited sets
+	verID string,
+	start, end int,
+	visiting, seen map[string]bool,
+	out *[]string,
+) {
+	spans := p.resolveVersionSpans(verID, visiting)
+	if end > start {
+		spans = sliceRawSpans(spans, start, end, 0)
+	}
+	for _, sp := range spans {
+		appendUniqueAppIDs(sp.appIDs, seen, out)
+	}
+}
+
+func appendUniqueAppIDs(ids []string, seen map[string]bool, out *[]string) {
+	for _, id := range ids {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			*out = append(*out, id)
+		}
+	}
 }
 
 func (p *provenanceProjection) rawBytesForVersion(node *versionNode) ([]byte, bool) {

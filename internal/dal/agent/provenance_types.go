@@ -56,6 +56,19 @@ func mintEditID(threadID string, startSeq uint64, startHash, callID, toolName st
 	return "edit-" + provenanceHash("edit", threadID, strconv.FormatUint(startSeq, 10), startHash, callID, toolName)[:24]
 }
 
+func mintDeclinedEditID(threadID, turnID, requestID string, anchorSeq uint64, anchorHash, callID, toolName string) string { //nolint:revive // declined edit identity binds thread, turn, gate request, head anchor, call, and tool
+	return "edit-" + provenanceHash(
+		"edit-declined",
+		threadID,
+		turnID,
+		requestID,
+		strconv.FormatUint(anchorSeq, 10),
+		anchorHash,
+		callID,
+		toolName,
+	)[:24]
+}
+
 func mintApplicationID(editID string, attempt int, outcome string) string {
 	return "app-" + provenanceHash("app", editID, strconv.Itoa(attempt), outcome)[:24]
 }

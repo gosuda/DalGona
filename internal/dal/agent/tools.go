@@ -379,7 +379,7 @@ func (w *worker) admit(ctx context.Context, p *prepared, requestID string) (*pre
 		})
 	}
 	if !v.allow {
-		return nil, w.appendGateRefusal(ctx, p, v)
+		return nil, w.appendGateRefusal(ctx, p, requestID, v)
 	}
 	p.verdict = v
 	if err := w.start(ctx, p); err != nil {
@@ -389,7 +389,7 @@ func (w *worker) admit(ctx context.Context, p *prepared, requestID string) (*pre
 	return p, nil
 }
 
-func (w *worker) appendGateRefusal(ctx context.Context, p *prepared, v verdict) error {
+func (w *worker) appendGateRefusal(ctx context.Context, p *prepared, requestID string, v verdict) error {
 	var planned []tool.FileChange
 	if p.plan != nil {
 		planned = append([]tool.FileChange(nil), p.plan.Files...)
@@ -402,7 +402,7 @@ func (w *worker) appendGateRefusal(ctx context.Context, p *prepared, v verdict) 
 	completed := event.ToolCompleted{CallID: p.call.ID, Output: output, Recovered: "none", Meta: refusalMeta(p.tool, declineOutcome(v))}
 	records := []event.Event{completed}
 	if p.class == tool.ClassEdit && !p.receiptRecorded {
-		records = []event.Event{w.buildDeclinedEditEvent(p, planned), completed}
+		records = []event.Event{w.buildDeclinedEditEvent(p, requestID, planned), completed}
 	}
 	_, err := w.t.appendEvents(context.WithoutCancel(ctx), records...)
 	return err
