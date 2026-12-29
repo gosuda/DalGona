@@ -1143,6 +1143,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				onAnnounce={(text) => (announcement = text)}
 				panelOpen={session.panel !== null || paletteOpen}
 				onInspectFlow={(symbol, path) => session.openFlow(symbol, path)}
+				onInspectBlame={(path) => session.openBlame(path)}
 			/>
 			<ChangedFilesDrawer
 				open={filesDrawerOpen}
@@ -1151,6 +1152,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				onClose={closeFileSurface}
 				onOpenSource={openFileSource}
 				onInspectFlow={(symbol, path) => session.openFlow(symbol, path)}
+				onInspectBlame={(path) => session.openBlame(path)}
 			/>
 		</div>
 

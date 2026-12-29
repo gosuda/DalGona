@@ -70,6 +70,7 @@ interface Props {
 	onAnnounce?: (text: string) => void;
 	panelOpen?: boolean;
 	onInspectFlow?: (symbol?: string, path?: string) => void;
+	onInspectBlame?: (path: string) => void;
 	onQuote?: (text: string) => void;
 }
 
@@ -112,6 +113,7 @@ let {
 	onAnnounce,
 	panelOpen = false,
 	onInspectFlow,
+	onInspectBlame,
 	onQuote,
 }: Props = $props();
 let viewport = $state<HTMLElement>();
@@ -643,6 +645,7 @@ function jumpToLatest(): void {
 								{onFork}
 								{onRewind}
 								{onInspectFlow}
+								{onInspectBlame}
 							/>
 						</li>
 					{/each}

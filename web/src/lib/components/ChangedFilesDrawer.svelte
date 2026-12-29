@@ -29,6 +29,7 @@ interface Props {
 	readonly files: readonly ChangedFileEntry[];
 	readonly onClose: () => void;
 	readonly onInspectFlow?: (symbol?: string, path?: string) => void;
+	readonly onInspectBlame?: (path: string) => void;
 	readonly onOpenSource?: (source: {
 		threadId: string;
 		turnId: string;
@@ -45,6 +46,7 @@ let {
 	files,
 	onClose,
 	onInspectFlow,
+	onInspectBlame,
 	onOpenSource,
 }: Props = $props();
 
@@ -521,6 +523,7 @@ function onSheetPointerdown(event: PointerEvent): void {
 		<button type="button" class="quiet" disabled={hunk === 0} onclick={() => stepHunk(entry, -1)}>Previous hunk</button>
 		{#if count > 0}<span class="hunk-count">Hunk {hunk + 1} of {count}</span>{:else}<span class="hunk-count">No hunks</span>{/if}
 		<button type="button" class="quiet" disabled={count === 0 || hunk >= count - 1} onclick={() => stepHunk(entry, 1)}>Next hunk</button>
+		{#if onInspectBlame !== undefined}<button type="button" class="quiet" onclick={() => onInspectBlame(entry.path)}>Blame</button>{/if}
 		{#if sourceFor(entry) !== null && onOpenSource !== undefined}<button type="button" onclick={() => openSource(entry)}>Open source</button>{:else}<button type="button" disabled>Open source unavailable</button>{/if}
 		{#if unavailableSource === entry}<p role="status">Source unavailable for {approvalText(entry.path)}.</p>{/if}
 	</div>

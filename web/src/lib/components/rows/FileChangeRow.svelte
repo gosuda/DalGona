@@ -8,10 +8,17 @@ interface Props {
 	item: Extract<TranscriptItem, { kind: "fileChange" }>;
 	view?: "unified" | "split";
 	onInspectFlow?: RowProps["onInspectFlow"];
+	onInspectBlame?: RowProps["onInspectBlame"];
 	onQuote?: ((text: string) => void) | undefined;
 }
 
-let { item, view = "unified", onInspectFlow, onQuote }: Props = $props();
+let {
+	item,
+	view = "unified",
+	onInspectFlow,
+	onInspectBlame,
+	onQuote,
+}: Props = $props();
 
 function displayed(change: FileChange): FileChange {
 	const path = approvalText(change.path);
@@ -30,7 +37,7 @@ function displayed(change: FileChange): FileChange {
 	{/if}
 {/if}
 {#each item.changes as change, index (`${index}:${change.path}`)}
-	<DiffCard change={displayed(change)} clipboardPatch={change.diff} open limit={Number.POSITIVE_INFINITY} {view} {onInspectFlow} {onQuote} />
+	<DiffCard change={displayed(change)} clipboardPatch={change.diff} open limit={Number.POSITIVE_INFINITY} {view} {onInspectFlow} {onInspectBlame} {onQuote} />
 {/each}
 {#if item.review !== null}
 	<p class="edit-review" data-verdict={item.review.verdict}>{approvalText(item.review.summary)}</p>
