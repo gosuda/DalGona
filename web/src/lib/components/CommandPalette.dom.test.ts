@@ -267,7 +267,7 @@ describe("global command palette", () => {
 		const categoryTitles = ["Thread", "Model", "Review", "Settings"].flatMap(
 			(label) => groupOptionTitles(label),
 		);
-		expect(categoryTitles).toHaveLength(26);
+		expect(categoryTitles).toHaveLength(27);
 		const combinedTitles = [...categoryTitles, ...recentTitles];
 		expect(new Set(combinedTitles).size).toBe(combinedTitles.length);
 		expect(groupOptionTitles("Thread")).toContain("Clear model context");
@@ -276,7 +276,7 @@ describe("global command palette", () => {
 		expect(onAction).toHaveBeenCalledWith({ kind: "panel", panel: "clear" });
 
 		const keycaps = [...document.querySelectorAll('kbd, [class*="keycap"]')];
-		expect(keycaps).toHaveLength(31);
+		expect(keycaps).toHaveLength(32);
 		expect(keycaps.every((keycap) => Boolean(keycap.textContent?.trim()))).toBe(
 			true,
 		);

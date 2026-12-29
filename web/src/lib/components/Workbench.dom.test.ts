@@ -37,6 +37,7 @@ const panels = [
 	"preset",
 	"usage",
 	"flow",
+	"blame",
 	"agents",
 	"btw",
 	"undo-files",
