@@ -480,5 +480,6 @@ A `userMessage` item MUST carry `keywords` when its prompt fired notices. Each e
 - `--worktree` starts the turn in a detached git worktree under `.outline/worktree`.
 - In `-p` mode the client declines every approval request and refuses every question, so the model receives `declined: no client could answer this question`.
 - `login [provider] [--device-auth]`, `logout <provider>`, `models`, and `export [--format markdown|json|context] <thread-id>` complete without the TUI. The `context` format needs the daemon. `login` without a provider lists the providers.
+- `blame [--json]` runs without the TUI over `dalgona/blame/status`, `dalgona/blame/query`, `dalgona/change/read`, `dalgona/blame/context/read`, and `dalgona/blame/alias/record`. `blame change <application-id>` loads prompt, plan, or diff context only when `--include-prompt`, `--include-plan`, or `--include-diff` is set.
 
 `app.TUIOptions.OnStatus` MUST receive `app.Status` values that `cmd/internal/tuiwire` converts from `tui.Status`. `internal/dal/app` MUST NOT import `internal/dal/tui`, so command entry points set `CLIEnv.TUI`.
