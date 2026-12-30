@@ -6,8 +6,6 @@ import (
 	"maps"
 	"slices"
 	"time"
-
-	"github.com/gosuda/dalgona/internal/dal/fsutil"
 )
 
 func eventMembers(e Event) ([]member, error) {
@@ -47,6 +45,8 @@ func eventMembersRest(e Event) ([]member, error) {
 		return mailMembers(e)
 	case TypeGuardAction, TypeThreadPresetSet, TypeThreadRoleSet:
 		return guardPresetMembers(e)
+	case TypeEditApplied, TypeBlameAliasRecorded:
+		return provenanceMembers(e)
 	default:
 		return nil, fmt.Errorf("event: unknown event type %q", e.Type())
 	}
@@ -313,7 +313,7 @@ func toolMembers(e Event) ([]member, error) {
 	case AssistantMessage:
 		return assistantMessageMembers(value), nil
 	case ToolStarted:
-		return toolStartedMembers(value)
+		return toolStartedMembers(value), nil
 	case ToolProcessBound:
 		return []member{
 			field("call_id", stringValue(value.CallID)),
@@ -387,12 +387,7 @@ func usageValue(e Usage) jsontext.Value {
 	)
 }
 
-func toolStartedMembers(e ToolStarted) ([]member, error) {
-	for i, file := range e.Files {
-		if err := validateModePreImage(file); err != nil {
-			return nil, fmt.Errorf("files[%d]: %w", i, err)
-		}
-	}
+func toolStartedMembers(e ToolStarted) []member {
 	fields := []member{
 		field("call_id", stringValue(e.CallID)), field("turn_id", stringValue(e.TurnID)),
 		field("tool", stringValue(e.Tool)), field("class", stringValue(e.Class)),
@@ -409,7 +404,7 @@ func toolStartedMembers(e ToolStarted) ([]member, error) {
 	if e.Questions > 0 {
 		fields = append(fields, field("questions", intValue(e.Questions)))
 	}
-	return timeField(fields, "started_at", e.StartedAt), nil
+	return timeField(fields, "started_at", e.StartedAt)
 }
 
 func fileChangeValue(e FileChange) jsontext.Value {
@@ -417,8 +412,8 @@ func fileChangeValue(e FileChange) jsontext.Value {
 		field("path", stringValue(e.Path)), field("pre_sha", stringValue(e.PreSHA)),
 		field("post_sha", stringValue(e.PostSHA)),
 	}
-	if e.PreMode != nil {
-		fields = append(fields, field("pre_mode", stringValue(fmt.Sprintf("%04o", fsutil.UnixMode(*e.PreMode)))))
+	if e.PreModeKnown {
+		fields = append(fields, field("pre_mode", uint64Value(uint64(e.PreMode))))
 	}
 	if e.PreBlob != nil {
 		fields = append(fields, field("pre_blob", blobValue(e.PreBlob)))

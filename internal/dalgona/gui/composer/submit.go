@@ -17,21 +17,20 @@ import (
 )
 
 const (
-	followUpLimit              = 32
-	followUpBytes              = 256 << 10
-	shellTextBytes             = 64 << 10
-	noticeEmpty                = "Enter a message before sending."
-	noticeNoThread             = "Open a thread or start one with /new before sending."
-	noticeQueueFull            = "Wait for the active turn to finish: the follow-up queue is full (32 messages or 256 KiB)."
-	noticeShellAlt             = "Shell commands run with Enter"
-	noticeShellNone            = "Open a thread before running a shell command"
-	noticeShellText            = "Enter a command after !."
-	noticeShellExclude         = "Enter a command after !!."
-	noticeShellSize            = "The command exceeds 64 KiB; shorten it."
-	noticeShellWait            = "Answer the terminal permission request for the previous command first."
-	noticeSpace                = "A command takes no text after its name. Start with // to send a message that begins with /."
-	noticeRunUsage             = "Usage: /run <boost|teamwork|swarm|path.star> [prompt]"
-	errImageMissing    refusal = "This image is missing. Remove or replace it before sending."
+	followUpLimit      = 32
+	followUpBytes      = 256 << 10
+	shellTextBytes     = 64 << 10
+	noticeEmpty        = "Enter a message before sending."
+	noticeNoThread     = "Open a thread or start one with /new before sending."
+	noticeQueueFull    = "Wait for the active turn to finish: the follow-up queue is full (32 messages or 256 KiB)."
+	noticeShellAlt     = "Shell commands run with Enter"
+	noticeShellNone    = "Open a thread before running a shell command"
+	noticeShellText    = "Enter a command after !."
+	noticeShellExclude = "Enter a command after !!."
+	noticeShellSize    = "The command exceeds 64 KiB; shorten it."
+	noticeShellWait    = "Answer the terminal permission request for the previous command first."
+	noticeSpace        = "A command takes no text after its name. Start with // to send a message that begins with /."
+	noticeRunUsage     = "Usage: /run <boost|teamwork|swarm|path.star> [prompt]"
 )
 
 type submitKind uint8
@@ -81,12 +80,11 @@ func (d *Dock) submitMessage(env frame, body string, queue bool) {
 		d.notice.fail(reason)
 		return
 	}
-	turn := activeTurn(env)
 	kind := submitSend
 	switch {
-	case queue && turn != "":
+	case queue:
 		kind = submitQueue
-	case turn != "":
+	case running(env):
 		kind = submitSteer
 	}
 	typed := body
@@ -97,7 +95,7 @@ func (d *Dock) submitMessage(env frame, body string, queue bool) {
 		d.notice.fail(refusal)
 		return
 	}
-	d.commit(env, kind, typed, turn)
+	d.commit(env, kind, typed)
 }
 
 func (d *Dock) refuseMessage(env frame, kind submitKind, typed string) string {
@@ -107,18 +105,12 @@ func (d *Dock) refuseMessage(env frame, kind submitKind, typed string) string {
 		return noticeEmpty
 	case imagesRefused(env, carried):
 		return string(errImagesRefused)
-	case missingImage(carried):
-		return string(errImageMissing)
 	case inputBytes(typed, carried) > inputBudgetBytes:
 		return string(errInputBudget)
 	case kind == submitQueue && queueFull(env.view.FollowUps(d.key), typed):
 		return noticeQueueFull
 	}
 	return ""
-}
-
-func missingImage(chips []state.Attachment) bool {
-	return slices.ContainsFunc(chips, state.Attachment.Missing)
 }
 
 func (d *Dock) carried(kind submitKind) []state.Attachment {
@@ -139,7 +131,7 @@ func queueFull(queue []state.FollowUp, typed string) bool {
 	return len(queue) >= followUpLimit || used > followUpBytes
 }
 
-func (d *Dock) commit(env frame, kind submitKind, typed, turn string) {
+func (d *Dock) commit(env frame, kind submitKind, typed string) {
 	current := d.editor.Draft()
 	if kind == submitQueue {
 		d.draft.revision++
@@ -151,7 +143,7 @@ func (d *Dock) commit(env frame, kind submitKind, typed, turn string) {
 	case submitSend:
 		env.Submit(state.Send{Key: d.key, Draft: payload})
 	case submitSteer:
-		env.Submit(state.Steer{Key: d.key, Turn: turn, Draft: payload})
+		env.Submit(state.Steer{Key: d.key, Draft: payload, Turn: activeTurn(env)})
 	case submitQueue:
 		env.Submit(state.Enqueue{Key: d.key, Draft: payload})
 	}
