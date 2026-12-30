@@ -15,7 +15,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/cvt"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/term"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 )
@@ -27,10 +26,9 @@ const (
 )
 
 type lockedNewline struct {
-	mu          *sync.Mutex
-	em          *cvt.Emulator
-	raw         []byte
-	mapNewlines bool
+	mu  *sync.Mutex
+	em  *cvt.Emulator
+	raw []byte
 }
 
 func (w *lockedNewline) Write(p []byte) (int, error) {
@@ -38,8 +36,8 @@ func (w *lockedNewline) Write(p []byte) (int, error) {
 	defer w.mu.Unlock()
 	w.raw = append(w.raw, p...)
 	text := p
-	if w.mapNewlines {
-		text = bytes.ReplaceAll(text, []byte("\r\n"), []byte("\n"))
+	if runtime.GOOS != "windows" {
+		text = bytes.ReplaceAll(p, []byte("\r\n"), []byte("\n"))
 		text = bytes.ReplaceAll(text, []byte("\n"), []byte("\r\n"))
 	}
 	if _, err := w.em.Write(text); err != nil {
@@ -119,7 +117,7 @@ func startEmulatedThrough(em *cvt.Emulator, input io.Reader, inject *injection, 
 	var mu sync.Mutex
 	width, height := em.Width(), em.Height()
 	var program *tea.Program
-	wire := &lockedNewline{mu: &mu, em: em, mapNewlines: libraryMapsNewlines(input)}
+	wire := &lockedNewline{mu: &mu, em: em}
 	output := newDockOutput(through(wire), input, func(msg dockWrittenMsg) { program.Send(msg) })
 	program = tea.NewProgram(
 		noInit{model: newModel(new(fakeCaller), Options{}, nil), inject: inject},
@@ -137,14 +135,6 @@ func startEmulatedThrough(em *cvt.Emulator, input io.Reader, inject *injection, 
 		_, _ = program.Run()
 	}()
 	return run
-}
-
-func libraryMapsNewlines(input io.Reader) bool {
-	terminal, isFile := input.(term.File)
-	if isFile && term.IsTerminal(terminal.Fd()) {
-		return false
-	}
-	return runtime.GOOS != "windows"
 }
 
 func startupModels() resultMsg {

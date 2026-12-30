@@ -9,12 +9,10 @@ import TextRow from "#lib/components/rows/TextRow.svelte";
 import ThinkingRow from "#lib/components/rows/ThinkingRow.svelte";
 import ToolCard from "#lib/components/rows/ToolCard.svelte";
 import type { RowProps } from "#lib/components/rows/types.ts";
-import StateTag from "#lib/components/StateTag.svelte";
-import { handoffFocus, messageOrTranscript, openLayer } from "#lib/focus.ts";
+import { handoffFocus, messageOrTranscript } from "#lib/focus.ts";
 import { isImeKey } from "#lib/ime.ts";
 import {
 	initialScrollFollow,
-	itemDisplayStatus,
 	itemKey,
 	onJumpToLatest,
 	onScrollPosition,
@@ -31,11 +29,7 @@ import {
 	transcriptRowKeys,
 } from "#lib/transcript.ts";
 import type {
-	DocSpan,
-	DocumentStateView,
 	EditReview,
-	FigureReadParams,
-	FigureReadResult,
 	OutputPage,
 	QuestionFact,
 	ThreadSummary,
@@ -46,7 +40,6 @@ import type {
 import {
 	isLiveItem,
 	isPrivateAsk,
-	isToolItem,
 	presentRow,
 	type Verbosity,
 } from "#lib/verbosity.ts";
@@ -61,7 +54,6 @@ interface Props {
 	connected: boolean;
 	loading: boolean;
 	awaitingApproval: ReadonlySet<string>;
-	replyPending?: ReadonlySet<string>;
 	questionFacts?: ReadonlyMap<string, QuestionFact>;
 	childThreadIds: readonly string[];
 	threads: readonly ThreadSummary[];
@@ -78,14 +70,8 @@ interface Props {
 	onAnnounce?: (text: string) => void;
 	panelOpen?: boolean;
 	onInspectFlow?: (symbol?: string, path?: string) => void;
+	onInspectBlame?: (path: string) => void;
 	onQuote?: (text: string) => void;
-	documentFor?: (threadId: string, itemId: string) => DocumentStateView | null;
-	onReadFigure?: (params: FigureReadParams) => Promise<FigureReadResult>;
-	onCopySpanSource?: (
-		threadId: string,
-		itemId: string,
-		span: DocSpan,
-	) => Promise<string>;
 }
 
 const rowComponents: Record<TranscriptItem["kind"], Component<RowProps>> = {
@@ -111,7 +97,6 @@ let {
 	connected,
 	loading,
 	awaitingApproval,
-	replyPending = new Set<string>(),
 	childThreadIds,
 	threads,
 	userAgent,
@@ -128,22 +113,12 @@ let {
 	onAnnounce,
 	panelOpen = false,
 	onInspectFlow,
+	onInspectBlame,
 	onQuote,
-	documentFor,
-	onReadFigure,
-	onCopySpanSource,
 }: Props = $props();
 let viewport = $state<HTMLElement>();
 let inner = $state<HTMLElement>();
 let running = $derived(turnStatus === "inProgress");
-const blockedOnUser = $derived(
-	replyPending.size > 0 &&
-		!items.some(
-			(item) =>
-				isToolItem(item) &&
-				itemDisplayStatus(item, threadId, replyPending) === "inProgress",
-		),
-);
 const priorityAnnouncement = $derived.by(() => {
 	if (loading) return "Loading transcript…";
 	if (turnStatus === "failed") return error ? `Failed: ${error}` : "Failed";
@@ -208,14 +183,7 @@ let searchOpen = $state(false);
 let searchQuery = $state("");
 let searchIndex = $state(0);
 let searchInput = $state<HTMLInputElement>();
-let searchBar = $state<HTMLElement>();
-$effect(() => {
-	if (!searchOpen) return;
-	return untrack(() => {
-		const release = openLayer(() => searchBar);
-		return () => release();
-	});
-});
+let searchOpener: HTMLElement | null = null;
 const matchKeys = $derived(
 	searchOpen ? findTranscriptMatches(entries.slice(0, -1), searchQuery) : [],
 );
@@ -478,9 +446,20 @@ function openReview(index: number): void {
 	reviewKey = key === undefined ? null : { threadId, key };
 }
 
+function validSearchOpener(element: Element | null): HTMLElement | null {
+	if (!(element instanceof HTMLElement)) return null;
+	if (!element.isConnected || element === document.body) return null;
+	if (element.closest("dialog") !== null) return null;
+	if (element.matches(":disabled")) return null;
+	return element;
+}
+
 export function openSearch(): void {
 	if (threadId === null) return;
-	searchOpen = true;
+	if (!searchOpen) {
+		searchOpener = validSearchOpener(document.activeElement);
+		searchOpen = true;
+	}
 	void tick().then(() => {
 		searchInput?.focus();
 		searchInput?.select();
@@ -491,6 +470,17 @@ function closeSearch(): void {
 	searchOpen = false;
 	searchQuery = "";
 	searchIndex = 0;
+	const opener = searchOpener ?? messageOrTranscript();
+	searchOpener = null;
+	if (
+		opener?.isConnected &&
+		!opener.matches(":disabled") &&
+		opener.closest("dialog:not([open])") === null
+	) {
+		opener.focus({ preventScroll: opener.id === "transcript" });
+		if (document.activeElement === opener) return;
+	}
+	viewport?.focus({ preventScroll: true });
 }
 
 function stepSearch(delta: number): void {
@@ -581,7 +571,7 @@ function jumpToLatest(): void {
 
 <section id="transcript" class="transcript" aria-label="Transcript" tabindex="-1" bind:this={viewport}>
 	{#if searchOpen && threadId !== null}
-		<div bind:this={searchBar} class="transcript-search frosted-chrome" role="search" aria-label="Search transcript">
+		<div class="transcript-search frosted-chrome" role="search" aria-label="Search transcript">
 			<input
 				bind:this={searchInput}
 				type="search"
@@ -655,9 +645,7 @@ function jumpToLatest(): void {
 								{onFork}
 								{onRewind}
 								{onInspectFlow}
-								document={threadId ? documentFor?.(threadId, entry.id) ?? null : null}
-								{onReadFigure}
-								{onCopySpanSource}
+								{onInspectBlame}
 							/>
 						</li>
 					{/each}
@@ -674,9 +662,7 @@ function jumpToLatest(): void {
 		{/if}
 		<PlanPanel {plan} />
 
-		{#if running && blockedOnUser}
-			<p class="turn-outcome prose"><StateTag state="awaitingApproval" /> for your reply</p>
-		{:else if running}
+		{#if running}
 			<p class="turn-outcome prose">
 				{error ? `Retrying after an error: ${error}` : "Working · new output appears here"}
 			</p>
@@ -689,7 +675,7 @@ function jumpToLatest(): void {
 		{/if}
 	</div>
 
-	<ReviewView target={reviewTarget} {ambiguousSpill} {readOutput} {onAnnounce} {onQuote} {threadId} document={reviewTarget?.kind === "agentMessage" && threadId ? documentFor?.(threadId, reviewTarget.id) ?? null : null} {onReadFigure} {onCopySpanSource} onClose={() => (reviewKey = null)} />
+	<ReviewView target={reviewTarget} {ambiguousSpill} {readOutput} {onAnnounce} {onQuote} onClose={() => (reviewKey = null)} />
 </section>
 {#if showJump}
 	<div class="jump-bar">
