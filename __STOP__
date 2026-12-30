@@ -1,0 +1,400 @@
+import {
+	type DeciderCandidate,
+	type DeciderCheck,
+	type DeciderCheckError,
+	type DeciderList,
+	isDeciderCheckKind,
+} from "./decider";
+import { isSandboxMode } from "./settings";
+import type {
+	AdvisorState,
+	AdvisorStatus,
+	AppNotification,
+	ApprovalRequest,
+	ASTDiffSummary,
+	ASTSymbolDelta,
+	AuthCancelStatus,
+	AuthChallenge,
+	AuthFlowKind,
+	AuthGroup,
+	AuthSlotSummary,
+	AuthState,
+	AuthStatus,
+	AuthTarget,
+	AuthTargetKind,
+	BlameAliasFileEntry,
+	BlameAliasKind,
+	BlameAliasRecordResult,
+	BlameAliasWatermark,
+	BlameAttribution,
+	BlameCapturePolicy,
+	BlameCommitState,
+	BlameContextReadResult,
+	BlameDiffEntry,
+	BlameInterference,
+	BlameLineEnding,
+	BlameOrigin,
+	BlamePathOp,
+	BlamePathState,
+	BlamePlanItem,
+	BlamePlanRef,
+	BlamePromptRef,
+	BlameQueryResult,
+	BlameSpan,
+	BlameSpanEvidence,
+	BlameSpanState,
+	BlameSplice,
+	BlameStatusResult,
+	BlameTargetKind,
+	BlameThreadWatermark,
+	BlameToolCallRef,
+	BtwAskResult,
+	BugBundleResult,
+	CapabilitiesReadResult,
+	ChangePathEntry,
+	ChangeReadResult,
+	CommandExecResult,
+	DocBlock,
+	DocDiagnostic,
+	DocFragment,
+	DocPatch,
+	DocRun,
+	DocSnapshot,
+	DocSourceResult,
+	DocSpan,
+	DocumentSnapshotResult,
+	EditReview,
+	EffortPick,
+	FigureReadResult,
+	FileChange,
+	FileMatch,
+	FlowCaller,
+	FlowQueryResult,
+	HandoffResult,
+	InitializeInfo,
+	JsonValue,
+	KeywordDefinition,
+	KeywordMatch,
+	LoginProvider,
+	LSPLocation,
+	LSPQueryResult,
+	MailStatus,
+	McpConfigEntry,
+	McpConfigInventory,
+	McpConfigWriteResult,
+	McpServerRuntime,
+	McpStatusListResult,
+	McpToolInfo,
+	ModelOption,
+	ModelPreset,
+	ModelSpendRow,
+	OperationReadResult,
+	PlanStep,
+	PresetItem,
+	PresetListResult,
+	PresetRole,
+	PresetRoleSpec,
+	PresetScope,
+	ProviderQuotaSnapshot,
+	QuotaBalance,
+	QuotaKind,
+	QuotaWindow,
+	RecipeRunResult,
+	RecipeRunStatus,
+	RequestId,
+	ReviewJudge,
+	RoleOverrideState,
+	RoleSetResult,
+	SandboxCapabilities,
+	SandboxMode,
+	StatusInfo,
+	SymbolMatch,
+	ThreadActivity,
+	ThreadDetail,
+	ThreadExportResult,
+	ThreadListResult,
+	ThreadStartResult,
+	ThreadSummary,
+	TokenBreakdown,
+	TokenUsage,
+	TopologyEdge,
+	TopologyNode,
+	TopologyReadResult,
+	TranscriptItem,
+	TreeTurn,
+	TurnSnapshot,
+	TurnStartResult,
+	TurnStatus,
+	TurnSteerResult,
+	UndoFileEntry,
+	UndoFilesResult,
+	UsageReadResult,
+} from "./types";
+
+export class InvalidPayload extends Error {
+	constructor(label: string) {
+		super(`invalid ${label}`);
+		this.name = "InvalidPayload";
+	}
+}
+
+function fail(label: string): never {
+	throw new InvalidPayload(label);
+}
+
+function isObject(
+	value: unknown,
+): value is { readonly [key: string]: unknown } {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function object(
+	value: unknown,
+	label: string,
+): { readonly [key: string]: unknown } {
+	if (!isObject(value)) {
+		fail(label);
+	}
+	return value;
+}
+
+function requiredString(
+	source: { readonly [key: string]: unknown },
+	key: string,
+	label: string,
+): string {
+	const value = source[key];
+	if (typeof value !== "string") {
+		fail(label);
+	}
+	return value;
+}
+
+function requiredNumber(
+	source: { readonly [key: string]: unknown },
+	key: string,
+	label: string,
+): number {
+	const value = source[key];
+	if (typeof value !== "number" || !Number.isFinite(value)) {
+		fail(label);
+	}
+	return value;
+}
+
+function optionalCount(
+	source: { readonly [key: string]: unknown },
+	key: string,
+	label: string,
+): number | null {
+	const value = source[key];
+	if (value === undefined || value === null) {
+		return null;
+	}
+	if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+		fail(label);
+	}
+	return value;
+}
+
+function hasMembers(
+	source: { readonly [key: string]: unknown },
+	keys: readonly string[],
+): boolean {
+	return keys.every((key) => source[key] !== undefined);
+}
+
+function textList(value: unknown): string {
+	if (!Array.isArray(value)) {
+		return "";
+	}
+	const parts: string[] = [];
+	for (const entry of value) {
+		if (typeof entry === "string") {
+			parts.push(entry);
+		}
+	}
+	return parts.join("");
+}
+
+export function parseJsonValue(value: unknown): JsonValue | undefined {
+	if (
+		value === null ||
+		typeof value === "string" ||
+		typeof value === "boolean"
+	) {
+		return value;
+	}
+	if (typeof value === "number") {
+		return Number.isFinite(value) ? value : undefined;
+	}
+	if (Array.isArray(value)) {
+		const items: JsonValue[] = [];
+		for (const entry of value) {
+			const parsed = parseJsonValue(entry);
+			if (parsed === undefined) {
+				return undefined;
+			}
+			items.push(parsed);
+		}
+		return items;
+	}
+	if (!isObject(value)) {
+		return undefined;
+	}
+	const out: { [key: string]: JsonValue } = {};
+	for (const key of Object.keys(value)) {
+		const parsed = parseJsonValue(value[key]);
+		if (parsed === undefined) {
+			return undefined;
+		}
+		out[key] = parsed;
+	}
+	return out;
+}
+
+function threadFlags(value: unknown): string[] {
+	if (!isObject(value) || !Array.isArray(value["activeFlags"])) return [];
+	return value["activeFlags"].filter(
+		(flag): flag is string => typeof flag === "string",
+	);
+}
+
+function activity(value: unknown): ThreadActivity {
+	if (!isObject(value)) {
+		return "unknown";
+	}
+	const kind = value["type"];
+	if (
+		kind === "notLoaded" ||
+		kind === "idle" ||
+		kind === "systemError" ||
+		kind === "active"
+	) {
+		return kind;
+	}
+	return "unknown";
+}
+
+function turnStatus(value: unknown, label: string): TurnStatus {
+	if (
+		value === "completed" ||
+		value === "interrupted" ||
+		value === "failed" ||
+		value === "inProgress"
+	) {
+		return value;
+	}
+	fail(label);
+}
+
+function approvalLabel(value: unknown): string {
+	if (value === "never") {
+		return "yolo";
+	}
+	if (value === "untrusted") {
+		return "ask";
+	}
+	return "auto";
+}
+
+function sandboxLabel(value: unknown): string {
+	if (
+		value === "danger-full-access" ||
+		value === "dangerFullAccess" ||
+		value === "off"
+	) {
+		return "off";
+	}
+	if (value === "workspace-write" || value === "workspaceWrite") {
+		return "workspace-write";
+	}
+	if (value === "read-only" || value === "readOnly") {
+		return "read-only";
+	}
+	if (isObject(value)) {
+		if (value["mode"] !== undefined) {
+			return sandboxLabel(value["mode"]);
+		}
+		return sandboxLabel(value["type"]);
+	}
+	if (typeof value === "string") {
+		return value;
+	}
+	return "read-only";
+}
+
+function statusInfo(
+	model: unknown,
+	approval: unknown,
+	sandbox: unknown,
+	effort: unknown,
+): StatusInfo {
+	return {
+		model: typeof model === "string" ? model : "",
+		approval: approvalLabel(approval),
+		sandbox: sandboxLabel(sandbox),
+		effort: typeof effort === "string" && effort !== "" ? effort : null,
+	};
+}
+
+function reasoningEfforts(value: unknown): string[] {
+	if (!Array.isArray(value)) {
+		return [];
+	}
+	return value.map((entry) =>
+		requiredString(object(entry, "model"), "reasoningEffort", "model"),
+	);
+}
+
+function tokenBreakdown(value: unknown, label: string): TokenBreakdown {
+	const source = object(value, label);
+	return {
+		totalTokens: requiredNumber(source, "totalTokens", label),
+		inputTokens: requiredNumber(source, "inputTokens", label),
+		cachedInputTokens: requiredNumber(source, "cachedInputTokens", label),
+		cacheWriteInputTokens: requiredNumber(
+			source,
+			"cacheWriteInputTokens",
+			label,
+		),
+		outputTokens: requiredNumber(source, "outputTokens", label),
+		reasoningOutputTokens: requiredNumber(
+			source,
+			"reasoningOutputTokens",
+			label,
+		),
+	};
+}
+
+function tokenUsage(value: unknown, label: string): TokenUsage {
+	const source = object(value, label);
+	const contextWindow = source["modelContextWindow"];
+	return {
+		last: tokenBreakdown(source["last"], label),
+		total: tokenBreakdown(source["total"], label),
+		contextWindow: typeof contextWindow === "number" ? contextWindow : null,
+		estimatedContextTokens: optionalCount(
+			source,
+			"estimatedContextTokens",
+			label,
+		),
+	};
+}
+
+function userText(content: unknown): string {
+	if (!Array.isArray(content)) {
+		return "";
+	}
+	const parts: string[] = [];
+	for (const entry of valueArray(content)) {
+		if (
+			isObject(entry) &&
+			entry["type"] === "text" &&
+			typeof entry["text"] === "string"
+		) {
+			parts.push(entry["text"]);
+		}
+	}
+	return parts.join("");
+}
