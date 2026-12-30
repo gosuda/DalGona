@@ -36,6 +36,7 @@ var (
 	mail    = panel{52, "mail", "Mail"}
 	agents  = panel{43, "agents", "Agents"}
 	flow    = panel{10, "flow", "Callers"}
+	blame   = panel{10, "blame", "Agent blame"}
 	btw     = panel{10, "btw", "Side question"}
 	undo    = panel{21, "undo-files", "Undo files"}
 	handoff = panel{21, "handoff", "Handoff"}
@@ -44,7 +45,7 @@ var (
 
 func Cases() []cases.Case {
 	var out []cases.Case
-	for _, p := range []panel{advisor, review, mail, agents, flow, btw, undo, handoff, copyOut} {
+	for _, p := range []panel{advisor, review, mail, agents, flow, blame, btw, undo, handoff, copyOut} {
 		out = append(out, cases.Case{
 			Component: p.component, Route: p.route, State: "no-thread", Step: "open",
 			Scene: guitest.Scene{Empty: true, Panel: p.route, Label: "No open thread"},
@@ -82,6 +83,7 @@ func Cases() []cases.Case {
 	out = append(out, statusCases()...)
 	out = append(out, reviewCases()...)
 	out = append(out, inspectionCases()...)
+	out = append(out, blameCases()...)
 	out = append(out, sideQuestionCases()...)
 	out = append(out, undoCases()...)
 	out = append(out, handoffCases()...)
