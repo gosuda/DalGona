@@ -126,6 +126,82 @@ func TestBlamePanelCandidateSwitchAndBackCancelPendingReadsAndSanitizeHostileTex
 	h.want("Attribution spans (2)")
 }
 
+func TestBlamePanelQuoteUsesMentionCompatibleLineSelectors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		span rpc.BlameSpan
+		want string
+	}{
+		{
+			name: "multiline",
+			span: blamedSpan(10, 20, 0, 40),
+			want: "@internal/a.go:L10-L20 inspect edit receipt app-1 (apply_patch)",
+		},
+		{
+			name: "singleline",
+			span: blamedSpan(15, 15, 0, 20),
+			want: "@internal/a.go:L15 inspect edit receipt app-1 (apply_patch)",
+		},
+		{
+			name: "bytespan",
+			span: blamedSpan(0, 0, 4, 18),
+			want: "@internal/a.go inspect edit receipt app-1 (apply_patch)",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertBlameQuoteForSpan(t, tc.span, tc.want)
+		})
+	}
+}
+
+func assertBlameQuoteForSpan(t *testing.T, span rpc.BlameSpan, want string) {
+	t.Helper()
+	h := newHarness(t)
+	h.snap.Threads = []*state.ThreadView{idleThread(threadA, "Main")}
+	h.thread = threadA
+	h.open(shell.Route{Panel: "blame", Thread: threadA, Context: "internal/a.go"})
+	qCall := h.call(rpc.MethodBlameQuery)
+	h.answer(qCall, rpc.BlameQueryResult{
+		Path:          "internal/a.go",
+		TotalLines:    40,
+		TotalBytes:    960,
+		CapturePolicy: "full",
+		Spans:         []rpc.BlameSpan{span},
+	})
+	h.take()
+	h.click("Inspect")
+	cCall := h.call(rpc.MethodChangeRead)
+	h.answer(cCall, sampleChangeReadResult("app-1", "edit-1"))
+	h.take()
+	h.click("Quote")
+	if !slices.Equal(h.quotes, []string{want}) {
+		t.Fatalf("quotes = %q, want [%q]", h.quotes, want)
+	}
+	if h.closed != 1 {
+		t.Fatalf("closed = %d, want 1", h.closed)
+	}
+}
+
+func blamedSpan(startLine, endLine, startByte, endByte int) rpc.BlameSpan {
+	return rpc.BlameSpan{
+		StartLine: startLine,
+		EndLine:   endLine,
+		StartByte: startByte,
+		EndByte:   endByte,
+		State:     "exact",
+		Evidence:  "installed",
+		Attributions: []rpc.BlameAttribution{
+			{
+				ApplicationID: "app-1",
+				EditID:        "edit-1",
+				Tool:          "apply_patch",
+				Outcome:       "applied",
+				Origin:        rpc.BlameOriginRef{ThreadID: "thread-a", TurnID: "turn-1", CallID: "call-1"},
+			},
+		},
+	}
+}
+
 func sampleBlameQueryResult() rpc.BlameQueryResult {
 	return rpc.BlameQueryResult{
 		Path:          "internal/a.go",

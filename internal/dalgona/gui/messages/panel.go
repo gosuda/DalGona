@@ -550,6 +550,16 @@ func PanelBlameSpanRange(startLine, endLine, startByte, endByte int) string {
 	return "B" + strconv.Itoa(startByte) + ".." + strconv.Itoa(endByte)
 }
 
+func PanelBlameMentionRange(startLine, endLine int) string {
+	if startLine <= 0 || endLine < startLine {
+		return ""
+	}
+	if startLine == endLine {
+		return "L" + strconv.Itoa(startLine)
+	}
+	return "L" + strconv.Itoa(startLine) + "-L" + strconv.Itoa(endLine)
+}
+
 func PanelBlameSpanLine(loc, state, evidence, headline string) string {
 	return strings.NewReplacer(
 		"{loc}", loc,
@@ -676,6 +686,12 @@ func PanelBlameDiffRowHeader(path, op, policy string, truncated bool) string {
 }
 
 func PanelInspectBlame(path, spanLoc, tool, applicationID string) string {
+	if path == "" {
+		return strings.NewReplacer(
+			"{app}", applicationID,
+			"{tool}", tool,
+		).Replace("inspect edit receipt {app} ({tool})")
+	}
 	target := path
 	if spanLoc != "" {
 		target = strings.NewReplacer("{path}", path, "{loc}", spanLoc).Replace("{path}:{loc}")

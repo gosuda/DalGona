@@ -499,7 +499,8 @@ func (t *Transcript) diffFileActions(f *frame, d diffLine, c *diffControls, jump
 					f.pane.sel.Selected = false
 				}
 				jump(diffPoint{file: d.file})
-			})}
+			}),
+		}
 		if r.sheet.diffLimited {
 			buttons = append(buttons, t.diffButton(f, &c.full, "Show all hunks", false, func() {
 				r.diffActions.full = true

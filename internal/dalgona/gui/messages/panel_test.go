@@ -55,13 +55,19 @@ func TestPanelBlameMessagesPreserveLiterals(t *testing.T) {
 		{messages.PanelBlameSpanRange(10, 10, 0, 20), "L10"},
 		{messages.PanelBlameSpanRange(10, 20, 0, 40), "L10–L20"},
 		{messages.PanelBlameSpanRange(0, 0, 4, 18), "B4..18"},
+		{messages.PanelBlameMentionRange(10, 10), "L10"},
+		{messages.PanelBlameMentionRange(10, 20), "L10-L20"},
+		{messages.PanelBlameMentionRange(0, 0), ""},
+		{messages.PanelBlameMentionRange(20, 10), ""},
 		{messages.PanelBlameAttributionHeadline("apply_patch", "app-1", 0), "apply_patch · app-1"},
 		{messages.PanelBlameAttributionHeadline("apply_patch", "app-1", 2), "apply_patch · app-1 +2 more"},
 		{messages.PanelBlameReceiptSummary("apply_patch", "applied", "committed", true), "apply_patch · applied · committed · installed"},
 		{messages.PanelBlameReceiptFlags(true, "external_edit", "app-2", "app-0"), "Receipt flags: legacy · interference external_edit · superseded by app-2 · restores app-0"},
 		{messages.PanelBlameReceiptFlags(false, "", "", ""), ""},
 		{messages.PanelBlamePathRow("src/a.go", "modify", "installed", 1), "src/a.go · modify · installed · 1 splice"},
-		{messages.PanelInspectBlame("src/a.go", "L10–L20", "apply_patch", "app-1"), "@src/a.go:L10–L20 inspect edit receipt app-1 (apply_patch)"},
+		{messages.PanelInspectBlame("src/a.go", "L10-L20", "apply_patch", "app-1"), "@src/a.go:L10-L20 inspect edit receipt app-1 (apply_patch)"},
+		{messages.PanelInspectBlame("src/a.go", "", "apply_patch", "app-1"), "@src/a.go inspect edit receipt app-1 (apply_patch)"},
+		{messages.PanelInspectBlame("", "", "apply_patch", "app-1"), "inspect edit receipt app-1 (apply_patch)"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("got %q, want %q", tc.got, tc.want)

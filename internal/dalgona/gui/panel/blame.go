@@ -7,8 +7,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/charmbracelet/x/ansi"
 	"gioui.org/layout"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
@@ -390,7 +390,7 @@ func (b *blamePanel) quoteCurrentReceipt(s *scene) {
 	spanLoc := ""
 	if b.spanIdx >= 0 && b.spanIdx < len(b.queryData.Spans) {
 		sp := b.queryData.Spans[b.spanIdx]
-		spanLoc = messages.PanelBlameSpanRange(sp.StartLine, sp.EndLine, sp.StartByte, sp.EndByte)
+		spanLoc = messages.PanelBlameMentionRange(sp.StartLine, sp.EndLine)
 	}
 	if path == "" && len(b.detailData.Paths) > 0 {
 		path = sanitizeBlameLine(b.detailData.Paths[0].Path)
