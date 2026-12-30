@@ -269,7 +269,9 @@ func (m *model) applySourceResult(msg resultMsg) tea.Cmd {
 		return m.sourceCall()
 	}
 	if fetch.spanIndex+1 < len(fetch.target.spans) {
-		fetch.buf = append(fetch.buf, '\n')
+		if len(fetch.buf) == 0 || fetch.buf[len(fetch.buf)-1] != '\n' {
+			fetch.buf = append(fetch.buf, '\n')
+		}
 		fetch.spanIndex++
 		fetch.chunkStart = fetch.target.spans[fetch.spanIndex].Start
 		return m.sourceCall()
@@ -334,8 +336,8 @@ func (m *model) copyTargetsFromDoc(doc *docState, source string) []copyTarget {
 		message.lines = countClipboardLines([]byte(source))
 	}
 	targets = append(targets, message)
-	for _, block := range blocks {
-		if block.Kind != marksani.CodeBlock {
+	for _, block := range codeCopyBlocks(blocks) {
+		if block.Kind != marksani.CodeBlock && block.Kind != marksani.Diagram {
 			continue
 		}
 		text := runsPlainText(block.Runs)
@@ -383,20 +385,37 @@ func messageSpanEnd(doc *docState, blocks []marksani.Block) int {
 }
 
 func codeCopySpans(block marksani.Block) []rpc.DocumentSpan {
-	fallback := rpc.DocumentSpan{Start: block.Span.Start, End: block.Span.End}
-	for i, run := range block.Runs {
-		if i == 0 {
-			fallback = rpc.DocumentSpan{Start: run.Span.Start, End: run.Span.End}
-		}
+	var spans []rpc.DocumentSpan
+	for _, run := range block.Runs {
 		if len(run.Body) > 0 {
-			spans := make([]rpc.DocumentSpan, 0, len(run.Body))
 			for _, span := range run.Body {
 				spans = append(spans, rpc.DocumentSpan{Start: span.Start, End: span.End})
 			}
-			return spans
+			continue
+		}
+		if run.Span.Start < run.Span.End {
+			spans = append(spans, rpc.DocumentSpan{Start: run.Span.Start, End: run.Span.End})
 		}
 	}
-	return []rpc.DocumentSpan{fallback}
+	if len(spans) != 0 {
+		return spans
+	}
+	return []rpc.DocumentSpan{{Start: block.Span.Start, End: block.Span.End}}
+}
+
+func codeCopyBlocks(blocks []marksani.Block) []marksani.Block {
+	var out []marksani.Block
+	var walk func([]marksani.Block)
+	walk = func(children []marksani.Block) {
+		for _, block := range children {
+			if block.Kind == marksani.CodeBlock || block.Kind == marksani.Diagram {
+				out = append(out, block)
+			}
+			walk(block.Children)
+		}
+	}
+	walk(blocks)
+	return out
 }
 
 func copyLabel(head, text, separator string) string {

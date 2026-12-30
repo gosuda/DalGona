@@ -158,6 +158,65 @@ func TestCopyWithNothingToCopy(t *testing.T) {
 	}
 }
 
+func TestCopyTargetsFromDocIncludesNestedAndDiagramCode(t *testing.T) {
+	t.Parallel()
+	text := "- use this\n\n  ```go\n  first := 1\n\n  second := 2\n  ```\n\n```mermaid\ngraph LR\n a-->b\n```\n"
+	blocks := docBlocksForText(t, "a1", text)
+	doc := &docState{threadID: "t1", itemID: "a1", blocks: blocks, through: len(text), final: true}
+	m := newTestModel(nil, Options{})
+	targets := m.copyTargetsFromDoc(doc, text)
+	var codeTargets []copyTarget
+	for _, target := range targets {
+		if target.what == copiedCode {
+			codeTargets = append(codeTargets, target)
+		}
+	}
+	if len(codeTargets) != 2 {
+		t.Fatalf("code targets = %d, want diagram and nested code", len(codeTargets))
+	}
+	if got, want := codeTargets[0].label, copyLabel("Code mermaid", "graph LR\n a-->b\n", m.iconSet().separator); got != want {
+		t.Fatalf("diagram label = %q, want %q", got, want)
+	}
+	if got, want := copyTextFromSpans(text, codeTargets[0].spans), "graph LR\n a-->b"; got != want {
+		t.Fatalf("diagram copy = %q, want %q", got, want)
+	}
+	if got, want := codeTargets[1].label, copyLabel("Code go", "first := 1\n\nsecond := 2\n", m.iconSet().separator); got != want {
+		t.Fatalf("nested label = %q, want %q", got, want)
+	}
+	if got, want := copyTextFromSpans(text, codeTargets[1].spans), "first := 1\n\nsecond := 2"; got != want {
+		t.Fatalf("nested copy = %q, want %q", got, want)
+	}
+}
+
+func TestCopyLatestNestedCodePreservesBlankLines(t *testing.T) {
+	t.Parallel()
+	text := "- use this\n\n  ```go\n  first := 1\n\n  second := 2\n  ```\n"
+	turns := []rpc.Turn{{ID: "turn-1", Status: "completed", Items: []rpc.Item{{Type: "agentMessage", ID: "a1", Text: text}}}}
+	m, command := submitSlash(t, copyModel(t, &treeCaller{turns: turns}), "/copy code")
+	_, messages := drainCallResults(t, m, command)
+	if got, want := clipboardText(t, messages), "first := 1\n\nsecond := 2"; got != want {
+		t.Fatalf("clipboard = %q, want %q", got, want)
+	}
+}
+
+func copyTextFromSpans(source string, spans []rpc.DocumentSpan) string {
+	var out strings.Builder
+	for i, span := range spans {
+		if i != 0 && (out.Len() == 0 || !strings.HasSuffix(out.String(), "\n")) {
+			out.WriteByte('\n')
+		}
+		out.WriteString(source[span.Start:span.End])
+	}
+	text := out.String()
+	if trimmed, ok := strings.CutSuffix(text, "\r\n"); ok {
+		return trimmed
+	}
+	if trimmed, ok := strings.CutSuffix(text, "\n"); ok {
+		return trimmed
+	}
+	return text
+}
+
 func TestCopyRefusesUnknownArgumentAndMissingThread(t *testing.T) {
 	t.Parallel()
 	caller := &treeCaller{turns: copyTurns()}
