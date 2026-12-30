@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -36,9 +37,8 @@ type SessionHead struct {
 }
 
 type DamageError struct {
-	Session     string
-	Seq         uint64
-	LineTooLong bool
+	Session string
+	Seq     uint64
 }
 
 func (e *DamageError) Error() string {
@@ -63,29 +63,26 @@ type emitRec struct {
 }
 
 type Store struct {
-	dir         string
-	mirror      *mirrorDB
-	idx         *dbIndex
-	sessions    map[string]*sessionState
-	slocks      map[string]*sync.Mutex
-	lock        *os.File
-	users       *os.File
-	shared      bool
-	syncfsRoot  string
-	dirSync     func(string) error
-	rename      func(oldpath, newpath string) error
-	mu          sync.Mutex
-	blobMu      sync.Mutex
-	syncedBlobs map[string]blobFingerprint
-	backupStop  chan struct{}
-	backupWg    sync.WaitGroup
-	closed      bool
-	ownedMu     sync.Mutex
-	owned       map[string]int
-	now         func() time.Time
-	retryWait   time.Duration
-	retryAt     time.Time
-	marks       map[string]journalMark
+	dir             string
+	mirror          *mirrorDB
+	idx             *dbIndex
+	sessions        map[string]*sessionState
+	slocks          map[string]*sync.Mutex
+	lock            *os.File
+	users           *os.File
+	shared          bool
+	syncfsRoot      string
+	dirSync         func(string) error
+	rename          func(oldpath, newpath string) error
+	openJournalRead func(path string) (io.ReadCloser, int64, error)
+	mu              sync.Mutex
+	blobMu          sync.Mutex
+	syncedBlobs     map[string]blobFingerprint
+	backupStop      chan struct{}
+	backupWg        sync.WaitGroup
+	closed          bool
+	ownedMu         sync.Mutex
+	owned           map[string]int
 }
 
 var syncfsHook = syncfsDir
@@ -122,20 +119,23 @@ func OpenShared(dir string) (*Store, error) {
 }
 
 func open(dir string, shared bool) (_ *Store, retErr error) {
+	return openWithHook(dir, shared, nil)
+}
+
+func openWithHook(dir string, shared bool, readHook func(string) (io.ReadCloser, int64, error)) (_ *Store, retErr error) {
 	if dir == "" {
 		return nil, errors.New("journal: empty home dir")
 	}
 	s := &Store{
-		dir:         dir,
-		shared:      shared,
-		sessions:    map[string]*sessionState{},
-		slocks:      map[string]*sync.Mutex{},
-		owned:       map[string]int{},
-		dirSync:     syncDir,
-		rename:      os.Rename,
-		syncedBlobs: map[string]blobFingerprint{},
-		now:         time.Now,
-		marks:       map[string]journalMark{},
+		dir:             dir,
+		shared:          shared,
+		sessions:        map[string]*sessionState{},
+		slocks:          map[string]*sync.Mutex{},
+		owned:           map[string]int{},
+		dirSync:         syncDir,
+		rename:          os.Rename,
+		openJournalRead: readHook,
+		syncedBlobs:     map[string]blobFingerprint{},
 	}
 	defer func() {
 		if retErr != nil {
@@ -458,10 +458,32 @@ func (s *Store) persistBatch(session string, st *sessionState, batch appendBatch
 	}
 	syncErr := s.syncfs()
 	mirrorErr := s.publishBatch(session, st, batch)
-	if st.damaged {
-		return st.seq, &AppendError{Err: errors.Join(syncErr, mirrorErr)}
-	}
 	return batch.seq, errors.Join(syncErr, mirrorErr)
+}
+
+func (s *Store) publishBatch(session string, st *sessionState, batch appendBatch) error {
+	recs := batch.recs
+	if st.unmirrored != 0 {
+		file, err := os.Open(s.journalPath(session))
+		if err != nil {
+			return err
+		}
+		defer func() { _ = file.Close() }()
+		cursor := replayCursor{session: session, seq: 1, prevHash: genesisPrev, collectFrom: st.unmirrored}
+		if err := replayFile(file, math.MaxInt64, &cursor); err != nil {
+			return err
+		}
+		if cursor.seq-1 != batch.seq || cursor.prevHash != batch.hash {
+			return errors.New("journal: journal changed during mirror retry")
+		}
+		recs = cursor.records
+	}
+	if err := mirrorAppend(s.mirror, session, recs, batch.seq); err != nil {
+		st.unmirrored = recs[0].seq
+		return err
+	}
+	st.unmirrored = 0
+	return nil
 }
 
 func (s *Store) readFailedAppend(session string, st *sessionState) error {
@@ -617,15 +639,21 @@ func (s *Store) Status(session string) (SessionHead, error) {
 	l := s.lockFor(session)
 	l.Lock()
 	defer l.Unlock()
-	if err := s.publishAndLoad([]string{session}); err != nil {
-		return SessionHead{}, err
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.shared {
+		if err := s.reloadIndex(); err != nil {
+			return SessionHead{}, err
+		}
 	}
-	head, known, st := s.listedHead(session, true)
-	head = s.cover(head, st)
-	if !known && head.HeadSeq == 0 && head.Status == SessionOK {
+	st := s.sessions[session]
+	if st == nil {
+		if row, ok := s.idx.sessions[session]; ok {
+			return s.mirrorHead(session, row), nil
+		}
 		return SessionHead{}, fmt.Errorf("journal: unknown session %s", session)
 	}
-	return head, nil
+	return s.freshHead(session, st), nil
 }
 
 func (s *Store) headOf(id string, st *sessionState) SessionHead {
@@ -678,23 +706,27 @@ func (s *Store) lockSessions(ids []string) func() {
 }
 
 func (s *Store) Sessions() ([]SessionHead, error) {
-	locked := s.sessionIDs()
-	unlock := s.lockSessions(locked)
+	s.mu.Lock()
+	if s.shared {
+		if err := s.reloadIndex(); err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+	}
+	ids := s.sessionIDsLocked()
+	s.mu.Unlock()
+	unlock := s.lockSessions(ids)
 	defer unlock()
-	if err := s.publishAndLoad(locked); err != nil {
-		return nil, err
-	}
-	ids, err := s.listedIDs()
-	if err != nil {
-		return nil, err
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	heads := make([]SessionHead, 0, len(ids))
 	for _, id := range ids {
-		_, held := slices.BinarySearch(locked, id)
-		head, known, st := s.listedHead(id, held)
-		head = s.cover(head, st)
-		if known || head.HeadSeq > 0 || head.Status == SessionDamaged {
-			heads = append(heads, head)
+		if st := s.sessions[id]; st != nil {
+			heads = append(heads, s.freshHead(id, st))
+			continue
+		}
+		if row, ok := s.idx.sessions[id]; ok {
+			heads = append(heads, s.mirrorHead(id, row))
 		}
 	}
 	return heads, nil
@@ -702,11 +734,37 @@ func (s *Store) Sessions() ([]SessionHead, error) {
 
 func (s *Store) freshHead(id string, st *sessionState) SessionHead {
 	if s.shared {
-		if row, ok := s.idx.sessions[id]; ok && !st.damaged {
-			return mirrorRowHead(id, row)
+		if row, ok := s.idx.sessions[id]; ok {
+			mirror := s.mirrorHead(id, row)
+			if st.damaged {
+				return SessionHead{
+					ID:         id,
+					HeadSeq:    max(st.seq, mirror.HeadSeq),
+					Status:     SessionDamaged,
+					DamagedSeq: st.damagedSeq,
+				}
+			}
+			if mirror.Status == SessionDamaged {
+				mirror.HeadSeq = max(mirror.HeadSeq, st.seq)
+				return mirror
+			}
+			if st.unmirrored != 0 && st.seq > mirror.HeadSeq {
+				return SessionHead{ID: id, HeadSeq: st.seq, Status: SessionOK}
+			}
+			return mirror
 		}
 	}
 	return s.headOf(id, st)
+}
+
+func (s *Store) mirrorHead(id string, row sessionRow) SessionHead {
+	head := mirrorRowHead(id, row)
+	if head.Status == SessionDamaged && head.DamagedSeq == 0 {
+		if seq, marked, err := readMarker(s.sessionDir(id)); err == nil && marked {
+			head.DamagedSeq = seq
+		}
+	}
+	return head
 }
 
 func mirrorRowHead(id string, row sessionRow) SessionHead {

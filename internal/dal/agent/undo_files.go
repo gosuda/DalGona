@@ -4,11 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/jsontext"
-	json "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
-	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,52 +15,27 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/config"
-	"github.com/gosuda/dalgona/internal/dal/fsutil"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 	"github.com/gosuda/dalgona/internal/dal/tool/snapshot"
 )
 
+const undoCleanupTimeout = 5 * time.Second
+
 var (
-	ErrUndoNothing         = errors.New("undo-files: no completed turn with file edits to undo")
-	ErrUndoExecRan         = errors.New("undo-files: refused because last turn ran exec")
-	ErrUndoFileDrift       = errors.New("undo-files: refused because file drifted externally")
-	ErrUndoMissingPreImage = errors.New("undo-files: refused because pre-image blob is missing or masked")
-	ErrUndoUnsafePath      = errors.New("undo-files: refused unsafe target path")
-	ErrUndoStalePreview    = errors.New("undo-files: refused because the previewed turn is no longer the latest completed turn")
-	ErrUndoTurnRequired    = errors.New("undo-files: turnId is required")
-	ErrUndoUncertainEdit   = errors.New("undo-files: refused because an edit of the last turn has no proven outcome")
-	ErrUndoUnknownMode     = errors.New("undo-files: refused because a file mode cannot be verified")
-	ErrUndoRollbackSkipped = errors.New("undo-files: rollback skipped a file")
+	ErrUndoNothing          = errors.New("undo-files: no completed turn with file edits to undo")
+	ErrUndoExecRan          = errors.New("undo-files: refused because last turn ran exec")
+	ErrUndoFileDrift        = errors.New("undo-files: refused because file drifted externally")
+	ErrUndoMissingPreImage  = errors.New("undo-files: refused because pre-image blob is missing or masked")
+	ErrUndoUnsafePath       = errors.New("undo-files: refused unsafe target path")
+	ErrUndoTurnMismatch     = errors.New("undo-files: preview turn no longer matches latest completed turn")
+	ErrUndoHistoryGap       = errors.New("undo-files: refused because turn file edit history has a gap")
+	ErrUndoUncertainOutcome = errors.New("undo-files: refused because a file edit outcome is uncertain")
 )
-
-const (
-	UndoModeUnknown    = "unknown"
-	undoCleanupTimeout = 15 * time.Second
-)
-
-type UndoDriftError struct {
-	Restored bool
-	cause    error
-}
-
-func (e *UndoDriftError) Error() string { return e.cause.Error() }
-
-func (e *UndoDriftError) Unwrap() error { return e.cause }
-
-type UndoIncompleteError struct {
-	cause error
-}
-
-func (e *UndoIncompleteError) Error() string { return e.cause.Error() }
-
-func (e *UndoIncompleteError) Unwrap() error { return e.cause }
 
 type UndoFileEntry struct {
-	Path         string
-	RestoredSHA  string
-	Mode         string
-	RestoredMode string
-	ModeFallback bool
+	Path        string
+	RestoredSHA string
+	DefaultMode bool
 }
 
 type UndoFilesResult struct {
@@ -70,12 +44,12 @@ type UndoFilesResult struct {
 }
 
 type undoTarget struct {
-	path         string
-	firstPreSHA  string
-	firstPreBlob *event.BlobRef
-	removalMode  *fs.FileMode
-	lastPostSHA  string
-	removed      bool
+	path              string
+	firstPreSHA       string
+	firstPreBlob      *event.BlobRef
+	firstPreMode      uint32
+	firstPreModeKnown bool
+	lastPostSHA       string
 }
 
 type undoPlan struct {
@@ -83,37 +57,41 @@ type undoPlan struct {
 	absPath     string
 	remove      bool
 	data        []byte
-	perm        *fs.FileMode
+	perm        fs.FileMode
+	defaultMode bool
 	restoredSHA string
-	before      liveUndoState
+	liveExisted bool
+	liveData    []byte
+	livePerm    fs.FileMode
 }
 
 type undoStart struct {
-	view   view
-	owner  uint64
-	events []event.Seqd
-	err    error
+	view  view
+	token uint64
+	err   error
 }
 
 func (t *Thread) idleView(ctx context.Context) (view, error) {
-	start, err := t.beginUndo(ctx, "")
-	return start.view, err
+	res, err := t.admitUndo(ctx, false)
+	if err != nil {
+		return view{}, err
+	}
+	return res.view, nil
 }
 
-func (t *Thread) beginUndo(ctx context.Context, turnID string) (undoStart, error) {
-	if ctx.Err() != nil {
-		return undoStart{}, context.Cause(ctx)
-	}
-	started := make(chan struct{})
-	reply := make(chan undoStart)
-	_, err := exchange(ctx, t, started, func(a *actor) {
-		select {
-		case started <- struct{}{}:
-		case <-ctx.Done():
-			return
+func (t *Thread) admitUndo(ctx context.Context, reserve bool) (undoStart, error) {
+	if !reserve {
+		res, err := ask(ctx, t, func(a *actor) undoStart { return a.beginUndo(false) })
+		if err != nil {
+			return undoStart{}, err
 		}
-		reply <- a.beginUndo(turnID)
-	})
+		return res, res.err
+	}
+	return t.admitUndoReservation(ctx)
+}
+
+func (t *Thread) admitUndoReservation(ctx context.Context) (undoStart, error) {
+	reply, err := t.dispatchUndoAdmit(ctx)
 	if err != nil {
 		return undoStart{}, err
 	}
@@ -123,11 +101,42 @@ func (t *Thread) beginUndo(ctx context.Context, turnID string) (undoStart, error
 	case <-t.stopped:
 		return undoStart{}, ErrClosed
 	}
+	return t.settleUndoAdmit(ctx, res)
+}
+
+func (t *Thread) dispatchUndoAdmit(ctx context.Context) (<-chan undoStart, error) {
+	reply := make(chan undoStart, 1)
+	fn := func(a *actor) {
+		res := a.beginUndo(true)
+		if a.t.onUndoAdmit != nil {
+			a.t.onUndoAdmit()
+		}
+		reply <- res
+	}
+	select {
+	case t.inbox <- fn:
+		return reply, nil
+	case <-t.quit:
+		return nil, ErrClosed
+	case <-t.stopped:
+		return nil, ErrClosed
+	case <-ctx.Done():
+		return nil, context.Cause(ctx)
+	}
+}
+
+func (t *Thread) settleUndoAdmit(ctx context.Context, res undoStart) (undoStart, error) {
+	if res.err != nil {
+		if ctx.Err() != nil {
+			return undoStart{}, context.Cause(ctx)
+		}
+		return undoStart{}, res.err
+	}
 	if ctx.Err() != nil {
-		t.endUndo(res.owner)
+		t.endUndo(res.token)
 		return undoStart{}, context.Cause(ctx)
 	}
-	return res, res.err
+	return res, nil
 }
 
 func (a *actor) requireIdle() error {
@@ -137,101 +146,89 @@ func (a *actor) requireIdle() error {
 	if a.damage != nil {
 		return fmt.Errorf("%w: %w", ErrDamaged, a.damage)
 	}
-	if a.busy || a.undoOwner != 0 || a.state.Status == event.StatusTurnRunning || a.state.Status == event.StatusAwaitingApproval {
+	if a.busy || a.undoing || a.state.Status == event.StatusTurnRunning || a.state.Status == event.StatusAwaitingApproval {
 		return runningError(a.t.id)
 	}
 	return nil
 }
 
-func (a *actor) beginUndo(turnID string) undoStart {
-	if a.t.undoAdmitHook != nil {
-		a.t.undoAdmitHook()
-	}
+func (a *actor) beginUndo(reserve bool) undoStart {
 	if err := a.requireIdle(); err != nil {
 		return undoStart{err: err}
 	}
-	v := a.view()
-	if turnID == "" {
-		return undoStart{view: v}
+	var token uint64
+	if reserve {
+		a.undoSeq++
+		token = a.undoSeq
+		a.undoing = true
+		a.undoOwner = token
 	}
-	latest, turnEvents, ok := lastCompletedTurnEvents(event.ActivePath(v.records))
-	if !ok || turnID != latest {
-		return undoStart{err: ErrUndoStalePreview}
-	}
-	a.undoSeq++
-	a.undoOwner = a.undoSeq
-	return undoStart{view: v, owner: a.undoOwner, events: turnEvents}
+	return undoStart{view: a.view(), token: token}
 }
 
-func (a *actor) endUndo(owner uint64) {
-	if a.undoOwner == owner {
-		a.undoOwner = 0
-	}
-}
-
-func (t *Thread) endUndo(owner uint64) {
-	if owner == 0 {
+func (t *Thread) endUndo(token uint64) {
+	if token == 0 {
 		return
 	}
-	done := make(chan struct{})
-	select {
-	case t.inbox <- func(a *actor) {
-		a.endUndo(owner)
-		close(done)
-	}:
-		select {
-		case <-done:
-		case <-t.stopped:
+	_, err := ask(context.Background(), t, func(a *actor) struct{} {
+		if a.undoOwner == token {
+			a.undoOwner = 0
+			a.undoing = false
 		}
-	case <-t.quit:
-	case <-t.stopped:
+		return struct{}{}
+	})
+	if err != nil {
+		t.host.log.Debug("agent: clear undo reservation after close", "thread", t.id)
 	}
 }
 
-func (t *Thread) UndoFiles(ctx context.Context, turnID string) (UndoFilesResult, error) {
-	if strings.TrimSpace(turnID) == "" {
-		return UndoFilesResult{}, ErrUndoTurnRequired
-	}
-	start, err := t.beginUndo(ctx, turnID)
+func (t *Thread) UndoFiles(ctx context.Context, expectedTurnID string, dryRun bool) (UndoFilesResult, error) {
+	res, err := t.admitUndo(ctx, !dryRun)
 	if err != nil {
 		return UndoFilesResult{}, err
 	}
-	defer t.endUndo(start.owner)
-	plans, entries, err := t.planUndo(ctx, start.view, start.events)
+	if !dryRun {
+		defer t.endUndo(res.token)
+	}
+	turnID, turnEvents, err := resolveUndoTurn(res.view, strings.TrimSpace(expectedTurnID), dryRun)
 	if err != nil {
 		return UndoFilesResult{}, err
 	}
-	if applyErr := t.applyUndoPlans(ctx, plans); applyErr != nil {
-		return UndoFilesResult{}, applyErr
+	targets, err := collectUndoTargets(turnEvents)
+	if err != nil {
+		return UndoFilesResult{}, err
+	}
+	plans, entries, err := t.verifyUndoTargets(ctx, res.view, targets)
+	if err != nil {
+		return UndoFilesResult{}, err
+	}
+	if dryRun {
+		return UndoFilesResult{TurnID: turnID, Files: entries}, nil
+	}
+	if err = t.applyUndoPlans(ctx, plans); err != nil {
+		return UndoFilesResult{}, err
+	}
+	if rerr := t.recordUndoApplied(ctx, turnID, plans); rerr != nil {
+		t.host.log.Warn("agent: record undo provenance", "thread", t.id, "turn", turnID, "error", rerr)
 	}
 	return UndoFilesResult{TurnID: turnID, Files: entries}, nil
 }
 
-func (t *Thread) PreviewUndoFiles(ctx context.Context) (UndoFilesResult, error) {
-	v, err := t.idleView(ctx)
-	if err != nil {
-		return UndoFilesResult{}, err
+func resolveUndoTurn(v view, expected string, dryRun bool) (string, []event.Event, error) {
+	if !dryRun && expected == "" {
+		return "", nil, fmt.Errorf("%w: expectedTurnId is required", ErrUndoTurnMismatch)
 	}
-	latest, turnEvents, ok := lastCompletedTurnEvents(event.ActivePath(v.records))
+	turnID, turnEvents, ok := lastCompletedTurnEvents(event.ActivePath(v.records))
 	if !ok {
-		return UndoFilesResult{}, ErrUndoNothing
+		return "", nil, ErrUndoNothing
 	}
-	_, entries, err := t.planUndo(ctx, v, turnEvents)
-	if err != nil {
-		return UndoFilesResult{}, err
+	if expected != "" && expected != turnID {
+		return "", nil, fmt.Errorf("%w: expected %s, latest is %s", ErrUndoTurnMismatch, expected, turnID)
 	}
-	return UndoFilesResult{TurnID: latest, Files: entries}, nil
+	return turnID, turnEvents, nil
 }
 
-func (t *Thread) planUndo(ctx context.Context, v view, turnEvents []event.Seqd) ([]undoPlan, []UndoFileEntry, error) {
-	targets, err := t.collectUndoTargets(turnEvents)
-	if err != nil {
-		return nil, nil, err
-	}
-	return t.verifyUndoTargets(ctx, v, targets)
-}
-
-func lastCompletedTurnEvents(path []event.Seqd) (string, []event.Seqd, bool) {
+func lastCompletedTurnEvents(path []event.Seqd) (string, []event.Event, bool) {
 	endIdx := -1
 	turnID := ""
 	for i, p := range slices.Backward(path) {
@@ -244,103 +241,318 @@ func lastCompletedTurnEvents(path []event.Seqd) (string, []event.Seqd, bool) {
 	if endIdx < 0 {
 		return "", nil, false
 	}
+	startIdx := 0
 	for i := endIdx; i >= 0; i-- {
 		if started, ok := path[i].Event.(event.TurnStarted); ok && started.TurnID == turnID {
-			return turnID, path[i : endIdx+1], true
+			startIdx = i
+			break
 		}
 	}
-	return "", nil, false
+	out := make([]event.Event, 0, endIdx-startIdx+1)
+	for i := startIdx; i <= endIdx; i++ {
+		out = append(out, path[i].Event)
+	}
+	return turnID, out, true
 }
 
-func (t *Thread) collectUndoTargets(turnEvents []event.Seqd) ([]undoTarget, error) {
-	results := make(map[string]event.ToolCompleted)
+func collectUndoTargets(turnEvents []event.Event) ([]undoTarget, error) {
+	completions := turnCompletionsByID(turnEvents)
 	byPath := make(map[string]*undoTarget)
-	for _, item := range slices.Backward(turnEvents) {
-		switch ev := item.Event.(type) {
-		case event.ToolCompleted:
-			results[ev.CallID] = ev
-		case event.ToolStarted:
-			if err := t.recordUndoCall(byPath, ev, results[ev.CallID]); err != nil {
-				return nil, err
-			}
-			delete(results, ev.CallID)
+	for _, item := range turnEvents {
+		started, ok := item.(event.ToolStarted)
+		if !ok {
+			continue
+		}
+		if started.Class == "exec" {
+			return nil, ErrUndoExecRan
+		}
+		if err := foldCallFileChanges(byPath, started, completions); err != nil {
+			return nil, err
 		}
 	}
-	if len(byPath) == 0 {
+	targets := sortedUndoTargets(byPath)
+	if len(targets) == 0 {
 		return nil, ErrUndoNothing
 	}
-	return sortedUndoTargets(byPath), nil
+	return targets, nil
 }
 
-func (t *Thread) recordUndoCall(byPath map[string]*undoTarget, started event.ToolStarted, result event.ToolCompleted) error {
-	if started.Class == "exec" {
-		return ErrUndoExecRan
+func turnCompletionsByID(turnEvents []event.Event) map[string]event.ToolCompleted {
+	out := make(map[string]event.ToolCompleted)
+	for _, item := range turnEvents {
+		if done, ok := item.(event.ToolCompleted); ok {
+			out[done.CallID] = done
+		}
 	}
-	if result.OK {
-		return t.prependFileChanges(byPath, started.Files)
+	return out
+}
+
+type parsedCommitMeta struct {
+	commit     tool.CommitState
+	pathStates map[string]string
+}
+
+func parseCommitMeta(raw jsontext.Value) (parsedCommitMeta, bool) { //nolint:cyclop,gocognit // streaming JSON member validation is one state machine
+	if len(raw) == 0 {
+		return parsedCommitMeta{}, false
 	}
-	if len(started.Files) == 0 || installedNothing(result.Meta) {
+	decoder := jsontext.NewDecoder(bytes.NewReader(raw))
+	if decoder.PeekKind() != jsontext.KindBeginObject {
+		return parsedCommitMeta{}, false
+	}
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != jsontext.KindBeginObject {
+		return parsedCommitMeta{}, false
+	}
+	var meta parsedCommitMeta
+	found := false
+	for decoder.PeekKind() != jsontext.KindEndObject {
+		member, err := decoder.ReadToken()
+		if err != nil {
+			return parsedCommitMeta{}, false
+		}
+		if member.String() != "hashline" {
+			if decoder.SkipValue() != nil {
+				return parsedCommitMeta{}, false
+			}
+			continue
+		}
+		if !decodeHashlineCommitMeta(decoder, &meta) {
+			return parsedCommitMeta{}, false
+		}
+		found = true
+	}
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != jsontext.KindEndObject || !found {
+		return parsedCommitMeta{}, false
+	}
+	if _, err := decoder.ReadToken(); !errors.Is(err, io.EOF) {
+		return parsedCommitMeta{}, false
+	}
+	return meta, true
+}
+
+func decodeHashlineCommitMeta(decoder *jsontext.Decoder, meta *parsedCommitMeta) bool { //nolint:cyclop,gocognit // streaming JSON member validation is one state machine
+	if decoder.PeekKind() != jsontext.KindBeginObject {
+		return false
+	}
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != jsontext.KindBeginObject {
+		return false
+	}
+	states := make(map[string]string)
+	for decoder.PeekKind() != jsontext.KindEndObject {
+		member, err := decoder.ReadToken()
+		if err != nil {
+			return false
+		}
+		switch member.String() {
+		case "commit_state":
+			commit, ok := readJSONString(decoder)
+			if !ok {
+				return false
+			}
+			meta.commit = tool.CommitState(commit)
+		case "path_states":
+			if !decodePathStates(decoder, states) {
+				return false
+			}
+		default:
+			if decoder.SkipValue() != nil {
+				return false
+			}
+		}
+	}
+	token, err := decoder.ReadToken()
+	if err != nil || token.Kind() != jsontext.KindEndObject {
+		return false
+	}
+	meta.pathStates = states
+	return true
+}
+
+func decodePathStates(decoder *jsontext.Decoder, states map[string]string) bool {
+	if decoder.PeekKind() == jsontext.KindNull {
+		_, err := decoder.ReadToken()
+		return err == nil
+	}
+	if decoder.PeekKind() != jsontext.KindBeginArray {
+		return false
+	}
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != jsontext.KindBeginArray {
+		return false
+	}
+	for decoder.PeekKind() != jsontext.KindEndArray {
+		path, state, ok := decodePathState(decoder)
+		if !ok {
+			return false
+		}
+		states[path] = state
+	}
+	token, err := decoder.ReadToken()
+	return err == nil && token.Kind() == jsontext.KindEndArray
+}
+
+func decodePathState(decoder *jsontext.Decoder) (string, string, bool) { //nolint:cyclop,gocognit // streaming JSON object validation is one state machine
+	if decoder.PeekKind() != jsontext.KindBeginObject {
+		return "", "", false
+	}
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != jsontext.KindBeginObject {
+		return "", "", false
+	}
+	var path, state string
+	for decoder.PeekKind() != jsontext.KindEndObject {
+		member, err := decoder.ReadToken()
+		if err != nil {
+			return "", "", false
+		}
+		switch member.String() {
+		case "path":
+			value, ok := readJSONString(decoder)
+			if !ok {
+				return "", "", false
+			}
+			path = value
+		case "state":
+			value, ok := readJSONString(decoder)
+			if !ok {
+				return "", "", false
+			}
+			state = value
+		default:
+			if decoder.SkipValue() != nil {
+				return "", "", false
+			}
+		}
+	}
+	token, err := decoder.ReadToken()
+	if err != nil || token.Kind() != jsontext.KindEndObject {
+		return "", "", false
+	}
+	return path, state, true
+}
+
+func readJSONString(decoder *jsontext.Decoder) (string, bool) {
+	token, err := decoder.ReadToken()
+	if err != nil || token.Kind() != jsontext.KindString {
+		return "", false
+	}
+	return token.String(), true
+}
+
+func foldCallFileChanges(byPath map[string]*undoTarget, started event.ToolStarted, completions map[string]event.ToolCompleted) error {
+	done, hasDone := completions[started.CallID]
+	if !hasDone {
+		if len(started.Files) > 0 || started.Class == "edit" {
+			return fmt.Errorf("%w: %s has no completion", ErrUndoUncertainOutcome, started.CallID)
+		}
 		return nil
 	}
-	return fmt.Errorf("%w: %s", ErrUndoUncertainEdit, started.Files[0].Path)
+	if len(started.Files) == 0 {
+		return verifyEmptyEditCall(started, done)
+	}
+	if done.OK {
+		return applyChainChanges(byPath, started.Files)
+	}
+	return foldFailedEditCall(byPath, started, done)
 }
 
-func installedNothing(meta jsontext.Value) bool {
-	var record struct {
-		Hashline struct {
-			CommitState tool.CommitState `json:"commit_state"`
-			PathStates  []struct {
-				Path  string `json:"path"`
-				State string `json:"state"`
-			} `json:"path_states"`
-		} `json:"hashline"`
+func verifyEmptyEditCall(started event.ToolStarted, done event.ToolCompleted) error {
+	if done.OK || started.Class != "edit" {
+		return nil
 	}
-	if err := json.Unmarshal(meta, &record); err != nil {
-		return false
+	meta, ok := parseCommitMeta(done.Meta)
+	if ok && meta.commit == tool.CommitNone {
+		return nil
 	}
-	state := record.Hashline.CommitState
-	if state != tool.CommitNone && state != tool.CommitRestored {
-		return false
+	return fmt.Errorf("%w: %s failed without verified no-op outcome", ErrUndoUncertainOutcome, started.CallID)
+}
+
+func foldFailedEditCall(byPath map[string]*undoTarget, started event.ToolStarted, done event.ToolCompleted) error { //nolint:cyclop // commit outcomes and chain validation are one ordered decision tree
+	meta, ok := parseCommitMeta(done.Meta)
+	if !ok {
+		return fmt.Errorf("%w: %s failed without commit metadata", ErrUndoUncertainOutcome, started.CallID)
 	}
-	for _, path := range record.Hashline.PathStates {
-		if path.Path == "" || path.State != tool.PathBefore {
+	switch meta.commit {
+	case tool.CommitNone:
+		if !verifyOptionalPathStates(started.Files, meta.pathStates, tool.PathBefore) {
+			return fmt.Errorf("%w: %s reported conflicting path state", ErrUndoUncertainOutcome, started.CallID)
+		}
+		return verifyChainPredecessors(byPath, started.Files)
+	case tool.CommitRestored:
+		if !verifyRequiredPathStates(started.Files, meta.pathStates, tool.PathBefore) {
+			return fmt.Errorf("%w: %s rollback lacked verified before states", ErrUndoUncertainOutcome, started.CallID)
+		}
+		return verifyChainPredecessors(byPath, started.Files)
+	case tool.CommitComplete:
+		if !verifyRequiredPathStates(started.Files, meta.pathStates, tool.PathAfter) {
+			return fmt.Errorf("%w: %s completion lacked verified after states", ErrUndoUncertainOutcome, started.CallID)
+		}
+		return applyChainChanges(byPath, started.Files)
+	case tool.CommitPartial, tool.CommitUnknown:
+		return fmt.Errorf("%w: %s commit state %q", ErrUndoUncertainOutcome, started.CallID, meta.commit)
+	default:
+		return fmt.Errorf("%w: %s commit state %q", ErrUndoUncertainOutcome, started.CallID, meta.commit)
+	}
+}
+
+func verifyOptionalPathStates(files []event.FileChange, states map[string]string, want string) bool {
+	if len(states) == 0 {
+		return true
+	}
+	for _, fc := range files {
+		if st, ok := states[fc.Path]; ok && st != want {
 			return false
 		}
 	}
 	return true
 }
 
-func (t *Thread) prependFileChanges(byPath map[string]*undoTarget, files []event.FileChange) error {
-	for _, fc := range slices.Backward(files) {
-		later, ok := byPath[fc.Path]
-		if !ok {
-			later = &undoTarget{path: fc.Path, lastPostSHA: fc.PostSHA}
-			byPath[fc.Path] = later
-		} else if err := t.verifyUndoLink(fc, later); err != nil {
-			return err
+func verifyRequiredPathStates(files []event.FileChange, states map[string]string, want string) bool {
+	for _, fc := range files {
+		if states[fc.Path] != want {
+			return false
 		}
-		later.firstPreSHA, later.firstPreBlob = fc.PreSHA, fc.PreBlob
-		if fc.PostSHA == "" {
-			later.removed, later.removalMode = true, fc.PreMode
+	}
+	return true
+}
+
+func verifyChainPredecessors(byPath map[string]*undoTarget, files []event.FileChange) error {
+	for _, fc := range files {
+		if existing, ok := byPath[fc.Path]; ok && existing.lastPostSHA != fc.PreSHA {
+			return fmt.Errorf("%w: %s", ErrUndoHistoryGap, fc.Path)
 		}
 	}
 	return nil
 }
 
-func (t *Thread) verifyUndoLink(change event.FileChange, later *undoTarget) error {
-	if change.PostSHA != later.firstPreSHA {
-		return fmt.Errorf("%w: %s: changed between two edits of the last turn", ErrUndoFileDrift, change.Path)
+func applyChainChanges(byPath map[string]*undoTarget, files []event.FileChange) error {
+	for _, fc := range files {
+		existing, ok := byPath[fc.Path]
+		if !ok {
+			byPath[fc.Path] = &undoTarget{
+				path:              fc.Path,
+				firstPreSHA:       fc.PreSHA,
+				firstPreBlob:      fc.PreBlob,
+				firstPreMode:      fc.PreMode,
+				firstPreModeKnown: fc.PreModeKnown,
+				lastPostSHA:       fc.PostSHA,
+			}
+			continue
+		}
+		if existing.lastPostSHA != fc.PreSHA {
+			return fmt.Errorf("%w: %s", ErrUndoHistoryGap, fc.Path)
+		}
+		existing.lastPostSHA = fc.PostSHA
 	}
-	if later.firstPreSHA == "" {
-		return nil
-	}
-	_, err := t.loadVerifiedPreBlob(*later)
-	return err
+	return nil
 }
 
 func sortedUndoTargets(byPath map[string]*undoTarget) []undoTarget {
-	out := make([]undoTarget, 0, len(byPath))
-	for _, path := range slices.Sorted(maps.Keys(byPath)) {
+	paths := make([]string, 0, len(byPath))
+	for path := range byPath {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	out := make([]undoTarget, 0, len(paths))
+	for _, path := range paths {
 		out = append(out, *byPath[path])
 	}
 	return out
@@ -357,25 +569,21 @@ func (t *Thread) checkUndoBoundary(ctx context.Context, v view, targets []undoTa
 	case config.SandboxReadOnly:
 		return fmt.Errorf("%w: %s: read-only sandbox", ErrUndoUnsafePath, targets[0].path)
 	case config.SandboxWorkspaceWrite:
-		return t.checkWritableUndoRoots(v, targets)
+		roots, unmaskErr := t.host.unmaskSandboxRoots(v.state.SandboxRoots)
+		if unmaskErr != nil {
+			return fmt.Errorf("%w: restoring writable roots: %w", ErrUndoUnsafePath, unmaskErr)
+		}
+		paths := make([]string, len(targets))
+		for i, target := range targets {
+			paths[i] = target.path
+		}
+		if outside := t.host.outsideRoots(t.created.Cwd, roots, paths); len(outside) != 0 {
+			return fmt.Errorf("%w: %s: outside current writable roots", ErrUndoUnsafePath, outside[0])
+		}
+		return nil
 	default:
 		return fmt.Errorf("%w: %s: unknown sandbox mode", ErrUndoUnsafePath, targets[0].path)
 	}
-}
-
-func (t *Thread) checkWritableUndoRoots(v view, targets []undoTarget) error {
-	roots, err := t.host.unmaskSandboxRoots(v.state.SandboxRoots)
-	if err != nil {
-		return fmt.Errorf("%w: restoring writable roots: %w", ErrUndoUnsafePath, err)
-	}
-	paths := make([]string, len(targets))
-	for i, target := range targets {
-		paths[i] = target.path
-	}
-	if outside := t.host.outsideRoots(t.created.Cwd, roots, paths); len(outside) != 0 {
-		return fmt.Errorf("%w: %s: outside current writable roots", ErrUndoUnsafePath, outside[0])
-	}
-	return nil
 }
 
 func (t *Thread) verifyUndoTargets(ctx context.Context, v view, targets []undoTarget) ([]undoPlan, []UndoFileEntry, error) {
@@ -385,44 +593,24 @@ func (t *Thread) verifyUndoTargets(ctx context.Context, v view, targets []undoTa
 	plans := make([]undoPlan, 0, len(targets))
 	entries := make([]UndoFileEntry, 0, len(targets))
 	for _, target := range targets {
-		plan, err := t.verifySingleUndoTarget(ctx, target)
+		plan, skip, err := t.verifySingleUndoTarget(ctx, target)
 		if err != nil {
-			return nil, nil, t.describeDrift(ctx, targets, err)
+			return nil, nil, err
 		}
-		if plan.remove && !plan.before.existed {
+		if skip {
 			continue
 		}
 		plans = append(plans, plan)
-		entries = append(entries, plan.entry())
+		entries = append(entries, UndoFileEntry{
+			Path:        plan.relPath,
+			RestoredSHA: plan.restoredSHA,
+			DefaultMode: plan.defaultMode,
+		})
 	}
-	if len(plans) == 0 {
+	if len(entries) == 0 {
 		return nil, nil, ErrUndoNothing
 	}
 	return plans, entries, nil
-}
-
-func (t *Thread) describeDrift(ctx context.Context, targets []undoTarget, err error) error {
-	if errors.Is(err, ErrUndoUnknownMode) {
-		return &UndoDriftError{cause: err}
-	}
-	if !errors.Is(err, ErrUndoFileDrift) {
-		return err
-	}
-	return &UndoDriftError{Restored: t.alreadyRestored(ctx, targets), cause: err}
-}
-
-func (t *Thread) alreadyRestored(ctx context.Context, targets []undoTarget) bool {
-	for _, target := range targets {
-		absPath, err := resolveUndoPath(t.created.Cwd, target.path)
-		if err != nil {
-			return false
-		}
-		live, err := t.verifyLiveSHA(ctx, absPath, target.path, target.firstPreSHA)
-		if err != nil || (live.existed && target.removalMode != nil && live.perm != *target.removalMode) {
-			return false
-		}
-	}
-	return true
 }
 
 type liveUndoState struct {
@@ -431,205 +619,228 @@ type liveUndoState struct {
 	perm    fs.FileMode
 }
 
-func (t *Thread) verifySingleUndoTarget(ctx context.Context, target undoTarget) (undoPlan, error) {
+func (t *Thread) verifySingleUndoTarget(ctx context.Context, target undoTarget) (undoPlan, bool, error) {
 	absPath, err := resolveUndoPath(t.created.Cwd, target.path)
 	if err != nil {
-		return undoPlan{}, err
+		return undoPlan{}, false, err
 	}
-	live, err := t.verifyLiveSHA(ctx, absPath, target.path, target.lastPostSHA)
+	live, err := t.verifyLivePostSHA(ctx, absPath, target.path, target.lastPostSHA)
 	if err != nil {
-		return undoPlan{}, err
+		return undoPlan{}, false, err
 	}
-	plan := undoPlan{relPath: target.path, absPath: absPath, before: live, restoredSHA: target.firstPreSHA}
-	if target.firstPreSHA == "" {
-		plan.remove = true
-		return plan, nil
-	}
-	plan.data, err = t.loadVerifiedPreBlob(target)
-	if err != nil {
-		return undoPlan{}, err
-	}
-	plan.perm = &live.perm
-	if target.removed {
-		plan.perm = target.removalMode
-	}
-	return plan, nil
-}
-
-func (p undoPlan) entry() UndoFileEntry {
-	entry := UndoFileEntry{Path: p.relPath, RestoredSHA: p.restoredSHA}
-	if p.remove {
-		return entry
-	}
-	if p.perm == nil {
-		entry.Mode = UndoModeUnknown
-		entry.ModeFallback = true
-		return entry
-	}
-	entry.RestoredMode = fmt.Sprintf("%04o", fsutil.UnixMode(*p.perm))
-	entry.Mode = entry.RestoredMode
-	if p.before.existed && p.before.perm != *p.perm {
-		entry.Mode = fmt.Sprintf("%04o -> %s", fsutil.UnixMode(p.before.perm), entry.RestoredMode)
-	}
-	return entry
-}
-
-func (t *Thread) verifyLiveSHA(ctx context.Context, absPath, relPath, wantSHA string) (liveUndoState, error) {
-	info, err := t.runner.Stat(ctx, absPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		if wantSHA == "" {
-			return liveUndoState{}, nil
+	var preBytes []byte
+	if target.firstPreSHA != "" {
+		preBytes, err = t.loadVerifiedPreBlob(target)
+		if err != nil {
+			return undoPlan{}, false, err
 		}
-		return liveUndoState{}, fmt.Errorf("%w: %s: %w", ErrUndoFileDrift, relPath, err)
 	}
-	if err != nil {
-		return liveUndoState{}, fmt.Errorf("%w: stat %s: %w", ErrUndoUnknownMode, relPath, err)
+	if isVerifiedUndoNoop(target, live) {
+		return undoPlan{}, true, nil
 	}
-	if wantSHA == "" {
+	if target.firstPreSHA == "" {
+		return undoPlan{
+			relPath:     target.path,
+			absPath:     absPath,
+			remove:      true,
+			liveExisted: live.existed,
+			liveData:    live.data,
+			livePerm:    live.perm,
+		}, false, nil
+	}
+	perm, defaultMode := restoredUndoMode(target, live)
+	return undoPlan{
+		relPath:     target.path,
+		absPath:     absPath,
+		data:        preBytes,
+		perm:        perm,
+		defaultMode: defaultMode,
+		restoredSHA: target.firstPreSHA,
+		liveExisted: live.existed,
+		liveData:    live.data,
+		livePerm:    live.perm,
+	}, false, nil
+}
+
+func isVerifiedUndoNoop(target undoTarget, live liveUndoState) bool {
+	if target.firstPreSHA != target.lastPostSHA {
+		return false
+	}
+	if target.firstPreSHA == "" {
+		return !live.existed
+	}
+	if target.firstPreModeKnown && live.perm != fs.FileMode(target.firstPreMode).Perm() {
+		return false
+	}
+	return true
+}
+
+func restoredUndoMode(target undoTarget, live liveUndoState) (fs.FileMode, bool) {
+	if live.existed {
+		return live.perm, false
+	}
+	if target.firstPreModeKnown {
+		return fs.FileMode(target.firstPreMode).Perm(), false
+	}
+	return 0o644, true
+}
+
+func (t *Thread) verifyLivePostSHA(ctx context.Context, absPath, relPath, wantPostSHA string) (liveUndoState, error) { //nolint:cyclop // live file state classification is one ordered decision tree
+	if wantPostSHA == "" {
+		_, statErr := t.runner.Stat(ctx, absPath)
+		if errors.Is(statErr, fs.ErrNotExist) {
+			return liveUndoState{perm: 0o644}, nil
+		}
+		if statErr != nil {
+			return liveUndoState{}, fmt.Errorf("undo-files: stat %s: %w", relPath, statErr)
+		}
 		return liveUndoState{}, fmt.Errorf("%w: %s", ErrUndoFileDrift, relPath)
 	}
-	live, err := t.runner.ReadFile(ctx, absPath)
-	if err != nil {
-		return liveUndoState{}, fmt.Errorf("%w: %s: %w", ErrUndoFileDrift, relPath, err)
+	info, statErr := t.runner.Stat(ctx, absPath)
+	if errors.Is(statErr, fs.ErrNotExist) {
+		return liveUndoState{}, fmt.Errorf("%w: %s: %w", ErrUndoFileDrift, relPath, statErr)
 	}
-	if snapshot.Digest(live) != wantSHA {
+	if statErr != nil {
+		return liveUndoState{}, fmt.Errorf("undo-files: stat %s: %w", relPath, statErr)
+	}
+	if !info.Mode.IsRegular() {
+		return liveUndoState{}, fmt.Errorf("%w: %s is not a regular file", ErrUndoFileDrift, relPath)
+	}
+	live, readErr := t.runner.ReadFile(ctx, absPath)
+	if errors.Is(readErr, fs.ErrNotExist) {
+		return liveUndoState{}, fmt.Errorf("%w: %s: %w", ErrUndoFileDrift, relPath, readErr)
+	}
+	if readErr != nil {
+		return liveUndoState{}, fmt.Errorf("undo-files: read %s: %w", relPath, readErr)
+	}
+	if snapshot.Digest(live) != wantPostSHA {
 		return liveUndoState{}, fmt.Errorf("%w: %s", ErrUndoFileDrift, relPath)
 	}
-	return liveUndoState{data: live, existed: true, perm: info.Mode & fsutil.ModeBits}, nil
+	return liveUndoState{data: live, existed: true, perm: info.Mode.Perm()}, nil
 }
 
 func (t *Thread) loadVerifiedPreBlob(target undoTarget) ([]byte, error) {
-	ref := target.firstPreBlob
-	if ref == nil {
+	if target.firstPreBlob == nil || target.firstPreBlob.Blob != target.firstPreSHA {
 		return nil, fmt.Errorf("%w: %s", ErrUndoMissingPreImage, target.path)
 	}
-	stored, err := t.host.journal.Blob(ref.Blob)
+	preBytes, err := t.host.journal.Blob(target.firstPreBlob.Blob)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s: %w", ErrUndoMissingPreImage, target.path, err)
 	}
-	if int64(len(stored)) != ref.Bytes || snapshot.Digest(stored) != ref.Blob {
+	if int64(len(preBytes)) != target.firstPreBlob.Bytes || snapshot.Digest(preBytes) != target.firstPreSHA {
 		return nil, fmt.Errorf("%w: %s", ErrUndoMissingPreImage, target.path)
 	}
-	raw, err := t.host.unmaskStrict(string(stored))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %s", ErrUndoMissingPreImage, target.path)
-	}
-	if ref.Blob == target.firstPreSHA && raw == string(stored) {
-		return stored, nil
-	}
-	original := []byte(raw)
-	if snapshot.Digest(original) != target.firstPreSHA {
-		return nil, fmt.Errorf("%w: %s", ErrUndoMissingPreImage, target.path)
-	}
-	return original, nil
-}
-
-func requireUndoModes(plans []undoPlan) error {
-	for _, plan := range plans {
-		if !plan.remove && plan.perm == nil {
-			return fmt.Errorf("%w: %s: the journal holds no mode for it", ErrUndoUnknownMode, plan.relPath)
-		}
-	}
-	return nil
-}
-
-func (p undoPlan) after() liveUndoState {
-	if p.remove {
-		return liveUndoState{}
-	}
-	return liveUndoState{data: p.data, existed: true, perm: *p.perm}
-}
-
-func (s liveUndoState) equal(other liveUndoState) bool {
-	return s.existed == other.existed && s.perm == other.perm && bytes.Equal(s.data, other.data)
-}
-
-func (s liveUndoState) verb() string {
-	if s.existed {
-		return "write"
-	}
-	return "remove"
-}
-
-func (t *Thread) readUndoState(ctx context.Context, absPath string) (liveUndoState, error) {
-	info, err := t.runner.Stat(ctx, absPath)
-	if errors.Is(err, fs.ErrNotExist) {
-		return liveUndoState{}, nil
-	}
-	if err != nil {
-		return liveUndoState{}, err
-	}
-	data, err := t.runner.ReadFile(ctx, absPath)
-	if err != nil {
-		return liveUndoState{}, err
-	}
-	return liveUndoState{data: data, existed: true, perm: info.Mode & fsutil.ModeBits}, nil
-}
-
-func (t *Thread) putUndoState(ctx context.Context, absPath string, state liveUndoState) error {
-	if state.existed {
-		return t.runner.WriteFile(ctx, absPath, state.data, state.perm)
-	}
-	return t.runner.Remove(ctx, absPath)
+	return preBytes, nil
 }
 
 func (t *Thread) applyUndoPlans(ctx context.Context, plans []undoPlan) error {
-	if err := requireUndoModes(plans); err != nil {
-		return err
-	}
-	for i, plan := range plans {
-		if err := t.requireUnchanged(ctx, plan); err != nil {
-			return t.abortUndo(ctx, err, plans[:i])
-		}
-		after := plan.after()
-		if err := t.putUndoState(ctx, plan.absPath, after); err != nil {
-			return t.abortUndo(ctx, fmt.Errorf("undo-files: %s %s: %w", after.verb(), plan.relPath, err), plans[:i+1])
+	applied := make([]undoPlan, 0, len(plans))
+	for _, plan := range plans {
+		if err := t.applySingleUndoPlan(ctx, plan); err != nil {
+			recErr := t.reconcileFailedUndo(ctx, plan, applied)
+			return errors.Join(err, recErr)
 		}
 		t.snapshots.Invalidate(plan.relPath)
+		applied = append(applied, plan)
 	}
 	return nil
 }
 
-func (t *Thread) requireUnchanged(ctx context.Context, plan undoPlan) error {
-	now, err := t.readUndoState(ctx, plan.absPath)
-	if err != nil {
-		return fmt.Errorf("undo-files: read %s: %w", plan.relPath, err)
+func (t *Thread) applySingleUndoPlan(ctx context.Context, plan undoPlan) error {
+	if plan.remove {
+		if err := t.runner.Remove(ctx, plan.absPath); err != nil {
+			return fmt.Errorf("undo-files: remove %s: %w", plan.relPath, err)
+		}
+		return nil
 	}
-	if !now.equal(plan.before) {
-		return fmt.Errorf("%w: %s", ErrUndoFileDrift, plan.relPath)
+	if err := t.runner.WriteFile(ctx, plan.absPath, plan.data, plan.perm); err != nil {
+		return fmt.Errorf("undo-files: write %s: %w", plan.relPath, err)
 	}
 	return nil
 }
 
-func (t *Thread) abortUndo(ctx context.Context, cause error, attempted []undoPlan) error {
-	cleanupCtx := context.WithoutCancel(ctx)
-	errs := []error{cause}
-	for _, plan := range slices.Backward(attempted) {
-		if err := t.rollbackUndoPlan(cleanupCtx, plan); err != nil {
+type observedDiskFile struct {
+	present bool
+	absent  bool
+	data    []byte
+	perm    fs.FileMode
+	err     error
+}
+
+func (t *Thread) observeUndoDiskFile(ctx context.Context, path string) observedDiskFile {
+	info, statErr := t.runner.Stat(ctx, path)
+	if errors.Is(statErr, fs.ErrNotExist) {
+		return observedDiskFile{absent: true}
+	}
+	if statErr != nil {
+		return observedDiskFile{err: statErr}
+	}
+	if !info.Mode.IsRegular() {
+		return observedDiskFile{err: errors.New("not a regular file")}
+	}
+	data, readErr := t.runner.ReadFile(ctx, path)
+	if errors.Is(readErr, fs.ErrNotExist) {
+		return observedDiskFile{absent: true}
+	}
+	if readErr != nil {
+		return observedDiskFile{err: readErr}
+	}
+	return observedDiskFile{present: true, data: data, perm: info.Mode.Perm()}
+}
+
+func (t *Thread) reconcileFailedUndo(ctx context.Context, failed undoPlan, applied []undoPlan) error {
+	cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), undoCleanupTimeout)
+	defer cancel()
+	var errs []error
+	if err := t.reconcileOneUndoPlan(cleanCtx, failed); err != nil {
+		errs = append(errs, err)
+	}
+	for _, prev := range slices.Backward(applied) {
+		if err := t.reconcileOneUndoPlan(cleanCtx, prev); err != nil {
 			errs = append(errs, err)
 		}
-		t.snapshots.Invalidate(plan.relPath)
 	}
-	if len(errs) == 1 {
-		return cause
-	}
-	return &UndoIncompleteError{cause: errors.Join(errs...)}
+	return errors.Join(errs...)
 }
 
-func (t *Thread) rollbackUndoPlan(ctx context.Context, plan undoPlan) error {
-	ctx, cancel := context.WithTimeout(ctx, undoCleanupTimeout)
-	defer cancel()
-	now, err := t.readUndoState(ctx, plan.absPath)
-	switch {
-	case err != nil:
-		return fmt.Errorf("%w: %s: %w", ErrUndoRollbackSkipped, plan.relPath, err)
-	case now.equal(plan.before):
-		return nil
-	case !now.equal(plan.after()):
-		return fmt.Errorf("%w: %s: it changed during undo", ErrUndoRollbackSkipped, plan.relPath)
+func (t *Thread) reconcileOneUndoPlan(ctx context.Context, plan undoPlan) error {
+	t.snapshots.Invalidate(plan.relPath)
+	obs := t.observeUndoDiskFile(ctx, plan.absPath)
+	if obs.err != nil {
+		return fmt.Errorf("undo-files: unresolved path %s: %w", plan.relPath, obs.err)
 	}
-	if restoreErr := t.putUndoState(ctx, plan.absPath, plan.before); restoreErr != nil {
-		return fmt.Errorf("undo-files: rollback %s %s: %w", plan.before.verb(), plan.relPath, restoreErr)
+	if matchesPreUndoState(obs, plan) {
+		return nil
+	}
+	if matchesUndoInstalledState(obs, plan) {
+		return t.compensateUndoPlan(ctx, plan)
+	}
+	return fmt.Errorf("undo-files: unresolved path %s: concurrent modification preserved", plan.relPath)
+}
+
+func matchesPreUndoState(obs observedDiskFile, plan undoPlan) bool {
+	if !plan.liveExisted {
+		return obs.absent
+	}
+	return obs.present && snapshot.Digest(obs.data) == snapshot.Digest(plan.liveData) && obs.perm == plan.livePerm
+}
+
+func matchesUndoInstalledState(obs observedDiskFile, plan undoPlan) bool {
+	if plan.remove {
+		return obs.absent
+	}
+	return obs.present && snapshot.Digest(obs.data) == snapshot.Digest(plan.data)
+}
+
+func (t *Thread) compensateUndoPlan(ctx context.Context, plan undoPlan) error {
+	if !plan.liveExisted {
+		if err := t.runner.Remove(ctx, plan.absPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("undo-files: rollback remove %s: %w", plan.relPath, err)
+		}
+		return nil
+	}
+	if err := t.runner.WriteFile(ctx, plan.absPath, plan.liveData, plan.livePerm); err != nil {
+		return fmt.Errorf("undo-files: rollback write %s: %w", plan.relPath, err)
 	}
 	return nil
 }

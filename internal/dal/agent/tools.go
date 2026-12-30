@@ -37,20 +37,24 @@ const (
 var instructionsPath = regexp.MustCompile(`<instructions path="([^"]*)">`)
 
 type prepared struct {
-	call        event.ToolCall
-	tool        tool.Tool
-	class       tool.Class
-	args        jsontext.Value
-	repairs     int
-	plan        *tool.Plan
-	files       []event.FileChange
-	verdict     verdict
-	evidence    snapshot.Evidence
-	invocation  string
-	claim       *invocationClaim
-	execID      string
-	execOutput  *outputTee
-	loopWarning string
+	call            event.ToolCall
+	tool            tool.Tool
+	class           tool.Class
+	args            jsontext.Value
+	repairs         int
+	plan            *tool.Plan
+	files           []event.FileChange
+	verdict         verdict
+	evidence        snapshot.Evidence
+	invocation      string
+	claim           *invocationClaim
+	execID          string
+	execOutput      *outputTee
+	loopWarning     string
+	startSeq        uint64
+	startHash       string
+	receiptCount    int
+	receiptRecorded bool
 }
 
 func (p *prepared) processID() string {
@@ -375,14 +379,7 @@ func (w *worker) admit(ctx context.Context, p *prepared, requestID string) (*pre
 		})
 	}
 	if !v.allow {
-		p.discardPlan()
-		output, maskErr := w.t.host.mask(v.reason)
-		if maskErr != nil {
-			return nil, maskErr
-		}
-		completed := event.ToolCompleted{CallID: p.call.ID, Output: output, Recovered: "none", Meta: refusalMeta(p.tool, declineOutcome(v))}
-		_, err = w.t.appendEvents(context.WithoutCancel(ctx), completed)
-		return nil, err
+		return nil, w.appendGateRefusal(ctx, p, requestID, v)
 	}
 	p.verdict = v
 	if err := w.start(ctx, p); err != nil {
@@ -390,6 +387,25 @@ func (w *worker) admit(ctx context.Context, p *prepared, requestID string) (*pre
 		return nil, err
 	}
 	return p, nil
+}
+
+func (w *worker) appendGateRefusal(ctx context.Context, p *prepared, requestID string, v verdict) error {
+	var planned []tool.FileChange
+	if p.plan != nil {
+		planned = append([]tool.FileChange(nil), p.plan.Files...)
+	}
+	p.discardPlan()
+	output, maskErr := w.t.host.mask(v.reason)
+	if maskErr != nil {
+		return maskErr
+	}
+	completed := event.ToolCompleted{CallID: p.call.ID, Output: output, Recovered: "none", Meta: refusalMeta(p.tool, declineOutcome(v))}
+	records := []event.Event{completed}
+	if p.class == tool.ClassEdit && !p.receiptRecorded {
+		records = []event.Event{w.buildDeclinedEditEvent(p, requestID, planned), completed}
+	}
+	_, err := w.t.appendEvents(context.WithoutCancel(ctx), records...)
+	return err
 }
 
 func (w *worker) gateCall(ctx context.Context, p *prepared, requestID string) (gateCall, error) {
@@ -570,8 +586,13 @@ func (w *worker) start(ctx context.Context, p *prepared) error {
 	if invocation.Identity != "" {
 		records = append(records, invocation)
 	}
-	if _, err = w.t.appendEvents(ctx, records...); err != nil {
+	head, hashes, err := w.t.appendEventsWithHashes(ctx, records...)
+	if err != nil {
 		return err
+	}
+	p.startSeq = head - uint64(len(records)) + 1
+	if len(hashes) > 0 {
+		p.startHash = hashes[0]
 	}
 	p.files = started.Files
 	p.invocation = invocation.Identity
@@ -617,7 +638,10 @@ func askedQuestions(p *prepared) int {
 }
 
 func (w *worker) startedFileChange(file tool.FileChange) (event.FileChange, error) {
-	change := event.FileChange{Path: file.Path, PreSHA: file.PreSHA, PostSHA: file.PostSHA, PreMode: file.PreMode}
+	change := event.FileChange{Path: file.Path, PreSHA: file.PreSHA, PostSHA: file.PostSHA, PreMode: uint32(file.PreMode.Perm()), PreModeKnown: file.PreModeKnown}
+	if w.t.host.IsProvenanceExcluded(w.t.created.Cwd, file.Path) {
+		return change, nil
+	}
 	if file.PreSHA != "" {
 		ref, err := w.t.host.maskedBlob(file.Pre)
 		if err != nil {
@@ -858,6 +882,7 @@ func (w *worker) envFor(ctx context.Context, p *prepared) (tool.Env, error) {
 		p.evidence = evidence
 	}
 	env.Evidence = p.evidence
+	w.attachProvenanceEnv(&env, p)
 	return env, nil
 }
 
