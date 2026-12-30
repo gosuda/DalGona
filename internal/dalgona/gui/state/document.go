@@ -47,6 +47,22 @@ func (s *replicaState) view(item string) *DocumentReplica {
 	}
 }
 
+func (ep *endpointState) hasThread(thread string) bool {
+	if ep == nil || thread == "" {
+		return false
+	}
+	_, ok := ep.threads[thread]
+	return ok
+}
+
+func (ep *endpointState) releaseDocuments(thread string) {
+	for key := range ep.documents {
+		if key.thread == thread {
+			delete(ep.documents, key)
+		}
+	}
+}
+
 func (ep *endpointState) replica(thread, item string) *replicaState {
 	if ep.documents == nil {
 		ep.documents = map[documentKey]*replicaState{}
@@ -98,7 +114,7 @@ func (m *machine) touchDocument(ep *endpointState, thread string) {
 }
 
 func (m *machine) applyDocumentPatch(ep *endpointState, patch rpc.DocumentPatch) {
-	if !validDocumentHeader(patch.SchemaVersion, patch.DialectRevision, patch.Generation, patch.ItemID) {
+	if !ep.hasThread(patch.ThreadID) || !validDocumentHeader(patch.SchemaVersion, patch.DialectRevision, patch.Generation, patch.ItemID) {
 		return
 	}
 	st := ep.replica(patch.ThreadID, patch.ItemID)
@@ -120,7 +136,7 @@ func (m *machine) applyDocumentPatch(ep *endpointState, patch rpc.DocumentPatch)
 }
 
 func (m *machine) applyDocumentSnapshot(ep *endpointState, snap rpc.DocumentSnapshot) {
-	if !validDocumentHeader(snap.SchemaVersion, snap.DialectRevision, snap.Generation, snap.ItemID) {
+	if !ep.hasThread(snap.ThreadID) || !validDocumentHeader(snap.SchemaVersion, snap.DialectRevision, snap.Generation, snap.ItemID) {
 		return
 	}
 	st := ep.replica(snap.ThreadID, snap.ItemID)
@@ -135,6 +151,9 @@ func (m *machine) applyDocumentSnapshot(ep *endpointState, snap rpc.DocumentSnap
 }
 
 func (m *machine) applyDocumentFragment(ep *endpointState, frag rpc.DocumentFragment) {
+	if !ep.hasThread(frag.ThreadID) {
+		return
+	}
 	st := ep.replica(frag.ThreadID, frag.ItemID)
 	if st.threadID == "" {
 		st.threadID = frag.ThreadID
@@ -166,7 +185,7 @@ func (m *machine) applyDocumentRecord(ep *endpointState, method string, payload 
 }
 
 func (m *machine) requestDocument(ep *endpointState, thread, item string) {
-	if !ep.live || thread == "" || item == "" {
+	if !ep.live || !ep.hasThread(thread) || item == "" {
 		return
 	}
 	st := ep.replica(thread, item)
@@ -191,7 +210,7 @@ type documentCall struct {
 
 func (c documentCall) resume(m *machine, r resultMsg) {
 	ep, ok := m.endpoints[c.link.Endpoint]
-	if !ok || !ep.live || !ep.connectedOn(c.link) {
+	if !ok || !ep.live || !ep.connectedOn(c.link) || !ep.hasThread(c.thread) {
 		if ok {
 			c.stopStale(ep)
 		}

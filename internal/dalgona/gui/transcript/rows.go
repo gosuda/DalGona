@@ -630,6 +630,10 @@ func (r *row) replicaRequestEligible() bool {
 
 func (t *Transcript) refreshReplicaRequest(p *pane, r *row, fp string) {
 	if r.replicaFor == "" {
+		if !r.entry.Live() && !r.entry.Item.Provisional && !r.replica.Final {
+			t.fetchReplicaIfStale(p, r, fp)
+			return
+		}
 		r.replicaFor = fp
 		return
 	}

@@ -214,10 +214,79 @@ func TestDocumentSnapshotPagingDoesNotDisturbLiveFragments(t *testing.T) {
 	call := documentCall{link: ep.link, thread: docParentThread, item: docItem}
 	snapshotFirst := fragment(rpc.MethodDocumentSnapshot, "snapshot:1", 0, snapshotPayload)
 	call.resumeFragment(m, ep, st, &snapshotFirst)
-	m.applyDocumentFragment(ep, fragment(rpc.MethodDocumentPatch, "patch:1", 0, patchPayload))
-	m.applyDocumentFragment(ep, fragment(rpc.MethodDocumentPatch, "patch:1", 1, patchPayload))
+	m.applyDocumentFragment(ep, fragment(rpc.MethodDocumentPatch, "item-1:1", 0, patchPayload))
+	m.applyDocumentFragment(ep, fragment(rpc.MethodDocumentPatch, "item-1:1", 1, patchPayload))
 	expectSealed(t, ep, docParentThread, 1, []string{"live!!"})
 	snapshotSecond := fragment(rpc.MethodDocumentSnapshot, "snapshot:1", 1, snapshotPayload)
 	call.resumeFragment(m, ep, st, &snapshotSecond)
 	expectSealed(t, ep, docParentThread, 2, []string{"snaped"})
+}
+
+func TestClosingThreadSubscriptionDiscardsReplicasAndBlocksLateUpdates(t *testing.T) {
+	m, ep := docMachine(t)
+	parentKey := ThreadKey{Endpoint: ep.id, Thread: docParentThread}
+	window := WindowID("w1")
+	ep.threads[docParentThread].interest = map[WindowID]int{window: 1}
+	m.windows[window] = []ThreadKey{parentKey}
+
+	m.applyDocumentSnapshot(ep, docSnapshot(docParentThread, 2, 6, "part!!"))
+	m.applyDocumentSnapshot(ep, docSnapshot(docForkThread, 1, 6, "fork!!"))
+
+	snapshotPayload, err := rpc.Marshal(docSnapshot(docParentThread, 3, 6, "paged!"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mid := len(snapshotPayload) / 2
+	st := ep.replica(docParentThread, docItem)
+	st.fetching = true
+	_, err = st.snapshotFrags.Add(rpc.DocumentFragment{
+		SchemaVersion: rpc.DocumentSchemaVersion, ThreadID: docParentThread, ItemID: docItem, Generation: docItem,
+		DialectRevision: marksani.DialectRevision, Transaction: "item-1:3", Method: rpc.MethodDocumentSnapshot,
+		Index: 0, Count: 2, Total: len(snapshotPayload), Payload: snapshotPayload[:mid],
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	CloseView{Window: window, Thread: parentKey}.apply(m)
+	_ = m.takeEffects()
+
+	if view := ep.documentViews(docParentThread)[docItem]; view != nil {
+		t.Fatalf("closed thread retained replica view: %+v", view)
+	}
+	if _, exists := ep.documents[documentKey{thread: docParentThread, item: docItem}]; exists {
+		t.Fatal("closed thread retained document state entry")
+	}
+
+	lateRaw, err := rpc.Marshal(docSnapshot(docParentThread, 4, 6, "stale!"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	documentCall{link: ep.link, thread: docParentThread, item: docItem}.resume(m, resultMsg{endpoint: ep.id, raw: jsontext.Value(lateRaw)})
+	m.applyDocumentPatch(ep, docPatch(docParentThread, 0, 6, "latep!", 0))
+	m.applyDocumentSnapshot(ep, docSnapshot(docParentThread, 5, 6, "lates!"))
+	m.applyDocumentFragment(ep, rpc.DocumentFragment{
+		SchemaVersion: rpc.DocumentSchemaVersion, ThreadID: docParentThread, ItemID: docItem, Generation: docItem,
+		DialectRevision: marksani.DialectRevision, Transaction: "item-1:1", Method: rpc.MethodDocumentPatch,
+		Index: 0, Count: 2, Total: len(snapshotPayload), Payload: snapshotPayload[:mid],
+	})
+	if _, exists := ep.documents[documentKey{thread: docParentThread, item: docItem}]; exists {
+		t.Fatal("unsubscribed thread accepted late document state")
+	}
+
+	ep.threads[docParentThread] = &threadState{key: parentKey, interest: map[WindowID]int{window: 1}}
+	FetchDocument{Thread: parentKey, Item: docItem}.apply(m)
+	effects := m.takeEffects()
+	if len(effects) != 1 {
+		t.Fatalf("reopened thread effects = %d, want 1 snapshot fetch", len(effects))
+	}
+	finalSnap := docSnapshot(docParentThread, 6, 6, "full!!")
+	finalSnap.Final = true
+	finalRaw, err := rpc.Marshal(finalSnap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	documentCall{link: ep.link, thread: docParentThread, item: docItem}.resume(m, resultMsg{endpoint: ep.id, raw: jsontext.Value(finalRaw)})
+	expectSealed(t, ep, docParentThread, 6, []string{"full!!"})
+	expectSealed(t, ep, docForkThread, 1, []string{"fork!!"})
 }

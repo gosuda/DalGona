@@ -340,6 +340,7 @@ func (c leaseCall) resume(m *machine, r resultMsg) {
 func (m *machine) release(ep *endpointState, ts *threadState) {
 	delete(ep.threads, ts.key.Thread)
 	delete(ep.statuses, ts.key.Thread)
+	ep.releaseDocuments(ts.key.Thread)
 	delete(m.cache, ts.key)
 	m.releaseRequests(ep, ts)
 	if ep.live && ts.proj != nil && ts.proj.stream == ep.stream {

@@ -43,6 +43,7 @@ type docState struct {
 	printed       map[string]struct{}
 	blocks        []marksani.Block
 	tail          []marksani.Block
+	snapshotFrag  *fragState
 	fetchAttempts int
 	turnID        string
 	fallback      string
@@ -145,6 +146,9 @@ func (m *model) applyDocumentFragmentNotification(params jsontext.Value) (tea.Cm
 	fragment, err := rpc.DecodeDocumentFragment(params)
 	if err != nil {
 		return nil, err
+	}
+	if m.thread.id != "" && fragment.ThreadID != m.thread.id {
+		return nil, nil
 	}
 	outcome := m.receiveFragmentNotification(fragment)
 	return m.applyFragmentOutcome(outcome), nil
@@ -436,6 +440,7 @@ func (m *model) resetDocForTurn(doc *docState, turnID string) {
 	doc.final = false
 	doc.finalHandled = false
 	doc.started = false
+	doc.snapshotFrag = nil
 	doc.fetchFailed = false
 	doc.fetchAttempts = 0
 	doc.fallback = ""
@@ -585,6 +590,7 @@ func (m *model) docFetchFailed(doc *docState) tea.Cmd {
 
 func (m *model) finishDocFetch(doc *docState, success bool) tea.Cmd {
 	doc.fetching = false
+	doc.snapshotFrag = nil
 	if len(m.live.docJobs) > 0 {
 		head := m.live.docJobs[0]
 		if head.threadID == doc.threadID && head.itemID == doc.itemID {
@@ -626,6 +632,7 @@ func (m *model) clearStaleDocFetch(threadID, itemID string) {
 		return
 	}
 	doc.fetching = false
+	doc.snapshotFrag = nil
 	doc.fetchCopyOnly = false
 	doc.fetchAttempts = 0
 }
@@ -778,13 +785,13 @@ func (m *model) applySnapshotResult(msg resultMsg) tea.Cmd {
 }
 
 func (m *model) applyFragmentResult(doc *docState, fragment rpc.DocumentFragment) tea.Cmd {
-	outcome := m.receiveFragmentResult(fragment)
+	outcome := m.receiveFragmentResult(doc, fragment)
 	if outcome.discard {
-		m.live.frag = nil
+		doc.snapshotFrag = nil
 		return m.docFetchFailed(doc)
 	}
 	if outcome.done {
-		m.live.frag = nil
+		doc.snapshotFrag = nil
 		return m.applyFragmentOutcome(outcome)
 	}
 	return m.snapshotCall(doc, rpc.DocumentSnapshotParams{
@@ -794,48 +801,49 @@ func (m *model) applyFragmentResult(doc *docState, fragment rpc.DocumentFragment
 }
 
 func (m *model) receiveFragmentNotification(fragment rpc.DocumentFragment) fragOutcome {
-	return m.receiveFragmentMode(fragment, false)
+	return m.receiveFragment(&m.live.frag, fragment, false)
 }
 
-func (m *model) receiveFragmentResult(fragment rpc.DocumentFragment) fragOutcome {
-	return m.receiveFragmentMode(fragment, true)
+func (m *model) receiveFragmentResult(doc *docState, fragment rpc.DocumentFragment) fragOutcome {
+	return m.receiveFragment(&doc.snapshotFrag, fragment, true)
 }
 
-func (m *model) receiveFragmentMode(fragment rpc.DocumentFragment, viaRequest bool) fragOutcome {
+func (m *model) receiveFragment(slot **fragState, fragment rpc.DocumentFragment, viaRequest bool) fragOutcome {
 	if fragment.DialectRevision != marksani.DialectRevision || fragment.Generation != fragment.ItemID {
+		*slot = nil
 		return discardFragOutcome(fragment.ThreadID, fragment.ItemID)
 	}
-	state, outcome, ok := m.fragStateFor(fragment, viaRequest)
+	state, outcome, ok := fragStateFor(slot, fragment, viaRequest)
 	if !ok {
 		return outcome
 	}
 	if !fragmentMatches(state, fragment) {
-		m.live.frag = nil
+		*slot = nil
 		return discardFragOutcome(fragment.ThreadID, fragment.ItemID)
 	}
 	state.payload = append(state.payload, fragment.Payload...)
 	state.next++
 	if len(state.payload) > state.total {
-		m.live.frag = nil
+		*slot = nil
 		return discardFragOutcome(fragment.ThreadID, fragment.ItemID)
 	}
 	if state.next < state.count {
 		return fragOutcome{viaRequest: state.viaRequest, next: state.next, transaction: state.transaction, threadID: state.threadID, itemID: state.itemID}
 	}
 	if len(state.payload) != state.total {
-		m.live.frag = nil
+		*slot = nil
 		return discardFragOutcome(fragment.ThreadID, fragment.ItemID)
 	}
-	m.live.frag = nil
+	*slot = nil
 	payload := state.payload
 	return fragOutcome{done: true, viaRequest: state.viaRequest, method: state.method, payload: payload, threadID: state.threadID, itemID: state.itemID}
 }
 
-func (m *model) fragStateFor(fragment rpc.DocumentFragment, viaRequest bool) (*fragState, fragOutcome, bool) {
-	state := m.live.frag
+func fragStateFor(slot **fragState, fragment rpc.DocumentFragment, viaRequest bool) (*fragState, fragOutcome, bool) {
+	state := *slot
 	if state != nil && state.transaction != fragment.Transaction {
 		oldThread, oldItem := state.threadID, state.itemID
-		m.live.frag = nil
+		*slot = nil
 		return nil, discardFragOutcome(oldThread, oldItem), false
 	}
 	if state == nil {
@@ -847,7 +855,7 @@ func (m *model) fragStateFor(fragment rpc.DocumentFragment, viaRequest bool) (*f
 			transaction: fragment.Transaction, method: fragment.Method, dialect: fragment.DialectRevision,
 			count: fragment.Count, total: fragment.Total, viaRequest: viaRequest,
 		}
-		m.live.frag = state
+		*slot = state
 	}
 	return state, fragOutcome{}, true
 }

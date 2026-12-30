@@ -371,3 +371,80 @@ func batchMessages(t *testing.T, command tea.Cmd) []tea.Msg {
 	t.Helper()
 	return flatten(command)
 }
+
+func TestDocumentSnapshotPagingSurvivesInterleavedLiveFragments(t *testing.T) {
+	t.Parallel()
+	m := holdPrints(rowModel(t, 80))
+	doc := m.docFor("t1", "a1")
+	m.reserveDocumentPrint(doc)
+	doc.fetching = true
+
+	snapshot := docSnapshotWire(3, 7,
+		[]rpc.DocumentBlock{docParagraph("a1#0", 0, "snapped")}, nil)
+	snapPayload := marshalWire(t, snapshot)
+	snapMid := len(snapPayload) / 2
+	snapFrag := func(index int, part []byte) rpc.DocumentFragment {
+		return rpc.DocumentFragment{
+			SchemaVersion:   rpc.DocumentSchemaVersion,
+			ThreadID:        "t1",
+			ItemID:          "a1",
+			Generation:      "a1",
+			DialectRevision: marksani.DialectRevision,
+			Transaction:     "a1:3",
+			Method:          rpc.MethodDocumentSnapshot,
+			Index:           index,
+			Count:           2,
+			Total:           len(snapPayload),
+			Payload:         part,
+		}
+	}
+
+	patch := rpc.DocumentPatch{
+		SchemaVersion:   rpc.DocumentSchemaVersion,
+		ThreadID:        "t1",
+		ItemID:          "a1",
+		Generation:      "a1",
+		DialectRevision: marksani.DialectRevision,
+		Base:            3,
+		Revision:        4,
+		Through:         13,
+		Final:           true,
+		Sealed:          []rpc.DocumentBlock{docParagraph("a1#8", 8, "after")},
+	}
+	patchPayload := marshalWire(t, patch)
+	patchMid := len(patchPayload) / 2
+	patchFrag := func(index int, part []byte) rpc.DocumentFragment {
+		return rpc.DocumentFragment{
+			SchemaVersion:   rpc.DocumentSchemaVersion,
+			ThreadID:        "t1",
+			ItemID:          "a1",
+			Generation:      "a1",
+			DialectRevision: marksani.DialectRevision,
+			Transaction:     "a1:4",
+			Method:          rpc.MethodDocumentPatch,
+			Index:           index,
+			Count:           2,
+			Total:           len(patchPayload),
+			Payload:         part,
+		}
+	}
+
+	firstSnap := &docSnapshotReply{threadID: "t1", itemID: "a1", fragment: new(snapFrag(0, snapPayload[:snapMid]))}
+	m = rawUpdate(t, m, resultMsg{op: "docSnapshot", value: firstSnap})
+	m = rawUpdate(t, m, newNotification(rpc.MethodDocumentFragment, marshalWire(t, patchFrag(0, patchPayload[:patchMid]))))
+	secondSnap := &docSnapshotReply{threadID: "t1", itemID: "a1", fragment: new(snapFrag(1, snapPayload[snapMid:]))}
+	m = rawUpdate(t, m, resultMsg{op: "docSnapshot", value: secondSnap})
+	m = rawUpdate(t, m, newNotification(rpc.MethodDocumentFragment, marshalWire(t, patchFrag(1, patchPayload[patchMid:]))))
+
+	doc = m.docByItem("a1")
+	if doc == nil || doc.fetchAttempts != 0 || doc.revision != 4 || !doc.final {
+		t.Fatalf("interleaved snapshot+patch left doc=%+v, want revision=4 final=true fetchAttempts=0", doc)
+	}
+	joined := strings.Join(pendingRows(m), "\n")
+	if strings.Count(joined, "snapped") != 1 || strings.Count(joined, "after") != 1 {
+		t.Fatalf("expected both snapped and after once, got:\n%s", joined)
+	}
+	if strings.Index(joined, "snapped") > strings.Index(joined, "after") {
+		t.Fatalf("rows printed out of order:\n%s", joined)
+	}
+}
