@@ -152,7 +152,7 @@ No real browser or IME evidence is recorded.
 - At 52rem or narrower the sidebar MUST open as a slide-over drawer over a scrim and close on Escape, scrim tap, or thread selection. The document scrolls behind the workspace without horizontal overflow at 320px or 375px.
 - The open sidebar drawer MUST focus Close and make the workspace and skip link inert.
 - The thread drawer MUST keep at least 1rem of inline padding and place New thread and Close below the wordmark.
-- Dismissing the drawer MUST restore focus to the control that opened it. Choosing or starting a thread MUST transfer focus to the composer or transcript.
+- Dismissing the drawer MUST restore Threads focus. Choosing or starting a thread MUST transfer focus to the composer or transcript.
 - The sidebar MUST group threads by working directory (`cwd`). The sidebar MUST provide a text filter labelled `Filter sidebar threads`. Four buttons MUST be named `All`, `Waiting`, `Working` and `Done`. Each button MUST show its known count. `All` MUST count every distinct known thread once. `Waiting` MUST count only rows with state `awaitingApproval`. `Working` MUST count only rows with state `inProgress`. `Done` MUST count only rows with state `completed`. A `Ready`, `Failed` or `Stopped` row MUST count toward `All` only. A row with no classified state MUST count toward `All` only. A displayed `Failed` or `Stopped` outcome MUST NOT add a `Done` count. When `hasMore` is true the sidebar MUST show `Known threads`. The sidebar MUST NOT claim all threads are clear from partial counts. Suppose the text filter is empty and more threads can load. An empty `Waiting` filter MUST then say `No known threads waiting`. Empty `Working` and `Done` filters MUST say `No known threads working` and `No known threads done`. Only `all`, `waiting`, `working` or `done` MUST persist at `dalgona.threadFilter`. A corrupt or unavailable stored value MUST fall back to `All`. The sidebar MUST NOT persist the text filter.
 - `ThreadList` MUST keep `activeId`, `threadTurnOutcomes`, `waitingThreadIds` and `bubbledWaitingIds`. It MUST accept optional `requests`, `knownChildren`, `decisionHeads` and `onReviewRequest`. `requests` and `decisionHeads` MUST hold `ServerRequest` values. `knownChildren` MUST use the `KnownChildThreads` type from `reducer.ts`. Rows MUST derive from `projectThreads()` and `ThreadIdentity`. Callers passing only the legacy waiting sets MUST remain functional. `requests` MUST drive the waiting projection through `projectThreads`. `decisionHeads` MUST choose the actionable request for a waiting row when supplied. The first matching `requests` entry MUST be the fallback when `decisionHeads` is absent.
 - Selecting a row MUST open that thread through `onSelect`. An eligible delivered request MUST offer a separate review action. That action MUST read `Review approval` for an approval. That action MUST read `Answer question` for a question. The action MUST pass the identical received request to `onReviewRequest`. It MUST NOT call `onSelect` for that action. It MUST NOT send a grant for that action. No filter change or arrival MUST open a thread automatically.
@@ -204,7 +204,7 @@ Headings MUST use `text-wrap-style: stable` and optical tracking tokens from `DE
 The document root MUST set `font-optical-sizing: auto` and `font-synthesis-weight: none` so Pretendard Variable never faux-bolds Hangul or CJK text.
 Elapsed time, timers, costs, counts, and percentages MUST use tabular figures, including in buttons and notices.
 Uppercase captions MUST use the caption tracking token.
-Document text MUST follow the prose wrapping rules in both the transcript and review. Document headings MUST be at least as large as body text. Table headers and cells MUST render the left, center, or right alignment specified for their column.
+Markdown MUST follow the prose wrapping rules in both the transcript and review. Markdown headings MUST be at least as large as body text. Markdown table headers and cells MUST render the left, center, or right alignment specified for their column.
 Nerd Font glyphs MUST come from the `Symbols Nerd Subset` font that `web/src/lib/theme/fonts.css` declares.
 The licence texts of the fonts and the icon subset MUST ship in `web/static/licenses`.
 
@@ -217,10 +217,6 @@ The header MUST retain the full title as text and as a `title` attribute.
 Status MUST disclose the full thread title by touch and keyboard. The heading MUST show at least twelve characters or the whole title when shorter.
 The client MUST map thread status `notLoaded` to idle and display `Ready` when no completed turn is known.
 A `turn/started` notification for a turn already shown as `Done`, `Stopped`, or `Failed` MUST NOT replace that status or clear its error.
-A `thread/resume`, `thread/read`, or `turn/start` response MUST NOT undo a notification that arrived while its request was pending.
-A `turn/start` response MUST NOT mark a turn as running when `turn/started` or `turn/completed` arrived while its request was pending.
-Deltas that arrived while the request was pending MUST NOT extend text that the response already holds.
-Applying those notifications to a response MUST NOT send a queued follow-up again.
 
 The client MUST keep the highest applied `seq` for each thread. It MUST ignore a `thread/status/changed` whose `seq` is lower, as `docs/dal/spec/protocol.md` requires.
 
@@ -268,7 +264,6 @@ The document title MUST be `dalgona · <title> · <state>`, with the same state 
 - A later turn change MUST NOT repeat an unchanged review.
 - When a waiting request clears, the status region MUST replace its prompt with the current turn state or a new review.
 - Items with `waitingOnRequest` or `awaitingApproval` MUST show `Waiting`. A status alone MUST NOT offer a reply.
-- While an unsent question or approval holds the open thread's running turn, the live row MUST show the `Waiting` state and `for your reply`. It MUST keep `Working · new output appears here` while another call of that turn runs. A request of another thread or a subagent MUST NOT change the row.
 - Other recognized item states use the [client state words](../../dal/decisions/client-state-words.md). Unrecognized public states retain their text.
 - Unknown item kinds show their type in plain words, such as `Web search`.
 - A `dynamicToolCall` item with tool `advisor` shows as a note card: `advisor · <severity>: <note>`. The note is the text of `contentItems`. The severity is always text. The card's inline-start border marks the severity as a second cue.
@@ -305,14 +300,13 @@ The document title MUST be `dalgona · <title> · <state>`, with the same state 
 - A diff card MUST show its lines without an inner scroll container and MUST support unified and split diff views.
 - When `astSummary` reports structural deltas, a diff card MUST render a structural header with a `Callers` action.
 - When `collapseBody` is true, the diff card MUST collapse raw lines behind an `Expand diff` toggle. When `collapseBody` is false, raw lines MUST render verbatim.
-- `Cmd/Ctrl+Shift+D` and the `Files` button MUST toggle the Changed Files drawer. Above 52rem, the `Files` button MUST sit inline in the thread header. At 52rem or narrower, the `Files` button MUST sit in More. The `Files` button MUST carry the title `Changed files (Ctrl+Shift+D)`. The drawer MUST offer a file filter. The drawer MUST offer a unified or split toggle. No match MUST tell users to clear the filter. The drawer MUST list original paths. Each path MUST show Added, Changed or Deleted beside it. Each file MUST show signed additions and deletions. Counts unavailable MUST replace missing signed counts. Filter and file choice MUST work by touch and keyboard. Previous hunk and Next hunk MUST work by touch and keyboard. Copy and Open source MUST work by touch and keyboard. In the focused list, `j` MUST step to the next filtered file. In the focused list, `k` MUST step to the previous filtered file. In the focused diff, `j` MUST step to the next filtered file. In the focused diff, `k` MUST step to the previous filtered file. Neither shortcut MUST wrap past either end of the filtered files. `j` and `k` MUST NOT intercept editors. `j` and `k` MUST NOT intercept modifier keys. `j` and `k` MUST NOT intercept IME composition. The drawer MUST pin the displayed snapshot. The drawer MUST pin its source call. Replacement input MUST offer View newer changes. Adopting a replacement change MUST reset its diff disclosure to the new change’s default. That offer MUST NOT move the pinned selection. When supplied, `onOpenSource` MUST receive the actual source identity and path. That value MUST carry `threadId`, `turnId` and `itemId`. It MUST also carry the exact `path`. It MUST carry the zero-based `hunk` index. App MUST open the pinned source occurrence in the transcript. A newer matching call MUST NOT replace the pinned target before View newer changes. `onOpenSource` MUST NOT be described as a separate source page. An unavailable source MUST be named in the drawer. Reading the drawer MUST NOT start review work. At 320px, unified drawer lines MUST wrap.
+- `Cmd/Ctrl+Shift+D` and the `Files` button in More MUST toggle the Changed Files drawer. The `Files` button MUST carry the title `Changed files (Ctrl+Shift+D)`. The drawer MUST offer a file filter. The drawer MUST offer a unified or split toggle. No match MUST tell users to clear the filter. The drawer MUST list original paths. Each path MUST show Added, Changed or Deleted beside it. Each file MUST show signed additions and deletions. Counts unavailable MUST replace missing signed counts. Filter and file choice MUST work by touch and keyboard. Previous hunk and Next hunk MUST work by touch and keyboard. Copy and Open source MUST work by touch and keyboard. In the focused list, `j` MUST step to the next filtered file. In the focused list, `k` MUST step to the previous filtered file. In the focused diff, `j` MUST step to the next filtered file. In the focused diff, `k` MUST step to the previous filtered file. Neither shortcut MUST wrap past either end of the filtered files. `j` and `k` MUST NOT intercept editors. `j` and `k` MUST NOT intercept modifier keys. `j` and `k` MUST NOT intercept IME composition. The drawer MUST pin the displayed snapshot. The drawer MUST pin its source call. Replacement input MUST offer View newer changes. Adopting a replacement change MUST reset its diff disclosure to the new change’s default. That offer MUST NOT move the pinned selection. When supplied, `onOpenSource` MUST receive the actual source identity and path. That value MUST carry `threadId`, `turnId` and `itemId`. It MUST also carry the exact `path`. It MUST carry the zero-based `hunk` index. App MUST open the pinned source occurrence in the transcript. A newer matching call MUST NOT replace the pinned target before View newer changes. `onOpenSource` MUST NOT be described as a separate source page. An unavailable source MUST be named in the drawer. Reading the drawer MUST NOT start review work. At 320px, unified drawer lines MUST wrap.
 - In Changed Files, `Next hunk` and `Previous hunk` MUST expand raw lines collapsed under a structural summary and scroll the selected hunk into view.
 - Changed Files buttons MUST expose invisible controls in path labels and titles using the approval text rules. Accessible names MUST match visible button text. Selection MUST use the original path.
 - Open source MUST expand the matching edit and center the selected file hunk.
 - Above 70rem the Changed Files drawer MUST stay non-modal beside the transcript with frosted chrome (`--chrome-opacity`, `--chrome-blur`) and no dimming scrim.
 - At 70rem or narrower the Changed Files drawer MUST open as a modal sheet along the inline-end edge.
-- Closing Changed Files MUST return focus to the control that opened it, following the focus rule.
-- Closing Changed Files with `Cmd/Ctrl+Shift+D` MUST restore focus when focus is inside it. Otherwise the shortcut MUST NOT move focus.
+- Closing Changed Files MUST restore focus to More at drawer widths and Files elsewhere. If focus fails, use the composer or transcript.
 - Mobile drawer drag MUST use pointer capture, keep the grab offset, stay interruptible mid-flight, and rubber-band at bounds.
 - Releasing the mobile drawer MUST project velocity via `requestAnimationFrame` on `transform` and `opacity` only.
 
@@ -342,45 +336,33 @@ Each expanded file change MUST show its edit review as one line under its diff c
 
 ### Markdown
 
-- The client MUST render model text with `DocumentView` from typed document blocks.
-- The client MUST NOT parse model Markdown.
-- Session MUST hold one document replica per agent message.
-- A replica MUST apply a server snapshot from `dalgona/document/snapshot`.
-- A replica MUST apply patches only in revision order.
-- A patch MUST follow its base revision exactly.
-- A mismatched patch MUST request a fresh snapshot.
-- Fragments MUST feed the replica in transaction order until complete.
-- Snapshot paging MUST assemble independently from live patch fragments.
-- Completed, resumed, and live messages MUST use the same typed view.
-- A missing replica MUST show the plain message text as fallback.
-- A failed snapshot MUST show the plain message text without interrupting the transcript.
-- A legacy delta MUST update only plain live status text.
-- A legacy delta MUST NOT build document blocks.
+- The client MUST render model text with the renderer in `web/src/lib/markdown.ts`.
 - Asterisks MUST allow punctuation inside emphasis beside Chinese, Japanese, or Korean characters.
 - Only runs of exactly two tildes MAY mark strikethrough.
-- The server dialect MUST limit combined quote and list nesting to 32 levels per line. Each marker MUST count once, plus one level per two preceding indentation spaces. Each tab MUST count as four spaces.
-- The client MUST show literal blocks as preformatted text and preserve their contents.
-- A typed heading MUST render at its typed level. The level MUST clamp to `h1` through `h6`.
-- A code block MUST show its typed source text in a preformatted block.
-- The client MUST show raw HTML as escaped text.
-- The client MUST keep a link only when its target is a safe HTTP or HTTPS URL. Any other link MUST show its text alone.
-- Each kept link MUST open in a new tab. It MUST carry `rel="noopener noreferrer"`.
-- An image run with a safe HTTP or HTTPS target MUST render as an image. Its alternative text MUST be the run text. Any other image run MUST show its text alone.
-- Each sealed block MUST offer Copy source. Copy MUST fetch the block span through `dalgona/document/source`. Copy MUST write the fetched source bytes. It MUST NOT copy rendered text.
-- Whole message Copy MUST fetch the span from zero through the document end. If no document exists, Copy MUST use the plain message text.
-- A sealed `formula` block MUST render through `DocumentFigure`.
-- A sealed `diagram` block with language `mermaid` or `d2` MUST render through `DocumentFigure`.
-- An inline formula run MUST render through `DocumentFigure`.
-- `DocumentFigure` MUST request the asset through `dalgona.figure.read`.
-- The request MUST name the thread, item, generation, dialect revision, and block.
-- The client MUST NOT run a Mermaid or D2 renderer for agent messages.
-- The client MUST NOT parse TeX for agent messages.
-- A pending figure MUST show its source text.
-- A failed figure MUST show its source text.
-- A returned PNG MUST show as an image with its accessible text.
-- A returned Mermaid or D2 PNG MUST offer enlargement with pan and zoom controls.
-- Figure results MUST reuse a bounded cache keyed by the request inputs.
-- Figure labels and connectors MUST remain visible in each theme.
+- Both streaming and complete renderers MUST limit combined quote and list nesting to 32 levels per line before parsing. Each marker MUST count once, plus one level per two preceding indentation spaces. Each tab MUST count as four spaces.
+- The renderer MUST show over-limit blank-line-delimited blocks as escaped preformatted text and preserve their contents.
+- Parser failures MUST display the affected input as escaped preformatted text without interrupting the transcript.
+- The renderer MUST shift each heading down two levels, so `#` renders as `h3`.
+- The renderer MUST highlight code blocks in bash, css, diff, dockerfile, go, ini, javascript, json, markdown, python, rust, sql, typescript, xml and yaml.
+- The renderer MUST accept `sh` and `shell` as bash, `toml` as ini, `html` as xml, `ts` as typescript and `js` as javascript.
+- The renderer MUST show raw HTML as escaped text.
+- The renderer MUST keep a link only when its target starts with `http:`, `https:` or `mailto:`. Any other link MUST show its text alone.
+- Each kept link MUST open in a new tab with `rel="noopener noreferrer nofollow"`.
+- The renderer MUST NOT render images. An image MUST show its alternative text as `image: <text>`.
+- The sanitizer MUST drop every tag and attribute that the renderer does not produce.
+- Streaming Markdown MUST reuse completed blocks and sanitize each new fragment before display.
+- Plain paragraph continuations MUST reuse the rendered prefix when appending text cannot change earlier Markdown syntax.
+- Changed link definitions MUST invalidate only completed blocks that depend on those definitions.
+- The renderer MUST normalize only appended text on append and treat CRLF split across frames as one newline.
+- A fenced block with info `mermaid`, `d2`, `nomnoml` or `svg` MUST render to a sanitized SVG figure.
+- Rendered diagrams MUST reuse a bounded content-hash LRU cache in `web/src/lib/diagrams.ts`.
+- Each rendered diagram MUST open an interactive 2D pan-zoom modal viewer anchored to its trigger origin.
+- The reset button’s accessible name MUST start with the displayed zoom percentage.
+- Pan-zoom drag MUST use pointer capture, keep the grab offset, stay interruptible mid-flight, rubber-band at bounds, and project release velocity via `requestAnimationFrame` on `transform` only.
+- A failed diagram render MUST mark the block `diagram-error` and MUST keep the source text.
+- Diagram SVG MUST drop `style` elements and attributes and every element that loads a resource.
+- Mermaid labels and connectors MUST remain visible in each theme, both inline and in the diagram viewer.
+- D2 figures MUST preserve label alignment, label size and connector paths after filtering.
 
 ### Motion
 
@@ -448,9 +430,7 @@ A structured card MUST show one question at a time, its position, header, prompt
 Only explicit defaults MAY preselect or recommend an answer. Option order MUST NOT imply a recommendation.
 The countdown MUST start at `max(0, expiresAt - serverTime)` on receipt and subtract elapsed monotonic time.
 Waiting in the queue, switching threads, editing, and correction MUST NOT restart it.
-The card MUST show `Recommendations apply at timeout` when any question of the offer has a recommendation.
-Otherwise it MUST show `No choice is made at timeout`.
-The card MUST keep that line through Review and correction.
+The card MUST show `Recommendations apply at timeout` through Review and correction.
 At zero, an unsent card MUST show `Waiting for the host` and send neither answers nor dismissal.
 Only the host decides expiry.
 
@@ -504,7 +484,7 @@ A `serverRequest/resolved` with `timedOut` closes the card and shows the notice 
 - When pages overlap, the client MUST check earlier pages for threads that moved before the requested offset.
 - On a final page without overlap, the client MUST check the first page. If its thread IDs and update times match in order, the client MUST stop there. If they changed, the client MUST check the other earlier pages.
 - A retry MUST request the failed page with the same cursor. The sidebar MUST remove the error notice when it retries that page.
-- Selecting Reconnect loads the thread list, then resumes the open thread on the new connection, so its transcript keeps streaming. The resume MUST keep queued follow-ups. Opening a different thread MUST keep each thread queue separate.
+- Selecting Reconnect loads the thread list, then resumes the open thread on the new connection, so its transcript keeps streaming. The resume MUST keep queued follow-ups. Opening a different thread MUST discard them.
 - A successful manual resume during reconnect MUST satisfy the pending resume for that thread.
 - A late reconnect page MUST preserve the successfully resumed active thread even when that page omits it.
 - A `thread/resume` that fails with `-32602` (unknown thread) MUST clear the open thread and its transcript.
@@ -522,35 +502,12 @@ A notice MUST name only the controls that it shows.
 Dismiss MUST remove its notice and restore the usable opener without taking focus from a decision. It MUST fall back to Message, then transcript.
 A notice with the same text as a notice on the page MUST replace it.
 The page MUST keep at most five notices. It MUST remove the oldest first.
-A failed request on the active connection MUST show `<action>: <detail>.`.
-While connected, the notice MUST offer `Try again` when the request can be retried. While disconnected, it MUST offer `Reconnect`.
+A failed request MUST show `<action>: <detail>.`. While connected, the notice MUST offer `Try again`, which repeats the request. Otherwise it MUST offer `Reconnect`.
 A failed thread start MUST omit RPC codes and direct users without a configured model to `/model` or `/preset`.
+A queued follow-up whose send fails MUST leave the queue. Its notice's `Try again` MUST send it once.
 Each notice recovery action MUST run at most once and report `aria-disabled` after activation.
-The client MUST consume the action before dispatch and remove the notice for a send or steer retry.
-Only a new failure MAY offer a new retry.
-
-A failed send or steer MUST keep its text and attachments recoverable on the source thread without replacing a newer draft.
-A queued follow-up whose send fails MUST leave the waiting queue and stay in the outbox as refused or unknown.
-For an unknown outcome, the notice MUST warn that the message may already have been sent.
-An id-less unknown entry MUST stay unknown. The client MUST NOT resend it automatically or report it as not sent.
-Refused entries and id-less unknown entries MUST offer `Send as new message` and `Discard`.
-
-The client MUST mint a UUIDv7 operation id for each new send and steer.
-It MUST send `dalgonaOperationId` only when the server advertises `mutationReceipts:1` and `nonNativeOperationIds:1` and lists the exact method in `receiptMethods`.
-It MUST omit `dalgonaOperationId` otherwise.
-The server rejects operation ids more than 24 hours old or more than five minutes in the future.
-A browser clock skewed beyond that window gets every send refused until corrected.
-
-The client MUST check the originating connection generation, thread and expected turn at failure and again before retrying.
-A stale connection generation MUST NOT dispatch a retry.
-For an id-less request, a changed selection generation MUST suppress `Try again` and prevent even a retained action from retrying.
-If the original request sent an operation id, the client MUST check `dalgona/operation/read` before retrying.
-The client MAY resend that request only if the receipt is missing. It MUST reuse the original operation id.
-Such a retry MUST target the original thread and model, even when another thread is open.
-A steer retry MUST target the original turn.
-The client MUST confirm that this turn is running from a snapshot or notification of the current connection.
-A late reply MUST NOT mark a turn as running after its completion arrived on the same connection.
-Without that confirmation, the retry MUST send nothing. It MUST show `Message not sent. The turn it was steering has ended.`
+Send and steer retries MUST remain bound to their originating connection, thread, and turn. If selection moved before failure, the notice MUST omit `Try again`.
+A failed send or steer MUST keep its text and attachments recoverable on the source thread without replacing another draft.
 A dropped connection MUST show `Disconnected from dalgona.` with `Reconnect` once no attempts remain.
 A failed first or manual connect MUST show `Unable to connect to dalgona: <detail>. Check that dalgona web is still running.` with `Reconnect`.
 A socket error MUST show `Connection error: <message>.` with `Reconnect`.
@@ -568,12 +525,6 @@ A failure of a manual connect or of the first connect of a page load MUST NOT st
 While attempts remain, the notice MUST read `Reconnecting to dalgona (attempt <n> of 3).` with `Reconnect`.
 A drop or a failed attempt MUST remove the error notices. The header MUST keep `Offline` until an attempt connects.
 The client MUST ignore notifications, requests, and errors that arrive from the connection that it dropped.
-A drop MUST cancel the rate-limit wait from the dropped connection.
-Until the resumed turn reports a new wait, Escape MUST keep the two-press guard.
-A late completion or error from a send or save on a dropped connection MUST be ignored.
-Ignoring it MUST preserve the draft and the current reconnect warning.
-A new connection MUST NOT automatically replay that send or save.
-A fresh failure on the active connection MUST still show its error notice.
 The attempt count MUST reset when a connection stays up for 20 seconds. A drop MUST cancel that wait.
 Selecting `Reconnect` MUST cancel the next attempt and connect at once.
 An attempt MUST resume the open thread as `Reconnect` does. It MUST NOT send a turn again, because the server owns running turns.
@@ -595,11 +546,6 @@ Without a choice list, the browser MUST offer only Auto, Unicode and Nerd.
 Saving these preferences MUST NOT change browser glyphs, motion or notification permission.
 
 ### Focus
-
-Closing a layer MUST restore focus to its opener when focus was inside it or was lost.
-When focus was outside the closing layer, closing it MUST NOT move focus.
-Otherwise focus MUST fall back to the control leading to the opener. Then it MUST try the layer that opened it, the top open layer and the message field.
-An opener inside a closed popover MUST fall back to the button that opens the popover.
 
 A control that disappears while focused hands focus to the message field. The submit control keeps its element and changes only its label.
 
@@ -669,14 +615,14 @@ Activating `Interrupt` MUST interrupt the running turn, and a secondary `Interru
 Floating `/` and `@` completion popups MUST overlay above the composer card without shifting input height or animating on entrance. Slash, mention and prompt history completions MUST mark only the ranker's matched spans in the winning field using the command palette's emphasis.
 Completion lists MUST fit between the visible header and composer and keep the keyboard selection visible. Completion help MUST NOT overlap the message label. Compact layouts MUST expose full picker values to touch and keyboard users.
 
-While a turn runs, Alt+Enter MUST queue only the typed message as a follow-up without waiting for image reads. It MUST leave all chips and pending reads in the draft. Enter on a ready message MUST steer the running turn instead.
+While a turn runs, Alt+Enter MUST queue the message as a follow-up. Enter MUST steer the turn instead.
 The queue MUST refuse a 33rd follow-up with the warning `Follow-up queue is full (32); wait for the active turn or press Esc`.
 A refused follow-up MUST leave the composer draft and its recovery copy intact.
 The tucked follow-up queue MUST sit directly above the composer card and list each follow-up by its first line.
 While a turn runs, each queued follow-up MUST offer `Steer now` to remove it from the queue and steer the turn.
 Pressing `Cmd/Ctrl+ArrowUp` in the message field MUST recall the latest queued follow-up into the composer.
 Edit MUST put the follow-up's text into the message field and remove the follow-up from the queue.
-Remove MUST drop only the follow-up that it names. A completed turn MUST release at most one held follow-up. A repeated completion MUST NOT release another one. A completion for an older turn MUST NOT end the running turn. A failed or interrupted turn MUST keep the queue held. A resume snapshot MUST NOT replay a release for a turn it already shows ended. The first live completion after a resume MUST release at most one follow-up. With an empty composer and no running turn, Enter MUST send the oldest held follow-up. The queue tray MUST show the held count beside 32. A steer MUST go ahead of the held queue. Unsent entries MUST remain visible in the compact layout without opening Options.
+Remove MUST drop only the follow-up that it names.
 
 ArrowUp MUST recall the previous message when the caret is at the start of the message field and nothing is selected.
 ArrowDown MUST recall the next message when the caret is at the end or while you browse. It MUST restore the draft after the newest message.
@@ -686,41 +632,15 @@ Text of 10 or more lines pasted into the message field MUST become a chip that s
 Line counting MUST occur after the shared line-ending conversion. The chip MUST preserve the final LF and every other accepted scalar.
 Chip identities MUST remain separate from Unicode text. Expanding a chip MUST recover its exact accepted text.
 Pasted images MUST be PNG, JPEG, WebP, or GIF files of at most 5 MiB. The composer MUST keep at most 10 images. When a model cannot accept images, the composer MUST refuse the image and direct the user to `/model`.
-The composer MUST reserve each image's place in paste order when its read starts.
-Each pending chip MUST show `Reading image`, the file name, its size, and a Remove button.
-Pending and ready images MUST count toward the limit of 10. Failed images MUST NOT count.
-Removing a pending chip MUST discard only its read. The composer MUST ignore any later result from that read.
+Each pasted image MUST reserve its attachment order when reading starts and keep send and steer unavailable with an explanation until reads settle.
+Removing a pending chip, exiting, or switching threads MUST discard in-flight image reads for that draft. Dispatch MUST recheck model image support and byte limits.
 
-While any image read is pending, the composer MUST explain the wait and mark the draft's Send or Steer control `aria-disabled`.
-An attempt to send or steer MUST keep the draft intact and MUST NOT schedule a later action.
-The composer MUST show the message for the attempted action:
-
-- Send: `Wait for pasted images to finish reading, or remove them before sending.`
-- Steer: `Wait for pasted images to finish reading, or remove them before steering.`
-
-When the last read finishes, fails, or is removed, the composer MUST clear the wait message without clearing any error.
-Completing, failing, or removing a read MUST NOT trigger a send or steer.
-The user MUST press Enter again or activate Send or Steer once the draft is ready.
-That action MUST use the current draft and turn state, including edits and attachments added during the wait.
-
-A failed read MUST preserve the draft and report the file name, the cause, and how to retry with the same or another file.
-The composer MUST keep a removable `Image read failed` chip until the user removes it or submits the message.
-A send or steer MUST omit failed chips. A failed chip alone MUST NOT count as message content.
-Image reads MUST NOT block shell lines or slash commands. An accepted command MUST clear only its own text and leave the chips and reads intact.
-Switching drafts, exiting, or unmounting the composer MUST discard pending reads and preserve unsent draft text.
-Late results MUST NOT change another draft, send a message, or steer a turn.
-Changing to a model that cannot accept images MUST discard only unfinished reads without sending.
-Ready images MUST stay in the draft and count toward the limit after a model change.
-
-Before sending or steering, the client MUST recheck the current model's image support, the image count, and each image's type.
-It MUST recheck both file size and decoded byte count against the 5 MiB limit and validate the serialized message size.
-These checks MUST also apply to restored drafts.
-A valid submission MUST send or steer exactly once, with typed text first, then pasted texts, then ready images in paste order.
+Enter MUST send or steer with the typed text, then the pasted texts, then the images, as one message. A follow-up MUST keep the chips for the next send.
 An empty typed text MUST NOT add a text item to the message.
 Send, steer, and queue MUST carry the typed text exactly as typed.
 A whitespace-only typed text alone MUST NOT be sent.
 The composer MUST then show `Enter a message before sending.`
-A message with a text chip or ready image MUST preserve whitespace-only typed text.
+A whitespace-only typed text that goes with chips or images MUST be sent as typed.
 A message with NUL or an unpaired surrogate MUST stay in the composer with an error, and MUST NOT be sent.
 A message whose input array exceeds 15 MiB of JSON MUST stay in the composer with an error, and MUST NOT be sent. The limit is measured on the input array, not on the whole turn/start request.
 The client MUST count UTF-8 bytes of the complete serialized input array, including expanded chips, JSON escapes, and image items.
@@ -741,7 +661,7 @@ During a command, shell line, or active mention, the composer MUST reject insert
 Inserted text classified alone as a command, shell line, or escaped slash MUST become a removable text chip.
 Text ending in a mention at the insertion caret MUST also become a chip.
 The chip MUST send the original text unchanged.
-Other insertions MUST append editable message text, even during image reads.
+Other insertions MUST append editable message text.
 
 In unified and split review views, each diff line number MUST offer a button that starts or extends a quote range.
 Button names MUST distinguish old and new lines with the same number.
@@ -768,7 +688,7 @@ Local shell mode MUST label the field `Local shell command` and MUST NOT attach 
 Both `!` and `!!` shell drafts MUST NOT trigger prompt keyword matching.
 `Shift+Tab` in the composer MUST cycle reasoning effort when the model supports efforts, or cycle approval mode otherwise.
 `Ctrl+R` in the composer MUST open reverse prompt history search without adding live regions.
-The composer MUST persist unsent drafts per thread under `dalgona.draft:<threadId>` and clear them only on accepted submission.
+The composer MUST persist unsent drafts per thread under `dalgona.draft:<threadId>` and clear them on submit.
 `@` completion MUST support `@folder/` prefixes, `@path:L1-L2` line ranges, and `@Symbol` results from `dalgona/symbol/search`.
 
 | Key | Caret and selection | Effect |
@@ -778,7 +698,7 @@ The composer MUST persist unsent drafts per thread under `dalgona.draft:<threadI
 
 While a turn runs, the first Escape MUST show `Esc again to interrupt` in the help line for two seconds.
 A second Escape within those two seconds MUST interrupt the turn.
-During a rate-limit wait, one Escape MUST interrupt the turn at once. When the wait ends, Escape MUST again require two presses to interrupt a running turn.
+During a rate-limit wait, one Escape MUST interrupt the turn at once.
 Failed interrupts MUST show `Interrupt failed: <cause>`.
 Escape while no turn runs MUST do nothing.
 
@@ -809,7 +729,7 @@ The client MUST send the text unchanged.
 A change to the text after `@` or to the search root MUST clear the file list at once.
 A reply for an earlier search MUST NOT change the list.
 When the root changes and the mention still has a query, the client MUST search again under the new root.
-A pending mention lookup MUST NOT block normal Enter handling. Tab MUST move focus while the lookup is pending.
+While a mention lookup is pending, Enter MUST send the draft and Tab MUST move focus.
 A caret move inside the same `@` word MUST NOT start another search.
 Escape MUST close the file list and MUST keep the message field.
 A change to a different search root MUST clear that dismissal.
@@ -838,7 +758,7 @@ Without an open thread, `/model`, `/preset`, `/settings` and `/help` MUST remain
 | Condition | Label | Slash commands |
 |---|---|---|
 | Disconnected | `Needs connection` | All except `/exit`, `/help` and `/sandbox` |
-| No open thread | `Needs active thread` | `/clear`, `/compact`, `/fork`, `/tree`, `/revert`, `/advisor`, `/mail`, `/review`, `/flow`, `/agents`, `/btw`, `/undo-files`, `/handoff`, `/copy` |
+| No open thread | `Needs active thread` | `/clear`, `/compact`, `/fork`, `/tree`, `/revert`, `/advisor`, `/mail`, `/review`, `/flow`, `/blame`, `/agents`, `/btw`, `/undo-files`, `/handoff`, `/copy` |
 | Turn running | `Needs idle thread` | `/new`, `/clear`, `/compact`, `/fork`, `/tree`, `/revert`, `/undo-files`, `/handoff`, `/run` |
 
 Menu activation and form submission MUST check the same command preconditions before clearing the draft.
@@ -890,6 +810,7 @@ The `/preset` palette title MUST match the slash command summary.
 | `/preset` | preset | Choose a model preset or configure the Decider |
 | `/usage` | usage | Show spending and provider quotas |
 | `/flow` | flow | Inspect callers of changed symbols |
+| `/blame` | blame | Inspect edit receipts and span provenance |
 | `/agents` | agents | Inspect subagent topology and lanes |
 | `/btw` | btw | Ask a side question without changing the thread |
 | `/undo-files` | undo-files | Restore files edited in the last turn |
@@ -900,7 +821,7 @@ The `/preset` palette title MUST match the slash command summary.
 | `/keywords` | keywords | Inspect active prompt keywords |
 
 Pressing `Cmd/Ctrl+K` MUST toggle the global command palette without entrance animation.
-With a query the palette MUST rank Commands and Threads with the shared ranker. With an empty query the palette MUST show up to five distinct recent successful commands first. Recent commands MUST appear newest first without duplicates. Accepted dispatch MUST record a recent command. Hover, refusal and cancellation MUST NOT record a recent command. Recent IDs MUST stay in page memory only. Queries MUST NOT enter recent command memory. The palette MUST then show Thread, Model, Review and Settings groups without duplicates. Thread results MUST follow those groups in the empty query. Thread MUST own navigation and thread actions. Model MUST own model, preset and advisor commands. Review MUST own files, search, flow, review and undo-files commands. Settings MUST own configuration, account, usage, diagnostics and help commands. Palette thread choices MUST use the same identity as other thread choices.
+With a query the palette MUST rank Commands and Threads with the shared ranker. With an empty query the palette MUST show up to five distinct recent successful commands first. Recent commands MUST appear newest first without duplicates. Accepted dispatch MUST record a recent command. Hover, refusal and cancellation MUST NOT record a recent command. Recent IDs MUST stay in page memory only. Queries MUST NOT enter recent command memory. The palette MUST then show Thread, Model, Review and Settings groups without duplicates. Thread results MUST follow those groups in the empty query. Thread MUST own navigation and thread actions. Model MUST own model, preset and advisor commands. Review MUST own files, search, flow, blame, review and undo-files commands. Settings MUST own configuration, account, usage, diagnostics and help commands. Palette thread choices MUST use the same identity as other thread choices.
 It MUST match a command title before its keywords and a thread title before its project, preview, and identifier.
 It MUST highlight only matched title characters. Commands MUST align shortcut keycaps or slash names at the trailing edge.
 A command whose active-thread, idle-thread, or connection precondition is unmet MUST show its precondition label and MUST NOT run. Thread results in the palette MUST NOT be shown as commands. Choosing a palette thread result MUST open that thread. The sidebar text filter MUST stay separate from palette thread results.
@@ -1008,68 +929,22 @@ A row that needs sign-in MUST open the login panel for its provider and MUST sav
 `Unavailable` MUST show the message of the check as the row detail, linked with `aria-describedby`.
 A failed list MUST read `Decider · Unavailable` and MUST retry on activation.
 Only a failed save MAY use the single alert of the panel. List and check failures MUST stay in their rows.
-The usage panel MUST read `dalgona/usage/read`, show model spend, and display up to 24 provider quota rows with an `unavailable` fallback.
+The usage panel MUST read `dalgona/usage/read`, show model spend, and display up to 24 provider quota rows with an `unavailable` fallback. When `incomplete` is true, it MUST state that journal damage can omit spend.
 The flow panel MUST query `dalgona/flow/query` and group callers under `Untouched callers` and `Updated callers`.
+The blame panel MUST read `dalgona/blame/status` without a target path and `dalgona/blame/query` when a path is supplied. Receipt inspection MUST call `dalgona/change/read` first and MUST load prompt, plan, or diff payloads via `dalgona/blame/context/read` only on explicit request.
 The topology viewer (`/agents`) MUST read `dalgona/topology/read` and render a 2D pan-zoom D2 SVG canvas at 640 px and wider.
 Below 640 px or when D2 rendering fails, the topology viewer MUST fall back to a vertical lane tree.
 The `/btw` drawer MUST open as a scrim-free frosted non-modal dialog and call `dalgona/btw/ask` without mutating thread transcript or prompt history.
-The `/undo-files` panel MUST run a dry-run preview with `dalgona/thread/undoFiles` before restoring files on confirmation.
-The preview request MUST send `dryRun: true` and needs no `turnId`.
-Confirmation MUST send the exact nonblank `turnId` returned by the displayed preview. The client MUST NOT substitute the latest turn.
-The server MUST reject a missing or blank restore `turnId` with `-32602` and a stale one with `-32012` before writing any files.
-For each file, the panel MUST show `mode` when present, otherwise `restoredMode` when available.
-`mode` can show a change such as `0600 -> 0755`, a single octal mode, or `unknown`.
-`restoredMode` gives the target permissions as four octal digits.
-When `modeFallback` is true, the panel MUST warn about missing permissions even if it also shows a mode.
-It MUST NOT assume `0644`. If unknown permissions make restoration unsafe, the preview MUST warn and the server MUST refuse to write.
-A failed first preview MUST state that the preview failed and give the error.
-It MUST offer Retry preview to mouse and keyboard.
-Each request MUST belong to one panel opening and one thread. Each restore MUST also belong to the previewed turn.
-Each panel opening and each shown thread MUST start without the errors, controls, or progress of an earlier one.
-A reply for an earlier opening or another thread MUST NOT change or close the open panel.
-A late restore success and a late restore failure MUST each post a notice.
-A refused preview or restore MUST say so in plain words and MAY give the server text as a detail.
-A late notice MUST name its thread.
-A refusal with `data.restored` set to `true` MUST state that the files already have their content from before the turn.
-The panel MUST then offer only Close, and it MUST NOT say who restored the files.
-A refusal with `data.restored` set to `false` MUST state that a file differs from the turn result or cannot be read.
-A refusal without `data.restored` MUST NOT claim either cause.
-A restore that fails without a refusal or a stale reply has an unknown outcome.
-After an unknown outcome, the panel MUST say so and MUST run a new dry-run preview.
-While disconnected, it MUST wait and MUST run that preview once when the connection is back.
-The panel MUST NOT show more than one alert.
-On a stale refusal the panel MUST state that the preview is out of date.
-It MUST offer a refresh that loads a new dry-run preview.
-A failed refresh MUST show the error, keep Restore files disabled, and keep Refresh preview available.
-After a successful refresh, focus on Refresh preview MUST move to Close and MUST NOT move to Restore files.
-The `/bug` panel MUST build a Tier 1 local redacted preview with `dalgona/bug/bundle`.
-The preview MUST return the `digest` of the exact bundle shown for review.
-The panel MUST show that `digest` with a visible label as selectable text. A long `digest` MUST wrap on narrow screens.
-Tier 2 submission MUST NOT start until the preview succeeds and the user gives explicit consent.
+The `/undo-files` panel MUST preview with `dalgona/thread/undoFiles` and pass `expectedTurnId` on confirmation. A stale turn MUST refresh the preview, and `defaultMode` MUST appear explicitly. A failed refresh MUST show its cause and keep `Check again` available. Confirmation MUST send legacy `turnId` with the same value for older SSH daemons.
+The `/bug` panel MUST build a Tier 1 local redacted preview with `dalgona/bug/bundle` and require explicit consent before Tier 2 submission.
 Submission MUST send the reviewed `bundlePath` and `digest` without rebuilding the bundle.
-Changing the note or thread, rebuilding the preview, or attempting submission MUST clear the consent. Rebuild preview and Submit report MUST stay mounted and report `aria-disabled` while their requests run.
-The `/handoff` panel MUST call `dalgona/thread/handoff`.
-Fork and handoff MUST open the new thread only when the user has made no newer selection.
-Rewind, leaf switch, and file undo MUST refresh their thread only when the user has made no newer selection.
-A selection that is still loading and a connection change MUST each count as a newer selection.
-A reply that arrives after a newer selection MUST leave the open thread, its draft, and its queued follow-ups unchanged.
-When an older selection is still loading, the result MUST wait and MUST apply only if that selection fails.
-If the automatic opening of a new thread fails, the original thread MUST refresh and the error MUST stay visible.
-A newer selection or a connection change MUST cancel that refresh.
-The thread list MUST show the new thread after a successful fork or handoff, even when that thread does not open.
-A failed list refresh after a handoff MUST show a notice with Try again unless the new thread opens.
-Opening another thread MUST NOT remove that notice.
-Unless dismissed, that notice MUST stay until every new thread is listed or the connection drops.
-One Try again MUST load the list once for all unlisted new threads.
-The list refresh after a handoff MUST keep the server order when the page contains the open thread.
-When the page omits the open thread, that thread MUST come first.
+Changing the note or thread, rebuilding the preview, or attempting submission MUST clear the previous preview and consent. Rebuild preview and Submit report MUST stay mounted and report `aria-disabled` while their requests run.
+The `/handoff` panel MUST call `dalgona/thread/handoff` and open the returned thread.
 The `/copy` panel MUST copy the latest assistant reply or export Markdown and JSON via `dalgona/thread/export`.
 Copy and side question panels MUST report success only after the clipboard accepts the text. A failed clipboard write MUST offer manual copy.
 The copy panel MUST offer the full reply or export in a selectable field after a failed write.
 The `/mcp` panel MUST inspect servers from `mcpServerStatus/list` and `dalgona/mcp/config/read`, reconnect with `dalgona/mcp/reconnect`, and remove editable entries with `dalgona/mcp/config/write`.
 The `/keywords` panel MUST list active keywords, test matches with `dalgona/keywords/match`, and insert keywords into the composer.
-
-The `/bug` preview MUST show the returned issue `title` and `body` before consent is offered. A preview without `title` and `body` MUST NOT be submitted and MUST ask for a daemon update. The reviewed `title` and `body` MUST stay on screen after a send starts, until a new preview. Only a `-32600` or `-32602` answer MUST read as not sent. Any other failure MUST read "The result is unknown" and offer Check again with the same `digest`. Closing the panel, editing the note, or switching threads MUST keep the send result. A new preview MUST clear it. The note field MUST be disabled while a send runs. A disabled Submit report MUST state its reason.
 
 ### Accessibility
 
