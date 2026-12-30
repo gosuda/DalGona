@@ -1512,7 +1512,7 @@ Remote submission to `gosuda/dalgona` runs only when `submit` is `true` and repo
 
 ## R17. Presets, usage, syntax, topology, LSP, and plugins
 
-The RPC server serves `dalgona/preset/list`, `dalgona/preset/set`, `dalgona/role/set`, `dalgona/recipe/run`, `dalgona/usage/read`, `dalgona/flow/query`, `dalgona/symbol/search`, `dalgona/btw/ask`, `dalgona/thread/undoFiles`, `dalgona/thread/handoff`, `dalgona/topology/read`, `dalgona/thread/export`, `dalgona/bug/bundle`, and `dalgona/lsp/query`.
+The RPC server serves `dalgona/preset/list`, `dalgona/preset/set`, `dalgona/role/set`, `dalgona/recipe/run`, `dalgona/usage/read`, `dalgona/flow/query`, `dalgona/blame/status`, `dalgona/blame/query`, `dalgona/change/read`, `dalgona/blame/context/read`, `dalgona/symbol/search`, `dalgona/btw/ask`, `dalgona/thread/undoFiles`, `dalgona/thread/handoff`, `dalgona/topology/read`, `dalgona/thread/export`, `dalgona/bug/bundle`, and `dalgona/lsp/query`.
 Every reply uses `rpc.Marshal` so empty arrays encode as `[]`.
 
 `dalgona/preset/set` and `dalgona/role/set` MUST accept `global` or `thread` scope plus `reset` to restore `Inherited` defaults. `dalgona/recipe/run` MUST start built-in or `.star` workflows asynchronously. Live topology changes MUST emit flat `dalgona/topology/updated` notifications without nested wrapper shapes.
