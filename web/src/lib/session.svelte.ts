@@ -17,14 +17,6 @@ import {
 	saveLocalDraft,
 } from "./composer-power";
 import type { DeciderCheck, DeciderList } from "./decider";
-import {
-	copyDocumentSource as copyDocumentSourceText,
-	DocumentStore,
-	FigureCache,
-	FragmentAssembler,
-	type MessageKey,
-	messageKeyId,
-} from "./document.svelte";
 import { threadTitle } from "./labels";
 import {
 	type AttentionKind,
@@ -45,11 +37,11 @@ import { QuestionDraft } from "./questionDraft.svelte";
 import {
 	appendThreadPage,
 	applyOpenThreadNotification,
+	dropSentFollowup,
 	emptyTranscript,
 	familyHeads,
 	forgetPatchChanges,
 	inheritSettledTurns,
-	isOlderUnseenTurnId,
 	itemKey,
 	itemsAwaitingApproval,
 	type KnownChildThreads,
@@ -59,7 +51,6 @@ import {
 	patchChangesFor,
 	recordPatchChanges,
 	recordThreadTurn,
-	reduceNotification,
 	settledTurnIds,
 	threadRootLookup,
 	transcriptForThread,
@@ -93,25 +84,11 @@ import {
 	collectHistoryTexts,
 	deliverAttentionNotification,
 	type Effects,
-	heldEntries,
-	insertSteerEntry,
 	isEffectKind,
 	newOperationId,
-	nextReadyEntry,
 	nextRetryWaits,
-	type OutboxEntry,
 	pushNoticeList,
-	recordRepliedTurn,
-	recordSeenTurn,
-	releaseOldestHeld,
-	runOnce,
 	runShellCommand,
-	type SeenTurn,
-	type SeenTurns,
-	type SteerDraft,
-	terminalTurnKey,
-	withEntryPatch,
-	withoutEntry,
 } from "./session/turns";
 import {
 	applyAuthStatus,
@@ -137,14 +114,14 @@ import type {
 	ApprovalDecision,
 	ApprovalRequest,
 	AuthFlowKind,
+	BlameContextReadResult,
+	BlameQueryResult,
+	BlameStatusResult,
 	BtwAskResult,
 	BugBundleResult,
+	ChangeReadResult,
 	ConnectionState,
-	DocSpan,
-	DocumentStateView,
 	EffortPick,
-	FigureReadParams,
-	FigureReadResult,
 	FileChange,
 	FileMatch,
 	FlowQueryResult,
@@ -188,7 +165,6 @@ import type {
 	TopologyReadResult,
 	TranscriptState,
 	TreeTurn,
-	TurnSnapshot,
 	UndoFilesResult,
 	UsageReadResult,
 	WaitingElsewhere,
@@ -198,17 +174,18 @@ import {
 	parseAuthCancelResponse,
 	parseAuthLogoutResponse,
 	parseAuthStatusResponse,
+	parseBlameContextReadResponse,
+	parseBlameQueryResponse,
+	parseBlameStatusResponse,
 	parseBtwAskResponse,
 	parseBugBundleResponse,
 	parseCapabilitiesReadResponse,
+	parseChangeReadResponse,
 	parseConfigReadResponse,
 	parseDeciderCheckResponse,
 	parseDeciderListResponse,
 	parseDeciderSetResponse,
-	parseDocumentSnapshotResult,
-	parseDocumentSourceResult,
 	parseEffectiveSandboxMode,
-	parseFigureReadResult,
 	parseFlowQueryResponse,
 	parseHandoffResponse,
 	parseKeywordMatches,
@@ -220,7 +197,6 @@ import {
 	parseMcpConfigWriteResponse,
 	parseMcpStatusListResponse,
 	parseModelListResponse,
-	parseOperationReadResponse,
 	parseOutputReadResponse,
 	parsePresetListResponse,
 	parseRecipeRunResponse,
@@ -249,19 +225,6 @@ function roleEdits(model: string, effort: string): Record<string, JsonValue> {
 	};
 }
 
-type SelectionSource = "user" | "refresh" | "deferred" | "reconnect";
-
-interface ThreadResult {
-	readonly threadId: string;
-	readonly target: string;
-}
-
-interface ThreadAction {
-	readonly generation: number;
-	readonly threadId: string;
-	readonly selection: number;
-}
-
 function notificationThreadId(notification: AppNotification): string | null {
 	if (notification.type === "threadStarted") {
 		return notification.thread.summary.id;
@@ -284,20 +247,12 @@ export interface RecoveredDraft {
 	readonly attachments: Attachments;
 }
 
-interface ReplyFlight {
+interface ActiveResume {
 	readonly threadId: string;
-	readonly observed: AppNotification[];
-}
-
-function startedUnlisted(
-	thread: ThreadDetail,
-	observed: readonly AppNotification[],
-): boolean {
-	return observed.some(
-		(notification) =>
-			notification.type === "turnStarted" &&
-			!thread.turns.some((turn) => turn.id === notification.turn.id),
-	);
+	readonly generation: number;
+	readonly selection: number;
+	picks: EffortPicks;
+	readonly notifications: AppNotification[];
 }
 
 export class Session {
@@ -307,23 +262,9 @@ export class Session {
 	private shellCount = 0;
 	private threadPageNoticeId = 0;
 	private selectionGeneration = 0;
-	readonly documents: DocumentStore = new DocumentStore({
-		onResync: (key) => {
-			void this.requestDocumentSnapshot(key.threadId, key.itemId);
-		},
-	});
-	private readonly figureCache = new FigureCache();
-	private readonly documentFlights = new Set<string>();
-	private readonly documentSnapshotRepeats = new Set<string>();
-	private chosenSelection = 0;
-	private deferredResult: ThreadResult | null = null;
-	private unlistedHandoffs: readonly string[] = [];
-	private unlistedNoticeId = 0;
 	private settingsReadSeq = 0;
 	private submittedTurnSeq = 0;
 	private acceptedTurnSeq = 0;
-	private seenTurns: SeenTurns = {};
-	private readonly replyFlights = new Set<ReplyFlight>();
 	private panelGeneration = 0;
 	private noticeSeq = 0;
 	private insertSeq = 0;
@@ -355,9 +296,6 @@ export class Session {
 	});
 	private threadStatus: StatusInfo | null = $state.raw(null);
 	sandboxCapabilities: SandboxCapabilities | null = $state.raw(null);
-	private mutationReceipts = false;
-	private nonNativeOperationIds = false;
-	private receiptMethods: ReadonlySet<string> = new Set();
 	status: StatusInfo = $derived.by(() => {
 		const status = this.threadStatus ?? this.configStatus;
 		return this.sandboxCapabilities?.available === false &&
@@ -410,28 +348,7 @@ export class Session {
 	private readonly pinnedOffers = new SvelteMap<RequestId, CapturedOffer>();
 	private readonly dispatchedOffers = new WeakSet<CapturedOffer>();
 	private readonly dispatchedOfferIds = new Set<RequestId>();
-	outbox: readonly OutboxEntry[] = $state.raw([]);
-	private readonly completedTurnKeys = new Set<string>();
-	private readonly outboxWaiters = new Map<string, (ok: boolean) => void>();
-	private readonly entryFlights = new Map<string, ReplyFlight>();
-	private readonly entryBaselines = new Map<string, SeenTurn | undefined>();
-	private readonly outboxNoticeIds = new Map<string, number>();
-	private readonly outboxRecoveries = new Map<string, number>();
-	private outboxSending = false;
-	queuedFollowups: readonly string[] = $derived(
-		this.activeThreadId === null
-			? []
-			: heldEntries(this.outbox, this.activeThreadId).map((e) => e.text),
-	);
-	unsentEntries: readonly OutboxEntry[] = $derived(
-		this.activeThreadId === null
-			? []
-			: this.outbox.filter(
-					(entry) =>
-						entry.threadId === this.activeThreadId &&
-						(entry.state === "refused" || entry.state === "unknown"),
-				),
-	);
+	queuedFollowups: readonly string[] = $state.raw([]);
 	sentTexts: readonly string[] = $state.raw([]);
 	recoveredDrafts: Readonly<Record<string, RecoveredDraft>> = $state.raw({});
 	loadingThreads: boolean = $state(false);
@@ -441,11 +358,7 @@ export class Session {
 	notices: readonly Notice[] = $state.raw([]);
 	private refusalId: number | null = null;
 	private pendingResume: string | null = null;
-	private resuming: {
-		threadId: string;
-		picks: EffortPicks;
-		observed: AppNotification[];
-	} | null = null;
+	private resuming: ActiveResume | null = null;
 	private settingsNoticeId: number = $state(0);
 	settingsConflict: boolean = $state(false);
 	settingsFailure: Notice | undefined = $derived(
@@ -481,6 +394,7 @@ export class Session {
 	panelTurnId: string | null = $state(null);
 	flowTarget: { readonly symbol?: string; readonly path?: string } | null =
 		$state(null);
+	blameTarget: { readonly path?: string } | null = $state(null);
 	composerInsertion: { readonly id: number; readonly text: string } | null =
 		$state(null);
 	desktopNotifications: DesktopNotifications = $state(
@@ -544,15 +458,6 @@ export class Session {
 			this.requests,
 			this.activeThreadId,
 			this.transcript.childThreadIds,
-		),
-	);
-	replyPending: ReadonlySet<string> = $derived(
-		itemsAwaitingApproval(
-			this.requests.filter(
-				({ id }) => this.questionSubmissions.get(id)?.correction !== null,
-			),
-			this.activeThreadId,
-			[],
 		),
 	);
 	approvalChanges: readonly FileChange[] = $derived.by(() => {
@@ -626,7 +531,6 @@ export class Session {
 				this.connection = state;
 				if (state === "disconnected") {
 					this.retryWaits = {};
-					this.stopWaitingOutbox();
 					this.releaseQuestionDrafts();
 				}
 			},
@@ -637,24 +541,14 @@ export class Session {
 			dismiss: (id) => this.dismiss(id),
 			clearErrors: () => this.clearErrors(),
 			resetOnConnect: () => {
+				this.pendingResume = null;
+				this.clearSettingsFailure();
 				this.nextThreadCursor = null;
 				this.clearConnectionRequests();
 				this.sandboxCapabilities = null;
-				this.mutationReceipts = false;
-				this.nonNativeOperationIds = false;
-				this.receiptMethods = new Set();
 				this.notificationsEnabled = false;
 			},
-			bumpSelection: () => {
-				this.beginSelection("idle");
-				this.pendingResume = null;
-				this.unlistedHandoffs = [];
-				this.loadingThreads = false;
-				this.retryWaits = {};
-				this.seenTurns = {};
-				this.login = null;
-				this.clearSettingsFailure();
-			},
+			bumpSelection: () => this.beginSelection("idle"),
 			onInitialized: (generation) => this.loadInitialData(generation),
 			onNotification: (notification) => this.handleNotification(notification),
 			onRequest: (request, generation) => {
@@ -863,37 +757,50 @@ export class Session {
 		this.recoveredDrafts = others;
 	}
 
-	private recoverDraft(entry: OutboxEntry): void {
-		const { threadId, operationId, text, attachments } = entry;
-		if (
-			this.recoveredDraft(threadId) !== null ||
-			loadLocalDraft(threadId) !== "" ||
-			(text === "" &&
-				attachments.texts.length === 0 &&
-				attachments.images.length === 0)
-		) {
-			return;
+	private recoverDraft(
+		threadId: string,
+		text: string,
+		attachments: Attachments,
+	): number | null {
+		if (loadLocalDraft(threadId) !== "") {
+			return null;
 		}
-		if (text !== "") saveLocalDraft(threadId, text);
+		if (text !== "") {
+			saveLocalDraft(threadId, text);
+		}
+		const hasAttachments =
+			attachments.texts.length > 0 || attachments.images.length > 0;
+		if (text === "" && !hasAttachments) {
+			return null;
+		}
+		if (Object.hasOwn(this.recoveredDrafts, threadId)) {
+			const existing = this.recoveredDrafts[threadId];
+			if (existing !== undefined) return existing.id;
+		}
 		const id = ++this.recoverySeq;
-		this.outboxRecoveries.set(operationId, id);
 		this.recoveredDrafts = {
 			...this.recoveredDrafts,
-			[threadId]: { id, threadId, text, attachments },
+			[threadId]: {
+				id,
+				threadId,
+				text,
+				attachments,
+			},
 		};
+		return id;
 	}
 
-	private clearRecoveredIfUnchanged(entry: OutboxEntry): void {
-		const { operationId, threadId, text } = entry;
-		const id = this.outboxRecoveries.get(operationId);
-		if (id === undefined) return;
-		this.outboxRecoveries.delete(operationId);
-		const current = this.recoveredDraft(threadId);
-		if (current !== null && current.id !== id) return;
-		const saved = loadLocalDraft(threadId);
-		if (saved !== "" && saved !== text) return;
-		if (saved !== "") clearLocalDraft(threadId);
-		this.consumeRecoveredDraft(threadId, id);
+	private clearRecoveredIfUnchanged(
+		threadId: string,
+		text: string,
+		recoveredId?: number | null,
+	): void {
+		if (text !== "" && loadLocalDraft(threadId) === text) {
+			clearLocalDraft(threadId);
+		}
+		if (recoveredId !== undefined && recoveredId !== null) {
+			this.consumeRecoveredDraft(threadId, recoveredId);
+		}
 	}
 
 	start(location: SessionLocation): void {
@@ -902,14 +809,12 @@ export class Session {
 
 	stop(): void {
 		this.conn.stop();
-		this.stopWaitingOutbox();
 		this.retryWaits = {};
 		this.releaseQuestionDrafts();
 	}
 
 	exit(): void {
 		this.conn.exit();
-		this.stopWaitingOutbox();
 		this.clearConnectionRequests();
 	}
 
@@ -982,6 +887,7 @@ export class Session {
 		this.panel = null;
 		this.panelTurnId = null;
 		this.flowTarget = null;
+		this.blameTarget = null;
 	}
 
 	openFlow(symbol?: string, path?: string): void {
@@ -990,6 +896,12 @@ export class Session {
 			...(path ? { path } : {}),
 		};
 		this.openPanel("flow");
+	}
+
+	openBlame(path?: string): void {
+		const trimmed = path?.trim() ?? "";
+		this.blameTarget = trimmed !== "" ? { path: trimmed } : null;
+		this.openPanel("blame");
 	}
 
 	insertIntoComposer(text: string): void {
@@ -1033,9 +945,7 @@ export class Session {
 			this.threadPageNoticeId = 0;
 		}
 		try {
-			await this.trackThreadLoading(generation, () =>
-				this.showOlderThreads(generation, cursor),
-			);
+			await this.loadThreads(generation, cursor);
 		} catch (error) {
 			if (generation === this.conn.generation) {
 				this.threadPageNoticeId = this.reportFailure(
@@ -1095,49 +1005,64 @@ export class Session {
 		await this.conn
 			.requireClient()
 			.call("thread/clear", { threadId }, parseVoidResponse);
-		if (generation !== this.conn.generation) return;
-		if (threadId === this.activeThreadId) {
+		if (
+			generation === this.conn.generation &&
+			threadId === this.activeThreadId
+		) {
 			this.pushNotice("info", "Context cleared; thread history kept");
 		}
 	}
 
 	async forkThread(lastTurnId: string): Promise<void> {
-		const action = this.beginThreadAction();
+		const threadId = this.requireThread();
+		const generation = this.conn.generation;
+		const selection = this.selectionGeneration;
 		const result = await this.conn
 			.requireClient()
-			.call(
-				"thread/fork",
-				{ threadId: action.threadId, lastTurnId },
-				parseThreadStartResponse,
-			);
-		if (action.generation !== this.conn.generation)
-			return this.refreshThreadList();
+			.call("thread/fork", { threadId, lastTurnId }, parseThreadStartResponse);
+		if (generation !== this.conn.generation) return;
 		this.upsertThread(result.thread);
-		await this.finishThreadAction(action, result.thread.summary.id);
+		if (
+			selection !== this.selectionGeneration ||
+			this.activeThreadId !== threadId
+		) {
+			return;
+		}
+		await this.selectThread(result.thread.summary.id);
 	}
 
 	async setLeaf(turnId: string): Promise<void> {
-		const action = this.beginThreadAction();
+		const threadId = this.requireThread();
+		const generation = this.conn.generation;
+		const selection = this.selectionGeneration;
 		await this.conn
 			.requireClient()
-			.call(
-				"dalgona/thread/leaf/set",
-				{ threadId: action.threadId, turnId },
-				parseVoidResponse,
-			);
-		await this.finishThreadAction(action);
+			.call("dalgona/thread/leaf/set", { threadId, turnId }, parseVoidResponse);
+		if (
+			generation !== this.conn.generation ||
+			selection !== this.selectionGeneration ||
+			this.activeThreadId !== threadId
+		) {
+			return;
+		}
+		await this.selectThread(threadId);
 	}
 
 	async rewindTo(beforeTurnId: string): Promise<void> {
-		const action = this.beginThreadAction();
+		const threadId = this.requireThread();
+		const generation = this.conn.generation;
+		const selection = this.selectionGeneration;
 		await this.conn
 			.requireClient()
-			.call(
-				"thread/revert",
-				{ threadId: action.threadId, beforeTurnId },
-				parseVoidResponse,
-			);
-		await this.finishThreadAction(action);
+			.call("thread/revert", { threadId, beforeTurnId }, parseVoidResponse);
+		if (
+			generation !== this.conn.generation ||
+			selection !== this.selectionGeneration ||
+			this.activeThreadId !== threadId
+		) {
+			return;
+		}
+		await this.selectThread(threadId);
 	}
 
 	async refreshAdvisor(): Promise<void> {
@@ -1341,6 +1266,81 @@ export class Session {
 			.call("dalgona/flow/query", params, parseFlowQueryResponse);
 	}
 
+	async readBlameStatus(): Promise<BlameStatusResult> {
+		const threadId = this.requireThread();
+		const root = this.fileSearchRoot;
+		const params: JsonValue = {
+			threadId,
+			...(root !== null && root !== "" ? { workspaceRoot: root } : {}),
+		};
+		return this.conn
+			.requireClient()
+			.call("dalgona/blame/status", params, parseBlameStatusResponse);
+	}
+
+	async queryBlame(
+		path: string,
+		options?: {
+			readonly startLine?: number;
+			readonly endLine?: number;
+			readonly commit?: string;
+		},
+	): Promise<BlameQueryResult> {
+		const threadId = this.requireThread();
+		const root = this.fileSearchRoot;
+		const params: JsonValue = {
+			threadId,
+			path,
+			...(root !== null && root !== "" ? { workspaceRoot: root } : {}),
+			...(options?.startLine !== undefined
+				? { startLine: options.startLine }
+				: {}),
+			...(options?.endLine !== undefined ? { endLine: options.endLine } : {}),
+			...(options?.commit ? { commit: options.commit } : {}),
+		};
+		return this.conn
+			.requireClient()
+			.call("dalgona/blame/query", params, parseBlameQueryResponse);
+	}
+
+	async readChange(
+		applicationId: string,
+		_path?: string,
+	): Promise<ChangeReadResult> {
+		this.requireThread();
+		const params: JsonValue = {
+			applicationId,
+		};
+		return this.conn
+			.requireClient()
+			.call("dalgona/change/read", params, parseChangeReadResponse);
+	}
+
+	async readBlameContext(options: {
+		readonly applicationId: string;
+		readonly path?: string;
+		readonly includePrompt?: boolean;
+		readonly includePlan?: boolean;
+		readonly includeDiff?: boolean;
+		readonly maxBytes?: number;
+	}): Promise<BlameContextReadResult> {
+		this.requireThread();
+		const params: JsonValue = {
+			applicationId: options.applicationId,
+			...(options.includePrompt ? { includePrompt: true } : {}),
+			...(options.includePlan ? { includePlan: true } : {}),
+			...(options.includeDiff ? { includeDiff: true } : {}),
+			maxBytes: options.maxBytes ?? 65536,
+		};
+		return this.conn
+			.requireClient()
+			.call(
+				"dalgona/blame/context/read",
+				params,
+				parseBlameContextReadResponse,
+			);
+	}
+
 	async searchSymbols(
 		query: string,
 		limit: number = 12,
@@ -1362,46 +1362,53 @@ export class Session {
 			.call("dalgona/btw/ask", { threadId, question }, parseBtwAskResponse);
 	}
 
-	async previewUndoFiles(): Promise<UndoFilesResult> {
+	async undoFiles(
+		dryRun: boolean,
+		expectedTurnId?: string,
+	): Promise<UndoFilesResult> {
+		const threadId = this.requireThread();
+		const generation = this.conn.generation;
+		const selection = this.selectionGeneration;
 		const params: JsonValue = {
-			threadId: this.requireThread(),
-			dryRun: true,
+			threadId,
+			...(expectedTurnId ? { expectedTurnId, turnId: expectedTurnId } : {}),
+			...(dryRun ? { dryRun: true } : {}),
 		};
-		return this.conn
-			.requireClient()
-			.call("dalgona/thread/undoFiles", params, parseUndoFilesResponse);
-	}
-
-	async restoreUndoFiles(turnId: string): Promise<UndoFilesResult> {
-		if (turnId.trim() === "") {
-			throw new Error("The preview is missing a turn ID.");
-		}
-		const action = this.beginThreadAction();
-		const params: JsonValue = { threadId: action.threadId, turnId };
 		const result = await this.conn
 			.requireClient()
 			.call("dalgona/thread/undoFiles", params, parseUndoFilesResponse);
-		await this.finishThreadAction(action);
+		if (
+			!dryRun &&
+			generation === this.conn.generation &&
+			selection === this.selectionGeneration &&
+			this.activeThreadId === threadId
+		) {
+			await this.selectThread(threadId);
+		}
 		return result;
 	}
 
 	async handoffThread(goal: string = ""): Promise<HandoffResult> {
-		const action = this.beginThreadAction();
+		const threadId = this.requireThread();
+		const generation = this.conn.generation;
+		const selection = this.selectionGeneration;
 		const trimmed = goal.trim();
 		const params: JsonValue = {
-			threadId: action.threadId,
+			threadId,
 			...(trimmed !== "" ? { goal: trimmed } : {}),
 		};
 		const result = await this.conn
 			.requireClient()
 			.call("dalgona/thread/handoff", params, parseHandoffResponse);
-		if (action.generation !== this.conn.generation) {
-			await this.refreshThreadList();
-			return result;
+		if (generation !== this.conn.generation) return result;
+		await this.refreshThreadList(generation).catch(() => undefined);
+		if (
+			generation === this.conn.generation &&
+			selection === this.selectionGeneration &&
+			this.activeThreadId === threadId
+		) {
+			await this.selectThread(result.newThreadId);
 		}
-		this.unlistedHandoffs = [...this.unlistedHandoffs, result.newThreadId];
-		await this.refreshThreadList();
-		await this.finishThreadAction(action, result.newThreadId);
 		return result;
 	}
 
@@ -1428,6 +1435,7 @@ export class Session {
 		}
 		const trimmedTarget = target.trim();
 		if (trimmedTarget === "") return false;
+		const generation = this.conn.generation;
 		const trimmedPrompt = prompt?.trim() ?? "";
 		const params: JsonValue = {
 			target: trimmedTarget,
@@ -1440,7 +1448,6 @@ export class Session {
 			...(trimmedPrompt === "" ? {} : { prompt: trimmedPrompt }),
 			operationId: newOperationId(),
 		};
-		const generation = this.conn.generation;
 		try {
 			const result = await this.conn
 				.requireClient()
@@ -1592,9 +1599,7 @@ export class Session {
 					: model.efforts.indexOf(this.status.effort);
 			const nextEffort =
 				model.efforts[(currentIndex + 1) % model.efforts.length] ?? null;
-			const generation = this.conn.generation;
 			const saved = await this.saveModel(model.id, nextEffort);
-			if (generation !== this.conn.generation) return;
 			if (saved && nextEffort !== null) {
 				this.notify("info", `Effort set to ${nextEffort}`);
 			}
@@ -1606,94 +1611,11 @@ export class Session {
 		await this.saveSettings([{ keyPath: "approval", value: nextApproval }]);
 	}
 
-	private beginSelection(
-		kind: "idle" | "resume" | "start",
-		source: SelectionSource = "user",
-	): number {
+	private beginSelection(kind: "idle" | "resume" | "start"): number {
 		this.resuming = null;
 		this.loadingTranscript = kind === "resume";
 		this.startingThread = kind === "start";
-		const selection = ++this.selectionGeneration;
-		this.documents.clear();
-		this.figureCache.clear();
-		if (source === "user") {
-			this.chosenSelection = selection;
-			this.deferredResult = null;
-		}
-		return selection;
-	}
-
-	private beginThreadAction(): ThreadAction {
-		return {
-			threadId: this.requireThread(),
-			generation: this.conn.generation,
-			selection: this.chosenSelection,
-		};
-	}
-
-	private async finishThreadAction(
-		action: ThreadAction,
-		target: string = action.threadId,
-	): Promise<void> {
-		if (
-			action.generation !== this.conn.generation ||
-			action.selection !== this.chosenSelection
-		)
-			return;
-		if (this.openingOtherThan(action.threadId)) {
-			this.deferResult(action.threadId, target);
-			return;
-		}
-		if (!this.canShowResult(action.threadId, target)) return;
-		await this.openResult(
-			{ threadId: action.threadId, target },
-			target === action.threadId ? "refresh" : "user",
-		);
-	}
-
-	private async openResult(
-		{ threadId, target }: ThreadResult,
-		source: SelectionSource,
-	): Promise<void> {
-		const opening = this.selectThread(target, source);
-		const selection = this.selectionGeneration;
-		await opening;
-		if (
-			target !== threadId &&
-			this.activeThreadId !== target &&
-			selection === this.selectionGeneration
-		) {
-			await this.selectThread(threadId, "deferred");
-		}
-	}
-
-	private openingOtherThan(threadId: string): boolean {
-		return (
-			this.startingThread ||
-			(this.resuming !== null && this.resuming.threadId !== threadId)
-		);
-	}
-
-	private canShowResult(threadId: string, target: string): boolean {
-		return (
-			this.activeThreadId === threadId ||
-			(this.activeThreadId === null && target !== threadId)
-		);
-	}
-
-	private deferResult(threadId: string, target: string): void {
-		const deferred = this.deferredResult;
-		if (deferred !== null && deferred.target !== deferred.threadId) return;
-		this.deferredResult = { threadId, target };
-	}
-
-	private async applyDeferredResult(): Promise<void> {
-		const deferred = this.deferredResult;
-		if (deferred === null || this.startingThread || this.loadingTranscript)
-			return;
-		this.deferredResult = null;
-		if (this.canShowResult(deferred.threadId, deferred.target))
-			await this.openResult(deferred, "deferred");
+		return ++this.selectionGeneration;
 	}
 
 	private async resumePendingThread(): Promise<void> {
@@ -1707,16 +1629,16 @@ export class Session {
 
 	async selectThread(
 		threadId: string,
-		source: SelectionSource = "user",
+		source: "user" | "reconnect" = "user",
 	): Promise<void> {
 		const generation = this.conn.generation;
-		const selection = this.beginSelection("resume", source);
-		const seenTurn = this.seenTurns[threadId];
-		const flight = this.trackReply(threadId);
-		const resume = {
+		const selection = this.beginSelection("resume");
+		const resume: ActiveResume = {
 			threadId,
+			generation,
+			selection,
 			picks: noEffortPicks,
-			observed: flight.observed,
+			notifications: [],
 		};
 		this.resuming = resume;
 		try {
@@ -1732,44 +1654,51 @@ export class Session {
 			this.pendingResume = null;
 			this.upsertThread(result.thread);
 			if (threadId !== this.activeThreadId) {
+				this.queuedFollowups = [];
 				this.patchChanges = keepPendingPatchChanges(
 					this.patchChanges,
 					this.requests,
 				);
 			}
+			const alreadySettled =
+				this.transcript.threadId === threadId
+					? settledTurnIds(this.transcript)
+					: undefined;
+			const merged = mergeTranscriptSnapshot(
+				transcriptForThread(result.thread, this.knownChildren),
+				resume.notifications,
+				alreadySettled,
+			);
 			this.clearRefusal();
 			this.activeThreadId = threadId;
 			this.openCwd = result.cwd;
+			this.threadTurnOutcomes = recordThreadTurn(
+				this.threadTurnOutcomes,
+				threadId,
+				merged.transcript.turnStatus,
+			);
+			this.installSnapshot(merged.transcript);
+			this.syncShownRequest();
+			this.advisor = { kind: "unknown" };
+			if (source === "user") this.clearErrors();
+			this.threadStatus = result.status;
 			if (result.usage !== null) {
 				this.usage = { ...this.usage, [threadId]: result.usage };
 			}
-			this.installSnapshot(result.thread, flight.observed);
-			this.seenTurns = recordRepliedTurn(
-				this.seenTurns,
-				threadId,
-				seenTurn,
-				result.thread.turns.at(-1),
-			);
-			this.syncShownRequest();
-			this.advisor = { kind: "unknown" };
-			if (source === "user" || source === "refresh") this.clearErrorsOnOpen();
-			this.threadStatus = result.status;
 			this.selectedModel = result.status.model || this.selectedModel;
 			void this.loadAdvisor(threadId, generation);
 			if (result.thread.turns.length === 0) {
-				await this.readThread(threadId, selection, generation, flight.observed);
+				await this.readThread(threadId, selection, generation, resume);
 				if (
 					generation !== this.conn.generation ||
 					selection !== this.selectionGeneration
-				)
+				) {
 					return;
+				}
+			} else if (merged.sendFollowup && this.activeThreadId === threadId) {
+				this.sendNextFollowup(threadId);
 			}
-			const unlisted = startedUnlisted(result.thread, flight.observed);
-			this.effortPicks = withSeed(
-				resume.picks,
-				threadId,
-				unlisted ? null : result.turnEffort,
-			);
+			this.effortPicks = withSeed(resume.picks, threadId, result.turnEffort);
 		} catch (error) {
 			if (
 				generation === this.conn.generation &&
@@ -1789,7 +1718,6 @@ export class Session {
 				}
 			}
 		} finally {
-			this.replyFlights.delete(flight);
 			if (
 				generation === this.conn.generation &&
 				selection === this.selectionGeneration
@@ -1797,7 +1725,6 @@ export class Session {
 				this.resuming = null;
 				this.loadingTranscript = false;
 				await this.resumePendingThread();
-				await this.applyDeferredResult();
 			}
 		}
 	}
@@ -1827,7 +1754,7 @@ export class Session {
 			this.activeThreadId = threadId;
 			this.openCwd = result.cwd;
 			this.effortPicks = noEffortPicks;
-			this.installSnapshot(result.thread);
+			this.installSnapshot(transcriptForThread(result.thread));
 			this.syncShownRequest();
 			this.threadStatus = result.status;
 			if (this.draftSandboxMode !== null) {
@@ -1841,7 +1768,8 @@ export class Session {
 				};
 			}
 			this.selectedModel = result.status.model || this.selectedModel;
-			this.clearErrorsOnOpen();
+			this.queuedFollowups = [];
+			this.clearErrors();
 			void this.loadAdvisor(result.thread.summary.id, generation);
 		} catch (error) {
 			if (
@@ -1865,240 +1793,81 @@ export class Session {
 			) {
 				this.startingThread = false;
 				await this.resumePendingThread();
-				await this.applyDeferredResult();
 			}
 		}
 	}
 
-	sendMessage(
+	async sendMessage(
 		text: string,
 		attachments: Attachments = NO_ATTACHMENTS,
 	): Promise<boolean> {
 		const threadId = this.activeThreadId;
-		if (threadId === null) return Promise.resolve(false);
-		return this.enqueueOutbox({
-			operationId: newOperationId(),
-			threadId,
-			kind: "turn",
-			expectedTurnId: null,
-			text,
-			attachments,
-			model: this.selectedModel,
-			state: "waiting",
-			released: true,
-			held: false,
-		});
+		if (threadId === null) return false;
+		return this.sendMessageToThread(threadId, text, attachments);
 	}
 
-	private enqueueOutbox(entry: OutboxEntry): Promise<boolean> {
-		const { promise: settled, resolve } = Promise.withResolvers<boolean>();
-		this.outboxWaiters.set(entry.operationId, resolve);
-		this.outbox = [...this.outbox, entry];
-		this.entryFlights.set(entry.operationId, this.trackReply(entry.threadId));
-		this.kickOutbox();
-		return settled;
-	}
-
-	private settleOutboxWaiter(operationId: string, ok: boolean): void {
-		const resolve = this.outboxWaiters.get(operationId);
-		if (resolve === undefined) return;
-		this.outboxWaiters.delete(operationId);
-		resolve(ok);
-	}
-
-	private operationIdMember(
-		method: string,
-		operationId: string,
-	): {
-		readonly member: { readonly dalgonaOperationId?: string };
-		readonly sent: boolean;
-	} {
-		const sent =
-			this.mutationReceipts &&
-			this.nonNativeOperationIds &&
-			this.receiptMethods.has(method);
-		return {
-			member: sent ? { dalgonaOperationId: operationId } : {},
-			sent,
-		};
-	}
-
-	private outboxEntry(operationId: string): OutboxEntry | undefined {
-		return this.outbox.find((entry) => entry.operationId === operationId);
-	}
-
-	private patchOutboxEntry(
-		operationId: string,
-		patch: Partial<OutboxEntry>,
-	): void {
-		this.outbox = withEntryPatch(this.outbox, operationId, patch);
-	}
-
-	private threadTurnRunning(threadId: string): boolean {
-		if (threadId === this.activeThreadId && this.running) return true;
-		return this.seenTurns[threadId]?.status === "inProgress";
-	}
-
-	private threadBusy(threadId: string): boolean {
-		if (this.threadTurnRunning(threadId)) return true;
-		return this.outbox.some(
-			(entry) =>
-				entry.threadId === threadId &&
-				(entry.state === "sending" ||
-					(entry.state === "waiting" && entry.released)),
-		);
-	}
-
-	private stopWaitingOutbox(): void {
-		for (const entry of this.outbox) {
-			if (entry.state !== "waiting" || !entry.released) continue;
-			const { operationId } = entry;
-			if (entry.held) {
-				this.patchOutboxEntry(operationId, { released: false });
-				continue;
-			}
-			const flight = this.entryFlights.get(operationId);
-			if (flight !== undefined) this.replyFlights.delete(flight);
-			this.entryFlights.delete(operationId);
-			this.patchOutboxEntry(operationId, {
-				state: entry.operationIdSent === true ? "unknown" : "refused",
-			});
-			this.recoverDraft(entry);
-			this.settleOutboxWaiter(operationId, false);
-		}
-	}
-
-	private kickOutbox(): void {
-		if (this.outboxSending) return;
-		this.outboxSending = true;
-		void this.pumpOutbox();
-	}
-
-	private async pumpOutbox(): Promise<void> {
-		try {
-			for (;;) {
-				const entry = nextReadyEntry(this.outbox);
-				if (entry === undefined) break;
-				if (
-					entry.kind === "turn" &&
-					entry.held &&
-					this.threadTurnRunning(entry.threadId)
-				) {
-					this.patchOutboxEntry(entry.operationId, { released: false });
-					continue;
-				}
-				await this.dispatchOutboxEntry(entry.operationId);
-			}
-		} finally {
-			this.outboxSending = false;
-			if (nextReadyEntry(this.outbox) !== undefined) this.kickOutbox();
-		}
-	}
-
-	private async dispatchOutboxEntry(operationId: string): Promise<void> {
-		const entry = this.outboxEntry(operationId);
-		if (entry === undefined || entry.state !== "waiting") return;
-		if (
-			entry.operationIdSent === true &&
-			entry.kind === "steer" &&
-			!this.steerableEntry(entry)
-		) {
-			this.refuseEndedSteer(entry);
-			return;
-		}
-		this.patchOutboxEntry(operationId, { state: "sending", held: false });
-		if (!this.entryBaselines.has(operationId)) {
-			this.entryBaselines.set(operationId, this.seenTurns[entry.threadId]);
-		}
-		if (entry.kind === "steer") {
-			await this.dispatchSteer(entry);
-		} else {
-			await this.dispatchTurn(entry);
-		}
-	}
-
-	private async dispatchTurn(entry: OutboxEntry): Promise<void> {
-		const { threadId, text, attachments } = entry;
-		const model =
-			entry.frozenModel ??
-			(threadId === this.activeThreadId ? this.selectedModel : entry.model);
-		this.patchOutboxEntry(entry.operationId, { frozenModel: model });
+	private async sendMessageToThread(
+		threadId: string,
+		text: string,
+		attachments: Attachments,
+		recoveredId?: number | null,
+	): Promise<boolean> {
 		const generation = this.conn.generation;
 		const selection = this.selectionGeneration;
 		const submission = ++this.submittedTurnSeq;
-		const seenTurn = this.seenTurns[threadId];
 		const isCurrent = () =>
 			threadId === this.activeThreadId &&
 			generation === this.conn.generation &&
 			selection === this.selectionGeneration &&
 			submission >= this.acceptedTurnSeq;
+		const canRetry = () =>
+			generation === this.conn.generation &&
+			this.activeThreadId === threadId &&
+			(this.resuming === null || this.resuming.threadId === threadId);
 		const sandboxOverride = this.threadSandboxOverrides[threadId] ?? null;
 		const sandboxPolicy =
 			sandboxOverride === null
 				? undefined
 				: sandboxPolicyForMode(sandboxOverride);
-		const flight =
-			this.entryFlights.get(entry.operationId) ?? this.trackReply(threadId);
-		const operationId = this.operationIdMember("turn/start", entry.operationId);
-		this.patchOutboxEntry(entry.operationId, {
-			operationIdSent: operationId.sent,
-		});
 		try {
 			const result = await this.conn.requireClient().call(
 				"turn/start",
 				{
 					threadId,
 					input: messageInput(text, attachments),
-					model: model || null,
-					...operationId.member,
+					model: this.selectedModel || null,
 					...(sandboxPolicy === undefined
 						? {}
 						: { sandboxPolicy: { type: sandboxPolicy.type } }),
 				},
 				parseTurnStartResponse,
 			);
-			if (generation !== this.conn.generation) {
-				this.failOutboxEntry(entry, new Error("connection changed"), true);
-				return;
-			}
+			if (generation !== this.conn.generation) return false;
+			this.clearRecoveredIfUnchanged(threadId, text, recoveredId);
 			this.sentTexts = [...this.sentTexts, text];
-			this.finishDispatchedEntry(entry);
-			const seenNow = this.seenTurns[threadId];
-			const liveBoundary = flight.observed.some(
-				(notification) =>
-					(notification.type === "turnStarted" ||
-						notification.type === "turnCompleted") &&
-					notification.turn.id === result.turn.id,
-			);
-			const overtaken =
-				seenNow !== undefined &&
-				seenNow.id !== result.turn.id &&
-				seenNow.id !== seenTurn?.id;
-			const started: AppNotification = {
+			const syntheticStart: AppNotification = {
 				type: "turnStarted",
 				threadId,
 				turn: result.turn,
 			};
-			if (!liveBoundary && !overtaken && this.resuming?.threadId === threadId) {
-				this.resuming.observed.push(started);
+			if (
+				this.resuming !== null &&
+				this.resuming.generation === generation &&
+				this.resuming.threadId === threadId
+			) {
+				this.resuming.notifications.push(syntheticStart);
 			}
-			if (!isCurrent()) {
-				this.settleOutboxWaiter(entry.operationId, true);
-				return;
-			}
+			if (!isCurrent()) return true;
 			this.acceptedTurnSeq = submission;
-			if (!liveBoundary && !overtaken) {
-				this.transcript = reduceNotification(this.transcript, started);
-				this.clearRetryWaitOnProgress(started);
-				this.seenTurns = recordSeenTurn(this.seenTurns, threadId, result.turn);
-			} else if (!overtaken) {
-				this.seenTurns = recordRepliedTurn(
-					this.seenTurns,
-					threadId,
-					seenTurn,
-					result.turn,
-				);
-			}
+			const started = applyOpenThreadNotification(
+				{
+					transcript: this.transcript,
+					knownChildren: this.knownChildren,
+					activeThreadId: this.activeThreadId,
+				},
+				syntheticStart,
+			);
+			this.transcript = started.transcript;
 			this.threads = withThreadPreview(this.threads, threadId, text);
 			if (sandboxOverride !== null) {
 				const turnId = result.turn.id;
@@ -2116,141 +1885,26 @@ export class Session {
 					);
 				});
 			}
-			this.settleOutboxWaiter(entry.operationId, true);
+			return true;
 		} catch (error) {
-			this.failOutboxEntry(entry, error, generation !== this.conn.generation);
-		} finally {
-			this.entryFlights.delete(entry.operationId);
-			this.replyFlights.delete(flight);
+			const nextRecoveredId =
+				this.recoverDraft(threadId, text, attachments) ?? recoveredId;
+			if (generation !== this.conn.generation) return false;
+			if (!canRetry()) {
+				this.reportContextMovedFailure("Unable to send message", error);
+				return false;
+			}
+			this.reportFailure("Unable to send message", error, () => {
+				if (!canRetry()) return;
+				void this.sendMessageToThread(
+					threadId,
+					text,
+					attachments,
+					nextRecoveredId,
+				);
+			});
+			return false;
 		}
-	}
-
-	private finishDispatchedEntry(entry: OutboxEntry): void {
-		const { operationId } = entry;
-		this.clearRecoveredIfUnchanged(entry);
-		this.outbox = withoutEntry(this.outbox, operationId);
-		this.dismissOutboxNotice(operationId);
-		this.entryBaselines.delete(operationId);
-	}
-
-	private dismissOutboxNotice(operationId: string): void {
-		const id = this.outboxNoticeIds.get(operationId);
-		if (id === undefined) return;
-		this.outboxNoticeIds.delete(operationId);
-		this.dismiss(id);
-	}
-
-	private failOutboxEntry(
-		entry: OutboxEntry,
-		error: unknown,
-		generationChanged: boolean,
-	): void {
-		const state =
-			!generationChanged &&
-			error instanceof RpcError &&
-			error.code !== -32017 &&
-			error.code !== -32021 &&
-			error.code !== -32016
-				? "refused"
-				: "unknown";
-		this.recoverDraft(entry);
-		this.patchOutboxEntry(entry.operationId, { state });
-		this.settleOutboxWaiter(entry.operationId, false);
-		if (generationChanged) return;
-		this.reportOutboxFailure(
-			entry.operationId,
-			entry.kind === "steer"
-				? "Unable to steer turn"
-				: "Unable to send message",
-			error,
-			state,
-		);
-		if (state === "unknown") void this.resolveOutboxEntry(entry.operationId);
-	}
-
-	private canActOnOutboxEntry(entry: OutboxEntry): boolean {
-		return (
-			entry.operationIdSent === true ||
-			(entry.threadId === this.activeThreadId &&
-				!this.openingOtherThan(entry.threadId))
-		);
-	}
-
-	private reportOutboxFailure(
-		operationId: string,
-		action: string,
-		error: unknown,
-		state: "refused" | "unknown",
-	): void {
-		const entry = this.outboxEntry(operationId);
-		if (entry === undefined) return;
-		if (!this.canActOnOutboxEntry(entry)) {
-			this.outboxNoticeIds.set(
-				operationId,
-				this.pushNotice("error", `${action}: ${errorSentence(error)}`),
-			);
-			return;
-		}
-		if (state === "refused") {
-			const id = this.pushNotice(
-				"error",
-				`${action}: ${errorSentence(error)}`,
-				[
-					{
-						label: "Send as new message",
-						run: this.oncePerConnection(() =>
-							this.sendOutboxAsNew(operationId),
-						),
-					},
-					{
-						label: "Discard",
-						run: this.oncePerConnection(() =>
-							this.discardOutboxEntry(operationId),
-						),
-					},
-				],
-			);
-			this.outboxNoticeIds.set(operationId, id);
-			return;
-		}
-		this.offerOutboxCheck(entry, `${action}: ${errorSentence(error)}`);
-	}
-
-	private offerOutboxCheck(
-		entry: OutboxEntry,
-		text: string,
-		label = "Try again",
-	): void {
-		const { operationId } = entry;
-		const generation = this.conn.generation;
-		const run = runOnce(() => {
-			if (
-				this.connection !== "connected" ||
-				this.outboxNoticeIds.get(operationId) !== id ||
-				this.outboxEntry(operationId) !== entry
-			)
-				return;
-			if (
-				generation !== this.conn.generation &&
-				(entry.kind !== "steer" ||
-					entry.operationIdSent !== true ||
-					this.seenTurns[entry.threadId] === undefined)
-			)
-				return;
-			if (
-				entry.operationIdSent !== true &&
-				entry.kind === "steer" &&
-				!this.steerableEntry(entry)
-			)
-				return;
-			void this.retryOutboxEntry(operationId);
-		});
-		const id = this.pushNotice("error", text, [
-			this.connection === "connected"
-				? { label, run }
-				: this.conn.reconnectAction(),
-		]);
-		this.outboxNoticeIds.set(operationId, id);
 	}
 
 	runShell(command: string): Promise<ShellRun | null> | null {
@@ -2282,437 +1936,95 @@ export class Session {
 		) {
 			return false;
 		}
-		return this.enqueueSteer({
-			threadId,
-			turnId,
-			text,
-			attachments,
-		});
+		return this.steerTurn(threadId, turnId, text, attachments);
 	}
 
-	private enqueueSteer(draft: SteerDraft): Promise<boolean> {
-		const entry: OutboxEntry = {
-			operationId: newOperationId(),
-			threadId: draft.threadId,
-			kind: "steer",
-			expectedTurnId: draft.turnId,
-			text: draft.text,
-			attachments: draft.attachments,
-			model: this.selectedModel,
-			state: "waiting",
-			released: true,
-			held: false,
-		};
-		const { promise: settled, resolve } = Promise.withResolvers<boolean>();
-		this.outboxWaiters.set(entry.operationId, resolve);
-		this.outbox = insertSteerEntry(this.outbox, entry);
-		this.kickOutbox();
-		return settled;
-	}
-
-	private async dispatchSteer(entry: OutboxEntry): Promise<void> {
+	private async steerTurn(
+		threadId: string,
+		turnId: string,
+		text: string,
+		attachments: Attachments,
+		recoveredId?: number | null,
+	): Promise<boolean> {
 		const generation = this.conn.generation;
-		const turnId = entry.expectedTurnId ?? "";
-		const operationId = this.operationIdMember("turn/steer", entry.operationId);
-		this.patchOutboxEntry(entry.operationId, {
-			operationIdSent: operationId.sent,
-		});
+		const canRetry = () =>
+			generation === this.conn.generation &&
+			this.activeThreadId === threadId &&
+			(this.resuming === null || this.resuming.threadId === threadId) &&
+			this.running &&
+			this.transcript.turnId === turnId;
 		try {
 			await this.conn.requireClient().call(
 				"turn/steer",
 				{
-					threadId: entry.threadId,
+					threadId,
 					expectedTurnId: turnId,
-					input: messageInput(entry.text, entry.attachments),
-					...operationId.member,
+					input: messageInput(text, attachments),
 				},
 				parseTurnSteerResponse,
 			);
-			if (generation !== this.conn.generation) {
-				this.failOutboxEntry(entry, new Error("connection changed"), true);
-				return;
+			if (generation !== this.conn.generation) return false;
+			this.clearRecoveredIfUnchanged(threadId, text, recoveredId);
+			if (text !== "") {
+				this.sentTexts = [...this.sentTexts, text];
 			}
-			if (entry.text !== "") {
-				this.sentTexts = [...this.sentTexts, entry.text];
-			}
-			this.finishDispatchedEntry(entry);
-			this.settleOutboxWaiter(entry.operationId, true);
+			return true;
 		} catch (error) {
-			this.failOutboxEntry(entry, error, generation !== this.conn.generation);
-		}
-	}
-
-	private steerable({ threadId, turnId }: SteerDraft): boolean {
-		const seen = this.seenTurns[threadId];
-		if (seen?.id !== turnId || seen?.status !== "inProgress") return false;
-		if (this.completedTurnKeys.has(terminalTurnKey(threadId, turnId)))
+			const nextRecoveredId =
+				this.recoverDraft(threadId, text, attachments) ?? recoveredId;
+			if (generation !== this.conn.generation) return false;
+			if (!canRetry()) {
+				this.reportContextMovedFailure("Unable to steer turn", error);
+				return false;
+			}
+			this.reportFailure("Unable to steer turn", error, () => {
+				if (!canRetry()) return;
+				void this.steerTurn(
+					threadId,
+					turnId,
+					text,
+					attachments,
+					nextRecoveredId,
+				);
+			});
 			return false;
-		return (
-			threadId !== this.activeThreadId ||
-			(this.running && this.transcript.turnId === turnId)
-		);
-	}
-
-	private steerableEntry(entry: OutboxEntry): boolean {
-		return (
-			entry.expectedTurnId !== null &&
-			this.steerable({
-				threadId: entry.threadId,
-				turnId: entry.expectedTurnId,
-				text: entry.text,
-				attachments: entry.attachments,
-			})
-		);
+		}
 	}
 
 	queueFollowup(text: string): boolean {
-		const threadId = this.activeThreadId;
-		if (threadId === null) return false;
-		if (!this.threadBusy(threadId)) {
+		if (!this.running) {
 			void this.sendMessage(text);
 			return true;
 		}
-		if (heldEntries(this.outbox, threadId).length >= 32) {
+		if (this.queuedFollowups.length >= 32) {
 			this.pushNotice(
 				"warning",
 				"Follow-up queue is full (32); wait for the active turn or press Esc",
 			);
 			return false;
 		}
-		this.outbox = [
-			...this.outbox,
-			{
-				operationId: newOperationId(),
-				threadId,
-				kind: "turn",
-				expectedTurnId: null,
-				text,
-				attachments: NO_ATTACHMENTS,
-				model: this.selectedModel,
-				state: "waiting",
-				released: false,
-				held: true,
-			},
-		];
+		this.queuedFollowups = [...this.queuedFollowups, text];
 		return true;
 	}
 
-	sendNextHeld(): void {
-		const threadId = this.activeThreadId;
-		if (threadId === null || this.threadBusy(threadId)) return;
-		this.outbox = releaseOldestHeld(this.outbox, threadId);
-		this.kickOutbox();
-	}
-
-	private heldEntryAt(index: number): OutboxEntry | undefined {
-		const threadId = this.activeThreadId;
-		if (threadId === null) return undefined;
-		return heldEntries(this.outbox, threadId)[index];
-	}
-
 	editFollowup(index: number): string | undefined {
-		const entry = this.heldEntryAt(index);
-		if (entry === undefined) return undefined;
-		this.outbox = withoutEntry(this.outbox, entry.operationId);
-		return entry.text;
+		const text = this.queuedFollowups[index];
+		if (text === undefined) return undefined;
+		this.removeFollowup(index);
+		return text;
 	}
 
 	removeFollowup(index: number): void {
-		const entry = this.heldEntryAt(index);
-		if (entry === undefined) return;
-		this.outbox = withoutEntry(this.outbox, entry.operationId);
+		this.queuedFollowups = this.queuedFollowups.filter(
+			(_, position) => position !== index,
+		);
 	}
 
 	steerFollowup(index: number): void {
-		const entry = this.heldEntryAt(index);
-		if (entry === undefined) return;
-		this.outbox = withoutEntry(this.outbox, entry.operationId);
-		const turnId =
-			this.transcript.turnId ?? this.seenTurns[entry.threadId]?.id ?? "";
-		void this.enqueueSteer({
-			threadId: entry.threadId,
-			turnId,
-			text: entry.text,
-			attachments: entry.attachments,
-		});
-	}
-
-	sendOutboxAsNew(operationId: string): void {
-		const entry = this.outboxEntry(operationId);
-		if (
-			entry === undefined ||
-			entry.state === "sending" ||
-			!this.canActOnOutboxEntry(entry)
-		)
-			return;
-		this.dismissOutboxNotice(operationId);
-		this.outbox = withoutEntry(this.outbox, operationId);
-		this.entryBaselines.delete(operationId);
-		this.settleOutboxWaiter(operationId, false);
-		const fresh: OutboxEntry = {
-			operationId: newOperationId(),
-			threadId: entry.threadId,
-			kind: "turn",
-			expectedTurnId: null,
-			text: entry.text,
-			attachments: entry.attachments,
-			model: entry.model,
-			state: "waiting",
-			released: true,
-			held: false,
-		};
-		const recovery = this.outboxRecoveries.get(operationId);
-		if (recovery !== undefined) {
-			this.outboxRecoveries.delete(operationId);
-			this.outboxRecoveries.set(fresh.operationId, recovery);
-		}
-		this.outbox = [...this.outbox, fresh];
-		this.kickOutbox();
-	}
-
-	discardOutboxEntry(operationId: string): void {
-		const entry = this.outboxEntry(operationId);
-		if (
-			entry === undefined ||
-			entry.state === "sending" ||
-			!this.canActOnOutboxEntry(entry)
-		)
-			return;
-		this.outboxRecoveries.delete(operationId);
-		this.dismissOutboxNotice(operationId);
-		this.outbox = withoutEntry(this.outbox, operationId);
-		this.entryBaselines.delete(operationId);
-		this.settleOutboxWaiter(operationId, false);
-	}
-
-	checkOutboxEntry(operationId: string): void {
-		void this.retryOutboxEntry(operationId);
-	}
-
-	private async retryOutboxEntry(operationId: string): Promise<void> {
-		const entry = this.outboxEntry(operationId);
-		if (entry === undefined || entry.state !== "unknown") return;
-		if (!this.canActOnOutboxEntry(entry)) return;
-		this.dismissOutboxNotice(operationId);
-		if (entry.operationIdSent !== true) {
-			const id = this.pushNotice(
-				"error",
-				entry.kind === "steer"
-					? "Unable to steer turn: no operation id was sent, so the outcome cannot be checked. It may already have applied."
-					: "Unable to send message: no operation id was sent, so the outcome cannot be checked. It may already have been sent.",
-				[
-					{
-						label: "Send as new message",
-						run: this.oncePerConnection(() =>
-							this.sendOutboxAsNew(operationId),
-						),
-					},
-					{
-						label: "Discard",
-						run: this.oncePerConnection(() =>
-							this.discardOutboxEntry(operationId),
-						),
-					},
-				],
-			);
-			this.outboxNoticeIds.set(operationId, id);
-			return;
-		}
-		const generation = this.conn.generation;
-		const outcome = await this.readOutboxOutcome(entry);
-		if (generation !== this.conn.generation || this.connection !== "connected")
-			return;
-		const current = this.outboxEntry(operationId);
-		if (current !== entry) return;
-		if (outcome.kind === "succeeded") {
-			this.applyOutboxSuccess(current, outcome.result);
-			return;
-		}
-		if (outcome.kind === "failed") {
-			this.patchOutboxEntry(operationId, { state: "refused" });
-			this.reportOutboxFailure(
-				operationId,
-				current.kind === "steer"
-					? "Unable to steer turn"
-					: "Unable to send message",
-				new Error(outcome.errorText ?? "the server refused it"),
-				"refused",
-			);
-			return;
-		}
-		if (outcome.kind === "pending") {
-			this.offerOutboxCheck(
-				current,
-				current.kind === "steer"
-					? "Unable to steer turn: send outcome is still pending. Check again."
-					: "Unable to send message: send outcome is still pending. Check again.",
-				"Check again",
-			);
-			return;
-		}
-		const method = current.kind === "steer" ? "turn/steer" : "turn/start";
-		if (
-			outcome.kind === "inconclusive" ||
-			!this.operationIdMember(method, operationId).sent
-		) {
-			this.offerOutboxCheck(
-				current,
-				current.kind === "steer"
-					? "Unable to steer turn: could not read the send outcome."
-					: "Unable to send message: could not read the send outcome.",
-			);
-			return;
-		}
-		this.patchOutboxEntry(operationId, {
-			state: "waiting",
-			released: true,
-			held: false,
-		});
-		this.kickOutbox();
-	}
-
-	private refuseEndedSteer(entry: OutboxEntry): void {
-		this.patchOutboxEntry(entry.operationId, { state: "refused" });
-		const id = this.pushNotice(
-			"warning",
-			"Message not sent. The turn it was steering has ended.",
-			[
-				{
-					label: "Send as new message",
-					run: this.oncePerConnection(() =>
-						this.sendOutboxAsNew(entry.operationId),
-					),
-				},
-				{
-					label: "Discard",
-					run: this.oncePerConnection(() =>
-						this.discardOutboxEntry(entry.operationId),
-					),
-				},
-			],
-		);
-		this.outboxNoticeIds.set(entry.operationId, id);
-	}
-
-	private async resolveOutboxEntry(operationId: string): Promise<void> {
-		const entry = this.outboxEntry(operationId);
-		if (entry === undefined || entry.state !== "unknown") return;
-		if (entry.operationIdSent !== true) return;
-		const generation = this.conn.generation;
-		const outcome = await this.readOutboxOutcome(entry);
-		if (generation !== this.conn.generation || this.connection !== "connected")
-			return;
-		const current = this.outboxEntry(operationId);
-		if (current !== entry) return;
-		if (outcome.kind === "succeeded") {
-			this.applyOutboxSuccess(current, outcome.result);
-		} else if (outcome.kind === "failed") {
-			this.patchOutboxEntry(operationId, { state: "refused" });
-			this.dismissOutboxNotice(operationId);
-			this.reportOutboxFailure(
-				operationId,
-				current.kind === "steer"
-					? "Unable to steer turn"
-					: "Unable to send message",
-				new Error(outcome.errorText ?? "the server refused it"),
-				"refused",
-			);
-		}
-	}
-
-	private resolveUnknownEntries(): void {
-		for (const entry of this.outbox) {
-			if (entry.state === "unknown") {
-				void this.resolveOutboxEntry(entry.operationId);
-			}
-		}
-	}
-
-	private async readOutboxOutcome(
-		entry: OutboxEntry,
-	): Promise<
-		| { readonly kind: "succeeded"; readonly result: unknown }
-		| { readonly kind: "failed"; readonly errorText: string }
-		| { readonly kind: "missing" }
-		| { readonly kind: "pending" }
-		| { readonly kind: "inconclusive" }
-	> {
-		try {
-			const record = await this.conn
-				.requireClient()
-				.call(
-					"dalgona/operation/read",
-					{ operationId: entry.operationId },
-					parseOperationReadResponse,
-				);
-			const method = entry.kind === "steer" ? "turn/steer" : "turn/start";
-			if (record.method !== method) return { kind: "inconclusive" };
-			if (record.state === "succeeded") {
-				return { kind: "succeeded", result: record.result };
-			}
-			if (record.state === "failed") {
-				return { kind: "failed", errorText: record.errorText ?? "" };
-			}
-			if (
-				record.state === "reserved" ||
-				record.state === "running" ||
-				record.state === "unknown"
-			) {
-				return { kind: "pending" };
-			}
-			return { kind: "inconclusive" };
-		} catch (error) {
-			if (error instanceof RpcError && error.code === -32020) {
-				return { kind: "missing" };
-			}
-			return { kind: "inconclusive" };
-		}
-	}
-
-	private applyOutboxSuccess(entry: OutboxEntry, result: unknown): void {
-		const baseline = this.entryBaselines.get(entry.operationId);
-		this.finishDispatchedEntry(entry);
-		this.settleOutboxWaiter(entry.operationId, true);
-		if (entry.kind === "steer") {
-			if (entry.text !== "") {
-				this.sentTexts = [...this.sentTexts, entry.text];
-			}
-			return;
-		}
-		let turn: TurnSnapshot;
-		try {
-			turn = parseTurnStartResponse(result).turn;
-		} catch {
-			return;
-		}
-		this.sentTexts = [...this.sentTexts, entry.text];
-		const seenNow = this.seenTurns[entry.threadId];
-		const overtaken =
-			(seenNow !== undefined &&
-				seenNow.id !== turn.id &&
-				seenNow.id !== baseline?.id) ||
-			(entry.threadId === this.activeThreadId &&
-				this.transcript.turnId !== null &&
-				this.transcript.turnId !== turn.id &&
-				this.transcript.turnId !== baseline?.id);
-		if (!overtaken) {
-			if (
-				entry.threadId === this.activeThreadId &&
-				this.transcript.turnId !== turn.id
-			) {
-				const started: AppNotification = {
-					type: "turnStarted",
-					threadId: entry.threadId,
-					turn,
-				};
-				if (this.resuming?.threadId === entry.threadId) {
-					this.resuming.observed.push(started);
-				}
-				this.transcript = reduceNotification(this.transcript, started);
-				this.clearRetryWaitOnProgress(started);
-			}
-			this.seenTurns = recordSeenTurn(this.seenTurns, entry.threadId, turn);
-		}
+		const text = this.queuedFollowups[index];
+		if (text === undefined) return;
+		this.removeFollowup(index);
+		void this.steerMessage(text);
 	}
 
 	async interruptTurn(
@@ -2765,16 +2077,18 @@ export class Session {
 		try {
 			await this.loadConfig(generation);
 		} catch (error) {
-			if (generation !== this.conn.generation) return true;
-			this.reportFailure(
-				"Unable to load configuration",
-				error,
-				() => void this.loadConfig(generation),
-			);
+			if (generation === this.conn.generation) {
+				this.reportFailure(
+					"Unable to load configuration",
+					error,
+					() => void this.loadConfig(generation),
+				);
+			}
 		}
 		if (generation !== this.conn.generation) return true;
 		await this.loadSettings(generation);
-		if (generation === this.conn.generation) this.closePanelIf(opened);
+		if (generation !== this.conn.generation) return true;
+		this.closePanelIf(opened);
 		return true;
 	}
 
@@ -3189,6 +2503,18 @@ export class Session {
 			: Object.freeze([...offered]);
 	}
 
+	private installSnapshot(snapshot: TranscriptState): void {
+		this.transcript = snapshot;
+		this.hasConnectionSnapshot = true;
+		for (const request of this.requests) {
+			if (
+				request.method === "item/fileChange/requestApproval" &&
+				request.threadId === snapshot.threadId
+			)
+				this.captureOffer(request);
+		}
+	}
+
 	private transcriptChanges(
 		request: ServerRequest,
 	): readonly FileChange[] | null {
@@ -3322,22 +2648,54 @@ export class Session {
 		this.notices = this.notices.filter((notice) => notice.tone !== "error");
 	}
 
-	private clearErrorsOnOpen(): void {
-		this.notices = this.notices.filter(
-			(notice) =>
-				notice.tone !== "error" || notice.id === this.unlistedNoticeId,
-		);
+	private singleUseAction(
+		label: string,
+		run: () => void,
+		generation: number = this.conn.generation,
+	): {
+		readonly action: NoticeAction;
+		readonly bindNotice: (id: number) => number;
+	} {
+		let consumed = false;
+		let noticeId = 0;
+		return {
+			action: {
+				label,
+				run: () => {
+					if (consumed || generation !== this.conn.generation) return;
+					consumed = true;
+					if (noticeId !== 0) this.dismiss(noticeId);
+					run();
+				},
+			},
+			bindNotice: (id: number): number => {
+				noticeId = id;
+				return id;
+			},
+		};
 	}
 
-	private settleUnlistedHandoffs(): void {
-		if (this.unlistedHandoffs.length === 0) return;
-		const listed = new Set(this.threads.map((thread) => thread.id));
-		this.unlistedHandoffs = this.unlistedHandoffs.filter(
-			(id) => !listed.has(id),
+	private pushSingleUseError(
+		text: string,
+		retry: () => void,
+		generation: number = this.conn.generation,
+	): number {
+		const { action, bindNotice } = this.singleUseAction(
+			"Try again",
+			retry,
+			generation,
 		);
-		if (this.unlistedHandoffs.length !== 0) return;
-		this.dismiss(this.unlistedNoticeId);
-		this.unlistedNoticeId = 0;
+		return bindNotice(this.pushNotice("error", text, [action]));
+	}
+
+	private reportContextMovedFailure(action: string, error: unknown): number {
+		const actions =
+			this.connection === "connected" ? [] : [this.conn.reconnectAction()];
+		return this.pushNotice(
+			"error",
+			`${action}: ${errorSentence(error)}`,
+			actions,
+		);
 	}
 
 	reportFailure(action: string, error: unknown, retry: () => void): number {
@@ -3347,28 +2705,6 @@ export class Session {
 			]);
 		}
 		return this.pushSingleUseError(`${action}: ${errorSentence(error)}`, retry);
-	}
-
-	private oncePerConnection(
-		run: () => void,
-		generation: number = this.conn.generation,
-	): () => void {
-		return runOnce(() => {
-			if (generation === this.conn.generation) run();
-		});
-	}
-
-	private pushSingleUseError(
-		text: string,
-		retry: () => void,
-		generation: number = this.conn.generation,
-	): number {
-		const run = this.oncePerConnection(() => {
-			this.dismiss(id);
-			retry();
-		}, generation);
-		const id = this.pushNotice("error", text, [{ label: "Try again", run }]);
-		return id;
 	}
 
 	private async loadInitialData(generation: number): Promise<void> {
@@ -3391,7 +2727,6 @@ export class Session {
 			this.loadSettings(generation),
 			this.loadCapabilities(generation),
 		]);
-		if (generation === this.conn.generation) this.resolveUnknownEntries();
 	}
 
 	private async loadCapabilities(generation: number): Promise<void> {
@@ -3401,120 +2736,64 @@ export class Session {
 				.call("dalgona/capabilities/read", {}, parseCapabilitiesReadResponse);
 			if (generation !== this.conn.generation) return;
 			this.sandboxCapabilities = result.sandbox;
-			this.mutationReceipts = result.mutationReceipts;
-			this.nonNativeOperationIds = result.nonNativeOperationIds;
-			this.receiptMethods = new Set(result.receiptMethods);
 		} catch {
 			if (generation !== this.conn.generation) return;
 			this.sandboxCapabilities = null;
-			this.mutationReceipts = false;
-			this.nonNativeOperationIds = false;
-			this.receiptMethods = new Set();
 		}
 	}
 
-	private async loadThreads(generation: number): Promise<void> {
-		const openThread = this.activeThreadId;
-		this.pendingResume = openThread;
-		await this.trackThreadLoading(generation, async () => {
-			await this.showLatestThreads(generation, (page) =>
-				openThread === this.activeThreadId && this.pendingResume !== null
-					? page
-					: this.withOpenThreadFirst(page),
-			);
-			if (generation === this.conn.generation) await this.resumePendingThread();
-		});
-	}
-
-	private async trackThreadLoading(
-		generation: number,
-		load: () => Promise<void>,
-	): Promise<void> {
+	private async refreshThreadList(generation: number): Promise<void> {
 		this.loadingThreads = true;
 		try {
-			await load();
+			const result = await this.listThreads();
+			if (generation !== this.conn.generation) return;
+			this.nextThreadCursor = result.nextCursor;
+			const active =
+				this.activeThreadId === null
+					? undefined
+					: this.threads.find((thread) => thread.id === this.activeThreadId);
+			this.threads =
+				active === undefined
+					? result.threads
+					: appendThreadPage([active], result.threads);
 		} finally {
 			if (generation === this.conn.generation) this.loadingThreads = false;
 		}
 	}
 
-	private async showLatestThreads(
+	private async loadThreads(
 		generation: number,
-		arrange: (page: readonly ThreadSummary[]) => readonly ThreadSummary[],
+		cursor: string | null = null,
 	): Promise<void> {
-		const result = await this.listThreads();
-		if (generation !== this.conn.generation) return;
-		this.nextThreadCursor = result.nextCursor;
-		this.threads = arrange(result.threads);
-		this.settleUnlistedHandoffs();
-	}
-
-	private withOpenThreadFirst(
-		page: readonly ThreadSummary[],
-	): readonly ThreadSummary[] {
-		const open = this.threads.find(
-			(thread) => thread.id === this.activeThreadId,
-		);
-		return open === undefined ? page : appendThreadPage([open], page);
-	}
-
-	private async showOlderThreads(
-		generation: number,
-		cursor: string,
-	): Promise<void> {
-		const result = await this.listOlderThreads(cursor, this.threads);
-		if (generation !== this.conn.generation) return;
-		this.nextThreadCursor = result.nextCursor;
-		this.threads = appendThreadPage(this.threads, result.threads);
-		this.settleUnlistedHandoffs();
-	}
-
-	private async refreshThreadList(): Promise<void> {
-		if (this.connection !== "connected") return;
-		let failure: string | undefined;
-		const generation = this.conn.generation;
+		const openThread = this.activeThreadId;
+		if (cursor === null) this.pendingResume = openThread;
+		this.loadingThreads = true;
 		try {
-			await this.trackThreadLoading(generation, () =>
-				this.showLatestThreads(generation, (page) =>
-					page.some((thread) => thread.id === this.activeThreadId)
-						? page
-						: this.withOpenThreadFirst(page),
-				),
-			);
-		} catch (error) {
-			failure = `Unable to refresh threads: ${errorSentence(error)}`;
+			const result =
+				cursor === null
+					? await this.listThreads()
+					: await this.listOlderThreads(cursor, this.threads);
+			if (generation !== this.conn.generation) return;
+			this.nextThreadCursor = result.nextCursor;
+			if (cursor !== null) {
+				this.threads = appendThreadPage(this.threads, result.threads);
+				return;
+			}
+			const active =
+				openThread === this.activeThreadId && this.pendingResume !== null
+					? undefined
+					: this.threads.find((thread) => thread.id === this.activeThreadId);
+			this.threads =
+				active === undefined
+					? result.threads
+					: appendThreadPage([active], result.threads);
+			await this.resumePendingThread();
+		} finally {
+			if (generation === this.conn.generation) this.loadingThreads = false;
 		}
-		if (
-			generation !== this.conn.generation ||
-			this.connection !== "connected" ||
-			this.unlistedHandoffs.length === 0
-		)
-			return;
-		const text =
-			failure ??
-			this.notices.find((notice) => notice.id === this.unlistedNoticeId)?.text;
-		if (text !== undefined) this.offerHandoffRefresh(text);
-	}
-
-	private offerHandoffRefresh(text: string): void {
-		this.dismiss(this.unlistedNoticeId);
-		const retry = this.oncePerConnection(() => {
-			if (id === this.unlistedNoticeId && this.unlistedHandoffs.length > 0)
-				void this.refreshThreadList();
-		});
-		const id = this.pushNotice("error", text, [
-			{
-				label: "Try again",
-				run: () => {
-					if (!this.loadingThreads) retry();
-				},
-			},
-		]);
-		this.unlistedNoticeId = id;
 	}
 
 	private async loadModels(generation: number): Promise<void> {
-		if (generation !== this.conn.generation) return;
 		const result = await this.conn
 			.requireClient()
 			.call("model/list", { includeHidden: false }, parseModelListResponse);
@@ -3524,7 +2803,6 @@ export class Session {
 	}
 
 	private async loadConfig(generation: number): Promise<void> {
-		if (generation !== this.conn.generation) return;
 		const result = await this.conn
 			.requireClient()
 			.call("config/read", {}, parseConfigReadResponse);
@@ -3606,88 +2884,12 @@ export class Session {
 		}
 	}
 
-	private trackReply(threadId: string): ReplyFlight {
-		const flight: ReplyFlight = { threadId, observed: [] };
-		this.replyFlights.add(flight);
-		return flight;
-	}
-
-	private observe(
-		threadId: string | null,
-		notification: AppNotification,
-	): void {
-		if (threadId === null) return;
-		for (const flight of this.replyFlights) {
-			if (flight.threadId === threadId) {
-				flight.observed.push(notification);
-			}
-		}
-	}
-
-	private installSnapshot(
-		thread: ThreadDetail,
-		observed: readonly AppNotification[] = [],
-	): void {
-		const threadId = thread.summary.id;
-		const { transcript, sendFollowup } = mergeTranscriptSnapshot(
-			transcriptForThread(thread, this.knownChildren),
-			observed,
-			this.transcript.threadId === threadId
-				? settledTurnIds(this.transcript)
-				: undefined,
-		);
-		this.transcript = transcript;
-		this.threadTurnOutcomes = recordThreadTurn(
-			this.threadTurnOutcomes,
-			threadId,
-			transcript.turnStatus,
-		);
-		for (const notification of observed) this.replayThreadFact(notification);
-		if (sendFollowup && transcript.turnId !== null) {
-			this.releaseCompletedTurn(threadId, transcript.turnId);
-		}
-		for (const turn of thread.turns) {
-			if (turn.status !== "inProgress") {
-				this.completedTurnKeys.add(terminalTurnKey(threadId, turn.id));
-			}
-		}
-		for (const turn of thread.turns) {
-			for (const entry of turn.items) {
-				if (entry.kind === "agentMessage") {
-					void this.requestDocumentSnapshot(thread.summary.id, entry.id);
-				}
-			}
-		}
-		this.hasConnectionSnapshot = true;
-		for (const request of this.requests) {
-			if (
-				request.method === "item/fileChange/requestApproval" &&
-				request.threadId === transcript.threadId
-			)
-				this.captureOffer(request);
-		}
-	}
-
-	private replayThreadFact(notification: AppNotification): void {
-		switch (notification.type) {
-			case "threadStatus":
-				this.effects.threadStatus(notification);
-				return;
-			case "threadName":
-				this.effects.threadName(notification);
-				return;
-			case "tokenUsage":
-				this.effects.tokenUsage(notification);
-		}
-	}
-
 	private async readThread(
 		threadId: string,
 		selection: number,
 		generation: number,
-		observed: readonly AppNotification[],
+		resume: ActiveResume,
 	): Promise<void> {
-		const seenTurn = this.seenTurns[threadId];
 		const thread = await this.conn
 			.requireClient()
 			.call(
@@ -3698,16 +2900,28 @@ export class Session {
 		if (
 			generation !== this.conn.generation ||
 			selection !== this.selectionGeneration
-		)
+		) {
 			return;
-		this.installSnapshot(thread, observed);
-		this.seenTurns = recordRepliedTurn(
-			this.seenTurns,
-			threadId,
-			seenTurn,
-			thread.turns.at(-1),
+		}
+		const alreadySettled =
+			this.transcript.threadId === threadId
+				? settledTurnIds(this.transcript)
+				: undefined;
+		const merged = mergeTranscriptSnapshot(
+			transcriptForThread(thread, this.knownChildren),
+			resume.notifications,
+			alreadySettled,
 		);
+		this.threadTurnOutcomes = recordThreadTurn(
+			this.threadTurnOutcomes,
+			thread.summary.id,
+			merged.transcript.turnStatus,
+		);
+		this.installSnapshot(merged.transcript);
 		this.syncShownRequest();
+		if (merged.sendFollowup && this.activeThreadId === threadId) {
+			this.sendNextFollowup(threadId);
+		}
 	}
 
 	private async loadAdvisor(
@@ -3757,7 +2971,6 @@ export class Session {
 		);
 		this.threadTurnOutcomes = updated.threadTurnOutcomes;
 		this.threads = updated.threads;
-		this.settleUnlistedHandoffs();
 	}
 
 	private requireThread(): string {
@@ -3884,169 +3097,6 @@ export class Session {
 		}
 	}
 
-	private releaseCompletedTurn(threadId: string, turnId: string): void {
-		const key = terminalTurnKey(threadId, turnId);
-		if (this.completedTurnKeys.has(key)) return;
-		this.completedTurnKeys.add(key);
-		this.outbox = releaseOldestHeld(this.outbox, threadId);
-		this.kickOutbox();
-	}
-
-	documentFor(threadId: string, itemId: string): DocumentStateView | null {
-		return this.documents.get(threadId, itemId);
-	}
-
-	async requestDocumentSnapshot(
-		threadId: string,
-		itemId: string,
-	): Promise<void> {
-		const key: MessageKey = { threadId, itemId };
-		const flightId = messageKeyId(key);
-		if (threadId !== this.activeThreadId) {
-			return;
-		}
-		if (this.documentFlights.has(flightId)) {
-			this.documentSnapshotRepeats.add(flightId);
-			return;
-		}
-		this.documentFlights.add(flightId);
-		const paging = new FragmentAssembler();
-		const accept = (result: ReturnType<FragmentAssembler["feed"]>): boolean => {
-			if (result.kind === "complete") {
-				if (result.method === "dalgona/document/patch") {
-					this.documents.applyPatch(result.patch);
-				} else {
-					this.documents.applySnapshot(result.snapshot);
-				}
-				return false;
-			}
-			if (result.kind === "resync") {
-				this.documentSnapshotRepeats.add(flightId);
-				return false;
-			}
-			return true;
-		};
-		const selection = this.selectionGeneration;
-		const generation = this.conn.generation;
-		const current = (): boolean =>
-			selection === this.selectionGeneration &&
-			generation === this.conn.generation &&
-			threadId === this.activeThreadId;
-		try {
-			const first = await this.conn
-				.requireClient()
-				.call(
-					"dalgona/document/snapshot",
-					{ threadId, itemId },
-					parseDocumentSnapshotResult,
-				);
-			if (!current()) return;
-			if (!("transaction" in first)) {
-				this.documents.applySnapshot(first);
-				return;
-			}
-			if (!accept(paging.feed(first))) return;
-			for (let index = 1; index < first.count; index += 1) {
-				const page = await this.conn
-					.requireClient()
-					.call(
-						"dalgona/document/snapshot",
-						{ threadId, itemId, transaction: first.transaction, index },
-						parseDocumentSnapshotResult,
-					);
-				if (!current()) return;
-				if (!("transaction" in page)) return;
-				if (!accept(paging.feed(page))) return;
-			}
-		} catch {
-		} finally {
-			this.documentFlights.delete(flightId);
-			if (this.documentSnapshotRepeats.delete(flightId)) {
-				void this.requestDocumentSnapshot(threadId, itemId);
-			}
-		}
-	}
-
-	readFigure(params: FigureReadParams): Promise<FigureReadResult> {
-		return this.figureCache.get(params, () =>
-			this.conn.requireClient().call(
-				"dalgona.figure.read",
-				{
-					threadId: params.threadId,
-					itemId: params.itemId,
-					generation: params.generation,
-					dialectRevision: params.dialectRevision,
-					block: params.block,
-					...(params.runStart === undefined
-						? {}
-						: { runStart: params.runStart }),
-					kind: params.kind,
-					inputs: {
-						dark: params.inputs.dark,
-						palette: params.inputs.palette,
-						scale: params.inputs.scale,
-						maxCols: params.inputs.maxCols,
-						maxRows: params.inputs.maxRows,
-						display: params.inputs.display,
-					},
-				},
-				parseFigureReadResult,
-			),
-		);
-	}
-
-	async copyDocumentSource(
-		threadId: string,
-		itemId: string,
-		span: DocSpan,
-	): Promise<string> {
-		const view = this.documents.get(threadId, itemId);
-		if (view === null) {
-			throw new Error("document unavailable");
-		}
-		return copyDocumentSourceText(
-			(sourceKey, sourceSpan, dialectRevision) =>
-				this.conn.requireClient().call(
-					"dalgona/document/source",
-					{
-						threadId: sourceKey.threadId,
-						itemId: sourceKey.itemId,
-						generation: sourceKey.itemId,
-						dialectRevision,
-						span: { start: sourceSpan.start, end: sourceSpan.end },
-					},
-					parseDocumentSourceResult,
-				),
-			{ threadId, itemId },
-			span,
-			view.dialectRevision,
-		);
-	}
-
-	private applyDocumentNotification(
-		notification: Extract<
-			AppNotification,
-			{
-				readonly type:
-					| "documentPatch"
-					| "documentSnapshot"
-					| "documentFragment";
-			}
-		>,
-	): void {
-		switch (notification.type) {
-			case "documentPatch":
-				this.documents.applyPatch(notification.patch);
-				return;
-			case "documentSnapshot":
-				this.documents.applySnapshot(notification.snapshot);
-				return;
-			case "documentFragment":
-				this.documents.feedFragment(notification.fragment);
-				return;
-		}
-	}
-
 	private clearRetryWaitOnProgress(notification: AppNotification): void {
 		if (
 			notification.type === "turnStarted" ||
@@ -4076,34 +3126,13 @@ export class Session {
 	}
 
 	private handleNotification(notification: AppNotification): void {
-		if (
-			notification.type === "documentPatch" ||
-			notification.type === "documentSnapshot" ||
-			notification.type === "documentFragment"
-		) {
-			this.applyDocumentNotification(notification);
-			return;
-		}
 		const targetThread = notificationThreadId(notification);
-		this.observe(targetThread, notification);
 		if (
-			notification.type === "turnStarted" ||
-			notification.type === "turnCompleted"
+			this.resuming !== null &&
+			this.resuming.generation === this.conn.generation &&
+			targetThread === this.resuming.threadId
 		) {
-			const { threadId, turn } = notification;
-			if (this.completedTurnKeys.has(terminalTurnKey(threadId, turn.id))) {
-				return;
-			}
-			const seen = this.seenTurns[threadId];
-			if (
-				threadId !== this.activeThreadId &&
-				notification.type === "turnCompleted" &&
-				seen !== undefined &&
-				seen.id !== turn.id &&
-				seen.status === "inProgress" &&
-				isOlderUnseenTurnId(turn.id, seen.id)
-			)
-				return;
+			this.resuming.notifications.push(notification);
 		}
 		const previous = this.transcript;
 		const update = applyOpenThreadNotification(
@@ -4132,16 +3161,6 @@ export class Session {
 				itemId: notification.item.id,
 				changes: notification.item.changes,
 			});
-		}
-		if (
-			(notification.type === "itemStarted" ||
-				notification.type === "itemCompleted") &&
-			notification.item.kind === "agentMessage"
-		) {
-			void this.requestDocumentSnapshot(
-				notification.threadId,
-				notification.item.id,
-			);
 		}
 		const familyChanged = this.knownChildren !== update.knownChildren;
 		this.knownChildren = update.knownChildren;
@@ -4174,11 +3193,6 @@ export class Session {
 					? update.transcript.turnStatus
 					: notification.turn.status,
 			);
-			this.seenTurns = recordSeenTurn(
-				this.seenTurns,
-				notification.threadId,
-				notification.turn,
-			);
 		}
 		if (
 			(notification.type === "turnStarted" ||
@@ -4198,16 +3212,6 @@ export class Session {
 			if (attention !== null) {
 				this.notifyAttention(attention, notification.threadId);
 			}
-			if (
-				update.sendFollowup ||
-				(!openThreadEvent && notification.turn.status === "completed")
-			) {
-				this.releaseCompletedTurn(notification.threadId, notification.turn.id);
-			} else if (notification.turn.status !== "inProgress") {
-				this.completedTurnKeys.add(
-					terminalTurnKey(notification.threadId, notification.turn.id),
-				);
-			}
 		}
 		if (isEffectKind(notification.type)) {
 			const effect = this.effects[notification.type] as (
@@ -4215,5 +3219,15 @@ export class Session {
 			) => void;
 			effect(notification);
 		}
+		if (update.sendFollowup && this.activeThreadId !== null) {
+			this.sendNextFollowup(this.activeThreadId);
+		}
+	}
+
+	private sendNextFollowup(threadId: string): void {
+		const next = this.queuedFollowups[0];
+		if (next === undefined || this.activeThreadId !== threadId) return;
+		this.queuedFollowups = dropSentFollowup(this.queuedFollowups);
+		void this.sendMessage(next);
 	}
 }
