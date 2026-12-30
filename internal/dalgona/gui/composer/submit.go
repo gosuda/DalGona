@@ -177,9 +177,21 @@ func (d *Dock) submitCommand(env frame, e entry) {
 		d.submitRecipeRun(env, c, args)
 	case "sandbox":
 		d.runSandboxCommand(env, args)
+	case "blame":
+		d.runBlameCommand(env, c, args)
 	default:
 		d.openCommand(env, c)
 	}
+}
+
+func (d *Dock) runBlameCommand(env frame, c command, arg string) {
+	if reason := c.unmet(d.context(env)); reason != "" {
+		d.notice.fail(reason)
+		return
+	}
+	d.clearField(env)
+	d.notice.clear()
+	env.Open(shell.Route{Panel: "blame", Thread: env.Thread, Context: strings.TrimSpace(arg)})
 }
 
 func (d *Dock) runSandboxCommand(env frame, arg string) {

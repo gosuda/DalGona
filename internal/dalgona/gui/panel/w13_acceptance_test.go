@@ -100,7 +100,7 @@ func clearEmptyChangesFilter(t *testing.T, h *harness) {
 	h.settle()
 	h.want("Clear the filter", "0/0")
 	h.reject("internal/gui/surface.go", "cmd/dalgona/main.go", "if ready", "package main")
-	for _, action := range []string{"Quote", "Callers"} {
+	for _, action := range []string{"Quote", "Callers", "Blame"} {
 		if _, ok := h.button(action); ok {
 			t.Fatalf("%s stayed available without a selected diff", action)
 		}
@@ -110,7 +110,7 @@ func clearEmptyChangesFilter(t *testing.T, h *harness) {
 	h.settle()
 	h.want("internal/gui/surface.go", "cmd/dalgona/main.go")
 	h.reject("Clear the filter")
-	for _, action := range []string{"Quote", "Callers"} {
+	for _, action := range []string{"Quote", "Callers", "Blame"} {
 		if _, ok := h.button(action); !ok {
 			t.Fatalf("%s did not return after clearing the filter", action)
 		}

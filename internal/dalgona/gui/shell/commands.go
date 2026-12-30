@@ -47,6 +47,7 @@ var Commands = [...]Command{
 	{Name: "preset", Label: "Preset", Summary: "Choose a model preset or configure the Decider"},
 	{Name: "usage", Label: "Usage", Summary: "Inspect thread spend and provider quotas"},
 	{Name: "flow", Label: "Callers", Summary: "Inspect updated and untouched callers", Needs: NeedsThread},
+	{Name: "blame", Label: "Agent blame", Summary: "Inspect edit receipts and span provenance", Needs: NeedsThread},
 	{Name: "agents", Label: "Agents", Summary: "Inspect subagent topology and status", Needs: NeedsThread},
 	{Name: "btw", Label: "Side question", Summary: "Ask a side question without adding to the thread history", Needs: NeedsThread},
 	{Name: "undo-files", Label: "Undo files", Summary: "Restore files changed in the latest turn", Needs: NeedsThread | NeedsIdle},

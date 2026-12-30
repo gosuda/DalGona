@@ -57,6 +57,7 @@ type Panels struct {
 	preset    presetPanel
 	usage     usagePanel
 	flow      flowPanel
+	blame     blamePanel
 	agents    agentsPanel
 	btw       btwPanel
 	undoFiles undoFilesPanel
@@ -80,7 +81,7 @@ func (p *Panels) SetOpenLink(fn func(string) error) {
 func RouteNames() []string {
 	return []string{
 		"help", "model", "settings", "login", "resume", "new", "compact", "clear", "fork", "tree", "revert",
-		"advisor", "mail", "review", "preset", "usage", "flow", "agents", "btw", "undo-files",
+		"advisor", "mail", "review", "preset", "usage", "flow", "blame", "agents", "btw", "undo-files",
 		"bug", "handoff", "copy", "keywords",
 	}
 }
@@ -90,7 +91,7 @@ func (p *Panels) lookup(name string) panel {
 		"help": &p.help, "model": &p.model, "settings": &p.settings, "login": &p.login, "resume": &p.resume,
 		"new": &p.start, "compact": &p.context, "clear": &p.context, "fork": &p.fork, "tree": &p.tree, "revert": &p.rewind,
 		"advisor": &p.advisor, "mail": &p.mail, "review": &p.review, "preset": &p.preset, "usage": &p.usage,
-		"flow": &p.flow, "agents": &p.agents, "btw": &p.btw, "undo-files": &p.undoFiles, "bug": &p.bug,
+		"flow": &p.flow, "blame": &p.blame, "agents": &p.agents, "btw": &p.btw, "undo-files": &p.undoFiles, "bug": &p.bug,
 		"handoff": &p.handoff, "copy": &p.copyOut, "keywords": &p.keywords,
 	}
 	return routes[name]

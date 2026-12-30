@@ -64,6 +64,11 @@ func TestTranscriptDiffActionsNavigateAndCopyOriginalPatch(t *testing.T) {
 		if len(h.routes) != 1 || h.routes[0] != want {
 			t.Fatalf("file action routed to %+v, want %+v", h.routes, want)
 		}
+		clickDiff(t, h, "Blame")
+		wantBlame := shell.Route{Panel: "blame", Thread: h.key, Context: "src/b.go"}
+		if len(h.routes) != 2 || h.routes[1] != wantBlame {
+			t.Fatalf("blame action routed to %+v, want %+v", h.routes, wantBlame)
+		}
 		clickDiff(t, h, "Next file")
 		assertDiffVisible(t, h, "Diff not shown.")
 		clickDiff(t, h, "Copy patch")
