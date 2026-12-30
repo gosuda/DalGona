@@ -186,7 +186,7 @@ The `auto` entry MUST NOT count as a rank in the glyph index.
 
 Resume MUST take the active turn id and `turnEffort` from the same `thread/resume` response. It MUST NOT read a second snapshot to obtain the turns. A resume result MUST NOT replace newer turn or effort notifications that the client has already applied. A `turn/start` result that changes the tracked turn and a `turn/completed` for any turn of the thread are newer turn information. Each turn that the snapshot does not show in progress MUST count as ended. If no turn is in progress, the client MUST clear the plan field, rate-limit wait, retry notice, and pending interrupt state.
 
-A resume that finds a turn in progress can miss the start of an answer in that turn. Legacy deltas for that answer MUST feed only the plain live tail. They MUST NOT print transcript blocks. The client MUST fetch the typed document snapshot for the completed answer. It MUST print each sealed block once from that snapshot. If the snapshot cannot be fetched, the client MUST print the completed plain text once in the same position.
+A resume that finds a turn in progress can miss the start of an answer in that turn. Legacy deltas for that answer MUST feed only the plain live tail. They MUST NOT print transcript blocks. The client MUST fetch the typed document snapshot for the completed answer. Snapshot paging and live notification fragment assembly MUST use independent assembler state. It MUST print each sealed block once from that snapshot. If the snapshot cannot be fetched, the client MUST print the completed plain text once in the same position.
 
 During a resume request for another thread, the client MUST buffer that thread's notifications.
 After it applies the snapshot, the client MUST replay those notifications in receive order.
@@ -571,7 +571,10 @@ Only unmodified left clicks on visible targets act. Clicking the composer MUST p
 The client MUST measure the clicked cell from the start of the text, after the diagnostic and prompt on that row.
 Click a completion to select it and click it again to complete as Tab does.
 
-The wheel scrolls review or the panel under the pointer. A picker moves its window three rows and keeps its cursor on the nearest visible item. Other panels use their navigation keys.
+The wheel scrolls review or the panel under the pointer. A picker moves its window three rows and keeps its cursor on the nearest visible item.
+A selectable panel wheel MUST clamp at its first and last rows. Arrow keys MUST wrap that selection.
+Panels without a selection MUST support Home or `g` for the top and End or `G` for the bottom.
+Ctrl+U and Ctrl+D MUST move those panels by half a page.
 
 Clicking a picker row selects it and invokes Enter. Settings rows take focus without saving. Basic question options use Enter for single selection and Space for multiple selection.
 Structured Ask options use Space and MUST ignore clicks while editing, steering, viewing a sub-panel, or waiting at `0:00`.
@@ -764,7 +767,6 @@ Ctrl+G at the local prompt MUST open the draft in `$VISUAL` or `$EDITOR` via a p
 Non-empty prompt drafts in an existing workspace MUST persist atomically per workspace and restore on the next startup.
 Submitting or clearing a draft MUST remove its saved workspace draft file.
 A draft save or removal failure MUST show a recovery notice even when the external editor returns unchanged text.
-A removal the host reports as missing MUST show the recovery notice only when the nearest existing parent is not a directory.
 Repeated draft save failures MUST preserve other notices until the error changes or a save or removal succeeds.
 Shift+Tab at the prompt MUST cycle the active model's thinking effort levels, or cycle the approval mode when fewer than two effort levels exist.
 The folder item, its help legend and the welcome details MUST show the open thread's directory.
@@ -828,9 +830,10 @@ Kitty and iTerm2 MUST receive PNG images with alpha. Kitty MUST delete the image
 | `/preset [name]` | `dalgona/preset/list` picker for 3-role presets, or `dalgona/preset/set` when a name is given |
 | `/usage [refresh]` | `dalgona/usage/read` panel showing thread and total USD spend plus provider quota bars |
 | `/flow [symbol\|path]` | `dalgona/flow/query` panel listing 1-hop `Untouched` and `Updated` callers |
+| `/blame [path[:L1-L2]]` | `dalgona/blame/status` or `dalgona/blame/query` panel with `dalgona/change/read` receipt detail and opt-in `dalgona/blame/context/read` payloads |
 | `/agents` | `dalgona/topology/read` panel showing workers and opening the topology review via `o` or `Ctrl+O` |
 | `/btw [question]` | Zero-journal `dalgona/btw/ask` modal that does not alter transcript rows, scrollback, or prompt history |
-| `/undo-files` | `dalgona/thread/undoFiles` dry-run preview followed by an armed confirmation before restoring files. The armed confirmation MUST send the previewed `turnId` |
+| `/undo-files` | `dalgona/thread/undoFiles` dry-run preview followed by an armed confirmation before restoring files |
 | `/bug [note]` | Two-tier `dalgona/bug/bundle` flow showing the exact issue title and body first. Armed Enter submits exactly that text as a GitHub issue, and `r` builds a new preview. A reply without title and body is not submitted and asks for a daemon update. The result of a send is reported after Esc as well. A lost reply reads "The result is unknown", and Enter checks the same report again. Only `r` drops an unresolved report |
 | `/handoff [goal]` | `dalgona/thread/handoff` goal prompt that switches to the returned linked thread |
 | `/mcp` | `dalgona/mcp/health`, `dalgona/mcp/toggle`, and `dalgona/mcp/reconnect` panel to inspect, toggle, or reconnect MCP servers |
@@ -904,10 +907,7 @@ All shared slash panels MUST obey the 78-cell panel width cap and fixed panel ro
 `/usage` MUST degrade `unavailable`, `error`, or missing provider quotas cleanly as dim `unavailable` text without broken bars.
 `/btw` MUST NOT commit transcript rows, append prompt history, or change scrollback state.
 `/btw` MUST let the user copy the answer with `c` or insert a quote into the composer with `i`.
-`/undo-files` MUST run `dryRun: true` first and MUST NOT restore files until the user confirms an armed panel.
-On a stale refusal, the TUI MUST say that the preview is out of date and that `/undo-files` shows a new one.
-The `/undo-files` panel MUST show the `mode` of each file that has one.
-On a narrow terminal it MUST shorten the path before its last element and keep the hash and mode whole.
+`/undo-files` MUST run `dryRun: true` first and send the preview `turnId` as `expectedTurnId` on armed confirmation. Fallback modes MUST display `mode 0644 (default)`.
 `/bug` MUST create the redacted local bundle with `submit: false` first and MUST require an armed Enter before calling `submit: true`.
 
 A panel that sends one of these requests MUST refuse it in the same way when a turn starts after the panel opened. The rewind list and its confirm MUST NOT send a request while a turn is working or waiting. They MUST show `rewind is unavailable while a turn is <word>; wait for it to finish or interrupt it first`.
@@ -1009,6 +1009,7 @@ That summary MUST batch rapid worker updates on a 150 ms timer and MUST schedule
 A worker entering `Waiting` attention MUST flush immediately ahead of the 150 ms batch timer.
 Subagent dock updates MUST NOT rewrite committed transcript rows or vary dock height across ticks.
 In the `/agents` panel, pressing `o` or `Ctrl+O` MUST open the full-screen topology viewer in review.
+In `/agents`, `g` MUST select Graph and `c` MUST select Cards.
 On local Kitty or iTerm2 terminals at least 80 columns wide, the topology viewer MUST render D2 via `internal/dal/diagram`.
 SSH, `tmux`, `screen`, narrow windows under 80 columns, and terminals without image graphics MUST use the Unicode lane-tree fallback.
 
