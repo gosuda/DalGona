@@ -1,6 +1,7 @@
 
 <script lang="ts">
 import AdvisorPanel from "#lib/components/panels/AdvisorPanel.svelte";
+import BlamePanel from "#lib/components/panels/BlamePanel.svelte";
 import BtwDrawer from "#lib/components/panels/BtwDrawer.svelte";
 import BugPanel from "#lib/components/panels/BugPanel.svelte";
 import CompactPanel from "#lib/components/panels/CompactPanel.svelte";
@@ -42,6 +43,7 @@ let { session }: Props = $props();
 <PresetPanel {session} open={session.panel === "preset"} />
 <UsagePanel {session} open={session.panel === "usage"} />
 <FlowPanel {session} open={session.panel === "flow"} />
+<BlamePanel {session} open={session.panel === "blame"} />
 <TopologyViewer {session} open={session.panel === "agents"} />
 <BtwDrawer {session} open={session.panel === "btw"} />
 <UndoFilesPanel {session} open={session.panel === "undo-files"} />

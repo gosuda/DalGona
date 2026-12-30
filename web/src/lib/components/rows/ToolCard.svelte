@@ -26,6 +26,7 @@ let {
 	onAnnounce,
 	onOpen,
 	onInspectFlow,
+	onInspectBlame,
 }: RowProps = $props();
 let expanded = $state(false);
 const detailId = $props.id();
@@ -61,7 +62,7 @@ function questionStatus(
 {#snippet details(item: ToolItem)}
 	<div class="detail" id={detailId}>
 		{#if item.kind === "fileChange"}
-			<FileChangeRow {item} {onInspectFlow} />
+			<FileChangeRow {item} {onInspectFlow} {onInspectBlame} />
 		{:else}
 			{#if item.kind === "commandExecution"}
 				<CommandCard command={item.command} {onAnnounce} />

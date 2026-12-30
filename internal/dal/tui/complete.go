@@ -34,16 +34,17 @@ const (
 )
 
 type completion struct {
-	kind    string
-	items   []listItem
-	cursor  int
-	query   string
-	span    [2]int
-	seq     int
-	notice  string
-	search  searchResultMsg
-	roles   []rpc.Model
-	roleSeq int
+	kind     string
+	items    []listItem
+	cursor   int
+	query    string
+	span     [2]int
+	seq      int
+	notice   string
+	search   searchResultMsg
+	roles    []rpc.Model
+	roleSeq  int
+	barePath bool
 }
 
 type fileHit struct {
@@ -73,6 +74,17 @@ func (c *completion) refilter(query string, machines bool) {
 	c.cursor = min(c.cursor, max(0, len(c.items)-1))
 }
 
+func (c *completion) isModelMentionQuery() bool {
+	return !c.barePath && strings.HasPrefix(c.query, modelMentionPrefix)
+}
+
+func (m *model) modelPopupHint(c *completion) string {
+	if len(m.thread.models) == 0 && len(c.roles) == 0 {
+		return "Sign in with /login or use /preset."
+	}
+	return "Try another model name."
+}
+
 func (m *model) popupHint() string {
 	c := m.input.popup
 	switch {
@@ -80,11 +92,8 @@ func (m *model) popupHint() string {
 		return c.notice
 	case c.kind == popupCommand:
 		return noCommand
-	case strings.HasPrefix(c.query, modelMentionPrefix):
-		if len(m.thread.models) == 0 && len(c.roles) == 0 {
-			return "Sign in with /login or use /preset."
-		}
-		return "Try another model name."
+	case c.isModelMentionQuery():
+		return m.modelPopupHint(c)
 	case c.search.seq == 0:
 		return "Type a file or symbol name."
 	default:
@@ -183,14 +192,41 @@ func (c editor) tokenAt() (start, end int) {
 }
 
 func (m *model) fileQuery() (string, bool) {
+	query, _, ok := m.fileToken()
+	return query, ok
+}
+
+func (m *model) fileToken() (string, bool, bool) {
 	if m.popupBlockingPanel() || m.review != nil || m.textMode() != inputPrompt {
-		return "", false
+		return "", false, false
 	}
 	start, end := m.input.composer.tokenAt()
-	if start == end || m.input.composer.text[start] != '@' {
+	if start < end && m.input.composer.text[start] == '@' {
+		return string(m.input.composer.text[start+1 : end]), false, true
+	}
+	if query, ok := m.blamePathArgQuery(start, end); ok {
+		return query, true, true
+	}
+	return "", false, false
+}
+
+func (m *model) blamePathArgQuery(tokStart, tokEnd int) (string, bool) {
+	if tokStart >= tokEnd {
 		return "", false
 	}
-	return string(m.input.composer.text[start+1 : end]), true
+	e := &m.input.composer
+	if !e.readsSlash() {
+		return "", false
+	}
+	slash := e.slashStart()
+	cmdEnd := e.slashEnd(slash)
+	if string(e.text[slash+1:cmdEnd]) != "blame" {
+		return "", false
+	}
+	if tokStart <= cmdEnd || !textinput.Blank(string(e.text[cmdEnd:tokStart])) {
+		return "", false
+	}
+	return string(e.text[tokStart:tokEnd]), true
 }
 
 func (m *model) popupToken(kind string) (string, [2]int, bool) {
@@ -231,32 +267,34 @@ func (m *model) matchPopup(typed bool) tea.Cmd {
 		}
 		return nil
 	}
-	if query, ok := m.fileQuery(); ok {
+	if query, bare, ok := m.fileToken(); ok {
 		if typed {
-			return m.openFilePopup(query)
+			return m.openFilePopup(query, bare)
 		}
-		return m.refreshFilePopup(query)
+		return m.refreshFilePopup(query, bare)
 	}
 	m.input.popup = nil
 	return nil
 }
 
-func (m *model) openFilePopup(query string) tea.Cmd {
+func (m *model) openFilePopup(query string, barePath bool) tea.Cmd {
 	m.input.fileSeq++
-	m.input.popup = newFileCompletion(query, m.input.fileSeq)
-	return m.lookupMention(m.input.popup)
+	popup := newFileCompletion(query, m.input.fileSeq)
+	popup.barePath = barePath
+	m.input.popup = popup
+	return m.lookupMention(popup)
 }
 
 func (m *model) refreshThreadMentions() tea.Cmd {
 	popup := m.input.popup
-	if popup == nil || popup.kind != popupFile || !strings.HasPrefix(popup.query, modelMentionPrefix) {
+	if popup == nil || popup.kind != popupFile || !popup.isModelMentionQuery() {
 		return nil
 	}
 	return m.syncPopup(true)
 }
 
 func (m *model) lookupMention(popup *completion) tea.Cmd {
-	if strings.HasPrefix(popup.query, modelMentionPrefix) {
+	if popup.isModelMentionQuery() {
 		popup.refreshMentions(m.thread.models)
 		if popup.roleSeq == 0 && m.thread.id != "" {
 			popup.roleSeq = popup.seq
@@ -325,17 +363,17 @@ func modelMentionDetail(label, name string) (lead, detail string) {
 	return "model", name
 }
 
-func (m *model) refreshFilePopup(query string) tea.Cmd {
+func (m *model) refreshFilePopup(query string, barePath bool) tea.Cmd {
 	popup := m.input.popup
 	if popup == nil || popup.kind != popupFile {
 		m.input.popup = nil
 		return nil
 	}
-	if popup.query == query {
+	if popup.query == query && popup.barePath == barePath {
 		return nil
 	}
 	m.input.fileSeq++
-	popup.query, popup.seq = query, m.input.fileSeq
+	popup.query, popup.seq, popup.barePath = query, m.input.fileSeq, barePath
 	popup.items, popup.cursor = nil, 0
 	popup.search, popup.notice = searchResultMsg{}, ""
 	return m.lookupMention(popup)
@@ -393,10 +431,15 @@ func querySymbolMatches(ctx context.Context, client caller, cwd, base, suffix st
 }
 
 func splitAtRange(query string) (string, string) {
-	idx := strings.IndexByte(query, ':')
-	if idx <= 0 {
+	searchFrom := 0
+	if hasWindowsDrivePrefix(query) {
+		searchFrom = 2
+	}
+	rel := strings.IndexByte(query[searchFrom:], ':')
+	if rel < 0 || searchFrom+rel == 0 {
 		return query, ""
 	}
+	idx := searchFrom + rel
 	tail := query[idx+1:]
 	if !isLineRangeToken(tail) {
 		return query, ""
@@ -518,16 +561,41 @@ func (m *model) applyMentionRoles(msg resultMsg) {
 }
 
 func (c *completion) refreshMentions(models []rpc.Model) {
-	if rest, ok := strings.CutPrefix(c.query, modelMentionPrefix); ok {
+	switch {
+	case c.barePath:
+		c.items = buildPathOnlyPopupItems(c.search, c.query)
+	case strings.HasPrefix(c.query, modelMentionPrefix):
+		rest := strings.TrimPrefix(c.query, modelMentionPrefix)
 		if len(c.roles) > 0 {
 			models = slices.Concat(c.roles, models)
 		}
 		c.items = modelMentionItems(models, rest, 0, popupItems)
-	} else {
+	default:
 		matches := modelMentionItems(models, c.query, mentionModelFloor, mentionModelRows)
 		c.items = buildSearchPopupItems(c.search, matches, c.query)
 	}
 	c.cursor = min(c.cursor, max(0, len(c.items)-1))
+}
+
+func buildPathOnlyPopupItems(msg searchResultMsg, query string) []listItem {
+	items := make([]listItem, 0, popupItems)
+	seen := make(map[string]struct{}, popupItems)
+	add := func(item listItem) {
+		if len(items) >= popupItems {
+			return
+		}
+		if _, dup := seen[item.id]; dup {
+			return
+		}
+		seen[item.id] = struct{}{}
+		items = append(items, item)
+	}
+	appendDirItems(msg.dirs, add)
+	appendFileItems(msg.files, msg.suffix, add)
+	for i := range items {
+		items[i].matchPath(query, msg.suffix)
+	}
+	return items
 }
 
 func buildSearchPopupItems(msg searchResultMsg, models []listItem, query string) []listItem {
@@ -661,6 +729,10 @@ func (m *model) popupEnter(popup *completion) (tea.Cmd, bool) {
 		m.input.popup = nil
 		return nil, false
 	}
+	if popup.barePath && (len(popup.items) == 0 || popup.query == "status") {
+		m.input.popup = nil
+		return nil, false
+	}
 	if len(popup.items) == 0 {
 		return nil, popup.kind == popupFile
 	}
@@ -706,7 +778,11 @@ func (m *model) completeFile() {
 	if strings.HasSuffix(chosen, "/") {
 		tail = ""
 	}
-	insert := []rune("@" + chosen + tail)
+	prefix := "@"
+	if popup.barePath {
+		prefix = ""
+	}
+	insert := []rune(prefix + chosen + tail)
 	first := e.chipIndex(end)
 	for i := range e.chips[first:] {
 		e.chips[first+i].at += len(insert) - (end - start)

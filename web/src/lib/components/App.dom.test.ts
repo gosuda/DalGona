@@ -2649,6 +2649,12 @@ describe("page live regions", () => {
 			shown: "no call in this test",
 		},
 		{
+			kind: "blame",
+			turnId: null,
+			button: null,
+			shown: "no call in this test",
+		},
+		{
 			kind: "agents",
 			turnId: null,
 			button: null,

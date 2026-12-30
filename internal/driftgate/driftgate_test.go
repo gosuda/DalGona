@@ -341,15 +341,16 @@ func OAuthProviders() []string { return []string{"anthropic", "chatgpt"} }
 func TestCheckCommandParity(t *testing.T) {
 	root := t.TempDir()
 	fixture := map[string]string{
-		tuiSpec:                   "| `/preset [name]` | Choose a preset |\n| `/exit` | Quit |\n",
-		webSpec:                   "| `/preset` | preset | Switch a model preset |\n| `/exit` | none | Disconnect |\n",
-		webPalette:                `const threadRequiredPanels = new Set(["clear", "compact", "copy"]);`,
+		tuiSpec:                   "| `/preset [name]` | Choose a preset |\n| `/blame [path[:L1-L2]]` | Inspect edit receipts |\n| `/exit` | Quit |\n",
+		webSpec:                   "| `/preset` | preset | Switch a model preset |\n| `/blame` | blame | Inspect edit receipts and span provenance |\n| `/exit` | none | Disconnect |\n",
+		webPalette:                `const threadRequiredPanels = new Set(["clear", "compact", "copy", "blame"]);`,
 		tuiDirRel + "/confirm.go": "package tui\nconst confirmClear = \"clear\"\n",
 		tuiSlashRel: `package tui
 var busyThreadCommands = map[string]bool{confirmClear: true, "new": true, "compact": true, "run": true}
 var commands = []command{
 	{name: "machines"}, {name: "rename"}, {name: "new"}, {name: confirmClear}, {name: "compact"},
 	{name: "copy"}, {name: "mcp"}, {name: "exit"}, {name: "preset", args: "[name]"},
+	{name: "blame", args: "[path[:L1-L2]]"},
 	{name: "run", args: "<target> [prompt]"},
 }`,
 		gioShellDirRel + "/routes.go": "package shell\nconst newRoute = \"new\"\n",
@@ -366,6 +367,7 @@ var Commands = [...]Command{
 	{name: "copy", panel: "copy"}, {name: "mcp", panel: "mcp"}, {name: "run", panel: "agents"},
 	{name: "exit", panel: null, summary: "Disconnect"},
 	{name: "preset", panel: "preset", summary: "Switch a model preset"},
+	{name: "blame", panel: "blame", summary: "Inspect edit receipts and span provenance"},
 ];
 export const panelsRefusedWhileRunning = {new: true, clear: true, compact: true};`,
 	}
@@ -376,8 +378,10 @@ export const panelsRefusedWhileRunning = {new: true, clear: true, compact: true}
 		{"missing copy", webCommandsRel, `name: "copy"`, `name: "other"`, "/copy"},
 		{"missing mcp", webCommandsRel, `name: "mcp"`, `name: "other"`, "/mcp"},
 		{"missing clear", webCommandsRel, `name: "clear"`, `name: "other"`, "/clear"},
+		{"missing web blame", webCommandsRel, `name: "blame"`, `name: "other"`, "/blame"},
 		{"missing exit", tuiSlashRel, `name: "exit"`, `name: "other"`, "/exit"},
 		{"obsolete exemption", tuiSlashRel, `name: "machines"`, `name: "other"`, "/machines"},
+		{"stale gio deferral", gioCommandsRel, `{Name: "failures"}`, `{Name: "failures"}, {Name: "blame"}`, "/blame"},
 		{"wrong preset summary", webCommandsRel, `Switch a model preset`, `Delete a model preset`, "/preset"},
 		{"wrong preset panel", webCommandsRel, `panel: "preset"`, `panel: "model"`, "/preset"},
 		{"exit opens panel", webCommandsRel, `panel: null`, `panel: "model"`, "/exit"},

@@ -1119,4 +1119,109 @@ describe("web stabilization contracts", () => {
 		expect(session.queuedFollowups).toEqual(["stay queued"]);
 		session.stop();
 	});
+
+	test("blame session calls send threadId and workspaceRoot instead of cwd", async () => {
+		const captured: {
+			status?: JsonValue;
+			query?: JsonValue;
+			change?: JsonValue;
+			context?: JsonValue;
+		} = {};
+		const { dial } = fakeDial("", {
+			"dalgona/blame/status": (params) => {
+				captured.status = params;
+				return {
+					schemaVersion: 1,
+					workspaceId: "ws-1",
+					threadCount: 1,
+					damagedThreadCount: 0,
+					editCount: 1,
+					applicationCount: 1,
+					installedApplicationCount: 1,
+					legacyApplicationCount: 0,
+					versionCount: 1,
+					fileCount: 1,
+					aliasCount: 0,
+					excludedPathCount: 0,
+					threads: [],
+					aliasWatermark: { status: "verified", verifiedSeq: 0, aliasCount: 0 },
+				};
+			},
+			"dalgona/blame/query": (params) => {
+				captured.query = params;
+				return {
+					schemaVersion: 1,
+					workspaceId: "ws-1",
+					targetKind: "working_tree",
+					path: "src/main.ts",
+					totalBytes: 10,
+					totalLines: 1,
+					validUtf8: true,
+					lineEnding: "lf",
+					hasFinalNewline: true,
+					capturePolicy: "captured",
+					spans: [],
+				};
+			},
+			"dalgona/change/read": (params) => {
+				captured.change = params;
+				return {
+					schemaVersion: 1,
+					editId: "edit-1",
+					applicationId: "app-1",
+					workspaceId: "ws-1",
+					origin: { threadId: "t1" },
+					tool: "edit",
+					outcome: "installed",
+					commitState: "complete",
+					installed: true,
+					paths: [],
+				};
+			},
+			"dalgona/blame/context/read": (params) => {
+				captured.context = params;
+				return {
+					schemaVersion: 1,
+					editId: "edit-1",
+					applicationId: "app-1",
+					workspaceId: "ws-1",
+					origin: { threadId: "t1" },
+					promptRef: { available: false, bytes: 0 },
+					planRef: { available: false, itemCount: 0 },
+					toolCallRef: { threadId: "t1", tool: "edit", outcome: "installed" },
+				};
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+
+		await session.readBlameStatus();
+		await session.queryBlame("src/main.ts", { startLine: 2, endLine: 4 });
+		await session.readChange("app-1", "src/main.ts");
+		await session.readBlameContext({
+			applicationId: "app-1",
+			path: "src/main.ts",
+			includePrompt: true,
+		});
+
+		expect(captured.status).toEqual({
+			threadId: "t1",
+			workspaceRoot: "/work",
+		});
+		expect(captured.query).toEqual({
+			threadId: "t1",
+			workspaceRoot: "/work",
+			path: "src/main.ts",
+			startLine: 2,
+			endLine: 4,
+		});
+		expect(captured.change).toEqual({ applicationId: "app-1" });
+		expect(captured.context).toEqual({
+			applicationId: "app-1",
+			includePrompt: true,
+			maxBytes: 65536,
+		});
+		session.stop();
+	});
 });

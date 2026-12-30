@@ -52,25 +52,23 @@ func (m *model) slashArgumentCommand(name, argument string) (tea.Cmd, bool) {
 	}
 }
 
+var humaneSlashHandlers = map[string]func(*model, string) tea.Cmd{
+	"preset":  (*model).presetCommand,
+	"usage":   (*model).usageCommand,
+	"flow":    (*model).flowCommand,
+	"blame":   (*model).blameCommand,
+	"btw":     (*model).btwCommand,
+	"bug":     (*model).bugCommand,
+	"handoff": (*model).handoffCommand,
+	"run":     (*model).runCommand,
+}
+
 func (m *model) slashHumaneCommand(name, argument string) (tea.Cmd, bool) {
-	switch name {
-	case "preset":
-		return m.presetCommand(argument), true
-	case "usage":
-		return m.usageCommand(argument), true
-	case "flow":
-		return m.flowCommand(argument), true
-	case "btw":
-		return m.btwCommand(argument), true
-	case "bug":
-		return m.bugCommand(argument), true
-	case "handoff":
-		return m.handoffCommand(argument), true
-	case "run":
-		return m.runCommand(argument), true
-	default:
+	handler, ok := humaneSlashHandlers[name]
+	if !ok {
 		return nil, false
 	}
+	return handler(m, argument), true
 }
 
 func (m *model) localSlashCommand(name, argument string) (tea.Cmd, bool) {
@@ -401,6 +399,7 @@ var commands = []command{
 	{name: "preset", args: "[name]", summary: "Choose a preset or decider, or set a preset by name"},
 	{name: "usage", args: "[refresh]", summary: "Show spend ledger and provider quotas"},
 	{name: "flow", args: "[symbol|path]", summary: "Show 1-hop callers of changed symbols"},
+	{name: "blame", args: "[path[:L1-L2]]", summary: "Inspect edit receipts and span provenance"},
 	{name: "agents", summary: "Show subagent workers and open topology"},
 	{name: "run", args: "<target> [prompt]", summary: "Run a recipe (boost, teamwork, swarm, or path.star)"},
 	{name: "btw", args: "[question]", summary: "Ask a side question without touching the transcript"},

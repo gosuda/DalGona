@@ -19,6 +19,7 @@ const (
 	infoHandoff
 	infoMCP
 	infoKeywords
+	infoBlame
 )
 
 type infoPanel struct {
@@ -43,6 +44,7 @@ type infoPanel struct {
 	flowArg      string
 	topology     *rpc.TopologyReadResult
 	mcpItems     []mcpHealthRow
+	blame        *blamePanelState
 }
 
 func (m *model) infoTyping() bool {
@@ -94,24 +96,21 @@ func (m *model) infoView() panelView {
 	}
 }
 
+var infoKindNames = map[infoKind]string{
+	infoUsage:    "usage",
+	infoFlow:     "flow",
+	infoAgents:   "agents",
+	infoBtw:      "btw",
+	infoBug:      "bug",
+	infoHandoff:  "handoff",
+	infoMCP:      "mcp",
+	infoKeywords: "keywords",
+	infoBlame:    "blame",
+}
+
 func infoPanelName(kind infoKind) string {
-	switch kind {
-	case infoUsage:
-		return "usage"
-	case infoFlow:
-		return "flow"
-	case infoAgents:
-		return "agents"
-	case infoBtw:
-		return "btw"
-	case infoBug:
-		return "bug"
-	case infoHandoff:
-		return "handoff"
-	case infoMCP:
-		return "mcp"
-	case infoKeywords:
-		return "keywords"
+	if name, ok := infoKindNames[kind]; ok {
+		return name
 	}
 	return "info"
 }
@@ -162,6 +161,8 @@ func (m *model) submitInfoInput() tea.Cmd {
 		return m.sendBtwQuestion(text)
 	case infoHandoff:
 		return m.sendHandoff(text)
+	case infoBlame:
+		return m.submitBlamePath(text)
 	case infoUsage, infoFlow, infoAgents, infoBug, infoMCP, infoKeywords:
 		return nil
 	}
@@ -246,24 +247,20 @@ func (m *model) wheelInfo(msg tea.MouseWheelMsg) {
 	m.info.scroll = m.screen.scrolled(m.infoView(), delta)
 }
 
+var infoKeyHandlers = map[infoKind]func(*model, string) tea.Cmd{
+	infoUsage:    (*model).usageKey,
+	infoFlow:     (*model).flowKey,
+	infoAgents:   (*model).agentsKey,
+	infoBtw:      (*model).btwKey,
+	infoBug:      (*model).bugKey,
+	infoMCP:      (*model).mcpKey,
+	infoKeywords: (*model).keywordsPanelKey,
+	infoBlame:    (*model).blameKey,
+}
+
 func (m *model) infoActionKey(key string) tea.Cmd {
-	switch m.info.kind {
-	case infoUsage:
-		return m.usageKey(key)
-	case infoFlow:
-		return m.flowKey(key)
-	case infoAgents:
-		return m.agentsKey(key)
-	case infoBtw:
-		return m.btwKey(key)
-	case infoBug:
-		return m.bugKey(key)
-	case infoMCP:
-		return m.mcpKey(key)
-	case infoKeywords:
-		return m.keywordsPanelKey(key)
-	case infoHandoff:
-		return nil
+	if fn, ok := infoKeyHandlers[m.info.kind]; ok {
+		return fn(m, key)
 	}
 	return nil
 }

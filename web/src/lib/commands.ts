@@ -16,6 +16,7 @@ export type PanelKind =
 	| "preset"
 	| "usage"
 	| "flow"
+	| "blame"
 	| "agents"
 	| "btw"
 	| "undo-files"
@@ -90,6 +91,11 @@ export const slashCommands: readonly SlashCommand[] = [
 		name: "flow",
 		summary: "Inspect callers of changed symbols",
 		panel: "flow",
+	},
+	{
+		name: "blame",
+		summary: "Inspect edit receipts and span provenance",
+		panel: "blame",
 	},
 	{
 		name: "agents",

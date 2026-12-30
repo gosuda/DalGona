@@ -758,7 +758,7 @@ Without an open thread, `/model`, `/preset`, `/settings` and `/help` MUST remain
 | Condition | Label | Slash commands |
 |---|---|---|
 | Disconnected | `Needs connection` | All except `/exit`, `/help` and `/sandbox` |
-| No open thread | `Needs active thread` | `/clear`, `/compact`, `/fork`, `/tree`, `/revert`, `/advisor`, `/mail`, `/review`, `/flow`, `/agents`, `/btw`, `/undo-files`, `/handoff`, `/copy` |
+| No open thread | `Needs active thread` | `/clear`, `/compact`, `/fork`, `/tree`, `/revert`, `/advisor`, `/mail`, `/review`, `/flow`, `/blame`, `/agents`, `/btw`, `/undo-files`, `/handoff`, `/copy` |
 | Turn running | `Needs idle thread` | `/new`, `/clear`, `/compact`, `/fork`, `/tree`, `/revert`, `/undo-files`, `/handoff`, `/run` |
 
 Menu activation and form submission MUST check the same command preconditions before clearing the draft.
@@ -810,6 +810,7 @@ The `/preset` palette title MUST match the slash command summary.
 | `/preset` | preset | Choose a model preset or configure the Decider |
 | `/usage` | usage | Show spending and provider quotas |
 | `/flow` | flow | Inspect callers of changed symbols |
+| `/blame` | blame | Inspect edit receipts and span provenance |
 | `/agents` | agents | Inspect subagent topology and lanes |
 | `/btw` | btw | Ask a side question without changing the thread |
 | `/undo-files` | undo-files | Restore files edited in the last turn |
@@ -820,7 +821,7 @@ The `/preset` palette title MUST match the slash command summary.
 | `/keywords` | keywords | Inspect active prompt keywords |
 
 Pressing `Cmd/Ctrl+K` MUST toggle the global command palette without entrance animation.
-With a query the palette MUST rank Commands and Threads with the shared ranker. With an empty query the palette MUST show up to five distinct recent successful commands first. Recent commands MUST appear newest first without duplicates. Accepted dispatch MUST record a recent command. Hover, refusal and cancellation MUST NOT record a recent command. Recent IDs MUST stay in page memory only. Queries MUST NOT enter recent command memory. The palette MUST then show Thread, Model, Review and Settings groups without duplicates. Thread results MUST follow those groups in the empty query. Thread MUST own navigation and thread actions. Model MUST own model, preset and advisor commands. Review MUST own files, search, flow, review and undo-files commands. Settings MUST own configuration, account, usage, diagnostics and help commands. Palette thread choices MUST use the same identity as other thread choices.
+With a query the palette MUST rank Commands and Threads with the shared ranker. With an empty query the palette MUST show up to five distinct recent successful commands first. Recent commands MUST appear newest first without duplicates. Accepted dispatch MUST record a recent command. Hover, refusal and cancellation MUST NOT record a recent command. Recent IDs MUST stay in page memory only. Queries MUST NOT enter recent command memory. The palette MUST then show Thread, Model, Review and Settings groups without duplicates. Thread results MUST follow those groups in the empty query. Thread MUST own navigation and thread actions. Model MUST own model, preset and advisor commands. Review MUST own files, search, flow, blame, review and undo-files commands. Settings MUST own configuration, account, usage, diagnostics and help commands. Palette thread choices MUST use the same identity as other thread choices.
 It MUST match a command title before its keywords and a thread title before its project, preview, and identifier.
 It MUST highlight only matched title characters. Commands MUST align shortcut keycaps or slash names at the trailing edge.
 A command whose active-thread, idle-thread, or connection precondition is unmet MUST show its precondition label and MUST NOT run. Thread results in the palette MUST NOT be shown as commands. Choosing a palette thread result MUST open that thread. The sidebar text filter MUST stay separate from palette thread results.
@@ -930,6 +931,7 @@ A failed list MUST read `Decider · Unavailable` and MUST retry on activation.
 Only a failed save MAY use the single alert of the panel. List and check failures MUST stay in their rows.
 The usage panel MUST read `dalgona/usage/read`, show model spend, and display up to 24 provider quota rows with an `unavailable` fallback. When `incomplete` is true, it MUST state that journal damage can omit spend.
 The flow panel MUST query `dalgona/flow/query` and group callers under `Untouched callers` and `Updated callers`.
+The blame panel MUST read `dalgona/blame/status` without a target path and `dalgona/blame/query` when a path is supplied. Receipt inspection MUST call `dalgona/change/read` first and MUST load prompt, plan, or diff payloads via `dalgona/blame/context/read` only on explicit request.
 The topology viewer (`/agents`) MUST read `dalgona/topology/read` and render a 2D pan-zoom D2 SVG canvas at 640 px and wider.
 Below 640 px or when D2 rendering fails, the topology viewer MUST fall back to a vertical lane tree.
 The `/btw` drawer MUST open as a scrim-free frosted non-modal dialog and call `dalgona/btw/ask` without mutating thread transcript or prompt history.
