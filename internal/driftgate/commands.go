@@ -35,9 +35,6 @@ var (
 		"runner":   true,
 		"terminal": true,
 	}
-	gioDeferredCommands = map[string]bool{
-		"blame": true,
-	}
 	webEntry   = regexp.MustCompile(`\{[^{}]*\}`)
 	webField   = regexp.MustCompile(`\b(name|summary|panel)\s*:\s*("[^"]*"|null)`)
 	webRow     = regexp.MustCompile("(?m)^\\| `/([a-z-]+)` \\| ([a-z-]+) \\| (.+?) \\|$")
@@ -50,7 +47,6 @@ type surfaceCommands struct {
 	file     string
 	commands map[string]bool
 	only     map[string]bool
-	deferred map[string]bool
 }
 
 func CheckCommandParity(root string) []Finding {
@@ -68,7 +64,7 @@ func CheckCommandParity(root string) []Finding {
 	surfaces := []surfaceCommands{
 		{name: "tui", file: tuiSlashRel, commands: tuiCmds, only: tuiOnlyCommands},
 		{name: "web", file: webCommandsRel, commands: webCmds},
-		{name: "gio", file: gioCommandsRel, commands: gioCmds, only: gioOnlyCommands, deferred: gioDeferredCommands},
+		{name: "gio", file: gioCommandsRel, commands: gioCmds, only: gioOnlyCommands},
 	}
 	shared := collectSharedCommands(surfaces)
 	for _, s := range surfaces {
@@ -98,7 +94,7 @@ func collectSharedCommands(surfaces []surfaceCommands) []string {
 func checkSurfaceCommands(s surfaceCommands, shared []string) []Finding {
 	var out []Finding
 	for _, cmd := range shared {
-		if !s.commands[cmd] && !s.deferred[cmd] {
+		if !s.commands[cmd] {
 			out = append(out, Finding{
 				Check:  checkCommands,
 				File:   s.file,
@@ -122,17 +118,6 @@ func checkSurfaceExemptions(s surfaceCommands) []Finding {
 				Symbol: "/" + cmd,
 				Want:   "present in " + s.name + " surface-only list",
 				Got:    "stale exemption",
-			})
-		}
-	}
-	for cmd := range s.deferred {
-		if s.commands[cmd] {
-			out = append(out, Finding{
-				Check:  checkCommands,
-				File:   s.file,
-				Symbol: "/" + cmd,
-				Want:   "deferred until implemented in " + s.name + " command registry",
-				Got:    "stale deferral",
 			})
 		}
 	}

@@ -361,6 +361,7 @@ var Commands = [...]Command{
 	{Name: "exit"}, {Name: "preset"}, {Name: "run", Needs: NeedsThread | NeedsIdle},
 	{Name: "remote"}, {Name: "runner"}, {Name: "changes"}, {Name: "files"},
 	{Name: "terminal"}, {Name: "doctor"}, {Name: "failures"},
+	{Name: "blame", Label: "Agent blame", Needs: NeedsThread},
 }`,
 		webCommandsRel: `export const slashCommands = [
 	{name: "new", panel: "new"}, {name: "clear", panel: "clear"}, {name: "compact", panel: "compact"},
@@ -381,7 +382,7 @@ export const panelsRefusedWhileRunning = {new: true, clear: true, compact: true}
 		{"missing web blame", webCommandsRel, `name: "blame"`, `name: "other"`, "/blame"},
 		{"missing exit", tuiSlashRel, `name: "exit"`, `name: "other"`, "/exit"},
 		{"obsolete exemption", tuiSlashRel, `name: "machines"`, `name: "other"`, "/machines"},
-		{"stale gio deferral", gioCommandsRel, `{Name: "failures"}`, `{Name: "failures"}, {Name: "blame"}`, "/blame"},
+		{"missing gio blame", gioCommandsRel, `{Name: "blame", Label: "Agent blame"`, `{Name: "other", Label: "Agent blame"`, "/blame"},
 		{"wrong preset summary", webCommandsRel, `Switch a model preset`, `Delete a model preset`, "/preset"},
 		{"wrong preset panel", webCommandsRel, `panel: "preset"`, `panel: "model"`, "/preset"},
 		{"exit opens panel", webCommandsRel, `panel: null`, `panel: "model"`, "/exit"},
