@@ -307,9 +307,6 @@ func (m *model) scrollPanel(key rune, wheel tea.MouseWheelMsg) tea.Cmd {
 	case len(m.approvals) > 0:
 		return m.wheelDecision(key)
 	case m.confirm == nil && m.info != nil:
-		if m.info.cursor >= 0 {
-			return m.updateKey(tea.KeyPressMsg{Code: key})
-		}
 		m.wheelInfo(wheel)
 	default:
 		return m.updateKey(tea.KeyPressMsg{Code: key})

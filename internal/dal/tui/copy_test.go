@@ -259,6 +259,56 @@ func TestCopyRefusesTextOverTheLimit(t *testing.T) {
 	}
 }
 
+func TestSupersededCopySourceReplyDoesNotAdvanceReplacement(t *testing.T) {
+	t.Parallel()
+	target := copyTarget{
+		what: copiedCode, threadID: "t1", itemID: "a1", generation: "a1", dialect: marksani.DialectRevision,
+		spans: []rpc.DocumentSpan{{Start: 0, End: 5}},
+	}
+	m := newTestModel(nil, Options{})
+	m.copySeq = 2
+	m.live.copyFetch = &copyFetch{id: 2, target: target}
+	reply := &docSourceReply{result: rpc.DocumentSourceResult{
+		ThreadID: "t1", ItemID: "a1", Generation: "a1", DialectRevision: marksani.DialectRevision,
+		Span: rpc.DocumentSpan{Start: 0, End: 5}, Source: []byte("first"),
+	}}
+	command := m.applySourceResult(resultMsg{op: "docSource", value: reply, copyID: 1})
+	if command != nil {
+		t.Fatal("a superseded source reply advanced the replacement copy")
+	}
+	if m.live.copyFetch == nil || m.live.copyFetch.id != 2 || len(m.live.copyFetch.buf) != 0 {
+		t.Fatalf("replacement copy after a superseded reply = %+v", m.live.copyFetch)
+	}
+	command = m.applySourceResult(resultMsg{op: "docSource", err: fmt.Errorf("superseded failure"), copyID: 1})
+	if command != nil || m.live.copyFetch == nil || m.live.copyFetch.id != 2 || m.notice != "" {
+		t.Fatalf("a superseded source error changed the replacement copy: fetch %+v notice %q", m.live.copyFetch, m.notice)
+	}
+}
+
+func TestDirectCopySupersedesSourceFetch(t *testing.T) {
+	t.Parallel()
+	target := copyTarget{
+		what: copiedCode, threadID: "t1", itemID: "a1", generation: "a1", dialect: marksani.DialectRevision,
+		spans: []rpc.DocumentSpan{{Start: 0, End: 5}},
+	}
+	m := newTestModel(nil, Options{})
+	m.copySeq = 2
+	m.live.copyFetch = &copyFetch{id: 2, target: target}
+	if command := m.sendToClipboard(copyTarget{what: copiedCommand, text: "git status", lines: 1}); command == nil {
+		t.Fatal("a direct copy returned no clipboard command")
+	}
+	if m.live.copyFetch != nil {
+		t.Fatalf("a direct copy left source fetch %+v active", m.live.copyFetch)
+	}
+	reply := &docSourceReply{result: rpc.DocumentSourceResult{
+		ThreadID: "t1", ItemID: "a1", Generation: "a1", DialectRevision: marksani.DialectRevision,
+		Span: rpc.DocumentSpan{Start: 0, End: 5}, Source: []byte("first"),
+	}}
+	if command := m.applySourceResult(resultMsg{op: "docSource", value: reply, copyID: 2}); command != nil {
+		t.Fatal("a superseded source reply overwrote the direct copy")
+	}
+}
+
 func TestCopyDropsReplyForAnotherThread(t *testing.T) {
 	t.Parallel()
 	m, command := submitSlash(t, copyModel(t, &treeCaller{turns: copyTurns()}), "/copy code")

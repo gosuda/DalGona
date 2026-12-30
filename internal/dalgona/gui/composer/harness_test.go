@@ -40,7 +40,9 @@ var (
 
 type fakeView struct {
 	drafts    map[state.DraftKey]state.Draft
+	unsaved   map[state.DraftKey]bool
 	followUps map[state.DraftKey][]state.FollowUp
+	held      map[state.DraftKey]bool
 	threads   map[state.ThreadKey]*state.ThreadView
 	keywords  map[state.DraftKey]state.DraftKeywords
 	searches  map[state.DraftKey]state.FileSearch
@@ -53,7 +55,8 @@ type fakeView struct {
 
 func newFakeView() *fakeView {
 	return &fakeView{
-		drafts: map[state.DraftKey]state.Draft{}, followUps: map[state.DraftKey][]state.FollowUp{},
+		drafts: map[state.DraftKey]state.Draft{}, unsaved: map[state.DraftKey]bool{},
+		followUps: map[state.DraftKey][]state.FollowUp{}, held: map[state.DraftKey]bool{},
 		threads: map[state.ThreadKey]*state.ThreadView{}, keywords: map[state.DraftKey]state.DraftKeywords{},
 		searches: map[state.DraftKey]state.FileSearch{}, runs: map[state.DraftKey][]state.ShellRun{},
 		images: map[state.ThreadKey]bool{}, prompts: map[state.ThreadKey][]string{},
@@ -62,7 +65,9 @@ func newFakeView() *fakeView {
 }
 
 func (v *fakeView) Draft(k state.DraftKey) state.Draft                 { return v.drafts[k] }
+func (v *fakeView) Unsaved(k state.DraftKey) bool                      { return v.unsaved[k] }
 func (v *fakeView) FollowUps(k state.DraftKey) []state.FollowUp        { return v.followUps[k] }
+func (v *fakeView) FollowUpsHeld(k state.DraftKey) bool                { return v.held[k] && len(v.followUps[k]) > 0 }
 func (v *fakeView) DraftKeywords(k state.DraftKey) state.DraftKeywords { return v.keywords[k] }
 func (v *fakeView) FileSearch(k state.DraftKey) state.FileSearch       { return v.searches[k] }
 func (v *fakeView) ShellRuns(k state.DraftKey) []state.ShellRun        { return v.runs[k] }

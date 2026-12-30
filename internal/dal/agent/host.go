@@ -60,6 +60,7 @@ type Host struct {
 	shellNoticeMu  sync.Mutex
 	shellNotice    string
 	shellNoticeGen uint64
+	provenanceMu   sync.Mutex
 }
 
 func (h *Host) SandboxCapabilities() runner.Capabilities {

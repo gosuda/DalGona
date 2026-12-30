@@ -12,6 +12,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 	asktool "github.com/gosuda/dalgona/internal/dal/tool/ask"
@@ -429,10 +430,10 @@ func (w *worker) writeRestored(ctx context.Context, file event.FileChange, data 
 	}
 	mode := fs.FileMode(0o644)
 	if file.PreModeKnown {
-		mode = fs.FileMode(file.PreMode).Perm()
+		mode = fsutil.FromUnixMode(file.PreMode)
 	}
 	if info, statErr := w.t.runner.Stat(ctx, path); statErr == nil {
-		mode = info.Mode.Perm()
+		mode = info.Mode & fsutil.ModeBits
 	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		return fmt.Errorf("agent: stat %s for recovery: %w", file.Path, statErr)
 	}

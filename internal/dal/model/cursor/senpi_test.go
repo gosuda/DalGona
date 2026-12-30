@@ -195,7 +195,7 @@ func TestZeroTokenResourceExhaustedRotatesConversationIDAndPersists(t *testing.T
 		c.send(&wire.AgentServerMessage{Interaction: &wire.InteractionUpdate{Text: &wire.TextDelta{TextView: []byte("recovered")}}})
 		c.endTurn()
 	}
-	_, server := newServer(t, reScript, reScript, okScript)
+	_, server := newServer(t, reScript, reScript, okScript, okScript, okScript)
 	provider := newProvider(server, time.Second)
 	stream, err := provider.StreamWith(t.Context(), userRequest("one"), cursor.StreamOptions{StateDir: dir})
 	if err != nil {
@@ -205,23 +205,60 @@ func TestZeroTokenResourceExhaustedRotatesConversationIDAndPersists(t *testing.T
 	if out.failure != nil || out.text != "recovered" || !distinctIDs(seenIDs, 3) {
 		t.Fatalf("out = %+v, seenIDs = %v", out, seenIDs)
 	}
+	baseID := seenIDs[0]
 	persistedID := seenIDs[2]
-	assertRotationPersisted(t, provider, dir, persistedID, &seenIDs)
+	assertRotationPersisted(t, rotationControlSpec{server: server, dir: dir, baseID: baseID, persistedID: persistedID, seenIDs: &seenIDs})
 }
 
-func assertRotationPersisted(t *testing.T, provider *cursor.Provider, dir string, persistedID string, seenIDs *[]string) {
+type rotationControlSpec struct {
+	server      *httptest.Server
+	dir         string
+	baseID      string
+	persistedID string
+	seenIDs     *[]string
+}
+
+func assertRotationPersisted(t *testing.T, spec rotationControlSpec) {
 	t.Helper()
-	rotInfo, statErr := os.Stat(filepath.Join(dir, "rotation.json"))
-	if statErr != nil || (runtime.GOOS != "windows" && rotInfo.Mode().Perm() != 0o600) {
+	rotPath := filepath.Join(spec.dir, "rotation.json")
+	rotInfo, statErr := os.Stat(rotPath)
+	if statErr != nil || !rotInfo.Mode().IsRegular() {
 		t.Fatalf("rotation.json stat = %v, %v", rotInfo, statErr)
 	}
-	*seenIDs = nil
-	stream2, err := provider.StreamWith(t.Context(), userRequest("two"), cursor.StreamOptions{StateDir: dir})
+	if runtime.GOOS != "windows" && rotInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("rotation.json mode = %o, want 0600", rotInfo.Mode().Perm())
+	}
+	*spec.seenIDs = nil
+	provider2 := newProvider(spec.server, time.Second)
+	stream2, err := provider2.StreamWith(t.Context(), userRequest("two"), cursor.StreamOptions{StateDir: spec.dir})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out2 := drain(t, stream2); out2.failure != nil || !slices.Equal(*seenIDs, []string{persistedID}) {
-		t.Fatalf("second turn out = %+v, seen = %v, want %s", out2, *seenIDs, persistedID)
+	if out2 := drain(t, stream2); out2.failure != nil || !slices.Equal(*spec.seenIDs, []string{spec.persistedID}) {
+		t.Fatalf("second turn out = %+v, seen = %v, want %s", out2, *spec.seenIDs, spec.persistedID)
+	}
+	assertMissingAndUnreadableRotationControls(t, spec)
+}
+
+func assertMissingAndUnreadableRotationControls(t *testing.T, spec rotationControlSpec) {
+	t.Helper()
+	rotPath := filepath.Join(spec.dir, "rotation.json")
+	if err := os.Remove(rotPath); err != nil {
+		t.Fatal(err)
+	}
+	*spec.seenIDs = nil
+	streamMissing, err := newProvider(spec.server, time.Second).StreamWith(t.Context(), userRequest("three"), cursor.StreamOptions{StateDir: spec.dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out3 := drain(t, streamMissing); out3.failure != nil || !slices.Equal(*spec.seenIDs, []string{spec.baseID}) || (*spec.seenIDs)[0] == spec.persistedID {
+		t.Fatalf("missing rotation.json out = %+v, seen = %v, want fallback to baseID %s", out3, *spec.seenIDs, spec.baseID)
+	}
+	if err := os.Mkdir(rotPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, unreadableErr := newProvider(spec.server, time.Second).StreamWith(t.Context(), userRequest("four"), cursor.StreamOptions{StateDir: spec.dir}); unreadableErr == nil || !strings.Contains(unreadableErr.Error(), "read rotation state") {
+		t.Fatalf("unreadable rotation.json err = %v, want read rotation state failure", unreadableErr)
 	}
 }
 

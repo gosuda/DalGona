@@ -13,10 +13,11 @@ import (
 )
 
 const (
-	blobSuffix    = ".blob"
-	blobBudget    = 64 << 20
-	dataURLPrefix = "data:"
-	dataURLBase64 = ";base64,"
+	blobSuffix       = ".blob"
+	blobBudget       = 64 << 20
+	attachmentBudget = blobBudget
+	dataURLPrefix    = "data:"
+	dataURLBase64    = ";base64,"
 )
 
 var (
@@ -100,11 +101,13 @@ func (l *saveLedger) check() error {
 
 func storeImages(dir string, images map[string]stagedImage, known map[string]draftDigest) error {
 	for name, img := range images {
-		if err := writeAtomic(dir, name, img.raw); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
-		}
 		if _, err := readBlob(dir, name); err != nil {
-			return fmt.Errorf("%s: %w", name, err)
+			if err := writeAtomic(dir, name, img.raw); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
+			if _, err := readBlob(dir, name); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
 		}
 		known[name] = img.sum
 	}
@@ -113,7 +116,7 @@ func storeImages(dir string, images map[string]stagedImage, known map[string]dra
 
 func (s *draftStore) stage(key DraftKey, d Draft) (stagedDraft, error) {
 	saved := savedDraft{Endpoint: string(key.Endpoint), Window: string(key.Window), Thread: key.Thread, Text: d.Text, Attachments: []savedAttachment{}}
-	staged := stagedDraft{key: key, cost: draftCost{blobs: map[string]int64{}}}
+	staged := stagedDraft{key: key, draft: d, cost: draftCost{blobs: map[string]int64{}}}
 	for _, a := range d.Attachments {
 		img := stageAttachment(a)
 		saved.Attachments = append(saved.Attachments, img.attachment)
@@ -125,13 +128,22 @@ func (s *draftStore) stage(key DraftKey, d Draft) (stagedDraft, error) {
 			continue
 		}
 		staged.cost.blobs[img.attachment.Blob] = img.attachment.Size
-		if s.known[img.attachment.Blob] != img.sum {
-			staged.images = append(staged.images, img)
-		}
+		staged.images = append(staged.images, img)
 	}
 	data, err := json.Marshal(saved)
 	staged.data, staged.sum, staged.cost.text = data, sha256.Sum256(data), int64(len(data))
 	return staged, err
+}
+
+func attachmentPayload(a Attachment) (string, []byte) {
+	if a.Kind == AttachmentText {
+		return "", []byte(a.Text)
+	}
+	media, raw, ok := base64Image(a.URL)
+	if ok {
+		return media, raw
+	}
+	return "", nil
 }
 
 func stageAttachment(a Attachment) stagedImage {
@@ -140,26 +152,28 @@ func stageAttachment(a Attachment) stagedImage {
 		saved.Blob, saved.Size, saved.Media = a.lost.blob, a.lost.size, a.lost.media
 		return stagedImage{attachment: saved}
 	}
-	media, raw, ok := base64Image(a.URL)
-	if a.Kind != AttachmentImage || !ok {
+	media, raw := attachmentPayload(a)
+	if len(raw) == 0 {
 		return stagedImage{attachment: saved}
 	}
 	sum := draftDigest(sha256.Sum256(raw))
-	saved.URL, saved.Blob, saved.Size, saved.Media = "", blobFile(sum), int64(len(raw)), media
+	saved.Text, saved.URL = "", ""
+	saved.Blob, saved.Size, saved.Media = blobFile(raw), int64(len(raw)), media
 	return stagedImage{attachment: saved, sum: sum, raw: raw}
 }
 
-func blobFile(sum draftDigest) string {
+func blobFile(data []byte) string {
+	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:]) + blobSuffix
 }
 
 func storedBlob(name string) bool {
 	decoded, err := hex.DecodeString(strings.TrimSuffix(name, blobSuffix))
-	return err == nil && len(decoded) == sha256.Size && blobFile(draftDigest(decoded)) == name
+	return err == nil && len(decoded) == sha256.Size && strings.HasSuffix(name, blobSuffix)
 }
 
 func intactBlob(name string, data []byte) bool {
-	return blobFile(draftDigest(sha256.Sum256(data))) == name
+	return blobFile(data) == name
 }
 
 func readBlob(dir, name string) ([]byte, error) {

@@ -34,6 +34,7 @@ type Owner struct {
 	saving      sync.WaitGroup
 	release     func() error
 	readonly    bool
+	persistGate func(restoreImage)
 }
 
 type linkScope struct {
@@ -200,9 +201,8 @@ func (o *Owner) publish() {
 		switch {
 		case o.stateDir == "":
 		case o.readonly:
-			o.machine.unsavedDrafts()
 		default:
-			o.save(o.machine.restoreImage(o.View()))
+			o.save(o.machine.restoreImage())
 		}
 	}
 	o.view.Store(o.machine.view())
@@ -219,6 +219,9 @@ func (o *Owner) save(img restoreImage) {
 
 func (o *Owner) persist(store *draftStore) {
 	for img := range o.saves {
+		if o.persistGate != nil {
+			o.persistGate(img)
+		}
 		o.post(writeRestore(o.stateDir, img, store))
 	}
 }

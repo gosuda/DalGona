@@ -26,29 +26,31 @@ const (
 )
 
 type machine struct {
-	now        func() time.Time
-	endpoints  map[client.EndpointID]*endpointState
-	drafts     map[DraftKey]Draft
-	queues     map[DraftKey][]FollowUp
-	mutations  []*mutation
-	notices    []Notice
-	calls      map[uint64]continuation
-	serial     uint64
-	effects    []effect
-	cache      map[ThreadKey]cachedThread
-	windows    map[WindowID][]ThreadKey
-	refusals   map[WindowID]OpenRefusal
-	arrivals   map[RequestKey]uint64
-	slots      map[CallID]*callSlot
-	keywords   map[DraftKey]*keywordState
-	started    map[WindowID]ThreadKey
-	frames     map[WindowID]WindowFrame
-	meta       map[ThreadKey]threadMeta
-	unsaved    map[DraftKey]bool
-	workspaces map[workspaceKey]*workspace
-	searches   map[DraftKey]*searchState
-	shells     map[DraftKey][]*shellState
-	dirty      bool
+	now             func() time.Time
+	endpoints       map[client.EndpointID]*endpointState
+	drafts          map[DraftKey]Draft
+	queues          map[DraftKey][]FollowUp
+	heldQueues      map[DraftKey]bool
+	mutations       []*mutation
+	notices         []Notice
+	calls           map[uint64]continuation
+	serial          uint64
+	effects         []effect
+	cache           map[ThreadKey]cachedThread
+	windows         map[WindowID][]ThreadKey
+	refusals        map[WindowID]OpenRefusal
+	arrivals        map[RequestKey]uint64
+	slots           map[CallID]*callSlot
+	keywords        map[DraftKey]*keywordState
+	started         map[WindowID]ThreadKey
+	frames          map[WindowID]WindowFrame
+	meta            map[ThreadKey]threadMeta
+	committed       map[DraftKey]uint64
+	committedDrafts map[DraftKey]Draft
+	workspaces      map[workspaceKey]*workspace
+	searches        map[DraftKey]*searchState
+	shells          map[DraftKey][]*shellState
+	dirty           bool
 }
 
 type endpointState struct {
@@ -83,47 +85,50 @@ type attachment struct {
 }
 
 type threadState struct {
-	key          ThreadKey
-	interest     map[WindowID]int
-	subscribedAt time.Time
-	childSince   map[string]time.Time
-	cut          threadCut
-	proj         *projection
-	opening      uint64
-	refresh      bool
-	paging       uint64
-	queue        []envelope
-	fetching     uint64
-	err          error
-	pageErr      error
-	missing      bool
-	starting     string
-	turns        turnLedger
-	sandbox      uint64
-	pages        pageStore
-	version      uint64
+	key                 ThreadKey
+	interest            map[WindowID]int
+	subscribedAt        time.Time
+	childSince          map[string]time.Time
+	cut                 threadCut
+	proj                *projection
+	opening             uint64
+	refresh             bool
+	paging              uint64
+	queue               []envelope
+	fetching            uint64
+	err                 error
+	pageErr             error
+	missing             bool
+	starting            string
+	turns               turnLedger
+	awaitingInitialPage bool
+	sandbox             uint64
+	pages               pageStore
+	version             uint64
 }
 
 func newMachine() *machine {
 	return &machine{
-		now:        time.Now,
-		endpoints:  map[client.EndpointID]*endpointState{},
-		drafts:     map[DraftKey]Draft{},
-		queues:     map[DraftKey][]FollowUp{},
-		calls:      map[uint64]continuation{},
-		cache:      map[ThreadKey]cachedThread{},
-		windows:    map[WindowID][]ThreadKey{},
-		refusals:   map[WindowID]OpenRefusal{},
-		arrivals:   map[RequestKey]uint64{},
-		slots:      map[CallID]*callSlot{},
-		keywords:   map[DraftKey]*keywordState{},
-		started:    map[WindowID]ThreadKey{},
-		frames:     map[WindowID]WindowFrame{},
-		meta:       map[ThreadKey]threadMeta{},
-		unsaved:    map[DraftKey]bool{},
-		workspaces: map[workspaceKey]*workspace{},
-		searches:   map[DraftKey]*searchState{},
-		shells:     map[DraftKey][]*shellState{},
+		now:             time.Now,
+		endpoints:       map[client.EndpointID]*endpointState{},
+		drafts:          map[DraftKey]Draft{},
+		queues:          map[DraftKey][]FollowUp{},
+		heldQueues:      map[DraftKey]bool{},
+		calls:           map[uint64]continuation{},
+		cache:           map[ThreadKey]cachedThread{},
+		windows:         map[WindowID][]ThreadKey{},
+		refusals:        map[WindowID]OpenRefusal{},
+		arrivals:        map[RequestKey]uint64{},
+		slots:           map[CallID]*callSlot{},
+		keywords:        map[DraftKey]*keywordState{},
+		started:         map[WindowID]ThreadKey{},
+		frames:          map[WindowID]WindowFrame{},
+		meta:            map[ThreadKey]threadMeta{},
+		committed:       map[DraftKey]uint64{},
+		committedDrafts: map[DraftKey]Draft{},
+		workspaces:      map[workspaceKey]*workspace{},
+		searches:        map[DraftKey]*searchState{},
+		shells:          map[DraftKey][]*shellState{},
 	}
 }
 
@@ -376,7 +381,10 @@ func (m *machine) deliver(ep *endpointState, ts *threadState, e envelope) error 
 	}
 	if e.method == methodTurnStarted || e.method == methodTurnCompleted {
 		e.arrived = m.next()
-		ts.turns.arrive(e, ts.shownTurn())
+		ts.turns.arrive(e, ts.shownTurn(), ts.cut.phase == cutOpening)
+		if ts.turns.advance != 0 && !m.hasFollowUps(ts.key) {
+			ts.turns.advance = 0
+		}
 		m.touch(ts)
 	}
 	now, err := ts.cut.route(e)
@@ -384,6 +392,14 @@ func (m *machine) deliver(ep *endpointState, ts *threadState, e envelope) error 
 		return err
 	}
 	return m.applyLive(ep, ts, e)
+}
+
+func (m *machine) progressCovered(ep *endpointState, e envelope) {
+	for _, ts := range ep.threads {
+		if ts.cut.phase == cutKnown && ep.seq.passed(ts.cut.cut) {
+			m.progressRecorded(ep, ts)
+		}
+	}
 }
 
 func (m *machine) reportSandboxFallback(ts *threadState) {
@@ -524,9 +540,20 @@ func (m *machine) applyProjection(ep *endpointState, ts *threadState, e envelope
 	case e.method == methodResolved:
 		m.announceResolution(ep, ts)
 	case e.method == methodTurnCompleted:
-		m.progress(ep, ts)
+		if note, decErr := decode[turnNote](e.params); decErr == nil && ts.starting == note.Turn.ID {
+			ts.starting = ""
+		}
+		if !turnCompletedSuccessfully(e.params) {
+			m.holdFollowUps(ts.key)
+		}
 	}
+	m.progressRecorded(ep, ts)
 	return nil
+}
+
+func turnCompletedSuccessfully(raw jsontext.Value) bool {
+	note, err := decode[turnNote](raw)
+	return err == nil && note.Turn.Status == "completed"
 }
 
 func (m *machine) stamp(ep *endpointState, ts *threadState, at time.Time) {

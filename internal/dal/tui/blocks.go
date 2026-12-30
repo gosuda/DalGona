@@ -494,6 +494,175 @@ func figureBlockSpec(doc *docState, block marksani.Block) (figureSpec, bool) {
 	return figureSpec{}, false
 }
 
+func nestedFigureSpec(doc *docState, parent, block marksani.Block) (figureSpec, bool) {
+	if parent.ID == "" {
+		return figureSpec{}, false
+	}
+	start := block.Span.Start
+	switch block.Kind {
+	case marksani.Formula:
+		if block.Fence == marksani.OpenFence {
+			return figureSpec{}, false
+		}
+		return figureSpec{
+			threadID: doc.threadID, itemID: doc.itemID, generation: doc.itemID,
+			blockID: parent.ID, runStart: &start, kind: "math", lang: "math", display: true,
+			source: runsPlainText(block.Runs),
+		}, true
+	case marksani.Diagram, marksani.CodeBlock:
+		kind := strings.ToLower(block.Language)
+		if kind != "mermaid" && kind != "d2" {
+			return figureSpec{}, false
+		}
+		return figureSpec{
+			threadID: doc.threadID, itemID: doc.itemID, generation: doc.itemID,
+			blockID: parent.ID, runStart: &start, kind: kind, lang: kind,
+			source: runsPlainText(block.Runs),
+		}, true
+	case marksani.Paragraph, marksani.Heading, marksani.Rule, marksani.Quote, marksani.UnorderedList, marksani.OrderedList, marksani.ListItem, marksani.Table, marksani.TableHeader, marksani.TableRow, marksani.TableCell, marksani.Literal, marksani.Trivia:
+	}
+	return figureSpec{}, false
+}
+
+func nestedFigureSpecs(doc *docState, parent marksani.Block) []figureSpec {
+	var specs []figureSpec
+	var walk func(block marksani.Block, inTable bool)
+	walk = func(block marksani.Block, inTable bool) {
+		for _, child := range block.Children {
+			childTable := inTable || child.Kind == marksani.Table || child.Kind == marksani.TableHeader || child.Kind == marksani.TableRow || child.Kind == marksani.TableCell
+			if !childTable {
+				if spec, ok := nestedFigureSpec(doc, parent, child); ok {
+					specs = append(specs, spec)
+					continue
+				}
+			}
+			walk(child, childTable)
+		}
+	}
+	walk(parent, parent.Kind == marksani.Table)
+	slices.SortFunc(specs, func(a, b figureSpec) int {
+		return cmp.Compare(*a.runStart, *b.runStart)
+	})
+	return specs
+}
+
+func nestedFigureMarker(block marksani.Block, used map[rune]struct{}) string {
+	text := blockPlainText(block)
+	for r := rune(0xe000); r <= 0x10fffd; r++ {
+		private := r <= 0xf8ff || r >= 0xf0000 && r <= 0xffffd || r >= 0x100000
+		if !private {
+			continue
+		}
+		if _, taken := used[r]; taken || strings.ContainsRune(text, r) {
+			continue
+		}
+		used[r] = struct{}{}
+		return string(r)
+	}
+	return "\ue000"
+}
+
+func markNestedFigures(block marksani.Block, markers map[int]string) marksani.Block {
+	out := block
+	out.Runs = slices.Clone(block.Runs)
+	if len(block.Children) == 0 {
+		return out
+	}
+	out.Children = make([]marksani.Block, len(block.Children))
+	for i, child := range block.Children {
+		if marker, ok := markers[child.Span.Start]; ok {
+			out.Children[i] = marksani.Block{
+				Kind: marksani.Literal, Span: child.Span,
+				Runs: []marksani.Run{{Kind: marksani.Text, Span: child.Span, Text: marker}},
+			}
+			continue
+		}
+		out.Children[i] = markNestedFigures(child, markers)
+	}
+	return out
+}
+
+func nestedMarkerIndex(row string, markers map[int]string) int {
+	for start, marker := range markers {
+		if strings.Contains(row, marker) {
+			return start
+		}
+	}
+	return -1
+}
+
+func (m *model) commitSealedTextRows(key string, rows []string, reserved, insertAt int) int {
+	if len(rows) == 0 {
+		return insertAt
+	}
+	rows = append(slices.Clone(rows), "")
+	if reserved >= 0 {
+		if m.keepEntry(key, rows) {
+			m.out.held = slices.Insert(m.out.held, insertAt, heldCommit{key: key, lines: rows, root: m.linkRoot()})
+			insertAt++
+		}
+		return insertAt
+	}
+	m.commit(key, rows)
+	return insertAt
+}
+
+type nestedFigureCommit struct {
+	doc      *docState
+	block    marksani.Block
+	specs    []figureSpec
+	key      string
+	reserved int
+	insertAt int
+}
+
+func (m *model) commitNestedFigureBlock(commit nestedFigureCommit) int {
+	doc, block, specs, key, reserved, insertAt := commit.doc, commit.block, commit.specs, commit.key, commit.reserved, commit.insertAt
+	markers := make(map[int]string, len(specs))
+	byStart := make(map[int]figureSpec, len(specs))
+	used := make(map[rune]struct{}, len(specs))
+	for _, spec := range specs {
+		markers[*spec.runStart] = nestedFigureMarker(block, used)
+		byStart[*spec.runStart] = spec
+	}
+	rows := m.documentBlockRowsSource(markNestedFigures(block, markers), doc.source)
+	var pending []string
+	segment := 0
+	flush := func() {
+		if len(pending) == 0 {
+			return
+		}
+		insertAt = m.commitSealedTextRows(key+":text:"+strconv.Itoa(segment), pending, reserved, insertAt)
+		segment++
+		pending = nil
+	}
+	for _, row := range rows {
+		start := nestedMarkerIndex(row, markers)
+		if start < 0 {
+			pending = append(pending, row)
+			continue
+		}
+		flush()
+		figureKey := key + ":figure:" + strconv.Itoa(start)
+		insertAt = m.commitFigureBlock(doc, byStart[start], figureKey, reserved, insertAt)
+	}
+	flush()
+	return insertAt
+}
+
+func (m *model) commitSealedBlockRows(doc *docState, block marksani.Block, key string, reserved, insertAt int) int {
+	rows := append(m.documentBlockRowsSource(block, doc.source), "")
+	if reserved < 0 {
+		m.commit(key, rows)
+		return insertAt
+	}
+	if m.keepEntry(key, rows) {
+		m.out.held = slices.Insert(m.out.held, insertAt, heldCommit{key: key, lines: rows, root: m.linkRoot()})
+		insertAt++
+	}
+	return insertAt
+}
+
 func (m *model) printSealed(doc *docState, blocks []marksani.Block) {
 	reserved := m.reservationIndex(doc)
 	insertAt := reserved
@@ -510,15 +679,11 @@ func (m *model) printSealed(doc *docState, blocks []marksani.Block) {
 			insertAt = m.commitFigureBlock(doc, spec, key, reserved, insertAt)
 			continue
 		}
-		rows := append(m.documentBlockRowsSource(block, doc.source), "")
-		if reserved >= 0 {
-			if m.keepEntry(key, rows) {
-				m.out.held = slices.Insert(m.out.held, insertAt, heldCommit{key: key, lines: rows, root: m.linkRoot()})
-				insertAt++
-			}
+		if specs := nestedFigureSpecs(doc, block); len(specs) > 0 {
+			insertAt = m.commitNestedFigureBlock(nestedFigureCommit{doc: doc, block: block, specs: specs, key: key, reserved: reserved, insertAt: insertAt})
 			continue
 		}
-		m.commit(key, rows)
+		insertAt = m.commitSealedBlockRows(doc, block, key, reserved, insertAt)
 	}
 	if reserved >= 0 {
 		m.resolveDocumentReservation(doc)

@@ -160,6 +160,28 @@ func TestAnswerTableWrapsHeaderAndDataInTheirColumns(t *testing.T) {
 	}
 }
 
+func TestAnswerTableLinkPreservesDestination(t *testing.T) {
+	t.Parallel()
+	answer := "| Ref | State |\n|---|---|\n| [docs](https://example.org/docs) | ok |\n"
+	blocks := answerBlocks(t, answer, false, 80)
+	if len(blocks) != 1 {
+		t.Fatalf("expected one table, got %d blocks", len(blocks))
+	}
+	open := ansi.SetHyperlink("https://example.org/docs")
+	linked := false
+	for _, row := range blocks[0] {
+		if strings.Contains(row, open+"docs"+ansi.ResetHyperlink()) {
+			linked = true
+		}
+		if strings.Contains(ansi.Strip(row), "example.org") {
+			t.Fatalf("table duplicated the destination as plain text: %q", row)
+		}
+	}
+	if !linked {
+		t.Fatalf("table label is not enclosed in its hyperlink: %q", blocks[0])
+	}
+}
+
 func TestAnswerTableWrapsWideGraphemesBesideShortCells(t *testing.T) {
 	t.Parallel()
 	answer := "| ID | View |\n|---|:---:|\n| A | 山川森e\u0301河海空Z |\n| B | tail |\n"

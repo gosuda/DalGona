@@ -6,13 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
-
-	"github.com/gosuda/dalgona/internal/dal/fsutil"
 )
 
 type member struct {
@@ -138,6 +135,8 @@ var requiredMembers = map[string][]string{
 	TypeGuardAction:               {"turn_id", "kind"},
 	TypeThreadPresetSet:           {"preset", "reset"},
 	TypeThreadRoleSet:             {"role", "reset"},
+	TypeEditApplied:               {"schema_version", "edit_id", "application_id", "workspace_id", "origin_thread_id", "tool", "outcome", "commit_state", "paths"},
+	TypeBlameAliasRecorded:        {"schema_version", "alias_id", "workspace_id", "kind", "target_commit", "files"},
 }
 
 func decodeObject(raw []byte) (map[string]jsontext.Value, error) {
@@ -210,6 +209,8 @@ func decodeByTypeMail(kind string, reader *objectReader) (Event, error) {
 		return decodeMailEvent(kind, reader)
 	case TypeGuardAction, TypeThreadPresetSet, TypeThreadRoleSet:
 		return decodeGuardPresetEvent(kind, reader)
+	case TypeEditApplied, TypeBlameAliasRecorded:
+		return decodeProvenanceEvent(kind, reader)
 	default:
 		return nil, fmt.Errorf("unknown event type %q", kind)
 	}
@@ -326,6 +327,34 @@ func (r *objectReader) uint64(name string) uint64 {
 	return decoded
 }
 
+func (r *objectReader) fileMode(name string) (uint32, bool) {
+	if r.err != nil {
+		return 0, false
+	}
+	raw, ok := r.fields[name]
+	if !ok {
+		return 0, false
+	}
+	token, err := scalarToken(raw)
+	if err != nil {
+		r.err = err
+		return 0, false
+	}
+	base := 10
+	if token.Kind() == jsontext.KindString {
+		base = 8
+	} else if token.Kind() != jsontext.KindNumber {
+		r.err = errors.New("must be a permission number or octal string")
+		return 0, false
+	}
+	value, err := strconv.ParseUint(token.String(), base, 32)
+	if err != nil {
+		r.err = fmt.Errorf("must be permission bits: %w", err)
+		return 0, false
+	}
+	return uint32(value), true
+}
+
 func (r *objectReader) boolean(name string) bool {
 	if r.err != nil {
 		return false
@@ -349,30 +378,6 @@ func (r *objectReader) u8(name string) uint8 {
 		return 0
 	}
 	return uint8(value)
-}
-
-func (r *objectReader) mode(name string) *fs.FileMode {
-	raw, ok := r.fields[name]
-	if !ok || r.err != nil {
-		return nil
-	}
-	var bits uint64
-	if raw.Kind() == jsontext.KindString {
-		text := r.str(name)
-		bits, r.err = strconv.ParseUint(text, 8, 12)
-		if r.err != nil || len(text) != 4 {
-			r.err = fmt.Errorf("%s must use four octal digits", name)
-			return nil
-		}
-	} else {
-		bits = r.uint64(name)
-		if r.err != nil || bits > 0o7777 {
-			r.err = fmt.Errorf("%s must be an integer between 0 and 4095", name)
-			return nil
-		}
-	}
-	mode := fsutil.FromUnixMode(uint32(bits))
-	return &mode
 }
 
 func (r *objectReader) raw(name string) jsontext.Value {

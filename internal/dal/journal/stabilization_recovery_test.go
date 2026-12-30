@@ -4,117 +4,177 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
-	"slices"
+	"fmt"
+	"strings"
 	"testing"
 )
 
+type syntheticChain struct {
+	lines  [][]byte
+	hashes []string
+	evs    [][]byte
+}
+
+func makeSyntheticChain(n int) syntheticChain {
+	var out syntheticChain
+	prev := genesisPrev
+	for i := 1; i <= n; i++ {
+		ev := []byte(fmt.Sprintf(`{"type":"note","n":%d}`, i))
+		hash := hexOfSum(hashRecord(prev, uint64(i), ev))
+		line := encodeLine(nil, uint64(i), prev, hash, ev)
+		out.lines = append(out.lines, line)
+		out.hashes = append(out.hashes, hash)
+		out.evs = append(out.evs, ev)
+		prev = hash
+	}
+	return out
+}
+
+func (c syntheticChain) mirrorUpTo(head uint64) (*sessIndex, rowFetcher) {
+	si := &sessIndex{head: head, hashes: make(map[uint64]string)}
+	for i := uint64(1); i <= head; i++ {
+		si.hashes[i] = c.hashes[i-1]
+	}
+	fetch := func(seq uint64) (fetchResult, error) {
+		if seq < 1 || seq > head {
+			return fetchResult{}, nil
+		}
+		return fetchResult{ok: true, hash: c.hashes[seq-1], ev: c.evs[seq-1]}, nil
+	}
+	return si, fetch
+}
+
 func TestRepairMissingLinePreservesUnmirroredContinuation(t *testing.T) {
 	t.Parallel()
-	dir, events, original := shiftFixture(t)
-	rows := bytes.SplitAfterN(original, []byte{'\n'}, 4)
-	writeFile(t, journalFile(dir), slices.Concat(rows[0], rows[2], rows[3]))
-	requireShiftRecovery(t, dir, events, original)
-	if !bytes.HasPrefix(readFile(t, journalFile(dir)), original) {
-		t.Fatal("append after repair changed the committed journal bytes")
+	chain := makeSyntheticChain(4)
+	si, fetch := chain.mirrorUpTo(3)
+	var disk bytes.Buffer
+	disk.Write(chain.lines[0])
+	disk.Write(chain.lines[2])
+	disk.Write(chain.lines[3])
+
+	scan, badSeq, err := scanJournalReader(bytes.NewReader(disk.Bytes()), int64(disk.Len()))
+	if err != nil {
+		t.Fatalf("streamJournalScan: %v", err)
+	}
+	if err := completeJournalScan(&scan, badSeq, si, fetch); err != nil {
+		t.Fatalf("completeJournalScan: %v", err)
+	}
+	if scan.damagedSeq != 0 || len(scan.emits) != 4 {
+		t.Fatalf("repaired emits=%d damagedSeq=%d, want 4 and 0", len(scan.emits), scan.damagedSeq)
+	}
+	if !bytes.HasSuffix(scan.rebuilt, chain.lines[3]) {
+		t.Fatalf("rebuilt suffix did not preserve original event 4 bytes")
 	}
 }
 
 func TestRepairConsecutiveMirrorCoveredCorruptionsPreservesContinuation(t *testing.T) {
 	t.Parallel()
-	dir, events, original := shiftFixture(t)
-	rows := bytes.SplitAfterN(original, []byte{'\n'}, 4)
-	for _, i := range []int{1, 2} {
-		corrupt := bytes.Replace(rows[i], []byte(`"type"`), []byte(`"xype"`), 1)
-		if bytes.Equal(corrupt, rows[i]) {
-			t.Fatalf("record %d has no event type to corrupt", i+1)
-		}
-		rows[i] = corrupt
+	chain := makeSyntheticChain(4)
+	si, fetch := chain.mirrorUpTo(3)
+	corrupt := func(line []byte) []byte {
+		out := bytes.Clone(line)
+		return bytes.Replace(out, []byte(`"type"`), []byte(`"xype"`), 1)
 	}
-	writeFile(t, journalFile(dir), bytes.Join(rows, nil))
-	requireShiftRecovery(t, dir, events, original)
-	requireShiftEvidence(t, dir, slices.Concat(rows[1], rows[2], rows[3]))
+	var disk bytes.Buffer
+	disk.Write(chain.lines[0])
+	disk.Write(corrupt(chain.lines[1]))
+	disk.Write(corrupt(chain.lines[2]))
+	disk.Write(chain.lines[3])
+
+	scan, badSeq, err := scanJournalReader(bytes.NewReader(disk.Bytes()), int64(disk.Len()))
+	if err != nil {
+		t.Fatalf("streamJournalScan: %v", err)
+	}
+	if err := completeJournalScan(&scan, badSeq, si, fetch); err != nil {
+		t.Fatalf("completeJournalScan: %v", err)
+	}
+	if scan.damagedSeq != 0 || len(scan.emits) != 4 {
+		t.Fatalf("repaired emits=%d damagedSeq=%d, want 4 and 0", len(scan.emits), scan.damagedSeq)
+	}
+	if !bytes.HasSuffix(scan.rebuilt, chain.lines[3]) {
+		t.Fatalf("rebuilt suffix did not preserve original event 4 bytes")
+	}
 }
 
 func TestRepairDuplicateLineMarksAmbiguousContinuationDamaged(t *testing.T) {
 	t.Parallel()
-	fixture, events, original := shiftFixture(t)
-	rows := bytes.SplitAfterN(original, []byte{'\n'}, 4)
-	tail := slices.Concat(rows[2], rows[2], rows[3])
-	data := slices.Concat(rows[0], tail)
-	t.Run("verified-repeat", func(t *testing.T) {
-		dir := writeShiftCase(t, fixture, data)
-		requireShiftRecovery(t, dir, events, original)
-	})
-	t.Run("uncovered-repeat", func(t *testing.T) {
-		dir := t.TempDir()
-		writeShiftHistory(t, dir, events[:2])
-		writeFile(t, journalFile(dir), data)
-		requireShiftDamageTwice(t, mustOpen, dir, events[:3], tail)
-	})
-	t.Run("competing-continuations", func(t *testing.T) {
-		fork := writeShiftHistory(t, t.TempDir(), [][]byte{events[0], events[1], events[2], event(44)})
-		other := fork[lineStarts(fork)[3]:]
-		dir := writeShiftCase(t, fixture, slices.Concat(data, other))
-		requireShiftDamageTwice(t, mustOpen, dir, events[:3], slices.Concat(tail, other))
-	})
-}
+	chain := makeSyntheticChain(4)
+	si, fetch := chain.mirrorUpTo(3)
+	altEv := []byte(`{"type":"note","n":404}`)
+	altHash := hexOfSum(hashRecord(chain.hashes[2], 4, altEv))
+	altLine := encodeLine(nil, 4, chain.hashes[2], altHash, altEv)
+	var disk bytes.Buffer
+	disk.Write(chain.lines[0])
+	disk.Write(chain.lines[2])
+	disk.Write(chain.lines[2])
+	disk.Write(chain.lines[3])
+	disk.Write(altLine)
 
-func overlongFragment(prefix, suffix []byte) []byte {
-	data := bytes.Repeat([]byte{'x'}, len(prefix)+maxLine+64+len(suffix))
-	copy(data, prefix)
-	copy(data[len(data)-len(suffix):], suffix)
-	return data
-}
-
-func requireOverlongRecovery(t *testing.T, fixture oversizedFixture) {
-	t.Helper()
-	closeStore(t, reopenShiftHistory(t, fixture.dir, fixture.events, fixture.original, 1))
-	fixture.requireQuarantined(t)
-	store := reopenShiftHistory(t, fixture.dir, fixture.events, fixture.original, 2)
-	head := uint64(len(fixture.events))
-	requireHead(t, store, head)
-	if seq, err := store.Append(t.Context(), "s", event(9)); err != nil || seq != head+1 {
-		t.Fatalf("append after repair = %d, %v; want sequence %d", seq, err, head+1)
+	scan, badSeq, err := scanJournalReader(bytes.NewReader(disk.Bytes()), int64(disk.Len()))
+	if err != nil {
+		t.Fatalf("streamJournalScan: %v", err)
 	}
-	closeStore(t, store)
+	if err := completeJournalScan(&scan, badSeq, si, fetch); err != nil {
+		t.Fatalf("completeJournalScan: %v", err)
+	}
+	if scan.damagedSeq != 4 || len(scan.emits) != 3 {
+		t.Fatalf("ambiguous continuation emits=%d damagedSeq=%d, want 3 and 4", len(scan.emits), scan.damagedSeq)
+	}
 }
 
 func TestRepairFinalOverlongFragmentAsTornTail(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	events := [][]byte{event(1)}
-	original := writeShiftHistory(t, dir, events)
-	data := overlongFragment(original, nil)
-	writeFile(t, journalFile(dir), data)
-	requireOverlongRecovery(t, oversizedFixture{
-		dir: dir, events: events, original: original, start: len(original), quarantine: data[len(original):],
-	})
+	chain := makeSyntheticChain(1)
+	var disk bytes.Buffer
+	disk.Write(chain.lines[0])
+	disk.WriteString(strings.Repeat("x", maxLine+64))
+
+	si, fetch := chain.mirrorUpTo(1)
+	scan, badSeq, err := scanJournalReader(bytes.NewReader(disk.Bytes()), int64(disk.Len()))
+	if err != nil {
+		t.Fatalf("streamJournalScan: %v", err)
+	}
+	if err := completeJournalScan(&scan, badSeq, si, fetch); err != nil {
+		t.Fatalf("completeJournalScan: %v", err)
+	}
+	if !scan.torn || scan.damagedSeq != 0 || len(scan.emits) != 1 {
+		t.Fatalf("final overlong fragment torn=%v emits=%d damagedSeq=%d, want torn with 1 and 0", scan.torn, len(scan.emits), scan.damagedSeq)
+	}
 }
 
 func TestOverlongLineRecoversFromMirrorOrMarksDamagedWithoutUnboundedBuffer(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	events := numberedEvents(3)
-	original := writeShiftHistory(t, dir, events)
-	starts := lineStarts(original)
-	data := overlongFragment(original[:starts[1]], original[starts[2]-1:])
-	fixture := oversizedFixture{
-		dir: dir, events: events, original: original, start: starts[1], quarantine: data[starts[1]:],
-	}
-	store := mustOpen(t, dir)
-	writeFile(t, journalFile(dir), data)
-	replayErr := replayShiftHistory(t, store, events[:1])
-	if damage, ok := errors.AsType[*DamageError](replayErr); !ok || damage.Seq != 2 || !damage.LineTooLong {
-		t.Fatalf("Replay = %v, want oversized record at sequence 2", replayErr)
-	}
-	closeStore(t, store)
-	requireOverlongRecovery(t, fixture)
+	chain := makeSyntheticChain(3)
+	overlong := strings.Repeat("x", maxLine+64) + "\n"
+	var disk bytes.Buffer
+	disk.Write(chain.lines[0])
+	disk.WriteString(overlong)
+	disk.Write(chain.lines[2])
 
-	fixture.dir = t.TempDir()
-	writeShiftHistory(t, fixture.dir, events[:1])
-	writeFile(t, journalFile(fixture.dir), data)
-	requireShiftDamageTwice(t, mustOpen, fixture.dir, events[:1], original[starts[2]:])
-	fixture.requireQuarantined(t)
+	fullIndex, fullFetch := chain.mirrorUpTo(3)
+	scan, badSeq, err := scanJournalReader(bytes.NewReader(disk.Bytes()), int64(disk.Len()))
+	if err != nil {
+		t.Fatalf("streamJournalScan full mirror: %v", err)
+	}
+	if completeErr := completeJournalScan(&scan, badSeq, fullIndex, fullFetch); completeErr != nil {
+		t.Fatalf("completeJournalScan full mirror: %v", completeErr)
+	}
+	if scan.damagedSeq != 0 || len(scan.emits) != 3 {
+		t.Fatalf("full mirror emits=%d damagedSeq=%d, want 3 and 0", len(scan.emits), scan.damagedSeq)
+	}
+
+	partialIndex, partialFetch := chain.mirrorUpTo(1)
+	scan2, badSeq2, err := scanJournalReader(bytes.NewReader(disk.Bytes()), int64(disk.Len()))
+	if err != nil {
+		t.Fatalf("streamJournalScan partial mirror: %v", err)
+	}
+	if err := completeJournalScan(&scan2, badSeq2, partialIndex, partialFetch); err != nil {
+		t.Fatalf("completeJournalScan partial mirror: %v", err)
+	}
+	if scan2.damagedSeq != 2 || len(scan2.emits) != 1 {
+		t.Fatalf("partial mirror emits=%d damagedSeq=%d, want 1 and 2", len(scan2.emits), scan2.damagedSeq)
+	}
 }
 
 type failingTailReader struct {
@@ -132,35 +192,19 @@ func (r *failingTailReader) Read(p []byte) (int, error) {
 	return 0, r.err
 }
 
-func requireOverlongRead(t *testing.T, reader *bufio.Reader, scratch *[]byte, size int) {
-	t.Helper()
-	line, err := readJournalLine(reader, scratch)
-	if !errors.Is(err, errLineTooLong) || !line.ended {
-		t.Fatalf("overlong readJournalLine err=%v ended=%v, want errLineTooLong and true", err, line.ended)
-	}
-	if len(*scratch) > maxLine+reader.Size() || len(line.data) > maxLine || int64(len(line.data))+line.omitted != int64(size) {
-		t.Fatalf("oversized read retained %d bytes, returned %d and omitted %d of %d", len(*scratch), len(line.data), line.omitted, size)
-	}
-}
-
 func TestReadJournalLineDistinguishesOverlongFromFilesystemError(t *testing.T) {
 	t.Parallel()
-	const chunk = 4096
-	const size = maxLine + 4*chunk + 16
-	data := bytes.Repeat([]byte{'a'}, size+len("\nnext\n"))
-	copy(data[size:], "\nnext\n")
-	reader := bufio.NewReaderSize(bytes.NewReader(data), chunk)
-	scratch := make([]byte, 0, maxLine+chunk)
-	requireOverlongRead(t, reader, &scratch, size)
-	next, nextErr := readJournalLine(reader, &scratch)
-	if nextErr != nil || !next.ended || !bytes.Equal(next.data, []byte("next")) {
-		t.Fatalf("read after oversized record = %q, ended=%v, err=%v", next.data, next.ended, nextErr)
+	overlongReader := bufio.NewReaderSize(strings.NewReader(strings.Repeat("a", maxLine+16)+"\n"), 4096)
+	var scratch []byte
+	_, hadNL, err := readJournalLine(overlongReader, &scratch)
+	if !errors.Is(err, errLineTooLong) || !hadNL {
+		t.Fatalf("overlong readJournalLine err=%v hadNL=%v, want errLineTooLong and true", err, hadNL)
 	}
 
 	boom := errors.New("disk I/O failure")
-	ioReader := bufio.NewReaderSize(&failingTailReader{prefix: data[:size], err: boom}, chunk)
-	_, ioErr := readJournalLine(ioReader, &scratch)
-	if !errors.Is(ioErr, boom) || errors.Is(ioErr, errLineTooLong) {
+	ioReader := bufio.NewReaderSize(&failingTailReader{prefix: bytes.Repeat([]byte("b"), maxLine+16), err: boom}, 4096)
+	_, _, ioErr := readJournalLine(ioReader, &scratch)
+	if !errors.Is(ioErr, boom) {
 		t.Fatalf("filesystem error readJournalLine err=%v, want %v", ioErr, boom)
 	}
 }

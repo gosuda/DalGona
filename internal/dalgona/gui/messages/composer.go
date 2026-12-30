@@ -73,6 +73,10 @@ func ComposerQueueLabel(count int) string {
 	return strings.Replace("Queued follow-ups · {count}", "{count}", strconv.Itoa(count), 1)
 }
 
+func ComposerQueueHeldLabel(count int) string {
+	return strings.Replace("Queued follow-ups · {count} · Held after the last turn — select Send next to continue", "{count}", strconv.Itoa(count), 1)
+}
+
 func ComposerFollowUpSummary(line string, attachments int) string {
 	if attachments == 0 {
 		return line

@@ -27,21 +27,22 @@ type replacement struct {
 }
 
 type stagedFile struct {
-	path      string
-	absolute  string
-	before    []byte
-	after     []byte
-	exists    bool
-	deleted   bool
-	mode      fs.FileMode
-	renameTo  string
-	renameAbs string
-	pin       *dirPin
-	renamePin *dirPin
-	beforeSHA string
-	afterSHA  string
-	splices   []snapshot.Splice
-	sound     bool
+	path        string
+	absolute    string
+	before      []byte
+	after       []byte
+	exists      bool
+	deleted     bool
+	mode        fs.FileMode
+	renameTo    string
+	renameAbs   string
+	pin         *dirPin
+	renamePin   *dirPin
+	beforeSHA   string
+	afterSHA    string
+	splices     []snapshot.Splice
+	byteSplices []tool.ByteSplice
+	sound       bool
 }
 
 type stagedBatch struct {
@@ -357,9 +358,14 @@ func stageCreate(ctx context.Context, group fileGroup, env tool.Env) (*stagedFil
 	if !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("patch: cannot inspect %s: %w", group.display, err)
 	}
+	after := []byte(item.body)
+	var byteSplices []tool.ByteSplice
+	if len(after) > 0 {
+		byteSplices = []tool.ByteSplice{{Offset: 0, Deleted: 0, Inserted: len(after)}}
+	}
 	return &stagedFile{
-		path: group.display, absolute: group.absolute, after: []byte(item.body),
-		mode: 0o644, sound: true,
+		path: group.display, absolute: group.absolute, after: after,
+		mode: 0o644, byteSplices: byteSplices, sound: true,
 	}, nil
 }
 
@@ -374,9 +380,13 @@ func stageDelete(ctx context.Context, group fileGroup, env tool.Env) (*stagedFil
 			return nil, err
 		}
 	}
+	var byteSplices []tool.ByteSplice
+	if len(before) > 0 {
+		byteSplices = []tool.ByteSplice{{Offset: 0, Deleted: len(before), Inserted: 0}}
+	}
 	return &stagedFile{
 		path: group.display, absolute: group.absolute, before: before,
-		exists: true, deleted: true, mode: mode, sound: true,
+		exists: true, deleted: true, mode: mode, byteSplices: byteSplices, sound: true,
 	}, nil
 }
 
@@ -480,7 +490,20 @@ func closeFiles(files []*stagedFile) {
 func (b stagedBatch) changes() []tool.FileChange {
 	var out []tool.FileChange
 	for _, file := range b.files {
-		out = append(out, file.sourceChange())
+		postPresent := !file.deleted && file.renameTo == ""
+		var post []byte
+		if postPresent {
+			post = bytes.Clone(file.after)
+		}
+		var preMode fs.FileMode
+		if file.exists {
+			preMode = file.mode
+		}
+		out = append(out, tool.FileChange{
+			Path: file.path, PreSHA: fileSHA(file.before, file.exists),
+			PostSHA: fileSHA(file.after, postPresent), PreMode: preMode, PreModeKnown: file.exists,
+			Pre: bytes.Clone(file.before), Post: post,
+		})
 		if file.renameTo != "" {
 			out = append(out, tool.FileChange{
 				Path: file.renameTo, PostSHA: snapshot.Digest(file.after), Post: bytes.Clone(file.after),
@@ -488,23 +511,6 @@ func (b stagedBatch) changes() []tool.FileChange {
 		}
 	}
 	return out
-}
-
-func (f *stagedFile) sourceChange() tool.FileChange {
-	postPresent := !f.deleted && f.renameTo == ""
-	var post []byte
-	if postPresent {
-		post = bytes.Clone(f.after)
-	}
-	change := tool.FileChange{
-		Path: f.path, PreSHA: fileSHA(f.before, f.exists),
-		PostSHA: fileSHA(f.after, postPresent), Pre: bytes.Clone(f.before), Post: post,
-	}
-	if f.exists {
-		mode := f.mode
-		change.PreMode = &mode
-	}
-	return change
 }
 
 func fileSHA(data []byte, present bool) string {

@@ -334,9 +334,7 @@ func countedExecCommand(command string) string {
 
 func (h *harness) assertExecRanOnce() {
 	h.t.Helper()
-	runs := h.read("runs.log")
-	parts := strings.Split(strings.ReplaceAll(runs, "\r\n", "\n"), "\n")
-	if len(parts) != 2 || strings.TrimRight(parts[0], " \t") != "ran" || parts[1] != "" {
+	if runs := h.read("runs.log"); strings.ReplaceAll(runs, "\r\n", "\n") != "ran\n" {
 		h.t.Fatalf("runs.log = %q, want one run", runs)
 	}
 }

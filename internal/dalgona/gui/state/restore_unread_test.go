@@ -114,8 +114,8 @@ func TestATemporaryFilePastTheEntryLimitIsNeverDeleted(t *testing.T) {
 	mustWrite(t, temp, draftBody(localDraft, "only copy"))
 	mustAge(t, temp, time.Hour)
 	_, store := loadRestore(dir)
-	if saved := writeRestore(dir, restoreImage{}, store); saved.err != nil {
-		t.Fatal(saved.err)
+	if saved := writeRestore(dir, restoreImage{}, store); saved.saveErr != nil {
+		t.Fatal(saved.saveErr)
 	}
 	expectPresent(t, temp)
 }
@@ -277,7 +277,7 @@ func TestASaveThatStopsAtItsWritesHasAlreadyRetiredTheSentDraft(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, blobName(raw), "keep"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if saved := writeRestore(dir, restoreImage{drafts: map[DraftKey]Draft{localDraft: imageDraft("new", raw)}}, store); saved.err == nil {
+	if saved := writeRestore(dir, restoreImage{drafts: map[DraftKey]Draft{localDraft: imageDraft("new", raw)}}, store); saved.saveErr == nil {
 		t.Fatal("the save wrote an image over a folder, want it to stop there")
 	}
 	v, _ := restoredView(t, dir)

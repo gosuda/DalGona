@@ -458,6 +458,7 @@ const tableSeparator = " | "
 
 type tableCell struct {
 	text  string
+	links []linkSpan
 	align marksani.Alignment
 }
 
@@ -466,10 +467,12 @@ func tableGrid(block marksani.Block) [][]tableCell {
 	for _, rowBlock := range block.Children {
 		var row []tableCell
 		for _, cell := range rowBlock.Children {
-			row = append(row, tableCell{text: cellPlainText(cell), align: cell.Align})
+			text, links := cellTableText(cell)
+			row = append(row, tableCell{text: text, links: links, align: cell.Align})
 		}
 		if len(row) == 0 && len(rowBlock.Runs) > 0 {
-			row = append(row, tableCell{text: cellPlainText(rowBlock)})
+			text, links := cellTableText(rowBlock)
+			row = append(row, tableCell{text: text, links: links})
 		}
 		if len(row) > 0 {
 			grid = append(grid, row)
@@ -507,12 +510,91 @@ func (m *model) appendStackedCells(out []string, row []tableCell, width int, pai
 	return out
 }
 
-func cellPlainText(block marksani.Block) string {
-	text := runsPlainText(block.Runs)
+func cellTableText(block marksani.Block) (string, []linkSpan) {
+	text, links := runsTableText(block.Runs)
 	if text == "" && len(block.Children) > 0 {
-		text = blocksPlainText(block.Children)
+		text = sanitizeText(blocksPlainText(block.Children))
+		links = nil
 	}
-	return strings.Join(strings.Fields(sanitizeText(text)), " ")
+	return collapseTableText(text, links)
+}
+
+func runsTableText(runs []marksani.Run) (string, []linkSpan) {
+	var out strings.Builder
+	var links []linkSpan
+	for _, run := range runs {
+		start := out.Len()
+		switch run.Kind {
+		case marksani.SoftBreak:
+			out.WriteString(" ")
+		case marksani.HardBreak:
+			out.WriteString("\n")
+		case marksani.Text, marksani.InlineCode, marksani.Image, marksani.InlineFormula:
+			out.WriteString(sanitizeText(run.Text))
+		default:
+			out.WriteString(sanitizeText(run.Text))
+		}
+		if run.Link != "" && out.Len() > start {
+			links = append(links, linkSpan{start: start, end: out.Len(), open: ansi.SetHyperlink(run.Link)})
+		}
+	}
+	return out.String(), links
+}
+
+func collapseTableText(text string, links []linkSpan) (string, []linkSpan) {
+	fields := strings.Fields(text)
+	if len(fields) == 0 {
+		return "", nil
+	}
+	positions, collapsed := collapseTableFields(text, fields)
+	return collapsed, remapTableLinks(positions, links)
+}
+
+func collapseTableFields(text string, fields []string) ([]int, string) {
+	positions := make([]int, len(text)+1)
+	for i := range positions {
+		positions[i] = -1
+	}
+	var out strings.Builder
+	search := 0
+	for i, field := range fields {
+		at := strings.Index(text[search:], field) + search
+		if i > 0 {
+			out.WriteByte(' ')
+		}
+		base := out.Len()
+		out.WriteString(field)
+		for offset := range len(field) + 1 {
+			positions[at+offset] = base + offset
+		}
+		search = at + len(field)
+	}
+	return fillTablePositions(positions), out.String()
+}
+
+func fillTablePositions(positions []int) []int {
+	positions[0] = max(positions[0], 0)
+	last := 0
+	for i, position := range positions {
+		if position >= 0 {
+			last = position
+		} else {
+			positions[i] = last
+		}
+	}
+	return positions
+}
+
+func remapTableLinks(positions []int, links []linkSpan) []linkSpan {
+	collapsed := make([]linkSpan, 0, len(links))
+	for _, span := range links {
+		span.start = positions[span.start]
+		span.end = positions[span.end]
+		if span.end > span.start {
+			collapsed = append(collapsed, span)
+		}
+	}
+	return collapsed
 }
 
 func (m *model) tableWidths(grid [][]tableCell, width int) []int {
@@ -579,6 +661,26 @@ func total(values []int) int {
 	return sum
 }
 
+func (m *model) tableCellLines(cell tableCell, width int) []string {
+	text := cell.text
+	width = max(1, width)
+	var lines []string
+	if width < len("<U+0000>") && strings.Contains(text, "<U+") {
+		lines = m.screen.wrapLine(text, width, plainSpace)
+	} else {
+		lines = m.screen.wrap(text, width)
+	}
+	if len(cell.links) == 0 {
+		return lines
+	}
+	starts := m.screen.rowStarts(text, lines, 0)
+	links := budgetLinks(starts, cell.links, 4096)
+	for index, rowText := range lines {
+		lines[index], links = annotateRow(rowText, starts[index], links)
+	}
+	return lines
+}
+
 func (m *model) appendTableRow(out []string, row []tableCell, widths []int, paint func(role, string) string) []string {
 	lines := make([][]string, len(row))
 	height := 0
@@ -586,13 +688,7 @@ func (m *model) appendTableRow(out []string, row []tableCell, widths []int, pain
 		if i >= len(row) {
 			break
 		}
-		text := row[i].text
-		w = max(1, w)
-		if w < len("<U+0000>") && strings.Contains(text, "<U+") {
-			lines[i] = m.screen.wrapLine(text, w, plainSpace)
-		} else {
-			lines[i] = m.screen.wrap(text, w)
-		}
+		lines[i] = m.tableCellLines(row[i], w)
 		height = max(height, len(lines[i]))
 	}
 	separator := m.subtleText(tableSeparator)

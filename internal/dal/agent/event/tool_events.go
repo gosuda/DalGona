@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"time"
 	"unicode/utf8"
-
-	"github.com/gosuda/dalgona/internal/dal/fsutil"
 )
 
 type ToolStarted struct {
@@ -82,14 +80,14 @@ func validateFileChange(file FileChange) error {
 	if file.Path == "" {
 		return errors.New("path must not be empty")
 	}
+	if err := validatePreMode(file); err != nil {
+		return err
+	}
 	if err := optionalSHA("pre_sha", file.PreSHA); err != nil {
 		return err
 	}
 	if err := optionalSHA("post_sha", file.PostSHA); err != nil {
 		return err
-	}
-	if file.PreMode != nil && *file.PreMode&^fsutil.ModeBits != 0 {
-		return errors.New("pre_mode must hold permission bits only")
 	}
 	if err := validateBlob("pre_blob", file.PreBlob); err != nil {
 		return err
@@ -97,8 +95,18 @@ func validateFileChange(file FileChange) error {
 	return validateBlob("post_blob", file.PostBlob)
 }
 
+func validatePreMode(file FileChange) error {
+	switch {
+	case !file.PreModeKnown && file.PreMode != 0:
+		return errors.New("pre_mode presence is missing")
+	case file.PreModeKnown && file.PreMode > 0o7777:
+		return errors.New("pre_mode exceeds 07777")
+	}
+	return validateModePreImage(file)
+}
+
 func validateModePreImage(file FileChange) error {
-	if file.PreMode != nil && file.PreSHA == "" {
+	if file.PreModeKnown && file.PreSHA == "" {
 		return errors.New("pre_mode needs pre_sha")
 	}
 	return nil

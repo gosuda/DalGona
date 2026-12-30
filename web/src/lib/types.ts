@@ -1038,6 +1038,9 @@ export interface UndoFileEntry {
 	readonly path: string;
 	readonly restoredSha: string;
 	readonly defaultMode?: boolean;
+	readonly mode?: string;
+	readonly restoredMode?: string;
+	readonly modeFallback?: boolean;
 }
 
 export interface UndoFilesResult {

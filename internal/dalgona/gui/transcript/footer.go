@@ -4,6 +4,7 @@ package transcript
 
 import (
 	"context"
+	"fmt"
 	"image/color"
 	"io"
 	"slices"
@@ -295,62 +296,63 @@ func fieldActions(add func(*form.Control, string, bool, func()), f *viewField) {
 	}
 }
 
-func (t *Transcript) markdownDocument(r *row, pager document.Pager) (*document.Document, bool) {
-	doc := r.doc
-	if _, typed := doc.Typed(); typed {
-		refScope := document.NewScope(r.id.Endpoint, r.id.Thread)
-		if _, err := refScope.Put(doc); err != nil {
-			t.notice = messages.ReaderMarkdownExportFailed(err.Error())
-			return nil, false
-		}
-		loadScope := document.NewScope(r.id.Endpoint, r.id.Thread)
-		if err := loadScope.Prepend(refScope.Ref(0)); err != nil {
-			t.notice = messages.ReaderMarkdownExportFailed(err.Error())
-			return nil, false
-		}
-		loaded, err := loadScope.Load(context.Background(), 0, pager)
-		if err != nil {
-			t.notice = messages.ReaderMarkdownExportFailed(err.Error())
-			return nil, false
-		}
-		doc = loaded
+func loadMarkdownDocument(ctx context.Context, doc *document.Document, pager document.Pager) (*document.Document, error) {
+	if _, typed := doc.Typed(); !typed {
+		return doc, nil
 	}
-	return doc, true
+	id := doc.Identity()
+	refScope := document.NewScope(id.Endpoint, id.Thread)
+	if _, err := refScope.Put(doc); err != nil {
+		return nil, err
+	}
+	loadScope := document.NewScope(id.Endpoint, id.Thread)
+	if err := loadScope.Prepend(refScope.Ref(0)); err != nil {
+		return nil, err
+	}
+	return loadScope.Load(ctx, 0, pager)
 }
 
-func (t *Transcript) markdownScope(r *row, doc *document.Document) (*document.Scope, document.Selection, bool) {
-	scope := document.NewScope(r.id.Endpoint, r.id.Thread)
+func markdownScope(doc *document.Document) (*document.Scope, document.Selection, error) {
+	id := doc.Identity()
+	scope := document.NewScope(id.Endpoint, id.Thread)
 	if _, err := scope.Put(doc); err != nil {
-		t.notice = messages.ReaderMarkdownExportFailed(err.Error())
-		return nil, document.Selection{}, false
+		return nil, document.Selection{}, err
 	}
 	sel, err := scope.All()
 	if err != nil {
-		t.notice = messages.ReaderMarkdownExportFailed(err.Error())
-		return nil, document.Selection{}, false
+		return nil, document.Selection{}, err
 	}
-	return scope, sel, true
+	return scope, sel, nil
 }
 
-func (t *Transcript) exportMarkdown(gtx layout.Context, r *row, save func(func(io.Writer) error)) bool {
+func (t *Transcript) exportMarkdown(gtx layout.Context, r *row, save func(func(context.Context, io.Writer) error)) bool {
 	if !sourceReady(r) || r.doc.Open() {
 		t.notice = "Markdown is incomplete; wait for the document to finish loading."
 		return false
 	}
 	pager := t.pagerFor(r.entry.Thread)
-	doc, ok := t.markdownDocument(r, pager)
-	if !ok {
-		return false
-	}
-	scope, sel, ok := t.markdownScope(r, doc)
-	if !ok {
-		return false
-	}
 	if save != nil {
-		save(func(w io.Writer) error {
-			return scope.WriteMarkdown(context.Background(), sel, pager, w)
+		doc := r.doc
+		save(func(ctx context.Context, w io.Writer) error {
+			loaded, err := loadMarkdownDocument(ctx, doc, pager)
+			if err != nil {
+				return err
+			}
+			scope, sel, err := markdownScope(loaded)
+			if err != nil {
+				return err
+			}
+			return scope.WriteMarkdown(ctx, sel, pager, w)
 		})
 		return true
+	}
+	if _, typed := r.doc.Typed(); typed {
+		return t.copyMarkdownPaged(r)
+	}
+	scope, sel, err := markdownScope(r.doc)
+	if err != nil {
+		t.notice = messages.ReaderMarkdownExportFailed(err.Error())
+		return false
 	}
 	if err := scope.CopyMarkdown(context.Background(), gtx.Source, sel, pager); err != nil {
 		t.notice = messages.ReaderCopyFailed(err.Error())
@@ -358,6 +360,59 @@ func (t *Transcript) exportMarkdown(gtx layout.Context, r *row, save func(func(i
 	}
 	t.notice = "Copied the Markdown source."
 	return true
+}
+
+func writeMarkdownCopy(ctx context.Context, doc *document.Document, pager sourcePager, source *sourceCopyBuffer) error {
+	loaded, err := loadMarkdownDocument(ctx, doc, pager)
+	if err != nil {
+		return err
+	}
+	scope, sel, err := markdownScope(loaded)
+	if err != nil {
+		return err
+	}
+	extent, err := scope.Extent(sel)
+	if err != nil {
+		return err
+	}
+	if extent.Bytes > document.MaxCopyBytes {
+		return fmt.Errorf("%w: it exceeds %d bytes; use Save Markdown instead", document.ErrCopyLimit, document.MaxCopyBytes)
+	}
+	return scope.WriteMarkdown(ctx, sel, pager, source)
+}
+
+func (t *Transcript) copyMarkdownPaged(r *row) bool {
+	t.cancelSourceCopy()
+	doc := r.doc
+	pager, ok := t.pagerFor(r.entry.Thread).(sourcePager)
+	if !ok {
+		t.notice = messages.ReaderCopyFailed(errResident.Error())
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	done := make(chan sourceCopyResult, 1)
+	t.pendingSourceCopy = &pendingSourceCopy{
+		doc: doc, revision: r.entry.Item.Header.ItemRevision, link: pager.link,
+		what: "Markdown source", markdown: true, cancel: cancel, done: done,
+	}
+	t.notice = loadingFigureSource
+	wake := t.deps.Wake
+	go func() {
+		defer cancel()
+		var source sourceCopyBuffer
+		err := writeMarkdownCopy(ctx, doc, pager, &source)
+		if ctx.Err() == context.Canceled {
+			return
+		}
+		if err == nil {
+			err = ctx.Err()
+		}
+		done <- sourceCopyResult{text: source.text.String(), err: err}
+		if wake != nil {
+			wake()
+		}
+	}()
+	return false
 }
 
 func sourceReady(r *row) bool {

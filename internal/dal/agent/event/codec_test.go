@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
-	"github.com/gosuda/dalgona/internal/dal/fsutil"
 )
 
 func TestCodecRoundTripRandomEvents(t *testing.T) {
@@ -44,15 +43,15 @@ func assertRoundTrip(t *testing.T, iteration int, original event.Event) {
 
 func TestDecodeReadsPreModeAsUnixBits(t *testing.T) {
 	t.Parallel()
-	for bits, want := range map[int]fs.FileMode{493: 0o755, 1517: 0o755 | fs.ModeSetgid, 2541: 0o755 | fs.ModeSetuid} {
-		raw := fmt.Sprintf(`{"type":"tool.started","call_id":"c","turn_id":"t","tool":"patch","args":{},"class":"edit","repairs":0,"files":[{"path":"run.sh","pre_sha":"","post_sha":"","pre_mode":%d}]}`, bits)
+	for bits, want := range map[uint32]fs.FileMode{493: 0o755, 1517: 0o755 | fs.ModeSetgid, 2541: 0o755 | fs.ModeSetuid} {
+		raw := fmt.Sprintf(`{"type":"tool.started","call_id":"c","turn_id":"t","tool":"patch","args":{},"class":"edit","repairs":0,"files":[{"path":"run.sh","pre_sha":"`+strings.Repeat("a", 64)+`","post_sha":"","pre_mode":%d}]}`, bits)
 		decoded, err := event.Decode([]byte(raw))
 		if err != nil {
 			t.Fatalf("decode pre_mode %d: %v", bits, err)
 		}
 		started, ok := decoded.(event.ToolStarted)
-		if !ok || len(started.Files) != 1 || started.Files[0].PreMode == nil || *started.Files[0].PreMode != want {
-			t.Fatalf("pre_mode %d decoded as %#v, want %v", bits, decoded, want)
+		if !ok || len(started.Files) != 1 || !started.Files[0].PreModeKnown || started.Files[0].PreMode != bits {
+			t.Fatalf("pre_mode %d decoded as %#v, want raw unix bits for %v", bits, decoded, want)
 		}
 	}
 }
@@ -126,6 +125,58 @@ func TestCodecScriptEffectDeniedOmitted(t *testing.T) {
 	}
 	if effect, ok := legacy.(event.ScriptEffect); !ok || effect.Denied {
 		t.Fatalf("legacy effect = %#v, want Denied false", legacy)
+	}
+}
+
+func legacyPreModeToolStarted(t *testing.T) event.ToolStarted {
+	t.Helper()
+	preSHA := strings.Repeat("a", 64)
+	postSHA := strings.Repeat("b", 64)
+	raw := []byte(`{"type":"tool.started","call_id":"c","turn_id":"t","tool":"patch","args":{},"class":"edit","repairs":0,"files":[{"path":"run.sh","pre_sha":"` + preSHA + `","post_sha":"` + postSHA + `","pre_mode":"0755"},{"path":"locked.txt","pre_sha":"` + preSHA + `","post_sha":"` + postSHA + `","pre_mode":"0000"},{"path":"new.txt","post_sha":"` + postSHA + `"}]}`)
+	decoded, err := event.Decode(raw)
+	if err != nil {
+		t.Fatalf("decode legacy pre_mode strings: %v", err)
+	}
+	started, ok := decoded.(event.ToolStarted)
+	if !ok || len(started.Files) != 3 {
+		t.Fatalf("decoded = %#v, want ToolStarted with three files", decoded)
+	}
+	return started
+}
+
+func TestCodecFileChangePreModeCompatibility(t *testing.T) {
+	t.Parallel()
+	started := legacyPreModeToolStarted(t)
+	for i, want := range []struct {
+		mode  uint32
+		known bool
+	}{
+		{0o755, true},
+		{0, true},
+		{0, false},
+	} {
+		if started.Files[i].PreMode != want.mode || started.Files[i].PreModeKnown != want.known {
+			t.Fatalf("files[%d] mode = %#v, want mode %o known %v", i, started.Files[i], want.mode, want.known)
+		}
+	}
+}
+
+func TestCodecFileChangePreModeRoundTrip(t *testing.T) {
+	t.Parallel()
+	started := legacyPreModeToolStarted(t)
+	roundTrip, err := event.Encode(started)
+	if err != nil {
+		t.Fatalf("encode decoded event: %v", err)
+	}
+	if !strings.Contains(string(roundTrip), `"pre_mode":0`) {
+		t.Fatalf("round trip encoding = %s, want explicit zero pre_mode", roundTrip)
+	}
+	again, err := event.Decode(roundTrip)
+	if err != nil {
+		t.Fatalf("decode own encoding: %v", err)
+	}
+	if !reflect.DeepEqual(again, event.Event(started)) {
+		t.Fatalf("round trip mismatch: got %#v want %#v", again, started)
 	}
 }
 
@@ -323,8 +374,8 @@ func randomFiles(r *rand.Rand) []event.FileChange {
 	for i := range items {
 		items[i] = event.FileChange{Path: text(r), PreSHA: sha(r), PostSHA: sha(r), PreBlob: optionalBlob(r)}
 		if r.IntN(2) == 0 {
-			mode := fsutil.FromUnixMode(r.Uint32N(0o10000))
-			items[i].PreMode = &mode
+			items[i].PreMode = r.Uint32N(0o10000)
+			items[i].PreModeKnown = true
 		}
 	}
 	return items

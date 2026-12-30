@@ -10,6 +10,7 @@ const (
 	EndpointDraftChanged      = "The message changed before it was sent; send it again"
 	EndpointComposerOccupied  = "Clear the composer before restoring a message into it"
 	EndpointNoTurnToSteer     = "No turn is running to steer; send the message instead"
+	EndpointSteerTurnEnded    = "That turn is no longer running; nothing was sent"
 	EndpointTurnEnded         = "That turn is no longer running; nothing was interrupted"
 	EndpointAnswerUnavailable = "This request can no longer be answered from here"
 	EndpointRequestEnded      = "This request is no longer waiting for an answer"
@@ -20,10 +21,6 @@ const (
 
 func EndpointHistoryFull(endpoint string) string {
 	return strings.Replace("{endpoint} has no free history slot; close another thread view and try again", "{endpoint}", endpoint, 1)
-}
-
-func EndpointDraftCleanupFailed(cause string) string {
-	return strings.Replace("Window state was saved, but old draft files could not be removed: {cause}", "{cause}", cause, 1)
 }
 
 func EndpointQueueFull(limit, kib int) string {
@@ -115,6 +112,10 @@ func EndpointSaveDisconnected(endpoint string) string {
 
 func EndpointWindowsSaveFailed(cause error) string {
 	return strings.Replace("Could not save open windows and drafts: {cause}", "{cause}", fmt.Sprint(cause), 1)
+}
+
+func EndpointRestoreCleanupFailed(cause error) string {
+	return strings.Replace("Saved open windows and drafts, but could not remove old restore files: {cause}", "{cause}", fmt.Sprint(cause), 1)
 }
 
 func EndpointWindowsRestoreFailed(cause error) string {

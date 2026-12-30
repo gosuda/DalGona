@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	json "encoding/json/v2"
 	"slices"
 	"strings"
@@ -255,6 +256,92 @@ func TestDocumentFigureOrdering(t *testing.T) {
 		}
 	}
 	assertOrderedFigureRows(t, strings.Join(pendingRows(m), "\n"))
+}
+
+type figureCaptureCaller struct {
+	params []figureReadParams
+}
+
+func (c *figureCaptureCaller) Call(_ context.Context, method string, params, result any) error {
+	if method != rpc.MethodFigureRead {
+		return nil
+	}
+	p, ok := params.(figureReadParams)
+	if !ok {
+		return nil
+	}
+	c.params = append(c.params, p)
+	if out, ok := result.(*rpc.FigureReadResult); ok {
+		*out = rpc.FigureReadResult{}
+	}
+	return nil
+}
+
+func TestDocumentNestedListDiagramUsesFigurePipeline(t *testing.T) {
+	t.Parallel()
+	m := holdPrints(rowModel(t, 80))
+	caller := &figureCaptureCaller{}
+	m.conn.client = caller
+	text := "- before\n  ```mermaid\n  graph TD; A-->B\n  ```\n  after\n"
+	parent, diagram := nestedDiagramFixture(t, text)
+	m = applyNestedDiagramSnapshot(t, m, text)
+	if len(caller.params) != 1 {
+		t.Fatalf("nested diagram figure calls = %d, want 1", len(caller.params))
+	}
+	params := caller.params[0]
+	if params.Block != parent.ID || params.RunStart == nil || *params.RunStart != diagram.Span.Start || params.Kind != "mermaid" {
+		t.Fatalf("nested diagram params = %+v, want enclosing block %q and runStart %d", params, parent.ID, diagram.Span.Start)
+	}
+	joined := strings.Join(pendingRows(m), "\n")
+	assertOrderedFigureRows(t, joined)
+}
+
+func nestedDiagramFixture(t *testing.T, text string) (marksani.Block, marksani.Block) {
+	t.Helper()
+	blocks := docBlocksForText(t, "a1", text)
+	if len(blocks) != 1 {
+		t.Fatalf("nested diagram document has %d top-level blocks, want 1", len(blocks))
+	}
+	parent := blocks[0]
+	diagram, ok := findNestedDiagram(parent)
+	if !ok {
+		t.Fatalf("nested diagram fixture has no descendant diagram: %+v", parent)
+	}
+	return parent, diagram
+}
+
+func findNestedDiagram(block marksani.Block) (marksani.Block, bool) {
+	for _, child := range block.Children {
+		if child.Kind == marksani.Diagram {
+			return child, true
+		}
+		if diagram, ok := findNestedDiagram(child); ok {
+			return diagram, true
+		}
+	}
+	return marksani.Block{}, false
+}
+
+func applyNestedDiagramSnapshot(t *testing.T, m model, text string) model {
+	t.Helper()
+	notice := docSnapshotNotification(t, "t1", "a1", text)
+	if _, err := rpc.DecodeDocumentSnapshot(notice.params); err != nil {
+		t.Fatalf("fixture snapshot does not decode: %v", err)
+	}
+	updated, snapshotCommand := m.Update(notice)
+	next, ok := updated.(model)
+	if !ok {
+		t.Fatalf("unexpected model type %T", updated)
+	}
+	if snapshotCommand == nil {
+		t.Fatal("nested diagram did not request its figure")
+	}
+	for _, msg := range batchMessages(t, snapshotCommand) {
+		if _, ok := msg.(renderedMsg); ok {
+			next = rawUpdate(t, next, msg)
+		}
+	}
+	return next
 }
 
 func assertOrderedFigureRows(t *testing.T, joined string) {

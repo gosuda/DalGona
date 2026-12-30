@@ -10,8 +10,6 @@ const (
 	SettingsSaved           = "Settings saved"
 	SettingsSaveUnconfirmed = "Settings save not confirmed. Open Settings to check the saved values."
 	ModelSaveUnconfirmed    = "Model change not confirmed. Check the selected model before saving again."
-	PanelUndoPreviewStale   = "This preview is out of date."
-	PanelRefreshPreview     = "Refresh preview"
 )
 
 func SettingsSaveFailed(cause string) string {
@@ -472,28 +470,25 @@ func PanelTurnRestored(turn string, files int) string {
 	return strings.NewReplacer("{turn}", turn, "{result}", PanelFilesRestored(files)).Replace("Turn {turn} · {result}")
 }
 
-func PanelUndoFileRow(path, sha, mode string, fallback bool) string {
-	line := PanelUndoFileLine(path, sha, mode)
-	if fallback {
-		return strings.Replace("{line} (original mode missing)", "{line}", line, 1)
-	}
-	return line
-}
-
 func PanelRestoreFailed(cause string) string {
 	return strings.Replace("Could not restore files: {cause}", "{cause}", cause, 1)
 }
 
-func PanelFilesRestored(files int) string {
-	return counted(files, "Restored 1 file", "Restored {count} files")
+func PanelUndoFileLine(path, sha, mode string, fallback bool) string {
+	template := "{path} · {sha}"
+	switch {
+	case mode != "" && fallback:
+		template = "{path} · {sha} · mode {mode} · original permissions not recorded"
+	case mode != "":
+		template = "{path} · {sha} · mode {mode}"
+	case fallback:
+		template = "{path} · {sha} · original permissions not recorded"
+	}
+	return strings.NewReplacer("{path}", path, "{sha}", sha, "{mode}", mode).Replace(template)
 }
 
-func PanelUndoFileLine(path, sha, mode string) string {
-	message := "{path} · {sha}"
-	if mode != "" {
-		message = "{path} · {sha} · mode {mode}"
-	}
-	return strings.NewReplacer("{path}", path, "{sha}", sha, "{mode}", mode).Replace(message)
+func PanelFilesRestored(files int) string {
+	return counted(files, "Restored 1 file", "Restored {count} files")
 }
 
 func PanelUsageFailed(cause string) string {

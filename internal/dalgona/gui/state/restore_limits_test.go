@@ -50,8 +50,8 @@ func TestOpenThreadsBesideADraftWithAMissingImageKeepTheManifestReadable(t *test
 	}
 	before, store := loadRestore(dir)
 	saved := writeRestore(dir, restoreImage{windows: map[WindowID][]ThreadKey{"w1": views}, drafts: before.drafts}, store)
-	if saved.err != nil || saved.cleanupErr != nil || len(saved.omitted) != 0 {
-		t.Fatalf("the save failed: %v, cleanup %v, omitted %+v, want the saved draft kept before any open thread", saved.err, saved.cleanupErr, saved.omitted)
+	if saved.saveErr != nil || saved.cleanupErr != nil || len(saved.omitted) != 0 {
+		t.Fatalf("the save failed: %v, cleanup %v, omitted %+v, want the saved draft kept before any open thread", saved.saveErr, saved.cleanupErr, saved.omitted)
 	}
 	restored, _ := loadRestore(dir)
 	if len(restored.windows) != 2 || len(restored.windows[0].Threads) != endpointRefLimit-1 || strings.Contains(strings.Join(restored.problems, " "), "Could not restore") {
@@ -83,8 +83,8 @@ func TestShrinkingDraftMakesRoomInTheSameSave(t *testing.T) {
 	_, store := loadRestore(dir)
 	want := map[DraftKey]Draft{localDraft: imageDraft("large now", imageBytes(40<<20, 2)), otherWindow: {Text: "small now"}}
 	saved := writeRestore(dir, restoreImage{drafts: want}, store)
-	if saved.err != nil || saved.cleanupErr != nil || len(saved.omitted) != 0 {
-		t.Fatalf("the save omitted %+v with error %v and cleanup %v, want both drafts saved", saved.omitted, saved.err, saved.cleanupErr)
+	if saved.saveErr != nil || saved.cleanupErr != nil || len(saved.omitted) != 0 {
+		t.Fatalf("the save omitted %+v with error %v and cleanup %v, want both drafts saved", saved.omitted, saved.saveErr, saved.cleanupErr)
 	}
 	v, _ := restoredView(t, dir)
 	if got := draftsOf(v, localDraft, otherWindow); !sameDrafts(got, want) {

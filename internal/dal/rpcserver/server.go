@@ -80,6 +80,7 @@ func init() {
 	maps.Copy(methods, ledgerTopologyMethods())
 	maps.Copy(methods, figureMethods())
 	maps.Copy(methods, documentMethods())
+	maps.Copy(methods, blameMethods())
 	coverMutations(methods)
 }
 

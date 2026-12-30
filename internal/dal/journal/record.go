@@ -39,14 +39,12 @@ const (
 )
 
 type record struct {
-	seq     uint64
-	prev    string
-	hash    string
-	crc     uint32
-	ev      []byte
-	kind    lineKind
-	lineOff int64
-	lineEnd int64
+	seq  uint64
+	prev string
+	hash string
+	crc  uint32
+	ev   []byte
+	kind lineKind
 }
 
 type parsedEnvelope struct {
@@ -332,22 +330,4 @@ func hexDecode(value string) ([]byte, error) {
 	out := make([]byte, hex.DecodedLen(len(value)))
 	_, err := hex.Decode(out, []byte(value))
 	return out, err
-}
-
-func splitLines(data []byte) []record {
-	var lines []record
-	off := 0
-	for off < len(data) {
-		idx := bytes.IndexByte(data[off:], '\n')
-		end := len(data)
-		if idx >= 0 {
-			end = off + idx
-		}
-		lines = append(lines, record{lineOff: int64(off), lineEnd: int64(end)})
-		if idx < 0 {
-			break
-		}
-		off = end + 1
-	}
-	return lines
 }

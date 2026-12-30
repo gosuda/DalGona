@@ -324,6 +324,7 @@ describe("palette empty-query groups, recents and thread identity", () => {
 			[
 				"cmd:review",
 				"cmd:flow",
+				"cmd:blame",
 				"cmd:undo-files",
 				"cmd:search-transcript",
 				"cmd:changed-files",

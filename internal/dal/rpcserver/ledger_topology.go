@@ -92,7 +92,14 @@ func (s *server) undoFiles(ctx context.Context, params jsontext.Value) (jsontext
 		if maskErr != nil {
 			path = "[redacted]"
 		}
-		entries = append(entries, rpc.UndoFileEntry{Path: path, RestoredSHA: entry.RestoredSHA, DefaultMode: entry.DefaultMode})
+		entries = append(entries, rpc.UndoFileEntry{
+			Path:         path,
+			RestoredSHA:  entry.RestoredSHA,
+			DefaultMode:  entry.DefaultMode,
+			Mode:         entry.Mode,
+			RestoredMode: entry.RestoredMode,
+			ModeFallback: entry.ModeFallback,
+		})
 	}
 	return rpc.Marshal(rpc.UndoFilesResult{TurnID: res.TurnID, Files: entries})
 }

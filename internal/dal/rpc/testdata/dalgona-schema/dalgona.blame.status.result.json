@@ -1,0 +1,139 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "dalgona/blame/status result",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "threadCount",
+    "damagedThreadCount",
+    "editCount",
+    "applicationCount",
+    "installedApplicationCount",
+    "legacyApplicationCount",
+    "versionCount",
+    "fileCount",
+    "aliasCount",
+    "excludedPathCount",
+    "threads",
+    "aliasWatermark"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "workspaceId": {
+      "type": "string"
+    },
+    "repoId": {
+      "type": "string"
+    },
+    "threadCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "damagedThreadCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "editCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "applicationCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "installedApplicationCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "legacyApplicationCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "versionCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "fileCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "aliasCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "excludedPathCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "threads": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "threadId",
+          "status",
+          "headSeq",
+          "verifiedSeq"
+        ],
+        "properties": {
+          "threadId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "type": "string"
+          },
+          "headSeq": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "verifiedSeq": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "verifiedHash": {
+            "type": "string"
+          },
+          "damagedSeq": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "aliasWatermark": {
+      "type": "object",
+      "required": [
+        "status",
+        "verifiedSeq",
+        "aliasCount"
+      ],
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "verifiedSeq": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "verifiedHash": {
+          "type": "string"
+        },
+        "damagedSeq": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "aliasCount": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

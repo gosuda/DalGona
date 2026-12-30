@@ -53,6 +53,7 @@ type copyWait struct {
 }
 
 type copyFetch struct {
+	id         int
 	target     copyTarget
 	spanIndex  int
 	chunkStart int
@@ -213,6 +214,8 @@ func (m *model) sendToClipboard(target copyTarget) tea.Cmd {
 			m.errorf("%s is %s; clipboard limit: 1 MiB; ask the agent to write it to a file", target.what, overLimitSize(len(target.text), copyLimit))
 			return nil
 		}
+		m.copySeq++
+		m.live.copyFetch = nil
 		m.noticef("sent %s to the terminal clipboard%s%s", target.what, m.iconSet().separator, pluralText(target.lines, "line"))
 		return tea.SetClipboard(target.text)
 	}
@@ -224,7 +227,8 @@ func (m *model) sendToClipboard(target copyTarget) tea.Cmd {
 		m.errorf("%s is %s; clipboard limit: 1 MiB; ask the agent to write it to a file", target.what, overLimitSize(total, copyLimit))
 		return nil
 	}
-	m.live.copyFetch = &copyFetch{target: target, chunkStart: target.spans[0].Start}
+	m.copySeq++
+	m.live.copyFetch = &copyFetch{id: m.copySeq, target: target, chunkStart: target.spans[0].Start}
 	return m.sourceCall()
 }
 
@@ -237,12 +241,13 @@ func (m *model) sourceCall() tea.Cmd {
 		Generation: fetch.target.generation, DialectRevision: fetch.target.dialect,
 		Span: rpc.DocumentSpan{Start: fetch.chunkStart, End: end},
 	}
-	return m.call("docSource", rpc.MethodDocumentSource, params, new(docSourceReply), fetch.target.itemID)
+	reply := resultMsg{op: "docSource", value: new(docSourceReply), text: fetch.target.itemID, copyID: fetch.id}
+	return m.callRPC(rpc.MethodDocumentSource, params, reply)
 }
 
 func (m *model) applySourceResult(msg resultMsg) tea.Cmd {
 	fetch := m.live.copyFetch
-	if fetch == nil {
+	if fetch == nil || msg.copyID != fetch.id {
 		return nil
 	}
 	if msg.err != nil {
@@ -255,7 +260,10 @@ func (m *model) applySourceResult(msg resultMsg) tea.Cmd {
 		m.live.copyFetch = nil
 		return nil
 	}
-	result := reply.result
+	return m.applyValidSourceResult(fetch, reply.result)
+}
+
+func (m *model) applyValidSourceResult(fetch *copyFetch, result rpc.DocumentSourceResult) tea.Cmd {
 	span := fetch.target.spans[fetch.spanIndex]
 	end := min(fetch.chunkStart+rpc.DocumentSourceChunkLimit, span.End)
 	if !sourceReplyMatches(fetch, result, end) {

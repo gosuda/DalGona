@@ -204,39 +204,37 @@ func (m *model) removeWorkspaceDraft(path string) {
 	if m.thread.id == "" && m.input.draftRestored != m.workDir() {
 		return
 	}
-	if err := removeDraftFile(m.input.draftRemover, path); err != nil {
+	if err := os.Remove(path); err != nil && !isGenuineMissingDraft(path, err) {
 		m.errorf("Draft removal failed: %s. Check cache permissions.", failureCause(err))
 		return
 	}
 	m.input.draftFailure = ""
 }
 
-func removeDraftFile(remove func(string) error, path string) error {
-	err := remove(path)
-	if !errors.Is(err, os.ErrNotExist) {
-		return err
+func isGenuineMissingDraft(path string, removeErr error) bool {
+	if !errors.Is(removeErr, os.ErrNotExist) {
+		return false
 	}
-	return missingDraftFailure(path)
-}
-
-func missingDraftFailure(path string) error {
-	for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		info, err := os.Stat(dir)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
+	dir := filepath.Dir(path)
+	for {
+		info, err := os.Lstat(dir)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				target, targetErr := os.Stat(dir)
+				return targetErr == nil && target.IsDir()
+			}
+			return info.IsDir()
 		}
-		if err != nil {
-			return err
+		if !errors.Is(err, os.ErrNotExist) {
+			return false
 		}
-		if !info.IsDir() {
-			return &os.PathError{Op: "remove", Path: path, Err: errNotDirectory}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return true
 		}
-		return nil
+		dir = parent
 	}
-	return nil
 }
-
-var errNotDirectory = errors.New("not a directory")
 
 func (m *model) restoreWorkspaceDraft() {
 	cwd := m.workDir()

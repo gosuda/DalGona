@@ -116,6 +116,58 @@ function sessionWithHandler(
 	return { session, handlers };
 }
 
+describe("held follow-up composer wiring", () => {
+	afterEach(() => {
+		cleanup();
+	});
+
+	test("empty Enter releases the oldest held follow-up in the production composer", async () => {
+		const starts: JsonValue[] = [];
+		const { session } = sessionWithHandler(() => ({
+			...idlePort(),
+			call: <T>(
+				method: string,
+				params: JsonValue,
+				parse: (value: unknown) => T,
+			): Promise<T> => {
+				if (method !== "turn/start") {
+					return Promise.reject(new Error(`unexpected call ${method}`));
+				}
+				starts.push(params);
+				return Promise.resolve(
+					parse({ turn: { id: "turn-held", items: [], status: "inProgress" } }),
+				);
+			},
+		}));
+		session.activeThreadId = "thread-1";
+		session.connection = "connected";
+		session.outbox = [
+			{
+				operationId: "held-operation",
+				threadId: "thread-1",
+				kind: "turn",
+				expectedTurnId: null,
+				text: "held text",
+				attachments: { texts: [], images: [] },
+				model: "",
+				state: "waiting",
+				released: false,
+				held: true,
+			},
+		];
+		render(App, { props: { session } });
+		const field = screen.getByRole("textbox", { name: "Message" });
+		await fireEvent.keyDown(field, { key: "Enter" });
+		await vi.waitFor(() => expect(starts).toHaveLength(1));
+		expect(starts[0]).toMatchObject({
+			threadId: "thread-1",
+			input: [{ type: "text", text: "held text" }],
+		});
+		expect(session.queuedFollowups).toEqual([]);
+		session.stop();
+	});
+});
+
 function parsed(method: string, params: JsonValue) {
 	const notification = parseNotification({ method, params });
 	if (notification === null) throw new Error(`${method} did not parse`);
@@ -2795,6 +2847,12 @@ describe("page live regions", () => {
 		},
 		{
 			kind: "flow",
+			turnId: null,
+			button: null,
+			shown: "no call in this test",
+		},
+		{
+			kind: "blame",
 			turnId: null,
 			button: null,
 			shown: "no call in this test",

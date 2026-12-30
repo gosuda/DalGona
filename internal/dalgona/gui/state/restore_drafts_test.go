@@ -231,8 +231,10 @@ func TestDraftImagesRoundTripThroughOneSharedBlob(t *testing.T) {
 		otherWindow: {Text: "same image elsewhere", Attachments: []Attachment{{ID: "earlier", Kind: AttachmentText, Name: "notes.txt", Text: "context"}, shared}},
 	}
 	saveDrafts(t, dir, want)
-	if got := stateBlobs(t, dir); !slices.Equal(got, []string{blobName(raw)}) {
-		t.Fatalf("the state directory holds blobs %q, want only %s", got, blobName(raw))
+	wantBlobs := []string{blobName([]byte("context")), blobName(raw)}
+	slices.Sort(wantBlobs)
+	if got := stateBlobs(t, dir); !slices.Equal(got, wantBlobs) {
+		t.Fatalf("the state directory holds blobs %q, want %q", got, wantBlobs)
 	}
 	expectBlob(t, dir, raw)
 	if got := stateFiles(t, dir); !slices.Contains(got, private(blobName(raw))[0]) {

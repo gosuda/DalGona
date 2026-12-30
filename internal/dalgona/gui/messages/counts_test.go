@@ -58,6 +58,8 @@ func TestCountedOperationDetails(t *testing.T) {
 		{messages.PanelBundleReady(1), "Bundle ready · 1 secret masked"},
 		{messages.PanelCopied("{bytes}", 1), "Copied {bytes} (1 byte)."},
 		{messages.PanelRestorePreview("{count}", 1), "Turn {count} · 1 file ready to restore"},
+		{messages.PanelUndoFileLine("a.txt", "abc123", "0644", false), "a.txt · abc123 · mode 0644"},
+		{messages.PanelUndoFileLine("a.txt", "abc123", "", true), "a.txt · abc123 · original permissions not recorded"},
 		{messages.PanelTurnRestored("{result}", 1), "Turn {result} · Restored 1 file"},
 		{messages.ComposerShellExit(-1, 1, true), "exit -1, 1 line · output truncated at 64 KiB"},
 		{messages.ComposerFollowUpSummary("", 1), "1 attachment"},

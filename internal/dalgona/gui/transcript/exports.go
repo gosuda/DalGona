@@ -77,13 +77,13 @@ func (t *Transcript) startImageSave(title, name string, data []byte, release fun
 	})})
 }
 
-func plain(write func(io.Writer) error) func(io.Writer, int) error {
-	return func(w io.Writer, _ int) error { return write(w) }
+func plain(write func(io.Writer) error) func(context.Context, io.Writer, int) error {
+	return func(_ context.Context, w io.Writer, _ int) error { return write(w) }
 }
 
 func (t *Transcript) startPNGSave(title, name string, density float32, raster func(io.Writer, float32) error) {
 	choice, scales := pngScales(density)
-	t.beginSave(saveRequest{title: title, filename: name, choice: choice, write: func(w io.Writer, picked int) error {
+	t.beginSave(saveRequest{title: title, filename: name, choice: choice, write: func(_ context.Context, w io.Writer, picked int) error {
 		return raster(w, scales[picked])
 	}})
 }
@@ -114,7 +114,7 @@ type saveRequest struct {
 	title, filename string
 	choice          platform.DialogChoice
 	release         func()
-	write           func(io.Writer, int) error
+	write           func(context.Context, io.Writer, int) error
 }
 
 func (r *saveRequest) releaseSource() {
@@ -161,7 +161,7 @@ func saveTo(ctx context.Context, save saver, req saveRequest) string {
 	if err != nil {
 		return exportOutcome(err, platform.DialogResult{})
 	}
-	if err := document.SaveFile(ctx, answer.Files[0], func(w io.Writer) error { return req.write(w, picked) }); err != nil {
+	if err := document.SaveFile(ctx, answer.Files[0], func(w io.Writer) error { return req.write(ctx, w, picked) }); err != nil {
 		return messages.ReaderDestinationUnchanged(err.Error())
 	}
 	var scale string

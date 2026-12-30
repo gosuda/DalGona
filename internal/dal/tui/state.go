@@ -86,6 +86,7 @@ type model struct {
 	machines       *machinePanel
 	matchSeq       int
 	listSeq        int
+	copySeq        int
 	review         *reviewState
 	settings       *settingsPanel
 	saving         *settingsPanel
@@ -378,6 +379,7 @@ type resultMsg struct {
 	originThread  string
 	originTurn    string
 	sendSeq       int
+	copyID        int
 }
 
 type followup struct {

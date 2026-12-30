@@ -230,10 +230,14 @@ func undoConfirmFile(f rpc.UndoFileEntry, separator string) confirmFile {
 		sha = sha[:8]
 	}
 	file := confirmFile{path: sanitizeText(f.Path), tail: separator + sha}
-	if mode := cmp.Or(f.Mode, f.RestoredMode); mode != "" {
+	mode := cmp.Or(f.Mode, f.RestoredMode)
+	if mode == "" && f.DefaultMode {
+		mode = "unknown"
+	}
+	if mode != "" {
 		file.tail += separator + "mode " + sanitizeText(mode)
 	}
-	if f.ModeFallback {
+	if f.ModeFallback || f.DefaultMode {
 		file.warning = "Warning: original permissions not recorded."
 	}
 	return file
@@ -247,7 +251,7 @@ func (m *model) executeUndoFiles(threadID, turnID string) tea.Cmd {
 	if !m.threadReady() {
 		return nil
 	}
-	params := rpc.UndoFilesParams{ThreadID: threadID, TurnID: turnID}
+	params := rpc.UndoFilesParams{ThreadID: threadID, ExpectedTurnID: turnID, TurnID: turnID}
 	return m.call("undoFilesApply", rpc.MethodUndoFiles, params, new(rpc.UndoFilesResult), "")
 }
 
@@ -261,7 +265,7 @@ func (m *model) applyUndoFilesDone(msg resultMsg) {
 }
 
 func (m *model) undoFilesFailed(err error) {
-	if data, ok := rpc.ErrorDataOf(err); ok && data.Kind == rpc.ErrorStaleRevision {
+	if strings.Contains(failureCause(err), "preview turn no longer matches") {
 		m.errorf("The undo preview is out of date. Run /undo-files to show a new one.")
 		return
 	}
@@ -595,6 +599,9 @@ func (m *model) applyHumaneResult(msg resultMsg) (tea.Cmd, bool) {
 }
 
 func (m *model) applyHumaneInfoResult(msg resultMsg) bool {
+	if m.applyBlameInfoResult(msg) {
+		return true
+	}
 	switch msg.op {
 	case "usageRead":
 		m.applyUsageRead(msg)

@@ -115,6 +115,7 @@ var (
 		{"radiusDecision", "RadiusDecision"},
 		{"borderWidth", "BorderWidth"},
 		{"controlHeight", "ControlHeight"},
+		{"controlHeightCoarse", "ControlHeightCoarse"},
 		{"targetMin", "TargetMin"},
 		{"focusWidth", "FocusWidth"},
 		{"focusOffset", "FocusOffset"},

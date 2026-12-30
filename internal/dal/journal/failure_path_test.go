@@ -214,20 +214,20 @@ func TestReadJournalLineSkipsOversizedLineInBoundedMemory(t *testing.T) {
 	var scratch []byte
 	var before, done runtime.MemStats
 	runtime.ReadMemStats(&before)
-	line, err := readJournalLine(reader, &scratch)
+	line, err := readJournalLineCounted(reader, &scratch)
 	runtime.ReadMemStats(&done)
-	if !errors.Is(err, errLineTooLong) || !line.ended {
-		t.Fatalf("oversized line: ended = %v, error = %v", line.ended, err)
+	if !errors.Is(err, errLineTooLong) || !line.hadNL {
+		t.Fatalf("oversized line: ended = %v, error = %v", line.hadNL, err)
 	}
-	if total := int64(len(line.data)) + line.omitted; total != lineBytes {
-		t.Fatalf("oversized line accounts for %d bytes, want %d", total, lineBytes)
+	if line.count != lineBytes+1 {
+		t.Fatalf("oversized line accounts for %d bytes, want %d", line.count, lineBytes+1)
 	}
 	if used := done.TotalAlloc - before.TotalAlloc; used >= lineBytes {
 		t.Fatalf("skipping a %d byte line allocated %d bytes", lineBytes, used)
 	}
-	next, err := readJournalLine(reader, &scratch)
-	if err != nil || !next.ended || !bytes.Equal(next.data, after[:len(after)-1]) {
-		t.Fatalf("line after the oversized line = %q, %v", next.data, err)
+	next, ended, err := readJournalLine(reader, &scratch)
+	if err != nil || !ended || !bytes.Equal(next, after[:len(after)-1]) {
+		t.Fatalf("line after the oversized line = %q, %v", next, err)
 	}
 }
 
@@ -289,9 +289,9 @@ func TestJournalLoadReturnsReadError(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			source := io.MultiReader(bytes.NewReader(prefix), iotest.ErrReader(errDisk))
-			kept, omitted, err := readBoundedJournal(source)
-			if !errors.Is(err, errDisk) || kept != nil || omitted != 0 {
-				t.Fatalf("load = %d bytes, %d omitted, %v; want only the disk error", len(kept), omitted, err)
+			_, _, err := scanJournalReader(source, 0)
+			if !errors.Is(err, errDisk) {
+				t.Fatalf("load error = %v; want only the disk error", err)
 			}
 		})
 	}

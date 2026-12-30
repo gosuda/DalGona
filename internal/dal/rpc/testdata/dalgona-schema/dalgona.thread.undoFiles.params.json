@@ -9,11 +9,14 @@
     "threadId": {
       "type": "string"
     },
-    "dryRun": {
-      "type": "boolean"
+    "expectedTurnId": {
+      "type": "string"
     },
     "turnId": {
       "type": "string"
+    },
+    "dryRun": {
+      "type": "boolean"
     }
   },
   "if": {

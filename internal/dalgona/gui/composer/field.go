@@ -113,7 +113,7 @@ func (d *Dock) act(env frame, alt bool) {
 	case entryCommand:
 		d.submitCommand(env, e)
 	case entryMessage:
-		d.submitMessage(env, e.body, alt)
+		d.submitMessage(env, e.body, alt && running(env))
 	}
 }
 
@@ -145,7 +145,7 @@ func (d *Dock) escape(gtx layout.Context, env frame) {
 	case d.files.open(d) || d.files.pending(env):
 		d.files.dismiss(env)
 	case tv != nil && d.acceptsTurn(env):
-		if d.guard.escape(gtx.Now, rateLimited(tv, gtx.Now)) {
+		if d.guard.escape(gtx.Now, tv.ActiveTurn, rateLimited(tv, gtx.Now)) {
 			d.interruptTurn(env, tv.ActiveTurn)
 		}
 	}

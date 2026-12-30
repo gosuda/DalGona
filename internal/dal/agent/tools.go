@@ -16,6 +16,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 	asktool "github.com/gosuda/dalgona/internal/dal/tool/ask"
@@ -638,7 +639,7 @@ func askedQuestions(p *prepared) int {
 }
 
 func (w *worker) startedFileChange(file tool.FileChange) (event.FileChange, error) {
-	change := event.FileChange{Path: file.Path, PreSHA: file.PreSHA, PostSHA: file.PostSHA, PreMode: uint32(file.PreMode.Perm()), PreModeKnown: file.PreModeKnown}
+	change := event.FileChange{Path: file.Path, PreSHA: file.PreSHA, PostSHA: file.PostSHA, PreMode: fsutil.UnixMode(file.PreMode), PreModeKnown: file.PreModeKnown}
 	if w.t.host.IsProvenanceExcluded(w.t.created.Cwd, file.Path) {
 		return change, nil
 	}

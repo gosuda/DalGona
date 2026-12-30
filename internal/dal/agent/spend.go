@@ -43,6 +43,11 @@ type spendUsageKey struct {
 	itemID string
 }
 
+type spendLineageKey struct {
+	lineage string
+	usage   spendUsageKey
+}
+
 type spendActiveUsage struct {
 	model string
 	key   spendUsageKey
@@ -53,6 +58,11 @@ type CachedSessionSpend struct {
 	headSeq uint64
 	forkOf  string
 	active  []spendActiveUsage
+	damaged bool
+}
+
+func (s *CachedSessionSpend) Damaged() bool {
+	return s != nil && s.damaged
 }
 
 type SpendCache struct {
@@ -73,7 +83,7 @@ func (c *SpendCache) Stats() (hits, misses int64) {
 	return c.hits.Load(), c.misses.Load()
 }
 
-func (c *SpendCache) GetOrLoad(id string, headSeq uint64, load func() ([]event.Seqd, error)) (*CachedSessionSpend, error) {
+func (c *SpendCache) GetOrLoad(id string, headSeq uint64, load func() ([]event.Seqd, bool, error)) (*CachedSessionSpend, error) {
 	if c != nil {
 		c.mu.Lock()
 		cached := c.sessions[id]
@@ -84,22 +94,26 @@ func (c *SpendCache) GetOrLoad(id string, headSeq uint64, load func() ([]event.S
 		}
 		c.misses.Add(1)
 	}
-	records, err := load()
+	records, damaged, err := load()
 	if err != nil {
-		if damage, ok := errors.AsType[*journal.DamageError](err); ok && damage.LineTooLong {
-			return SummarizeSessionEvents(records, headSeq), err
-		}
-		return nil, err
+		return spendLoadError(records, headSeq, err)
 	}
 	entry := SummarizeSessionEvents(records, headSeq)
-	c.publish(id, headSeq, entry)
+	entry.damaged = damaged
+	if c != nil && headSeq != 0 && entry.headSeq == headSeq {
+		c.publish(id, entry)
+	}
 	return entry, nil
 }
 
-func (c *SpendCache) publish(id string, head uint64, entry *CachedSessionSpend) {
-	if c == nil || head == 0 || entry.headSeq != head {
-		return
+func spendLoadError(records []event.Seqd, headSeq uint64, err error) (*CachedSessionSpend, error) {
+	if damage, ok := errors.AsType[*journal.DamageError](err); ok && damage.LineTooLong {
+		return SummarizeSessionEvents(records, headSeq), err
 	}
+	return nil, err
+}
+
+func (c *SpendCache) publish(id string, entry *CachedSessionSpend) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if current := c.sessions[id]; current == nil || current.headSeq < entry.headSeq {
@@ -147,89 +161,68 @@ func collectActiveUsage(path []event.Seqd) []spendActiveUsage {
 	return out
 }
 
-type spendLineages map[string]string
-
-func joinSpendLineages(sessions map[string]*CachedSessionSpend) spendLineages {
-	lineages := spendLineages{}
-	for id, sess := range sessions {
-		if sess == nil || sess.forkOf == "" {
-			continue
-		}
-		if child, parent := lineages.root(id), lineages.root(sess.forkOf); child != parent {
-			lineages[child] = parent
-		}
-	}
-	return lineages
-}
-
-func (l spendLineages) root(id string) string {
-	for next, ok := l[id]; ok; next, ok = l[id] {
-		if above, found := l[next]; found {
-			l[id] = above
-		}
-		id = next
-	}
-	return id
-}
-
-type spendMessageKey struct {
-	lineage string
-	usage   spendUsageKey
-}
-
 type spendAccumulator struct {
 	cfg        config.Config
-	lineages   spendLineages
-	counted    map[spendMessageKey]struct{}
 	byModel    map[spendModelKey]*ModelSpend
 	byProvider map[string]int64
 	byThread   map[string]int64
+	seen       map[spendLineageKey]struct{}
 	total      int64
 }
 
 func ReduceSpend(sessions map[string]*CachedSessionSpend, cfg config.Config, threadID string) SpendLedger {
 	acc := &spendAccumulator{
 		cfg:        cfg,
-		lineages:   joinSpendLineages(sessions),
-		counted:    make(map[spendMessageKey]struct{}),
 		byModel:    make(map[spendModelKey]*ModelSpend),
 		byProvider: make(map[string]int64),
 		byThread:   make(map[string]int64),
+		seen:       make(map[spendLineageKey]struct{}),
 	}
 	for _, id := range slices.Sorted(maps.Keys(sessions)) {
-		acc.addSession(id, sessions[id])
+		acc.addSession(id, sessions[id], sessions)
 	}
 	return acc.finish(threadID)
 }
 
-func (a *spendAccumulator) addSession(id string, sess *CachedSessionSpend) {
+func (a *spendAccumulator) addSession(id string, sess *CachedSessionSpend, sessions map[string]*CachedSessionSpend) {
 	if sess == nil {
 		return
 	}
-	lineage := a.lineages.root(id)
+	root := lineageRoot(sessions, id)
 	for _, item := range sess.active {
+		prov, bare := splitSpendModel(item.model)
 		micros, priced := spendItemCost(a.cfg, item.model, item.usage)
 		if priced {
 			a.byThread[id] = addSaturatingMicros(a.byThread[id], micros)
 		}
-		if a.countedInLineage(lineage, item.key) {
-			continue
+		if item.key != (spendUsageKey{}) {
+			lk := spendLineageKey{lineage: root, usage: item.key}
+			if _, dup := a.seen[lk]; dup {
+				continue
+			}
+			a.seen[lk] = struct{}{}
 		}
-		prov, bare := splitSpendModel(item.model)
 		a.addCrossThreadItem(prov, bare, item.usage, micros, priced)
 	}
 }
 
-func (a *spendAccumulator) countedInLineage(lineage string, usage spendUsageKey) bool {
-	if usage == (spendUsageKey{}) {
-		return false
+func lineageRoot(sessions map[string]*CachedSessionSpend, id string) string {
+	cur := id
+	path := []string{id}
+	index := map[string]int{id: 0}
+	for {
+		sess := sessions[cur]
+		if sess == nil || sess.forkOf == "" {
+			return cur
+		}
+		next := sess.forkOf
+		if start, looped := index[next]; looped {
+			return slices.Min(path[start:])
+		}
+		index[next] = len(path)
+		path = append(path, next)
+		cur = next
 	}
-	key := spendMessageKey{lineage: lineage, usage: usage}
-	if _, counted := a.counted[key]; counted {
-		return true
-	}
-	a.counted[key] = struct{}{}
-	return false
 }
 
 func (a *spendAccumulator) addCrossThreadItem(prov, bare string, usage event.Usage, micros int64, priced bool) {
@@ -332,12 +325,12 @@ func (h *Host) ThreadSpend(info ThreadInfo) (*CachedSessionSpend, error) {
 }
 
 func (c *SpendCache) loadJournal(store *journal.Store, id string, head uint64) (*CachedSessionSpend, error) {
-	return c.GetOrLoad(id, head, func() ([]event.Seqd, error) {
+	return c.GetOrLoad(id, head, func() ([]event.Seqd, bool, error) {
 		return replayJournalSessionEvents(store, id)
 	})
 }
 
-func replayJournalSessionEvents(store *journal.Store, sessionID string) ([]event.Seqd, error) {
+func replayJournalSessionEvents(store *journal.Store, sessionID string) ([]event.Seqd, bool, error) {
 	var records []event.Seqd
 	err := store.Replay(sessionID, func(seq uint64, raw []byte) error {
 		ev, decErr := event.Decode(raw)
@@ -347,11 +340,12 @@ func replayJournalSessionEvents(store *journal.Store, sessionID string) ([]event
 		records = append(records, event.Seqd{Seq: seq, Event: ev})
 		return nil
 	})
+	damaged := false
 	if err != nil {
-		damage, damaged := errors.AsType[*journal.DamageError](err)
-		if !damaged || damage.LineTooLong {
-			return records, fmt.Errorf("usage: replay %s: %w", sessionID, err)
+		if _, isDamage := errors.AsType[*journal.DamageError](err); !isDamage {
+			return nil, false, fmt.Errorf("usage: replay %s: %w", sessionID, err)
 		}
+		damaged = true
 	}
-	return records, nil
+	return records, damaged, nil
 }

@@ -551,6 +551,7 @@ type pendingSourceCopy struct {
 	revision string
 	link     client.Link
 	what     string
+	markdown bool
 	cancel   context.CancelFunc
 	done     <-chan sourceCopyResult
 }
@@ -632,33 +633,44 @@ func (t *Transcript) finishSourceCopy(gtx layout.Context, p *pane) {
 		return
 	}
 	r := p.rows[pending.doc.Identity()]
-	if r == nil || r.doc != pending.doc || r.entry.Item.Header.ItemRevision != pending.revision || t.linkFor(p.key) != pending.link {
+	if t.sourceCopyStale(p, pending, r) {
 		t.cancelSourceCopy()
 		return
 	}
 	select {
 	case result := <-pending.done:
-		t.cancelSourceCopy()
-		if result.err != nil {
-			t.notice = messages.ReaderCopyFailed(result.err.Error())
-			return
-		}
-		t.copyExact(gtx, result.text, pending.what)
+		t.completeSourceCopy(gtx, r, pending, result)
 	default:
 	}
 }
 
-func (t *Transcript) saveSource(f *frame, what, name string) {
-	var source strings.Builder
-	if err := t.writeBlockSource(context.Background(), f.row, f.ref.Block, &source); err != nil {
-		t.notice = messages.ReaderExportFailed(err.Error())
+func (t *Transcript) sourceCopyStale(p *pane, pending *pendingSourceCopy, r *row) bool {
+	return r == nil || r.doc != pending.doc || r.entry.Item.Header.ItemRevision != pending.revision || t.linkFor(p.key) != pending.link
+}
+
+func (t *Transcript) completeSourceCopy(gtx layout.Context, r *row, pending *pendingSourceCopy, result sourceCopyResult) {
+	markdown := pending.markdown
+	t.cancelSourceCopy()
+	if result.err != nil {
+		t.notice = messages.ReaderCopyFailed(result.err.Error())
 		return
 	}
-	text := source.String()
-	t.startSave(what, name, func(w io.Writer) error {
-		_, err := io.WriteString(w, text)
-		return err
-	})
+	if t.copyExact(gtx, result.text, pending.what) && markdown {
+		r.turnAct.copiedUntil = gtx.Now.Add(copiedConfirmDuration)
+		gtx.Execute(op.InvalidateCmd{At: r.turnAct.copiedUntil})
+	}
+}
+
+func (t *Transcript) saveSource(f *frame, what, name string) {
+	doc, block := f.row.doc, f.ref.Block
+	_, typed := doc.Typed()
+	pager := t.pagerFor(f.row.entry.Thread)
+	t.beginSave(saveRequest{title: what, filename: name, write: func(ctx context.Context, w io.Writer, _ int) error {
+		if typed {
+			return doc.WriteSourcePaged(ctx, pager, block, w)
+		}
+		return doc.WriteSource(block, w)
+	}})
 }
 
 func (f *frame) visible() bool {

@@ -117,7 +117,7 @@ func requireMaskedUndo(t *testing.T, r *rig, c *wireClient, id string, item rpc.
 	var preview rpc.UndoFilesResult
 	c.ok("dalgona/thread/undoFiles", map[string]any{"threadId": id, "dryRun": true}, &preview)
 	var restored rpc.UndoFilesResult
-	c.ok("dalgona/thread/undoFiles", map[string]any{"threadId": id, "turnId": preview.TurnID, "dryRun": false}, &restored)
+	c.ok("dalgona/thread/undoFiles", map[string]any{"threadId": id, "expectedTurnId": preview.TurnID}, &restored)
 	if len(restored.Files) != 1 || restored.Files[0].Path != shownEditPath {
 		t.Errorf("unsafe undo reply: %+v", restored)
 	}

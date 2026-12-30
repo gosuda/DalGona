@@ -32,12 +32,18 @@ func TestLedgerTopologyDTOsRoundTrip(t *testing.T) {
 	t.Parallel()
 	assertLedgerWireRoundTrip(t, BtwAskParams{ThreadID: "thr-1", Question: "why?"}, `"threadId":"thr-1"`, `"question":"why?"`)
 	assertLedgerWireRoundTrip(t, BtwAskResult{Answer: "because", Model: "smol"}, `"answer":"because"`, `"model":"smol"`)
-	assertLedgerWireRoundTrip(t, UndoFilesParams{ThreadID: "thr-1", TurnID: "turn-1", DryRun: true}, `"threadId":"thr-1"`, `"turnId":"turn-1"`, `"dryRun":true`)
-	assertLedgerWireRoundTrip(t, UndoFileEntry{Path: "a.go", RestoredSHA: strings.Repeat("a", 64), Mode: "0755"}, `"path":"a.go"`, `"restoredSha":"`, `"mode":"0755"`)
+	assertLedgerWireRoundTrip(t, UndoFilesParams{ThreadID: "thr-1", ExpectedTurnID: "turn-2", TurnID: "turn-2", DryRun: true}, `"threadId":"thr-1"`, `"expectedTurnId":"turn-2"`, `"turnId":"turn-2"`, `"dryRun":true`)
+	assertLedgerWireRoundTrip(t, UndoFileEntry{Path: "a.go", RestoredSHA: strings.Repeat("a", 64), DefaultMode: true, Mode: "unknown", ModeFallback: true}, `"path":"a.go"`, `"defaultMode":true`, `"mode":"unknown"`, `"modeFallback":true`, `"restoredSha":"`)
+	assertLedgerWireRoundTrip(t, UndoFileEntry{Path: "run.sh", RestoredSHA: strings.Repeat("b", 64), Mode: "0600 -> 0755", RestoredMode: "0755"}, `"path":"run.sh"`, `"mode":"0600 -> 0755"`, `"restoredMode":"0755"`)
 	assertLedgerWireRoundTrip(t, UndoFilesResult{
 		TurnID: "turn-2",
 		Files:  []UndoFileEntry{{Path: "a.go", RestoredSHA: strings.Repeat("a", 64)}},
 	}, `"turnId":"turn-2"`, `"restoredSha":"`)
+	assertLedgerSchemaValid(t, "dalgona.thread.undoFiles.params.json", UndoFilesParams{ThreadID: "thr-1", ExpectedTurnID: "turn-2", TurnID: "turn-2"})
+	assertLedgerSchemaValid(t, "dalgona.thread.undoFiles.result.json", UndoFilesResult{
+		TurnID: "turn-2",
+		Files:  []UndoFileEntry{{Path: "run.sh", RestoredSHA: strings.Repeat("b", 64), Mode: "0600 -> 0755", RestoredMode: "0755"}},
+	})
 	assertLedgerWireRoundTrip(t, HandoffParams{ThreadID: "thr-1", Goal: "finish"}, `"threadId":"thr-1"`, `"goal":"finish"`)
 	assertLedgerWireRoundTrip(t, HandoffResult{NewThreadID: "thr-2", Brief: "summary"}, `"newThreadId":"thr-2"`, `"brief":"summary"`)
 	node := TopologyNode{
@@ -143,6 +149,24 @@ func TestTopologyUpdatedNilSlicesEncodeAsEmptyArrays(t *testing.T) {
 	}
 	if err := validateDalgona(t, "dalgona.topology.updated.json", updatedRaw); err != nil {
 		t.Fatalf("dalgona.topology.updated.json rejected empty arrays payload: %v", err)
+	}
+}
+
+func TestUndoFilesSchemaRejectsMalformedModeMetadata(t *testing.T) {
+	for _, metadata := range []string{
+		`"mode":""`,
+		`"mode":"600"`,
+		`"mode":"0800"`,
+		`"mode":"0600->0755"`,
+		`"mode":"unknown -> 0755"`,
+		`"restoredMode":""`,
+		`"restoredMode":"unknown"`,
+		`"restoredMode":"0600 -> 0755"`,
+	} {
+		raw := jsontext.Value(`{"turnId":"turn-1","files":[{"path":"a.go","restoredSha":"deadbeef",` + metadata + `}]}`)
+		if err := validateDalgona(t, "dalgona.thread.undoFiles.result.json", raw); err == nil {
+			t.Errorf("undoFiles schema accepted malformed metadata %s", metadata)
+		}
 	}
 }
 

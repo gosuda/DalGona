@@ -123,6 +123,7 @@ type HostConfig struct {
 	Failures            *failure.Store
 	FailureSink         func(failure.Record)
 	GateCommand         string
+	ProvenanceExcludes  []string
 }
 
 type Overrides struct {

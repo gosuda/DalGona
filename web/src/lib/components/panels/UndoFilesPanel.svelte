@@ -25,6 +25,7 @@ interface View {
 	reread: boolean;
 	stale: boolean;
 	failed: boolean;
+	checkAgain: boolean;
 	error: string;
 	interrupted: string;
 	revision: number;
@@ -44,6 +45,7 @@ let view = $derived.by(() => {
 		reread: false,
 		stale: false,
 		failed: false,
+		checkAgain: false,
 		error: "",
 		interrupted: "",
 		revision: 0,
@@ -82,7 +84,7 @@ function load(target: View): void {
 	target.error = "";
 	target.preview = null;
 	session
-		.previewUndoFiles()
+		.undoFiles(true)
 		.then((result) => {
 			if (result.files.length > 0 && result.turnId.trim() === "") {
 				throw new Error("The preview is missing a turn ID.");
@@ -101,8 +103,10 @@ function load(target: View): void {
 				target.reread = true;
 				return;
 			}
+			target.stale = false;
 			target.error = previewFailure(failure);
 			target.failed = true;
+			target.checkAgain = isEmptyUndo(failure);
 		})
 		.finally(() => {
 			target.loading = false;
@@ -142,7 +146,10 @@ function isRefusal(failure: unknown): failure is RpcError {
 }
 
 function isStale(failure: unknown): boolean {
-	return failure instanceof RpcError && failure.code === -32012;
+	return (
+		(failure instanceof RpcError && failure.code === -32012) ||
+		errorMessage(failure).includes("preview turn no longer matches")
+	);
 }
 
 function refusalText(failure: RpcError, lead: string): string {
@@ -153,10 +160,19 @@ function refusalText(failure: RpcError, lead: string): string {
 	return `${plain} Details: ${failure.detail}`;
 }
 
+function isEmptyUndo(failure: unknown): boolean {
+	return errorMessage(failure).includes("no undoable file edits");
+}
+
 function previewFailure(failure: unknown): string {
-	return isRefusal(failure)
-		? refusalText(failure, "The server refused to preview the file edits.")
-		: `Unable to preview file edits: ${errorMessage(failure)}`;
+	if (isRefusal(failure)) {
+		return refusalText(
+			failure,
+			"The server refused to preview the file edits.",
+		);
+	}
+	if (isEmptyUndo(failure)) return errorMessage(failure);
+	return `Unable to preview file edits: ${errorMessage(failure)}`;
 }
 
 function restoreRefusal(failure: RpcError): string {
@@ -197,6 +213,7 @@ async function showFailure(target: View, failure: unknown): Promise<void> {
 	} else if (isStale(failure)) {
 		target.stale = true;
 		target.error = "This preview is out of date.";
+		target.revision += 1;
 		await tick();
 		if (view === target) refreshButton?.focus();
 	} else if (isRefusal(failure)) {
@@ -212,8 +229,14 @@ function refreshPreview(): void {
 	view.revision += 1;
 }
 
+function entryModeFallback(entry: UndoFileEntry): boolean {
+	const mode = entry.mode || entry.restoredMode;
+	return entry.modeFallback === true || (entry.defaultMode === true && !mode);
+}
+
 function entryModeNote(entry: UndoFileEntry): string {
 	const mode = entry.mode || entry.restoredMode;
+	if (entry.defaultMode === true && !mode) return "mode 0644 (default)";
 	if (entry.modeFallback === true) {
 		return mode
 			? `mode ${mode} (original mode missing)`
@@ -229,7 +252,7 @@ function reportSuccess(target: View, restored: UndoFilesResult): void {
 	for (const entry of restored.files) {
 		const note = entryModeNote(entry);
 		if (note) done += ` · ${entry.path}: ${note}`;
-		if (entry.modeFallback || entry.mode === "unknown") warning = true;
+		if (entryModeFallback(entry) || entry.mode === "unknown") warning = true;
 	}
 	session.notify(warning ? "warning" : "info", done);
 	if (view === target) session.closePanel();
@@ -242,7 +265,7 @@ async function confirmRestore(): Promise<void> {
 	target.error = "";
 	target.interrupted = "";
 	try {
-		const restored = await session.restoreUndoFiles(target.preview.turnId);
+		const restored = await session.undoFiles(false, target.preview.turnId);
 		reportSuccess(target, restored);
 	} catch (failure) {
 		if (view === target) await showFailure(target, failure);
@@ -271,11 +294,15 @@ async function confirmRestore(): Promise<void> {
 					<ul class="undo-list">
 						{#each view.preview.files as entry (entry.path)}
 							{@const modeNote = entryModeNote(entry)}
+							{@const fallback = entryModeFallback(entry)}
 							<li>
 								<span class="file-path">{entry.path}</span>
 								<span class="meta">
 									{#if modeNote}
 										<span class="mode-note">{modeNote}</span>
+									{/if}
+									{#if fallback}
+										<span class="mode-note">original permissions not recorded</span>
 									{/if}
 									<code class="sha">{entry.restoredSha.slice(0, 10)}</code>
 								</span>
@@ -308,6 +335,8 @@ async function confirmRestore(): Promise<void> {
 				>
 					{#if view.stale}
 						{view.loading ? "Refreshing…" : "Refresh preview"}
+					{:else if view.checkAgain}
+						{view.loading ? "Checking…" : "Check again"}
 					{:else}
 						{view.loading ? "Retrying…" : "Retry preview"}
 					{/if}

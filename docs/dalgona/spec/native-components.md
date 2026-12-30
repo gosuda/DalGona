@@ -40,7 +40,7 @@ Source paths identify the audited reference, not reusable Gio widgets.
 | C14 | [KeywordText](../../../web/src/lib/components/KeywordText.svelte) | Keyword ranges and summaries. |
 | C15 | [ApprovalCard](../../../web/src/lib/components/ApprovalCard.svelte) | Exact command and file-change decisions. |
 | C16 | [QuestionCard](../../../web/src/lib/components/QuestionCard.svelte) | Structured user answers. |
-| C17 | [Markdown](../../../web/src/lib/components/Markdown.svelte) | Prose, code, figures, math, and images. |
+| C17 | [DocumentView](../../../web/src/lib/components/DocumentView.svelte) | Prose, code, figures, math, and images. |
 | C18 | [DiffCard](../../../web/src/lib/components/DiffCard.svelte) | File-change diffs. |
 | C19 | [ReviewView](../../../web/src/lib/components/ReviewView.svelte) | Complete output viewer. |
 | C20 | [Panel](../../../web/src/lib/components/panels/Panel.svelte) | Common modal shell. |

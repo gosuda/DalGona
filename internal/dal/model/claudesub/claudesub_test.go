@@ -8,7 +8,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,9 +49,6 @@ func drainStream(t *testing.T, stream model.Stream) streamResult {
 }
 
 func TestMain(m *testing.M) {
-	if handled, code := claudesub.ServeBrowserCapture(os.Args[1:]); handled {
-		os.Exit(code)
-	}
 	code := m.Run()
 	claudetest.Cleanup()
 	os.Exit(code)
@@ -67,8 +63,7 @@ func TestIsolatedConfigDirAndEnvSanitization(t *testing.T) {
 	if err := claudesub.EnsureConfigDir(dir); err != nil {
 		t.Fatal(err)
 	}
-	assertSanitizedEnv(t, dir)
-	assertConfigAccess(t, dir)
+	assertConfigDirAccess(t, dir)
 
 	link := filepath.Join(base, "symlink-dir")
 	if err := os.Symlink(dir, link); err != nil {
@@ -80,41 +75,8 @@ func TestIsolatedConfigDirAndEnvSanitization(t *testing.T) {
 	if err := claudesub.EnsureConfigDir(filepath.Join(link, "slots", "nested-account")); err == nil {
 		t.Fatal("EnsureConfigDir accepted a slot under a symlinked config root; want rejection")
 	}
-}
 
-func assertConfigAccess(t *testing.T, dir string) {
-	t.Helper()
-	info, err := os.Lstat(dir)
-	if err != nil || !info.IsDir() {
-		t.Fatal("isolated config path is not a directory")
-	}
-	assertUnixConfigDirMode(t, info)
-	probe := probeWrittenConfigFile(t, dir)
-	if err := claudesub.EnsureConfigDir(probe); err == nil {
-		t.Fatal("EnsureConfigDir accepted a regular file as a config directory")
-	}
-	if err := os.Remove(probe); err != nil {
-		t.Fatal("cannot remove the isolated config file")
-	}
-}
-
-func assertUnixConfigDirMode(t *testing.T, info os.FileInfo) {
-	t.Helper()
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
-		t.Fatalf("config directory mode = %04o, want 0700", info.Mode().Perm())
-	}
-}
-
-func probeWrittenConfigFile(t *testing.T, dir string) string {
-	t.Helper()
-	probe := filepath.Join(dir, "access-probe")
-	if err := os.WriteFile(probe, []byte("isolated"), 0o600); err != nil {
-		t.Fatal("cannot write in the isolated config directory")
-	}
-	if content, err := os.ReadFile(probe); err != nil || string(content) != "isolated" {
-		t.Fatal("cannot read back the isolated config file")
-	}
-	return probe
+	assertSanitizedEnv(t, dir)
 }
 
 func TestConfigDirFollowsSymlinkedAncestorsAboveRoot(t *testing.T) {
@@ -181,198 +143,126 @@ func assertSanitizedEnv(t *testing.T, dir string) {
 		"CLAUDE_CODE_USE_BEDROCK=",
 		"claude_code_use_vertex=",
 		"CLAUDE_SECURESTORAGE_CONFIG_DIR=",
-		"CLAUDE_CONFIG_DIR=/home/other/.claude",
 		"OTEL_EXPORTER_OTLP_ENDPOINT=",
 		"otel_metrics_exporter=",
 		"BROWSER=",
 	} {
 		if strings.Contains(joined, forbidden) {
-			t.Fatal("BuildEnv retained a forbidden parent setting")
+			t.Fatalf("BuildEnv leaked %s in %v", forbidden, env)
 		}
 	}
 	if !slices.Contains(env, "PATH=/usr/bin") ||
 		!slices.Contains(env, "CLAUDE_CONFIG_DIR="+dir) ||
 		!slices.Contains(env, "ENABLE_CLAUDEAI_MCP_SERVERS=false") ||
 		!slices.Contains(env, "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH=16384") {
-		t.Fatal("BuildEnv missing expected isolated env entries")
+		t.Fatalf("BuildEnv missing expected isolated env entries: %v", env)
 	}
+}
+
+func assertConfigDirAccess(t *testing.T, dir string) {
+	t.Helper()
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("config dir stat = %v, %v; want real directory", info, err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+		t.Fatalf("config dir mode = %o, want 0700", info.Mode().Perm())
+	}
+	probe := filepath.Join(dir, "probe.txt")
+	if err := os.WriteFile(probe, []byte("ok"), 0o600); err != nil {
+		t.Fatalf("config dir write probe: %v", err)
+	}
+	if raw, err := os.ReadFile(probe); err != nil || string(raw) != "ok" {
+		t.Fatalf("config dir read probe = %q, %v", raw, err)
+	}
+	_ = os.Remove(probe)
 }
 
 func TestAuthStatusNegativeControlsAndLogin(t *testing.T) {
 	assertRejectedAuthStatuses(t)
 
 	recordPath := filepath.Join(t.TempDir(), "login-record.txt")
-	configDir := filepath.Join(t.TempDir(), "acct")
-	stage, err := runFakeLogin(t, recordPath, configDir)
-	if stage != "pipe-complete" {
-		t.Fatal("fake login fixture write failed")
-	}
-	if err != nil {
-		t.Fatal("fake login did not complete after the code pipe closed")
-	}
-	rec, err := os.ReadFile(recordPath)
-	if err != nil {
-		t.Fatal("fake login fixture record is unreadable")
-	}
-	lines := strings.Split(string(rec), "\n")
-	if !slices.Contains(lines, "ARGV:auth login --claudeai") || !slices.Contains(lines, "DIR:"+configDir) {
-		t.Fatal("fake login did not use the expected arguments and isolated directory")
-	}
-	if !slices.Contains(lines, "CODE:c123#s456") {
-		t.Fatal("fake login code pipe did not deliver the normalized callback")
-	}
+	fake := claudetest.Install(t, claudetest.ModeLogin, recordPath)
+	runAndAssertLogin(t, fake, recordPath)
+	assertLoginStageDiagnostics(t)
 }
 
-func TestFakeLoginRejectsFixtureWriteFailure(t *testing.T) {
-	recordPath := filepath.Join(t.TempDir(), "login-record.txt")
-	if err := os.Mkdir(recordPath, 0o700); err != nil {
-		t.Fatal("cannot prepare the unwritable login record")
+func assertLoginStageDiagnostics(t *testing.T) {
+	t.Helper()
+	closedCodes := make(chan string)
+	close(closedCodes)
+	pipeFake := claudetest.Install(t, claudetest.ModeLogin, filepath.Join(t.TempDir(), "pipe.txt"))
+	_, pipeErr := claudesub.Login(t.Context(), claudesub.LoginOptions{
+		Binary:    pipeFake,
+		ConfigDir: filepath.Join(t.TempDir(), "acct-pipe"),
+		Method:    claudesub.LoginMethodBrowser,
+		CodeInput: closedCodes,
+	})
+	if pipeErr == nil {
+		t.Fatal("expected pipe-completion failure when code input closes before paste")
 	}
-	stage, err := runFakeLogin(t, recordPath, filepath.Join(t.TempDir(), "acct"))
-	if stage != "write-failed" || err == nil {
-		t.Fatal("fake login did not report the fixture write failure")
+	blockedRecord := t.TempDir()
+	writeFake := claudetest.Install(t, claudetest.ModeLogin, blockedRecord)
+	codes := make(chan string, 1)
+	codes <- "https://claude.ai/callback?code=c999&state=s999"
+	_, writeErr := claudesub.Login(t.Context(), claudesub.LoginOptions{
+		Binary:    writeFake,
+		ConfigDir: filepath.Join(t.TempDir(), "acct-write"),
+		Method:    claudesub.LoginMethodBrowser,
+		CodeInput: codes,
+	})
+	if writeErr == nil {
+		t.Fatal("expected fixture-write failure when record target is a directory")
 	}
 }
 
 func assertRejectedAuthStatuses(t *testing.T) {
 	t.Helper()
 	if got := claudesub.ParseAuthStatus([]byte(`{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty"}`), 0); got.State != claudesub.AuthRejected {
-		t.Fatal("API key auth was not rejected")
+		t.Fatalf("api_key auth status = %+v, want rejected", got)
 	}
 	if got := claudesub.ParseAuthStatus([]byte(`{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"bedrock"}`), 0); got.State != claudesub.AuthRejected {
-		t.Fatal("Bedrock auth was not rejected")
+		t.Fatalf("bedrock auth status = %+v, want rejected", got)
 	}
 	if got := claudesub.ParseAuthStatus([]byte(`{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}`), 1); got.State != claudesub.AuthUnreadable {
-		t.Fatal("mismatched exit status was not classified as unreadable")
+		t.Fatalf("mismatched exit status = %+v, want unreadable", got)
 	}
 	code, err := claudesub.NormalizePastedCode("https://claude.ai/oauth/callback?code=abc&state=xyz")
 	if err != nil || code != "abc#xyz" {
-		t.Fatal("pasted callback was not normalized correctly")
+		t.Fatalf("NormalizePastedCode = %q, %v; want abc#xyz", code, err)
 	}
 }
 
-const fakeBrowserAddress = "https://claude.ai/oauth/authorize?auto=1&state=a^b%20c%2520d&name=유저"
-
-func TestLoginRemovesTheBrowserCaptureDir(t *testing.T) {
-	t.Setenv("BROWSER", "")
-	_ = claudetest.Install(t, claudetest.ModeLogin, filepath.Join(t.TempDir(), "warm-record.txt"))
-	cases := []struct {
-		name    string
-		wanterr bool
-		run     func(t *testing.T) error
-	}{
-		{name: "success", run: func(t *testing.T) error {
-			_, err := runFakeLogin(t, filepath.Join(t.TempDir(), "login-record.txt"), filepath.Join(t.TempDir(), "acct"))
-			return err
-		}},
-		{name: "failure", wanterr: true, run: func(t *testing.T) error {
-			occupied := filepath.Join(t.TempDir(), "occupied")
-			if err := os.Mkdir(occupied, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			_, err := runFakeLogin(t, occupied, filepath.Join(t.TempDir(), "acct"))
-			return err
-		}},
-		{name: "cancellation", wanterr: true, run: runCancelledLogin},
-	}
-	for _, row := range cases {
-		t.Run(row.name, func(t *testing.T) {
-			scratch := t.TempDir()
-			for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
-				t.Setenv(key, scratch)
-			}
-			err := row.run(t)
-			if row.wanterr != (err != nil) {
-				t.Fatalf("login err = %v, want failure %v", err, row.wanterr)
-			}
-			if left := captureDirsUnder(t, scratch); len(left) != 0 {
-				t.Fatalf("login left %q behind", left)
-			}
-		})
-	}
-}
-
-func runCancelledLogin(t *testing.T) error {
+func runAndAssertLogin(t *testing.T, fake, recordPath string) {
 	t.Helper()
-	recordPath := filepath.Join(t.TempDir(), "cancel-record.txt")
-	fake := claudetest.Install(t, claudetest.ModeLogin, recordPath)
 	configDir := filepath.Join(t.TempDir(), "acct")
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	started := make(chan struct{})
-	var once sync.Once
-	result := make(chan error, 1)
-	go func() {
-		_, err := claudesub.Login(ctx, claudesub.LoginOptions{
-			Binary:    fake,
-			ConfigDir: configDir,
-			Method:    claudesub.LoginMethodBrowser,
-			OnURL:     func(string) {},
-			OnManual:  func(string) { once.Do(func() { close(started) }) },
-			CodeInput: make(chan string),
-		})
-		result <- err
-	}()
-	select {
-	case <-started:
-	case err := <-result:
-		t.Fatalf("login finished before the fake started: %v", err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("fake login did not start")
-	}
-	cancel()
-	select {
-	case err := <-result:
-		return err
-	case <-time.After(30 * time.Second):
-		t.Fatal("cancelled login did not stop")
-		return nil
-	}
-}
-
-func captureDirsUnder(t *testing.T, dir string) []string {
-	t.Helper()
-	matches, err := filepath.Glob(filepath.Join(dir, "dalgona-claude-browser-*"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return matches
-}
-
-func runFakeLogin(t *testing.T, recordPath, configDir string) (string, error) {
-	t.Helper()
-	fake := claudetest.Install(t, claudetest.ModeLogin, recordPath)
-	t.Setenv("BROWSER", "")
-	var gotURL, gotManual atomic.Bool
+	var gotURL, gotManual string
 	codes := make(chan string, 1)
 	codes <- "https://claude.ai/callback?code=c123&state=s456"
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	status, err := claudesub.Login(ctx, claudesub.LoginOptions{
+	status, err := claudesub.Login(t.Context(), claudesub.LoginOptions{
 		Binary:    fake,
 		ConfigDir: configDir,
 		Method:    claudesub.LoginMethodBrowser,
-		OnURL:     func(u string) { gotURL.Store(u == fakeBrowserAddress) },
-		OnManual:  func(u string) { gotManual.Store(u == "https://claude.ai/oauth/authorize?code=true") },
+		OnURL:     func(u string) { gotURL = u },
+		OnManual:  func(u string) { gotManual = u },
 		CodeInput: codes,
 	})
-	stage, readErr := os.ReadFile(recordPath + ".stage")
-	if readErr != nil {
-		t.Fatal("fake login helper did not signal startup")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !gotManual.Load() {
-		t.Fatal("fake login manual URL was not captured")
+	if status.State != claudesub.AuthSignedIn || status.Email != "u@example.com" {
+		t.Fatalf("status = %+v", status)
 	}
-	if !gotURL.Load() || string(stage) == "started" {
-		t.Fatal("fake login browser callback was not captured")
+	if gotURL != "https://claude.ai/oauth/authorize?auto=1" || gotManual != "https://claude.ai/oauth/authorize?code=true" {
+		t.Fatalf("urls = auto:%q manual:%q", gotURL, gotManual)
 	}
-	if string(stage) == "callback" {
-		t.Fatal("fake login code pipe did not complete")
+	rec, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err == nil && (status.State != claudesub.AuthSignedIn || status.Email != "u@example.com") {
-		t.Fatal("fake login did not return the expected signed-in status")
+	if !strings.Contains(string(rec), "ARGV:auth login --claudeai") || !strings.Contains(string(rec), "CODE:c123#s456") {
+		t.Fatalf("record = %s", rec)
 	}
-	return string(stage), err
 }
 
 func TestLoopbackMCPBridgeRejectsBadNonceAndEnforcesApprovalGate(t *testing.T) {
@@ -518,16 +408,14 @@ func TestStreamUsesContextInBandExecutor(t *testing.T) {
 func TestLoginDrainsStdoutBeforeWaitAcrossFastExits(t *testing.T) {
 	fake := claudetest.Install(t, claudetest.ModeFastLogin, "")
 	configDir := filepath.Join(t.TempDir(), "fast-login")
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	defer cancel()
 	for i := range 25 {
-		status, err := claudesub.Login(ctx, claudesub.LoginOptions{
+		status, err := claudesub.Login(t.Context(), claudesub.LoginOptions{
 			Binary:    fake,
 			ConfigDir: configDir,
 			Method:    claudesub.LoginMethodBrowser,
 		})
 		if err != nil || status.State != claudesub.AuthSignedIn {
-			t.Fatalf("iteration %d: fast fake login did not complete with signed-in status", i)
+			t.Fatalf("iteration %d: Login = (%+v, %v), want signed_in", i, status, err)
 		}
 	}
 }

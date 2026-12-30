@@ -313,7 +313,7 @@ func toolMembers(e Event) ([]member, error) {
 	case AssistantMessage:
 		return assistantMessageMembers(value), nil
 	case ToolStarted:
-		return toolStartedMembers(value), nil
+		return toolStartedMembers(value)
 	case ToolProcessBound:
 		return []member{
 			field("call_id", stringValue(value.CallID)),
@@ -387,7 +387,12 @@ func usageValue(e Usage) jsontext.Value {
 	)
 }
 
-func toolStartedMembers(e ToolStarted) []member {
+func toolStartedMembers(e ToolStarted) ([]member, error) {
+	for i, file := range e.Files {
+		if err := validateModePreImage(file); err != nil {
+			return nil, fmt.Errorf("files[%d]: %w", i, err)
+		}
+	}
 	fields := []member{
 		field("call_id", stringValue(e.CallID)), field("turn_id", stringValue(e.TurnID)),
 		field("tool", stringValue(e.Tool)), field("class", stringValue(e.Class)),
@@ -404,7 +409,7 @@ func toolStartedMembers(e ToolStarted) []member {
 	if e.Questions > 0 {
 		fields = append(fields, field("questions", intValue(e.Questions)))
 	}
-	return timeField(fields, "started_at", e.StartedAt)
+	return timeField(fields, "started_at", e.StartedAt), nil
 }
 
 func fileChangeValue(e FileChange) jsontext.Value {

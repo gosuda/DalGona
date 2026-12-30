@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"cmp"
-	"context"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
@@ -77,30 +76,32 @@ func loadConfig() (fakeConfig, error) {
 	return cfg, json.Unmarshal(raw, &cfg)
 }
 
-func run(cfg fakeConfig, args []string) error {
-	switch cfg.Mode {
-	case "login":
-		return runAuth(args, func() error { return recordedLogin(cfg.Record, args) })
-	case "fast-login":
+var staticModeRunners = map[string]func([]string) error{
+	"fast-login": func(args []string) error {
 		return runAuth(args, func() error { emit("Login successful."); return nil })
-	case "error":
+	},
+	"error": func([]string) error {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		emit(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["OAuth session expired and could not be refreshed"],"api_error_status":401}`)
 		return nil
-	case "stream":
-		return runStream(args)
-	case "slots":
-		return runSlots(args)
-	case "rejected-auth":
-		return runAPIKeyStatus(args)
-	case "manual-code":
-		return runManualCode(args)
-	case "bridge-gate":
-		return runBridgeGate(args)
-	case "inband-read":
-		return runInBandRead(args)
+	},
+	"stream":        runStream,
+	"slots":         runSlots,
+	"rejected-auth": runAPIKeyStatus,
+	"manual-code":   runManualCode,
+	"bridge-gate":   runBridgeGate,
+	"inband-read":   runInBandRead,
+}
+
+func run(cfg fakeConfig, args []string) error {
+	if cfg.Mode == "login" {
+		return runAuth(args, func() error { return recordedLogin(cfg.Record, args) })
 	}
-	return fmt.Errorf("unknown fake mode %q", cfg.Mode)
+	runner, ok := staticModeRunners[cfg.Mode]
+	if !ok {
+		return fmt.Errorf("unknown fake mode %q", cfg.Mode)
+	}
+	return runner(args)
 }
 
 func runAuth(args []string, login func() error) error {
@@ -111,7 +112,7 @@ func runAuth(args []string, login func() error) error {
 		emit(`{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","email":"u@example.com","subscriptionType":"max"}`)
 		return nil
 	}
-	return errors.New("unexpected fake auth command")
+	return fmt.Errorf("unexpected arguments %q", args)
 }
 
 type account struct {
@@ -253,51 +254,35 @@ func emitResult() {
 }
 
 func recordedLogin(record string, args []string) error {
-	stage := func(name string) error {
-		if err := os.WriteFile(record+".stage", []byte(name), 0o600); err != nil {
-			return errors.New("fake login stage write failed")
-		}
-		return nil
+	configDir := os.Getenv("CLAUDE_CONFIG_DIR")
+	browserBin := os.Getenv("BROWSER")
+	if configDir == "" || browserBin == "" || record == "" {
+		return errors.New("fakeclaude login stage=helper-startup: missing required environment or record target")
 	}
-	if err := stage("started"); err != nil {
-		return err
-	}
+	lines := []string{"ARGV:" + strings.Join(args, " "), "DIR:" + configDir}
 	emit("If the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true")
-	capture := os.Getenv("BROWSER")
-	if !filepath.IsAbs(capture) {
-		return errors.New("fake login callback helper missing")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	browser := exec.CommandContext(ctx, capture, browserArgument(browserAddress))
+	browserBin, browserArgs := browserCommand(browserBin, "https://claude.ai/oauth/authorize?auto=1")
+	browser := exec.Command(browserBin, browserArgs...) //nolint:gosec // G702: the test harness sets BROWSER to the capture helper
 	if err := browser.Run(); err != nil {
-		return errors.New("fake login callback helper failed")
-	}
-	if err := stage("callback"); err != nil {
-		return err
+		return fmt.Errorf("fakeclaude login stage=callback-capture: %w", err)
 	}
 	code, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil {
-		return errors.New("fake login code pipe failed")
+		return fmt.Errorf("fakeclaude login stage=pipe-completion: %w", err)
 	}
-	if err := stage("pipe-complete"); err != nil {
-		return err
-	}
-	lines := []string{"ARGV:" + strings.Join(args, " "), "DIR:" + os.Getenv("CLAUDE_CONFIG_DIR"), "CODE:" + strings.TrimRight(code, "\r\n")}
+	lines = append(lines, "CODE:"+strings.TrimRight(code, "\r\n"))
 	if err := os.WriteFile(record, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		return errors.Join(errors.New("fake login fixture write failed"), stage("write-failed"))
+		return fmt.Errorf("fakeclaude login stage=fixture-write: %w", err)
 	}
 	emit("Login successful.")
 	return nil
 }
 
-const browserAddress = "https://claude.ai/oauth/authorize?auto=1&state=a^b%20c%2520d&name=유저"
-
-func browserArgument(address string) string {
-	if runtime.GOOS == "windows" {
-		return `"` + address + `"`
+func browserCommand(browserBin, target string) (string, []string) {
+	if runtime.GOOS == "windows" && strings.EqualFold(filepath.Ext(browserBin), ".cmd") {
+		return "cmd.exe", []string{"/c", browserBin, target}
 	}
-	return address
+	return browserBin, []string{target}
 }
 
 func flagValue(args []string, name string) string {

@@ -349,6 +349,37 @@ func savingDeps(deps Deps, dest string) Deps {
 	return deps
 }
 
+func TestSaveSourceStartsPagingOnlyAfterDestination(t *testing.T) {
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "figure.svg")
+	var href *harness
+	baseline := make(chan int, 1)
+	saveSawSource := make(chan bool, 1)
+	deps := figureDeps(t, nil)
+	deps.Save = func(context.Context, platform.DialogRequest) (platform.DialogResult, error) {
+		saveSawSource <- len(href.d.readsOf("a1.text")) > <-baseline
+		return platform.DialogResult{Files: []string{dest}}, nil
+	}
+	withTranscriptLive(t, deps, assistantTurn(zoomFigureTurn), func(t *testing.T, h *harness) {
+		href = h
+		awaitFigure(t, h)
+		baseline <- len(h.d.readsOf("a1.text"))
+		h.click("Save source")
+		select {
+		case saw := <-saveSawSource:
+			if saw {
+				t.Fatal("figure source paging finished before destination selection")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("the export worker did not request a destination")
+		}
+		h.settleUntil("Saved the svg source to " + dest)
+		if len(h.d.readsOf("a1.text")) == 0 {
+			t.Fatal("the export completed without paging figure source")
+		}
+	})
+}
+
 func TestSaveSourceWritesTheExactFigureAndFormulaSource(t *testing.T) {
 	dir := t.TempDir()
 	figureDest, formulaDest := filepath.Join(dir, "figure.svg"), filepath.Join(dir, "formula.tex")

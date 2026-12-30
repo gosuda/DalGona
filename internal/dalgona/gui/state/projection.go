@@ -29,8 +29,8 @@ var deltaFields = map[string]string{
 }
 
 var appliers = map[string]func(*projection, jsontext.Value) error{
-	methodTurnStarted:             func(p *projection, raw jsontext.Value) error { return p.applyTurn(raw, false) },
-	methodTurnCompleted:           func(p *projection, raw jsontext.Value) error { return p.applyTurn(raw, true) },
+	"turn/started":                func(p *projection, raw jsontext.Value) error { return p.applyTurn(raw, false) },
+	"turn/completed":              func(p *projection, raw jsontext.Value) error { return p.applyTurn(raw, true) },
 	"item/started":                func(p *projection, raw jsontext.Value) error { return p.applyItem(raw, false) },
 	"item/completed":              func(p *projection, raw jsontext.Value) error { return p.applyItem(raw, true) },
 	"serverRequest/resolved":      (*projection).applyResolved,
@@ -98,22 +98,22 @@ type projection struct {
 }
 
 type turnState struct {
-	id       string
-	meta     liveTurn
-	retry    *rpc.TurnError
-	live     bool
-	over     bool
-	paged    bool
-	revision string
-	plan     []rpc.TurnPlanStep
-	effort   string
-	review   *Review
-	waitFor  time.Duration
-	waitAt   time.Time
-	complete bool
-	base     int
-	items    []*itemState
-	byID     map[string]*itemState
+	id        string
+	meta      liveTurn
+	retry     *rpc.TurnError
+	live      bool
+	paged     bool
+	revision  string
+	plan      []rpc.TurnPlanStep
+	effort    string
+	review    *Review
+	waitFor   time.Duration
+	waitAt    time.Time
+	completed bool
+	complete  bool
+	base      int
+	items     []*itemState
+	byID      map[string]*itemState
 }
 
 type itemState struct {
@@ -233,7 +233,7 @@ func (p *projection) turn(id string) *turnState {
 
 func (p *projection) finished(id string) bool {
 	t, ok := p.turnByID[id]
-	return ok && t.final()
+	return ok && (t.completed || t.final())
 }
 
 func (t *turnState) item(id string) *itemState {
@@ -246,9 +246,7 @@ func (t *turnState) item(id string) *itemState {
 	return it
 }
 
-func (t *turnState) final() bool {
-	return t.over || t.meta.Status != "" && t.meta.Status != turnInProgress
-}
+func (t *turnState) final() bool { return t.meta.Status != "" && t.meta.Status != turnInProgress }
 
 func (p *projection) applyTurn(raw jsontext.Value, completed bool) error {
 	note, err := decode[turnNote](raw)
@@ -267,7 +265,8 @@ func (p *projection) applyTurn(raw jsontext.Value, completed bool) error {
 		p.activeTurn, p.turnEffort = "", nil
 	}
 	if completed {
-		t.over, t.waitFor, t.waitAt = true, 0, time.Time{}
+		t.completed = true
+		t.waitFor, t.waitAt = 0, time.Time{}
 	}
 	return nil
 }

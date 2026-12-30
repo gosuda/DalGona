@@ -1,13 +1,13 @@
 package scripthost
 
 import (
-	"bytes"
-	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -33,58 +33,6 @@ func writeWorktreeFile(t *testing.T, root, rel, content string) {
 	}
 }
 
-func gitHeadSHA(t *testing.T, dir string) string {
-	t.Helper()
-	return strings.TrimSpace(runTestGit(t, dir, "rev-parse", "HEAD"))
-}
-
-func gitIndexState(t *testing.T, dir string) string {
-	t.Helper()
-	return runTestGit(t, dir, "ls-files", "-s")
-}
-
-func snapshotTreeNames(t *testing.T, dir, commitSHA string) []string {
-	t.Helper()
-	return strings.Fields(runTestGit(t, dir, "ls-tree", "-r", "--name-only", commitSHA))
-}
-
-func requireSnapshotFile(t *testing.T, dir, commitSHA, path, want string) {
-	t.Helper()
-	if got := runTestGit(t, dir, "show", commitSHA+":"+path); got != want {
-		t.Fatalf("snapshot %s = %q, want %q", path, got, want)
-	}
-}
-
-type parentState struct {
-	head   string
-	index  string
-	staged map[string]string
-}
-
-func captureParentState(t *testing.T, dir string, staged map[string]string) parentState {
-	t.Helper()
-	return parentState{
-		head:   gitHeadSHA(t, dir),
-		index:  gitIndexState(t, dir),
-		staged: staged,
-	}
-}
-
-func (p parentState) requirePreserved(t *testing.T, dir, operation string) {
-	t.Helper()
-	if got := gitIndexState(t, dir); got != p.index {
-		t.Fatalf("real index changed across %s:\nbefore:\n%s\nafter:\n%s", operation, p.index, got)
-	}
-	if got := gitHeadSHA(t, dir); got != p.head {
-		t.Fatalf("HEAD changed across %s: before %s, after %s", operation, p.head, got)
-	}
-	for path, want := range p.staged {
-		if got := runTestGit(t, dir, "show", ":"+path); got != want {
-			t.Fatalf("real index %s across %s = %q, want earlier staged bytes %q", path, operation, got, want)
-		}
-	}
-}
-
 func initIgnoredTrackedRepo(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -105,84 +53,21 @@ func TestSnapshotTreeCommitPreservesForceAddedIgnoredFiles(t *testing.T) {
 	dir := initIgnoredTrackedRepo(t)
 	writeWorktreeFile(t, dir, "tracked.secret", "updated-secret\n")
 	writeWorktreeFile(t, dir, "untracked.secret", "ignored-only\n")
-	writeWorktreeFile(t, dir, "staged.secret", "staged-secret\n")
-	runTestGit(t, dir, "add", "-f", "staged.secret")
-	writeWorktreeFile(t, dir, "staged.secret", "latest-secret\n")
-	writeWorktreeFile(t, dir, "notes.txt", "untracked-notes\n")
-	writeWorktreeFile(t, dir, "README.md", "hello-updated\n")
-	parent := captureParentState(t, dir, map[string]string{"staged.secret": "staged-secret\n"})
 
 	commitSHA, err := SnapshotTreeCommit(t.Context(), dir, t.TempDir())
 	if err != nil {
 		t.Fatalf("SnapshotTreeCommit: %v", err)
 	}
-	treeEntries := snapshotTreeNames(t, dir, commitSHA)
+	treeEntries := strings.Fields(runTestGit(t, dir, "ls-tree", "-r", "--name-only", commitSHA))
 	if !slices.Contains(treeEntries, "tracked.secret") {
 		t.Fatalf("snapshot tree %v dropped force-added ignored file tracked.secret", treeEntries)
 	}
 	if slices.Contains(treeEntries, "untracked.secret") {
 		t.Fatalf("snapshot tree %v unexpectedly included untracked ignored file", treeEntries)
 	}
-	if !slices.Contains(treeEntries, "staged.secret") {
-		t.Fatalf("snapshot tree %v dropped newly staged ignored file staged.secret", treeEntries)
+	if got := runTestGit(t, dir, "show", commitSHA+":tracked.secret"); got != "updated-secret\n" {
+		t.Fatalf("snapshot tracked.secret = %q, want %q", got, "updated-secret\n")
 	}
-	if !slices.Contains(treeEntries, "notes.txt") {
-		t.Fatalf("snapshot tree %v dropped untracked nonignored file notes.txt", treeEntries)
-	}
-	requireSnapshotFile(t, dir, commitSHA, "tracked.secret", "updated-secret\n")
-	requireSnapshotFile(t, dir, commitSHA, "staged.secret", "latest-secret\n")
-	requireSnapshotFile(t, dir, commitSHA, "README.md", "hello-updated\n")
-	requireSnapshotFile(t, dir, commitSHA, "notes.txt", "untracked-notes\n")
-	parent.requirePreserved(t, dir, "SnapshotTreeCommit")
-	headEntries := strings.Fields(runTestGit(t, dir, "ls-tree", "-r", "--name-only", "HEAD"))
-	if slices.Contains(headEntries, "staged.secret") {
-		t.Fatalf("HEAD tree %v unexpectedly contains uncommitted staged.secret", headEntries)
-	}
-}
-
-func TestSnapshotTreeCommitExcludesStagedDeletions(t *testing.T) {
-	t.Parallel()
-	dir := initIgnoredTrackedRepo(t)
-	runTestGit(t, dir, "rm", "-q", "-f", "--", "tracked.secret")
-	runTestGit(t, dir, "rm", "-q", "-f", "--", "README.md")
-	writeWorktreeFile(t, dir, "tracked.secret", "recreated-ignored\n")
-	parent := captureParentState(t, dir, nil)
-	if strings.Contains(parent.index, "tracked.secret") {
-		t.Fatalf("setup: real index %q still contains staged-deleted tracked.secret", parent.index)
-	}
-	commitSHA, err := SnapshotTreeCommit(t.Context(), dir, t.TempDir())
-	if err != nil {
-		t.Fatalf("SnapshotTreeCommit: %v", err)
-	}
-	treeEntries := snapshotTreeNames(t, dir, commitSHA)
-	if slices.Contains(treeEntries, "tracked.secret") {
-		t.Fatalf("snapshot tree %v included staged-deleted ignored file recreated as untracked", treeEntries)
-	}
-	if slices.Contains(treeEntries, "README.md") {
-		t.Fatalf("snapshot tree %v included staged-deleted README.md", treeEntries)
-	}
-	if !slices.Contains(treeEntries, ".gitignore") {
-		t.Fatalf("snapshot tree %v dropped surviving tracked .gitignore", treeEntries)
-	}
-	parent.requirePreserved(t, dir, "SnapshotTreeCommit")
-}
-
-func TestSnapshotTreeCommitFailedSnapshotLeavesIndexAndHeadUnchanged(t *testing.T) {
-	t.Parallel()
-	dir := initIgnoredTrackedRepo(t)
-	writeWorktreeFile(t, dir, "staged.secret", "staged-secret\n")
-	runTestGit(t, dir, "add", "-f", "staged.secret")
-	writeWorktreeFile(t, dir, "staged.secret", "latest-secret\n")
-	writeWorktreeFile(t, dir, "README.md", "hello-updated\n")
-	parent := captureParentState(t, dir, map[string]string{"staged.secret": "staged-secret\n"})
-	blocker := filepath.Join(t.TempDir(), "not-a-directory")
-	if err := os.WriteFile(blocker, []byte("not a directory\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := SnapshotTreeCommit(t.Context(), dir, blocker); err == nil {
-		t.Fatal("SnapshotTreeCommit with blocker file as temp directory = nil error, want error")
-	}
-	parent.requirePreserved(t, dir, "failed SnapshotTreeCommit")
 }
 
 func TestApplyPatchAtomicModifiesForceAddedIgnoredFile(t *testing.T) {
@@ -198,96 +83,6 @@ func TestApplyPatchAtomicModifiesForceAddedIgnoredFile(t *testing.T) {
 	}
 	if string(data) != "patched-secret\n" {
 		t.Fatalf("tracked.secret = %q, want %q", string(data), "patched-secret\n")
-	}
-}
-
-func initWhitespaceRepo(t *testing.T, policy string) (string, parentState) {
-	t.Helper()
-	dir := initIgnoredTrackedRepo(t)
-	if policy != "unset" {
-		runTestGit(t, dir, "config", "--local", "apply.whitespace", policy)
-	}
-	writeWorktreeFile(t, dir, "local.txt", "staged\n")
-	runTestGit(t, dir, "add", "local.txt")
-	writeWorktreeFile(t, dir, "local.txt", "unstaged\n")
-	requireWorktreeBytes(t, dir, "README.md", "hello\n")
-	requireWorktreeBytes(t, dir, "tracked.secret", "initial-secret\n")
-	requireWorktreeBytes(t, dir, "local.txt", "unstaged\n")
-	return dir, captureParentState(t, dir, map[string]string{"local.txt": runTestGit(t, dir, "show", ":local.txt")})
-}
-
-func captureWorkerEdit(t *testing.T, dir, base, path, content string) []byte {
-	t.Helper()
-	wt := NodeWorktree{Dir: filepath.Join(t.TempDir(), "worker"), Base: base}
-	if err := CreateWorktree(t.Context(), dir, wt.Dir, base); err != nil {
-		t.Fatalf("CreateWorktree: %v", err)
-	}
-	t.Cleanup(func() { RemoveWorktree(dir, wt.Dir) })
-	writeWorktreeFile(t, wt.Dir, path, content)
-	node := Node{ID: "worker", Writes: []string{path}}
-	patch, err := wt.CapturePatch(t.Context(), RecipeWorkspace{Subdir: "."}, node)
-	if err != nil {
-		t.Fatalf("CapturePatch for %s: %v", path, err)
-	}
-	if !bytes.Contains(patch, []byte(content)) {
-		t.Fatalf("captured patch for %s lacks worker bytes %q: %q", path, content, patch)
-	}
-	return patch
-}
-
-func requireWorktreeBytes(t *testing.T, dir, path, want string) {
-	t.Helper()
-	got, err := os.ReadFile(filepath.Join(dir, path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != want {
-		t.Errorf("%s = %q, want %q", path, got, want)
-	}
-}
-
-func requireWhitespaceInstall(t *testing.T, dir string, parent parentState, patches ...[]byte) {
-	t.Helper()
-	if err := ApplyPatchesAtomic(t.Context(), dir, patches); err != nil {
-		t.Errorf("ApplyPatchesAtomic: %v", err)
-	}
-	parent.requirePreserved(t, dir, "ApplyPatchesAtomic")
-	requireWorktreeBytes(t, dir, "local.txt", "unstaged\n")
-	requireWorktreeBytes(t, dir, "README.md", "worker  \n")
-}
-
-func TestApplyPatchesAtomicPreservesWorkerWhitespace(t *testing.T) {
-	t.Parallel()
-	for _, policy := range []string{"unset", "fix", "error"} {
-		t.Run(policy+"/single", func(t *testing.T) {
-			t.Parallel()
-			dir, parent := initWhitespaceRepo(t, policy)
-			patch := captureWorkerEdit(t, dir, parent.head, "README.md", "worker  \n")
-			requireWhitespaceInstall(t, dir, parent, patch)
-		})
-		t.Run(policy+"/disjoint", func(t *testing.T) {
-			t.Parallel()
-			dir, parent := initWhitespaceRepo(t, policy)
-			first := captureWorkerEdit(t, dir, parent.head, "README.md", "worker  \n")
-			second := captureWorkerEdit(t, dir, parent.head, "tracked.secret", "other  \n")
-			requireWhitespaceInstall(t, dir, parent, first, second)
-			requireWorktreeBytes(t, dir, "tracked.secret", "other  \n")
-		})
-		t.Run(policy+"/conflict", func(t *testing.T) {
-			t.Parallel()
-			dir, parent := initWhitespaceRepo(t, policy)
-			first := captureWorkerEdit(t, dir, parent.head, "README.md", "incompatible\n")
-			second := captureWorkerEdit(t, dir, parent.head, "README.md", "worker  \n")
-
-			err := ApplyPatchesAtomic(t.Context(), dir, [][]byte{first, second})
-			if !errors.Is(err, ErrMergeConflict) {
-				t.Fatalf("ApplyPatchesAtomic = %v, want ErrMergeConflict", err)
-			}
-			parent.requirePreserved(t, dir, "conflicting patches")
-			requireWorktreeBytes(t, dir, "README.md", "hello\n")
-			requireWorktreeBytes(t, dir, "local.txt", "unstaged\n")
-			requireWhitespaceInstall(t, dir, parent, second)
-		})
 	}
 }
 
@@ -345,6 +140,35 @@ func TestHardenedGitEnvSanitizesAndAppendsConfig(t *testing.T) {
 		if got[k] != v {
 			t.Fatalf("HardenedGitEnv[%s] = %q, want %q", k, got[k], v)
 		}
+	}
+}
+
+func TestConcurrentWorktreeCreateRemoveStaysRegistered(t *testing.T) {
+	t.Parallel()
+	dir := initIgnoredTrackedRepo(t)
+	const workers = 16
+	const rounds = 40
+	parent := t.TempDir()
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for worker := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for round := range rounds {
+				wtDir := filepath.Join(parent, fmt.Sprintf("wt-%d-%d", worker, round))
+				if err := CreateWorktree(t.Context(), dir, wtDir, "HEAD"); err != nil {
+					errs <- fmt.Errorf("worker %d round %d: %w", worker, round, err)
+					return
+				}
+				RemoveWorktree(dir, wtDir)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 }
 

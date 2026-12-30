@@ -78,6 +78,7 @@ describe("composer text", () => {
 			"preset",
 			"usage",
 			"flow",
+			"blame",
 			"agents",
 			"btw",
 			"undo-files",

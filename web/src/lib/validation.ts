@@ -3461,6 +3461,21 @@ export function parseBtwAskResponse(value: unknown): BtwAskResult {
 	};
 }
 
+const undoModePattern = /^(unknown|[0-7]{4}( -> [0-7]{4})?)$/;
+const undoRestoredModePattern = /^[0-7]{4}$/;
+
+function optUndoMode(
+	source: Members,
+	key: string,
+	label: string,
+	pattern: RegExp,
+): string | undefined {
+	const value = optExactString(source, key, label);
+	if (value === undefined) return undefined;
+	if (!pattern.test(value)) fail(label);
+	return value;
+}
+
 export function parseUndoFilesResponse(value: unknown): UndoFilesResult {
 	const label = "dalgona/thread/undoFiles";
 	const body = object(value, label);
@@ -3469,10 +3484,21 @@ export function parseUndoFilesResponse(value: unknown): UndoFilesResult {
 	const files: UndoFileEntry[] = rawFiles.map((entry) => {
 		const row = object(entry, label);
 		const defaultMode = optBool(row, "defaultMode", label);
+		const mode = optUndoMode(row, "mode", label, undoModePattern);
+		const restoredMode = optUndoMode(
+			row,
+			"restoredMode",
+			label,
+			undoRestoredModePattern,
+		);
+		const modeFallback = optBool(row, "modeFallback", label);
 		return {
 			path: requiredString(row, "path", label),
 			restoredSha: requiredString(row, "restoredSha", label),
 			...(defaultMode === undefined ? {} : { defaultMode }),
+			...(mode === undefined ? {} : { mode }),
+			...(restoredMode === undefined ? {} : { restoredMode }),
+			...(modeFallback === undefined ? {} : { modeFallback }),
 		};
 	});
 	return {

@@ -33,6 +33,7 @@ interface Props {
 	readonly onInspectFlow?:
 		| ((symbol?: string, path?: string) => void)
 		| undefined;
+	readonly onInspectBlame?: ((path: string) => void) | undefined;
 }
 
 type DiffRow =
@@ -54,6 +55,7 @@ let {
 	activeHunk,
 	onQuote,
 	onInspectFlow,
+	onInspectBlame,
 }: Props = $props();
 
 let expandedOverride = $state<boolean | null>(null);
@@ -245,6 +247,13 @@ function insertQuote(): void {
 							onclick={() => onInspectFlow(primarySymbol, change.path)}
 						>Callers</button>
 					{/if}
+					{#if onInspectBlame}
+						<button
+							type="button"
+							class="quiet ast-btn"
+							onclick={() => onInspectBlame(change.path)}
+						>Blame</button>
+					{/if}
 					{#if astCollapsedByDefault && !change.diffOmitted}
 						<button
 							type="button"
@@ -273,7 +282,7 @@ function insertQuote(): void {
 	{:else if disclosed}
 		<pre class="diff" class:numbered={digits > 0} style:--diff-digits={digits}>{#each rows as row, index (index)}{#if row.kind === "hunk" || row.kind === "meta" || row.kind === "more"}<span class="line wide {row.kind}" data-hunk={row.kind === "hunk" ? hunkByRow.get(index) : undefined} class:active-hunk={row.kind === "hunk" && hunkByRow.get(index) === activeHunk}>{row.text}</span>{:else}<span class="line {row.kind}">{#if digits > 0}{@render numberCell(row, "old")}{@render numberCell(row, "new")}{/if}<svelte:element this={tags[row.kind] ?? "span"} class="body"><span class="sign">{row.text.slice(0, 1)}</span><span class="code">{row.text.slice(1)}</span></svelte:element></span>{/if}{/each}</pre>
 	{/if}
-	{#if copyable}<div class="patch-copy"><button type="button" onclick={copyPatch}>Copy patch</button>{#if copyNotice?.signal === copyTarget.signal}<span role="status">{copyNotice.message}</span>{/if}</div>{/if}
+	{#if copyable}<div class="patch-copy"><button type="button" onclick={copyPatch}>Copy patch</button>{#if onInspectBlame && (!showAstHeader || astSummary === undefined)}<button type="button" class="quiet" onclick={() => onInspectBlame(change.path)}>Blame</button>{/if}{#if copyNotice?.signal === copyTarget.signal}<span role="status">{copyNotice.message}</span>{/if}</div>{/if}
 	{#if onQuote && selection}<button type="button" onclick={insertQuote}>Quote lines</button>{/if}
 </details>
 

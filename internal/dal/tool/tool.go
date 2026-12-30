@@ -52,22 +52,25 @@ type Masker interface {
 	Unmask(text string) string
 	UnmaskStrict(text string) (string, error)
 }
+
 type MemoryCap struct {
 	Path     string
 	MaxBytes int
 }
 
 type Env struct {
-	Runner    runner.Runner
-	Cwd       string
-	Home      string
-	Sandbox   runner.Sandbox
-	Masker    Masker
-	Snapshots *snapshot.Store
-	Evidence  snapshot.Evidence
-	Memory    MemoryCap
-	WebSearch model.WebSearcher
-	WebModel  string
+	Runner         runner.Runner
+	Cwd            string
+	Home           string
+	Sandbox        runner.Sandbox
+	Masker         Masker
+	Snapshots      *snapshot.Store
+	Evidence       snapshot.Evidence
+	Memory         MemoryCap
+	WebSearch      model.WebSearcher
+	WebModel       string
+	ExcludeCapture func(path string) bool
+	RecordReceipt  func(ctx context.Context, receipt EditReceipt) (string, error)
 }
 
 func IsLocalRunner(run runner.Runner) bool {
@@ -126,13 +129,14 @@ type Tool interface {
 }
 
 type FileChange struct {
-	Path    string       `json:"path"`
-	PreSHA  string       `json:"pre_sha"`
-	PostSHA string       `json:"post_sha"`
-	PreBlob string       `json:"pre_blob,omitempty"`
-	Pre     []byte       `json:"-"`
-	Post    []byte       `json:"-"`
-	PreMode *fs.FileMode `json:"-"`
+	Path         string      `json:"path"`
+	PreSHA       string      `json:"pre_sha"`
+	PostSHA      string      `json:"post_sha"`
+	PreBlob      string      `json:"pre_blob,omitempty"`
+	PreMode      fs.FileMode `json:"-"`
+	PreModeKnown bool        `json:"-"`
+	Pre          []byte      `json:"-"`
+	Post         []byte      `json:"-"`
 }
 
 type Plan struct {

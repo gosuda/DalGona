@@ -29,7 +29,16 @@ type Attachment struct {
 	Name string
 	Text string
 	URL  string
+	lost imageRef
 }
+
+type imageRef struct {
+	blob  string
+	media string
+	size  int64
+}
+
+func (a Attachment) Missing() bool { return a.Kind == AttachmentImage && a.URL == "" }
 
 type Draft struct {
 	Text        string
@@ -59,6 +68,15 @@ type Notice struct {
 }
 
 func (d Draft) empty() bool { return d.Text == "" && len(d.Attachments) == 0 }
+
+func (d Draft) missingImage() string {
+	for _, a := range d.Attachments {
+		if a.Missing() {
+			return a.Name
+		}
+	}
+	return ""
+}
 
 func (d Draft) input() []rpc.InputItem {
 	items := make([]rpc.InputItem, 0, 1+len(d.Attachments))
@@ -122,6 +140,11 @@ func (m *machine) submit(key DraftKey, d Draft, mu *mutation) {
 	if !m.fresh(key, d) || d.empty() {
 		return
 	}
+	if name := d.missingImage(); name != "" {
+		m.keep(key, d)
+		m.notify(Notice{Endpoint: key.Endpoint, Thread: key.Thread, Text: messages.EndpointDraftImageBlocked(name)})
+		return
+	}
 	if m.admit(m.endpoint(key.Endpoint), mu) {
 		m.consume(key, d)
 		return
@@ -141,6 +164,11 @@ func (m *machine) enqueue(key DraftKey, d Draft) {
 	if !m.fresh(key, d) || d.empty() {
 		return
 	}
+	if name := d.missingImage(); name != "" {
+		m.keep(key, d)
+		m.notify(Notice{Endpoint: key.Endpoint, Thread: key.Thread, Text: messages.EndpointDraftImageBlocked(name)})
+		return
+	}
 	queue := m.queues[key]
 	used := d.textBytes()
 	for _, f := range queue {
@@ -153,9 +181,6 @@ func (m *machine) enqueue(key DraftKey, d Draft) {
 	}
 	m.queues[key] = append(queue, FollowUp{ID: m.next(), Text: d.Text, Attachments: d.Attachments})
 	m.consume(key, d)
-	if ep, ts := m.thread(key.thread()); ts != nil {
-		m.progress(ep, ts)
-	}
 }
 
 func (m *machine) holdFollowUps(thread ThreadKey) {
@@ -176,15 +201,39 @@ func (m *machine) busy(key ThreadKey) bool {
 	return slices.ContainsFunc(m.mutations, func(mu *mutation) bool { return mu.key.thread() == key })
 }
 
+func (m *machine) hasFollowUps(thread ThreadKey) bool {
+	for key, queue := range m.queues {
+		if key.thread() == thread && len(queue) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *machine) progressRecorded(ep *endpointState, ts *threadState) bool {
+	if !ts.turns.seen || ts.turns.active != "" || ts.awaitingInitialPage || !ep.seq.passed(ts.cut.cut) || !m.ready(ep, ts) {
+		return false
+	}
+	advance := ts.turns.advance
+	ts.turns = turnLedger{}
+	if advance == 0 {
+		m.holdFollowUps(ts.key)
+		return true
+	}
+	m.progress(ep, ts)
+	return true
+}
+
 func (m *machine) progress(ep *endpointState, ts *threadState) {
 	if ts.awaitingInitialPage || !m.ready(ep, ts) {
 		return
 	}
 	keys := slices.SortedFunc(maps.Keys(m.queues), func(a, b DraftKey) int { return cmp.Compare(a.Window, b.Window) })
-	at := slices.IndexFunc(keys, func(k DraftKey) bool { return k.thread() == ts.key && len(m.queues[k]) > 0 && !m.heldQueues[k] })
+	at := slices.IndexFunc(keys, func(k DraftKey) bool { return k.thread() == ts.key && len(m.queues[k]) > 0 })
 	if at < 0 {
 		return
 	}
+	delete(m.heldQueues, keys[at])
 	m.sendFollowUpFrom(ep, keys[at])
 }
 
@@ -208,7 +257,7 @@ func (m *machine) ready(ep *endpointState, ts *threadState) bool {
 	if ts.proj != nil && ts.proj.finished(ts.starting) {
 		ts.starting = ""
 	}
-	return ep.live && ts.proj != nil && ts.proj.activeTurn == "" && ts.starting == "" && !m.busy(ts.key)
+	return ep.live && ts.proj != nil && ts.proj.activeTurn == "" && ts.starting == "" && ts.current() && !m.busy(ts.key)
 }
 
 func (m *machine) dropFollowUp(key DraftKey, id uint64) {

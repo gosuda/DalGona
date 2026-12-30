@@ -182,7 +182,7 @@ func scanHostFlags(args []string) config.Flags {
 }
 
 func isSubcommand(args []string) bool {
-	return len(args) == 0 || slices.Contains([]string{"login", "logout", "models", "export", "run"}, args[0])
+	return len(args) == 0 || slices.Contains([]string{"login", "logout", "models", "export", "blame", "run"}, args[0])
 }
 
 func stopScanningFlags(arg string) bool {

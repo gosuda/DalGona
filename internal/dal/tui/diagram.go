@@ -203,6 +203,7 @@ type figureSpec struct {
 	itemID     string
 	generation string
 	blockID    string
+	runStart   *int
 	kind       string
 	lang       string
 	source     string
@@ -224,6 +225,7 @@ type figureReadParams struct {
 	Generation      string       `json:"generation"`
 	DialectRevision int          `json:"dialectRevision"`
 	Block           string       `json:"block"`
+	RunStart        *int         `json:"runStart,omitzero"`
 	Kind            string       `json:"kind"`
 	Inputs          figureInputs `json:"inputs"`
 }
@@ -298,7 +300,7 @@ func (m *model) fetchFigureCmd(spec figureSpec, key string, kittyID uint32) tea.
 	dark := palette == themeNight || palette == themeSoftNight
 	params := figureReadParams{
 		ThreadID: spec.threadID, ItemID: spec.itemID, Generation: spec.generation,
-		DialectRevision: marksani.DialectRevision, Block: spec.blockID, Kind: spec.kind,
+		DialectRevision: marksani.DialectRevision, Block: spec.blockID, RunStart: spec.runStart, Kind: spec.kind,
 		Inputs: figureInputs{
 			Dark: dark, Palette: string(palette), Scale: 1,
 			MaxCols: maxCols, MaxRows: maxRows, Display: spec.display,

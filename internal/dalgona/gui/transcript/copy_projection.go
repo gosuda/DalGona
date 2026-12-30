@@ -22,10 +22,15 @@ type selectionProjection struct {
 }
 
 func (t *Transcript) captureOrdinaryRow(p *pane, r *row, span spillBounds) (logicalField, error) {
-	if completeSelectionRow(r) {
-		return t.completeSelectionText(p, r, span)
+	typed := false
+	if r.doc != nil {
+		_, typed = r.doc.Typed()
 	}
-	if r.synth != synthNone || toolKind(r.entry.Kind) && !rowExpanded(p, r) {
+	if completeUntypedSelectionRow(r, typed) {
+		text, err := selectionText(r.doc, span)
+		return logicalField{inline: text}, err
+	}
+	if useSheetProjection(p, r) {
 		s := t.sheetFor(p, r)
 		text, err := projectSelection(r.id, s, span)
 		return logicalField{inline: text}, err
@@ -34,34 +39,18 @@ func (t *Transcript) captureOrdinaryRow(p *pane, r *row, span spillBounds) (logi
 	if err != nil {
 		return logicalField{}, err
 	}
-	if field, ok := selection.literal(); ok {
+	if field, ok := selection.literal(); ok && !typed {
 		return r.captureLiteral(field, span, selection)
 	}
 	return logicalField{projection: &selection}, nil
 }
 
-func (t *Transcript) completeSelectionText(p *pane, r *row, span spillBounds) (logicalField, error) {
-	if text, ok, err := t.pagedSelectionText(p, r, span); ok {
-		return logicalField{inline: text}, err
-	}
-	text, err := selectionText(r.doc, span)
-	return logicalField{inline: text}, err
+func completeUntypedSelectionRow(r *row, typed bool) bool {
+	return completeSelectionRow(r) && !typed
 }
 
-func (t *Transcript) pagedSelectionText(p *pane, r *row, span spillBounds) (string, bool, error) {
-	if _, typed := r.doc.Typed(); !typed {
-		return "", false, nil
-	}
-	idx, ok := p.scope.Index(r.id)
-	if !ok {
-		return "", false, nil
-	}
-	ref := p.scope.Ref(idx)
-	if ref.Length > document.MaxCopyBytes {
-		return "", false, nil
-	}
-	text, err := pagedDocText(context.Background(), t.pagerFor(r.entry.Thread), ref, span)
-	return text, true, err
+func useSheetProjection(p *pane, r *row) bool {
+	return r.synth != synthNone || toolKind(r.entry.Kind) && !rowExpanded(p, r)
 }
 
 func (r *row) captureLiteral(f logicalField, span spillBounds, selection selectionProjection) (logicalField, error) {

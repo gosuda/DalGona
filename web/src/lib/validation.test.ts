@@ -1052,6 +1052,7 @@ describe("humane panel response parsers", () => {
 
 		const usage = parseUsageReadResponse({
 			reservePct: 75,
+			incomplete: true,
 			totalCostUsd: "2.10",
 			threadCostUsd: "0.50",
 			models: [
@@ -1077,6 +1078,7 @@ describe("humane panel response parsers", () => {
 			],
 		});
 		expect(usage.quotas[0]?.account).toBe("acct-1");
+		expect(usage.incomplete).toBe(true);
 
 		const flow = parseFlowQueryResponse({
 			symbols: ["Run"],
@@ -1117,8 +1119,7 @@ describe("humane panel response parsers", () => {
 					{
 						path: "a.go",
 						restoredSha: "deadbeef",
-						restoredMode: "0600",
-						modeFallback: true,
+						defaultMode: true,
 					},
 				],
 			}),
@@ -1128,8 +1129,7 @@ describe("humane panel response parsers", () => {
 				{
 					path: "a.go",
 					restoredSha: "deadbeef",
-					restoredMode: "0600",
-					modeFallback: true,
+					defaultMode: true,
 				},
 			],
 		});

@@ -56,11 +56,11 @@ func TestUndoFilesRefusesPreviouslyApprovedEditAfterSandboxTightens(t *testing.T
 
 func requireUnsafeUndo(t *testing.T, thread *Thread, path string) {
 	t.Helper()
-	if _, err := thread.PreviewUndoFiles(t.Context()); !errors.Is(err, ErrUndoUnsafePath) || !strings.Contains(err.Error(), path) {
-		t.Errorf("preview: expected refusal naming %s, got %v", path, err)
-	}
-	if _, err := thread.UndoFiles(t.Context(), "turn"); !errors.Is(err, ErrUndoUnsafePath) || !strings.Contains(err.Error(), path) {
-		t.Errorf("apply: expected refusal naming %s, got %v", path, err)
+	for _, dry := range []bool{true, false} {
+		_, err := thread.UndoFiles(t.Context(), "turn", dry)
+		if !errors.Is(err, ErrUndoUnsafePath) || !strings.Contains(err.Error(), path) {
+			t.Errorf("dry=%t: expected refusal naming %s, got %v", dry, path, err)
+		}
 	}
 }
 
@@ -84,7 +84,7 @@ func TestUndoFilesRestoresEditUnderMaskedWritableGrant(t *testing.T) {
 	if err = thread.Append(t.Context(), event.SandboxRootGranted{RequestID: "grant", Root: masked, Reason: "approved"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = thread.UndoFiles(t.Context(), "turn"); err != nil {
+	if _, err = thread.UndoFiles(t.Context(), "turn", false); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(path)

@@ -51,13 +51,15 @@ type (
 		Model  string `json:"model,omitzero"`
 	}
 	UndoFilesParams struct {
-		ThreadID string `json:"threadId"`
-		DryRun   bool   `json:"dryRun,omitzero"`
-		TurnID   string `json:"turnId,omitzero"`
+		ThreadID       string `json:"threadId"`
+		ExpectedTurnID string `json:"expectedTurnId,omitzero"`
+		TurnID         string `json:"turnId,omitzero"`
+		DryRun         bool   `json:"dryRun,omitzero"`
 	}
 	UndoFileEntry struct {
 		Path         string `json:"path"`
 		RestoredSHA  string `json:"restoredSha"`
+		DefaultMode  bool   `json:"defaultMode,omitzero"`
 		Mode         string `json:"mode,omitzero"`
 		RestoredMode string `json:"restoredMode,omitzero"`
 		ModeFallback bool   `json:"modeFallback,omitzero"`
@@ -188,8 +190,9 @@ func (p UndoFilesParams) MarshalJSONTo(enc *jsontext.Encoder) error { return mar
 func (p UndoFilesParams) Encode(o *Writer) {
 	o.Open()
 	o.Str("threadId", p.ThreadID)
-	encodeOptBool(o, "dryRun", p.DryRun)
+	o.OptStr("expectedTurnId", p.ExpectedTurnID)
 	o.OptStr("turnId", p.TurnID)
+	encodeOptBool(o, "dryRun", p.DryRun)
 	o.Close()
 }
 
@@ -199,6 +202,7 @@ func (e UndoFileEntry) Encode(o *Writer) {
 	o.Open()
 	o.Str("path", e.Path)
 	o.Str("restoredSha", e.RestoredSHA)
+	encodeOptBool(o, "defaultMode", e.DefaultMode)
 	o.OptStr("mode", e.Mode)
 	o.OptStr("restoredMode", e.RestoredMode)
 	encodeOptBool(o, "modeFallback", e.ModeFallback)

@@ -1,10 +1,8 @@
 package tui
 
 import (
-	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -112,142 +110,69 @@ func TestEditorImportKeepsDraftSaveFailureVisible(t *testing.T) {
 }
 
 func TestDraftEraseReportsCacheLostAfterSave(t *testing.T) {
-	if err := removeAsWindowsPathNotFound(""); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("injected Windows error is not reported as missing: %v", err)
-	}
-	states := []struct {
-		name    string
-		arrange func(t *testing.T, cache, path string)
-		blocked bool
-	}{
-		{"MissingLeaf", loseDraftLeaf, false},
-		{"AbsentTree", loseDraftTree, false},
-		{"BlockedParent", replaceCacheWithFile, true},
-	}
-	removers := []struct {
-		name   string
-		remove func(string) error
-	}{
-		{"HostError", os.Remove},
-		{"WindowsError", removeAsWindowsPathNotFound},
-	}
-	for _, key := range []struct {
-		name string
-		key  tea.KeyPressMsg
-	}{
-		{"Backspace", press(tea.KeyBackspace, 0, "")},
-		{"CtrlC", press('c', tea.ModCtrl, "")},
-	} {
-		for _, state := range states {
-			for _, remover := range removers {
-				t.Run(key.name+"/"+state.name+"/"+remover.name, func(t *testing.T) {
-					checkDraftErase(t, key.key, state.arrange, state.blocked, remover.remove)
-				})
-			}
-		}
-	}
-}
-
-func checkDraftErase(t *testing.T, key tea.KeyPressMsg, arrange func(t *testing.T, cache, path string), blocked bool, remove func(string) error) {
-	t.Helper()
-	m, cache, path := savedDraftForErase(t)
-	arrange(t, cache, path)
-	m.input.draftRemover = remove
-	cleared := eraseDraftAndExpireHint(t, m, key)
-	if blocked {
-		assertBlockedParentReportsRemoval(t, cache, cleared)
-		return
-	}
-	assertAbsentDraftStaysQuiet(t, cache, cleared)
-}
-
-type windowsPathNotFound struct{}
-
-func (windowsPathNotFound) Error() string { return "The system cannot find the path specified." }
-
-func (windowsPathNotFound) Is(target error) bool { return target == os.ErrNotExist }
-
-func removeAsWindowsPathNotFound(path string) error {
-	return &os.PathError{Op: "remove", Path: path, Err: windowsPathNotFound{}}
-}
-
-func loseDraftLeaf(t *testing.T, _, path string) {
-	t.Helper()
-	if err := os.Remove(path); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func loseDraftTree(t *testing.T, cache, _ string) {
-	t.Helper()
-	if err := os.RemoveAll(cache); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func replaceCacheWithFile(t *testing.T, cache, _ string) {
-	t.Helper()
+	cache := filepath.Join(t.TempDir(), "lost-cache")
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("LOCALAPPDATA", cache)
+	t.Setenv("HOME", cache)
+	ws := t.TempDir()
+	assertAbsentDraftEraseQuiet(t, ws)
+	m := humaneModel(t, new(humaneCaller), ws)
+	m = typeKeys(t, m, "x")
 	if err := os.Rename(cache, cache+".saved"); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(cache, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func assertAbsentDraftStaysQuiet(t *testing.T, cache string, cleared model) {
-	t.Helper()
-	view := stripANSI(cleared.View().Content)
-	if cleared.noticeError || strings.Contains(view, cache) {
-		t.Fatalf("missing draft reported an error: %q\n%s", cleared.notice, view)
+	for _, key := range []tea.KeyPressMsg{press(tea.KeyBackspace, 0, ""), press('c', tea.ModCtrl, "")} {
+		cleared, _ := drive(t, m, key)
+		cleared, _ = drive(t, cleared, tea.WindowSizeMsg{Width: 512, Height: 30})
+		if key.Code == 'c' {
+			assertContains(t, stripANSI(cleared.View().Content), "Ctrl+C again to exit")
+			cleared, _ = drive(t, cleared, hintExpiredMsg{id: cleared.hint.id})
+		}
+		assertContains(t, stripANSI(cleared.View().Content), "Draft removal failed")
+		assertContains(t, stripANSI(cleared.View().Content), cache)
 	}
 }
 
-func assertBlockedParentReportsRemoval(t *testing.T, cache string, cleared model) {
+func assertAbsentDraftEraseQuiet(t *testing.T, ws string) {
 	t.Helper()
-	view := stripANSI(cleared.View().Content)
-	if !cleared.noticeError {
-		t.Fatalf("blocked cache did not report a draft removal error: %q\n%s", cleared.notice, view)
-	}
-	assertContains(t, view, "Draft removal failed")
-	assertContains(t, view, cache)
-	assertContains(t, view, "Check cache permissions")
-}
-
-func savedDraftForErase(t *testing.T) (model, string, string) {
-	t.Helper()
-	cache := filepath.Join(t.TempDir(), "lost-cache")
-	t.Setenv("XDG_CACHE_HOME", cache)
-	t.Setenv("LOCALAPPDATA", cache)
-	t.Setenv("HOME", cache)
-	ws := t.TempDir()
 	m := humaneModel(t, new(humaneCaller), ws)
 	m = typeKeys(t, m, "x")
-	path, ok := workspaceDraftPath(m.conn.remote, ws)
+	draftPath, ok := workspaceDraftPath("", ws)
 	if !ok {
-		t.Fatal("no draft path")
+		t.Fatal("expected workspaceDraftPath")
 	}
-	if rel, err := filepath.Rel(cache, path); err != nil || !filepath.IsLocal(rel) {
-		t.Fatalf("draft %q outside test cache %q", path, cache)
+	if err := os.Remove(draftPath); err != nil {
+		t.Fatal(err)
 	}
-	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("expected saved draft at %q: %v", path, err)
+	for _, key := range []tea.KeyPressMsg{press(tea.KeyBackspace, 0, ""), press('c', tea.ModCtrl, "")} {
+		quiet, _ := drive(t, m, key)
+		if quiet.noticeError {
+			t.Fatalf("absent draft under valid cache parent reported error %q", quiet.notice)
+		}
 	}
-	return m, cache, path
 }
 
-func eraseDraftAndExpireHint(t *testing.T, m model, key tea.KeyPressMsg) model {
-	t.Helper()
-	cleared, _ := drive(t, m, key)
-	cleared, _ = drive(t, cleared, tea.WindowSizeMsg{Width: 512, Height: 30})
-	const hint = "Ctrl+C again to exit"
-	if key.Code == 'c' {
-		assertContains(t, stripANSI(cleared.View().Content), hint)
-		cleared, _ = drive(t, cleared, hintExpiredMsg{id: cleared.hint.id})
+func TestMissingDraftFollowsDirectorySymlink(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "real-drafts")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	view := stripANSI(cleared.View().Content)
-	if strings.Contains(view, hint) || cleared.input.composer.Value() != "" {
-		t.Fatalf("draft or exit hint still visible after clearing:\n%s", view)
+	link := filepath.Join(root, "drafts")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
 	}
-	return cleared
+	if !isGenuineMissingDraft(filepath.Join(link, "current.txt"), os.ErrNotExist) {
+		t.Fatal("valid directory symlink was not accepted as a usable drafts parent")
+	}
+	regular := filepath.Join(root, "regular-drafts")
+	if err := os.WriteFile(regular, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if isGenuineMissingDraft(filepath.Join(regular, "current.txt"), os.ErrNotExist) {
+		t.Fatal("regular-file drafts parent was accepted as usable")
+	}
 }

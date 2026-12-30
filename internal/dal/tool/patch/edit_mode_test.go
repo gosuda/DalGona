@@ -20,8 +20,8 @@ func (c committedMode) run(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := planFor(t, env, `{"changes":[{"path":"run.sh","old":"before","new":"after"}]}`)
-	if recorded := plan.Files[0].PreMode; recorded == nil || *recorded != c.planned {
-		t.Fatalf("recorded mode = %v, want %v", recorded, c.planned)
+	if change := plan.Files[0]; !change.PreModeKnown || change.PreMode != c.planned {
+		t.Fatalf("recorded mode = %v (known %v), want %v", change.PreMode, change.PreModeKnown, c.planned)
 	}
 	if err := os.Chmod(path, c.committed); err != nil {
 		t.Fatal(err)
@@ -72,8 +72,8 @@ func TestMagicPlanRecordsSpecialBits(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer plan.Discard()
-	if recorded := plan.Files[0].PreMode; recorded == nil || *recorded != mode {
-		t.Fatalf("recorded mode = %v, want %v", recorded, mode)
+	if change := plan.Files[0]; !change.PreModeKnown || change.PreMode != mode {
+		t.Fatalf("recorded mode = %v (known %v), want %v", change.PreMode, change.PreModeKnown, mode)
 	}
 }
 

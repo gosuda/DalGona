@@ -3,6 +3,7 @@
 package transcript
 
 import (
+	"context"
 	"image"
 	"image/color"
 	"io"
@@ -268,12 +269,14 @@ func userCopySource(r *row) string {
 }
 
 func (t *Transcript) saveMarkdownRow(gtx layout.Context, r *row) {
-	t.exportMarkdown(gtx, r, func(write func(io.Writer) error) {
+	t.exportMarkdown(gtx, r, func(write func(context.Context, io.Writer) error) {
 		release, ok := t.leaseExportSource(r.doc)
 		if !ok {
 			t.notice = "Export failed: the complete Markdown source could not be held."
 			return
 		}
-		t.beginSave(saveRequest{title: "Markdown", filename: "document.md", write: plain(write), release: release})
+		t.beginSave(saveRequest{title: "Markdown", filename: "document.md", write: func(ctx context.Context, w io.Writer, _ int) error {
+			return write(ctx, w)
+		}, release: release})
 	})
 }

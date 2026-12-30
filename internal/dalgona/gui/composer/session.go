@@ -17,16 +17,20 @@ const (
 )
 
 type interruptGuard struct {
-	turn  string
 	until time.Time
+	turn  string
 }
 
-func (g *interruptGuard) escape(now time.Time, rateLimited bool) bool {
-	if rateLimited || now.Before(g.until) {
-		g.until = time.Time{}
+func (g *interruptGuard) escape(now time.Time, turn string, rateLimited bool) bool {
+	if turn == "" {
+		*g = interruptGuard{}
+		return false
+	}
+	if rateLimited || (g.turn == turn && now.Before(g.until)) {
+		*g = interruptGuard{}
 		return true
 	}
-	g.until = now.Add(interruptWindow)
+	*g = interruptGuard{until: now.Add(interruptWindow), turn: turn}
 	return false
 }
 

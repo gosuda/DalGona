@@ -29,4 +29,5 @@ export interface RowProps {
 	readonly onInspectFlow?:
 		| ((symbol?: string, path?: string) => void)
 		| undefined;
+	readonly onInspectBlame?: ((path: string) => void) | undefined;
 }
