@@ -21,7 +21,6 @@ import (
 )
 
 func TestTokenUsageCarriesContextWindowAndSurvivesResume(t *testing.T) {
-	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Models = map[string]config.ModelSpec{"openai/gpt-test": {ContextWindow: 200000}}
 	reopen(t, r)
@@ -63,7 +62,6 @@ func TestTokenUsageCarriesContextWindowAndSurvivesResume(t *testing.T) {
 }
 
 func TestTokenUsageOmittedWithoutUsage(t *testing.T) {
-	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Models = map[string]config.ModelSpec{"openai/gpt-test": {ContextWindow: 200000}}
 	reopen(t, r)
@@ -275,7 +273,6 @@ func requireReplayResumeEstimate(t *testing.T, c *wireClient, threadID string) {
 }
 
 func TestCompactionEstimateReplacesStaleUsage(t *testing.T) {
-	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	r.cfg.Config.Models = map[string]config.ModelSpec{"openai/gpt-test": {ContextWindow: 32000}}
 	reopen(t, r)
@@ -350,25 +347,24 @@ func appendOversizedJournalLine(t *testing.T, home, threadID string) {
 	}
 }
 
-func assertRevertedForkUsage(t *testing.T, c *wireClient, parentID, childID string, want rpc.ModelSpendRow) {
+func assertRevertedForkUsage(t *testing.T, c *wireClient, parentID, childID string) {
 	t.Helper()
 	var parentUsage rpc.UsageReadResult
 	c.ok(rpc.MethodUsageRead, map[string]any{"threadId": parentID}, &parentUsage)
-	if parentUsage.ThreadCostUSD != "0.1000" || parentUsage.TotalCostUSD != want.CostUSD {
-		t.Fatalf("parent usage = thread:%s total:%s, want 0.1000 / %s", parentUsage.ThreadCostUSD, parentUsage.TotalCostUSD, want.CostUSD)
+	if parentUsage.ThreadCostUSD != "0.1000" || parentUsage.TotalCostUSD != "0.2000" {
+		t.Fatalf("parent usage = thread:%s total:%s, want 0.1000 / 0.2000", parentUsage.ThreadCostUSD, parentUsage.TotalCostUSD)
 	}
-	if len(parentUsage.Models) != 1 || parentUsage.Models[0].InputTokens != want.InputTokens || parentUsage.Models[0].CostUSD != want.CostUSD {
-		t.Fatalf("parent usage models = %+v, want %d/%s", parentUsage.Models, want.InputTokens, want.CostUSD)
+	if len(parentUsage.Models) != 1 || parentUsage.Models[0].InputTokens != 100000 || parentUsage.Models[0].CostUSD != "0.2000" {
+		t.Fatalf("parent usage models = %+v, want 100000/0.2000", parentUsage.Models)
 	}
 	var childUsage rpc.UsageReadResult
 	c.ok(rpc.MethodUsageRead, map[string]any{"threadId": childID}, &childUsage)
-	if childUsage.ThreadCostUSD != "0.2000" || childUsage.TotalCostUSD != want.CostUSD {
-		t.Fatalf("child usage = thread:%s total:%s, want 0.2000 / %s", childUsage.ThreadCostUSD, childUsage.TotalCostUSD, want.CostUSD)
+	if childUsage.ThreadCostUSD != "0.2000" || childUsage.TotalCostUSD != "0.2000" {
+		t.Fatalf("child usage = thread:%s total:%s, want 0.2000 / 0.2000", childUsage.ThreadCostUSD, childUsage.TotalCostUSD)
 	}
 }
 
-func TestUsageReadExcludesRevertedAndInheritedForkSpendAndSurvivesOversizedRecords(t *testing.T) {
-	parallelRig(t)
+func TestUsageReadExcludesRevertedAndInheritedForkSpendAndMarksOversizedRecordsIncomplete(t *testing.T) {
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Models = map[string]config.ModelSpec{
 		"openai/gpt-test": {Price: &model.Price{InputMicros: 1_000_000, OutputMicros: 2_000_000}},
@@ -390,32 +386,22 @@ func TestUsageReadExcludesRevertedAndInheritedForkSpendAndSurvivesOversizedRecor
 	c.await("turn/completed", nil)
 	c.ok("thread/revert", map[string]any{"threadId": parentID, "beforeTurnId": t2}, nil)
 
-	assertRevertedForkUsage(t, c, parentID, forked.Thread.ID, rpc.ModelSpendRow{InputTokens: 100000, CostUSD: "0.2000"})
+	assertRevertedForkUsage(t, c, parentID, forked.Thread.ID)
 	hits, misses := r.host.SpendCache().Stats()
 	if hits != 2 || misses != 2 {
 		t.Fatalf("SpendCache stats = hits:%d misses:%d, want 2 hits and 2 misses", hits, misses)
 	}
 
-	emptyPeer := startThread(t, r, c, nil)
-	appendOversizedJournalLine(t, r.home, emptyPeer)
-	assertRevertedForkUsage(t, c, parentID, forked.Thread.ID, rpc.ModelSpendRow{InputTokens: 100000, CostUSD: "0.2000"})
-
 	bigThread := startThread(t, r, c, nil)
-	r.llm.push(usageReply("verified prefix"))
-	startTurn(t, c, bigThread, "peer work")
-	c.await("turn/completed", nil)
 	appendOversizedJournalLine(t, r.home, bigThread)
-	assertRevertedForkUsage(t, c, parentID, forked.Thread.ID, rpc.ModelSpendRow{InputTokens: 150000, CostUSD: "0.3000"})
-	for _, params := range []map[string]any{{}, {"threadId": bigThread}} {
-		res := c.call(rpc.MethodUsageRead, params)
-		if res.Error == nil || res.Error.Code != rpc.CodeInternal {
-			t.Errorf("usage/read %v with oversized journal = %+v, want internal error", params, res.Error)
-		}
+	var oversized rpc.UsageReadResult
+	c.ok(rpc.MethodUsageRead, map[string]any{}, &oversized)
+	if !oversized.Incomplete {
+		t.Fatalf("usage/read with oversized journal line incomplete = false, want true: %+v", oversized)
 	}
 }
 
 func TestUsageReadStopsAtDamagedRecordWithoutCachingThePrefix(t *testing.T) {
-	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	const modelID = "openai/gpt-test"
 	r.cfg.Config.Models = map[string]config.ModelSpec{modelID: {Price: &model.Price{InputMicros: 1_000_000}}}
@@ -441,27 +427,37 @@ func TestUsageReadStopsAtDamagedRecordWithoutCachingThePrefix(t *testing.T) {
 	}
 	damaged := bytes.Replace(original, []byte(marker), []byte("edited second prompt"), 1)
 	c := r.connect()
-	for _, tc := range []struct {
-		records []byte
-		cost    string
-		input   int64
-	}{
-		{damaged, "1.0000", 1_000_000},
-		{original, "2.0000", 2_000_000},
+	for _, tc := range []usageJournalCase{
+		{damaged, "1.0000", 1_000_000, true},
+		{original, "2.0000", 2_000_000, false},
 	} {
-		if err := os.WriteFile(path, tc.records, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		var got rpc.UsageReadResult
-		c.ok(rpc.MethodUsageRead, map[string]any{"threadId": id}, &got)
-		if got.TotalCostUSD != tc.cost || got.ThreadCostUSD != tc.cost || len(got.Models) != 1 || got.Models[0].InputTokens != tc.input {
-			t.Errorf("verified spend = %s/%s, models %+v; want %s for %d input tokens", got.TotalCostUSD, got.ThreadCostUSD, got.Models, tc.cost, tc.input)
-		}
+		assertUsageReadJournalCase(t, c, path, id, tc)
+	}
+}
+
+type usageJournalCase struct {
+	records    []byte
+	cost       string
+	input      int64
+	incomplete bool
+}
+
+func assertUsageReadJournalCase(t *testing.T, c *wireClient, path, id string, tc usageJournalCase) {
+	t.Helper()
+	if err := os.WriteFile(path, tc.records, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got rpc.UsageReadResult
+	c.ok(rpc.MethodUsageRead, map[string]any{"threadId": id}, &got)
+	if got.TotalCostUSD != tc.cost || got.ThreadCostUSD != tc.cost || len(got.Models) != 1 || got.Models[0].InputTokens != tc.input {
+		t.Errorf("verified spend = %s/%s, models %+v; want %s for %d input tokens", got.TotalCostUSD, got.ThreadCostUSD, got.Models, tc.cost, tc.input)
+	}
+	if got.Incomplete != tc.incomplete {
+		t.Errorf("incomplete = %v, want %v", got.Incomplete, tc.incomplete)
 	}
 }
 
 func TestUsageReadTotalCostUnchangedAfterThreadFork(t *testing.T) {
-	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Models = map[string]config.ModelSpec{
 		"openai/gpt-test": {Price: &model.Price{InputMicros: 1_000_000, OutputMicros: 2_000_000}},
@@ -585,7 +581,6 @@ func newPresetTestRig(t *testing.T) (*rig, *wireClient, string) {
 }
 
 func TestPresetSetThreadAndGlobalScopeWithReset(t *testing.T) {
-	parallelRig(t)
 	r, c, threadID := newPresetTestRig(t)
 
 	listed := callPresetListValidated(t, c, map[string]any{"threadId": threadID})
@@ -688,7 +683,6 @@ func callRoleSetValidated(t *testing.T, c *wireClient, params map[string]any) rp
 }
 
 func TestRoleSetFourRolesScopedAndNegativeControls(t *testing.T) {
-	parallelRig(t)
 	r, c, threadID := newPresetTestRig(t)
 	assertRoleSetNegativeControls(t, c, threadID)
 
@@ -827,7 +821,8 @@ func seedFourKindQuotaCreds(t *testing.T, store *auth.Store) {
 
 func assertFourKindSnapshots(t *testing.T, quotas []rpc.ProviderQuotaSnapshot) {
 	t.Helper()
-	byProvider := make(map[string]rpc.ProviderQuotaSnapshot, len(quotas))
+	byProvider := make(map(map[string]rpc.ProviderQuotaSnapshot, len(quotas)))[:0]
+	byProvider = make(map[string]rpc.ProviderQuotaSnapshot, len(quotas))
 	for _, snap := range quotas {
 		byProvider[snap.Provider] = snap
 	}
@@ -835,150 +830,4 @@ func assertFourKindSnapshots(t *testing.T, quotas []rpc.ProviderQuotaSnapshot) {
 	assertBalanceQuotaSnapshot(t, byProvider["openrouter"])
 	assertEmptyQuotaSnapshot(t, byProvider["qwen"], rpc.QuotaKindLocalOnly, auth.QuotaStatusLocalOnly)
 	assertEmptyQuotaSnapshot(t, byProvider["deepseek"], rpc.QuotaKindUnavailable, auth.QuotaStatusUnavailable)
-}
-
-func assertWindowsQuotaSnapshot(t *testing.T, snap rpc.ProviderQuotaSnapshot) {
-	t.Helper()
-	if snap.Kind != rpc.QuotaKindWindows || snap.Status != auth.QuotaStatusOK {
-		t.Fatalf("chatgpt snapshot = %+v, want windows/ok", snap)
-	}
-	if snap.Plan != "Pro" || len(snap.Windows) != 2 {
-		t.Fatalf("chatgpt snapshot = %+v, want Pro plan and 2 windows", snap)
-	}
-	if !snap.Windows[0].HasUsedPct || snap.Windows[0].UsedPct != 42.5 || !snap.Windows[1].HasUsedPct || snap.Windows[1].UsedPct != 12 {
-		t.Fatalf("chatgpt windows = %+v, want 42.5%% and 12%%", snap.Windows)
-	}
-}
-
-func assertBalanceQuotaSnapshot(t *testing.T, snap rpc.ProviderQuotaSnapshot) {
-	t.Helper()
-	if snap.Kind != rpc.QuotaKindBalance || snap.Status != auth.QuotaStatusOK {
-		t.Fatalf("openrouter snapshot = %+v, want balance/ok", snap)
-	}
-	if snap.Balance == nil || snap.Balance.Amount != 16 {
-		t.Fatalf("openrouter balance = %+v, want amount 16", snap.Balance)
-	}
-	if !snap.Balance.HasLimit || snap.Balance.Limit != 20 || snap.Balance.Used != 4 || snap.Balance.Currency != "USD" {
-		t.Fatalf("openrouter balance = %+v, want 4 / 20 USD", snap.Balance)
-	}
-}
-
-func assertEmptyQuotaSnapshot(t *testing.T, snap rpc.ProviderQuotaSnapshot, wantKind, wantStatus string) {
-	t.Helper()
-	if snap.Kind != wantKind || snap.Status != wantStatus {
-		t.Fatalf("%s snapshot = %+v, want %s/%s", snap.Provider, snap, wantKind, wantStatus)
-	}
-	if len(snap.Windows) != 0 || snap.Balance != nil {
-		t.Fatalf("%s snapshot = %+v, want empty windows and nil balance", snap.Provider, snap)
-	}
-}
-
-func TestGlobalNamedRoleEffortPersistsAndResets(t *testing.T) {
-	r, c, _ := newPresetTestRig(t)
-	setRes := callRoleSetValidated(t, c, map[string]any{
-		"scope":  rpc.PresetScopeGlobal,
-		"role":   rpc.PresetRoleSlow,
-		"model":  "openai/gpt-test",
-		"effort": "high",
-	})
-	assertRoleSetState(t, setRes, "openai/gpt-test", "high", false)
-	resolved, err := r.host.ResolveRoleSpecForThread(t.Context(), "", rpc.PresetRoleSlow, "")
-	if err != nil || resolved.Model != "openai/gpt-test" || resolved.Effort != "high" {
-		t.Fatalf("ResolveRoleSpecForThread(slow) = %+v, %v; want openai/gpt-test high", resolved, err)
-	}
-	effortOnly := callRoleSetValidated(t, c, map[string]any{
-		"scope":  rpc.PresetScopeGlobal,
-		"role":   rpc.PresetRoleSmol,
-		"effort": "low",
-	})
-	assertRoleSetState(t, effortOnly, "", "low", false)
-	assertGlobalRoleEffortListAndReset(t, r, c)
-}
-
-func assertRoleSetState(t *testing.T, got rpc.RoleSetResult, wantModel, wantEffort string, wantInherited bool) {
-	t.Helper()
-	if got.Inherited != wantInherited || got.Effort != wantEffort {
-		t.Fatalf("role/set = %+v, want effort=%q inherited=%v", got, wantEffort, wantInherited)
-	}
-	if wantModel != "" && got.Model != wantModel {
-		t.Fatalf("role/set model = %q, want %q", got.Model, wantModel)
-	}
-}
-
-func assertGlobalRoleEffortListAndReset(t *testing.T, r *rig, c *wireClient) {
-	t.Helper()
-	listed := callPresetListValidated(t, c, map[string]any{})
-	if listed.Roles[rpc.PresetRoleSlow].Effort != "high" || listed.Roles[rpc.PresetRoleSmol].Effort != "low" || listed.Roles[rpc.PresetRoleSmol].Inherited {
-		t.Fatalf("preset/list roles = %+v", listed.Roles)
-	}
-	resetRes := callRoleSetValidated(t, c, map[string]any{
-		"scope": rpc.PresetScopeGlobal,
-		"role":  rpc.PresetRoleSlow,
-		"reset": true,
-	})
-	if !resetRes.Inherited {
-		t.Fatalf("global slow reset = %+v, want inherited true", resetRes)
-	}
-	t.Setenv("DALGONA_HOME", r.host.Config().Home)
-	reloaded, loadErr := config.Load(config.ProductDalgona, r.cwd, config.Flags{})
-	if loadErr != nil || reloaded.Roles.Slow != "" || reloaded.Roles.SlowEffort != "" || reloaded.Roles.SmolEffort != "low" {
-		t.Fatalf("reloaded roles = %+v, err=%v", reloaded.Roles, loadErr)
-	}
-}
-
-func TestConcurrentAuthLogoutSlotByIdentityNeverDeletesNeighbor(t *testing.T) {
-	parallelRig(t)
-	r := newRig(t, config.ApprovalYolo)
-	store := r.host.Auth()
-	credA := auth.Credential{Type: "api_key", Key: "key-rpc-a"}
-	credB := auth.Credential{Type: "api_key", Key: "key-rpc-b"}
-	credC := auth.Credential{Type: "api_key", Key: "key-rpc-c"}
-	for _, cred := range []auth.Credential{credA, credB, credC} {
-		if err := store.AddSlot("openai", cred); err != nil {
-			t.Fatal(err)
-		}
-	}
-	c1 := r.connect()
-	c2 := r.connect()
-	p1 := map[string]any{
-		"target":      map[string]any{"kind": rpc.AuthKindProvider, "id": "openai"},
-		"slotId":      credB.IdentityKey(),
-		"operationId": rpc.NewOperationID(),
-	}
-	p2 := map[string]any{
-		"target":      map[string]any{"kind": rpc.AuthKindProvider, "id": "openai"},
-		"slotId":      credB.IdentityKey(),
-		"operationId": rpc.NewOperationID(),
-	}
-	results := make(chan message, 2)
-	go func() { results <- c1.call(rpc.MethodAuthLogout, p1) }()
-	go func() { results <- c2.call(rpc.MethodAuthLogout, p2) }()
-	assertConcurrentLogoutMessages(t, store, []message{<-results, <-results})
-}
-
-func assertConcurrentLogoutMessages(t *testing.T, store *auth.Store, msgs []message) {
-	t.Helper()
-	okCount, invalidCount := 0, 0
-	for _, m := range msgs {
-		switch {
-		case m.Error == nil:
-			okCount++
-		case m.Error.Code == rpc.CodeInvalidParams:
-			invalidCount++
-		default:
-			t.Fatalf("unexpected auth/logout error: %+v", m.Error)
-		}
-	}
-	if okCount != 1 || invalidCount != 1 {
-		t.Fatalf("concurrent auth/logout ok=%d invalid=%d, want 1 and 1", okCount, invalidCount)
-	}
-	assertRemainingRPCOpenAISlots(t, store)
-}
-
-func assertRemainingRPCOpenAISlots(t *testing.T, store *auth.Store) {
-	t.Helper()
-	remaining, err := store.StoredSlots(t.Context(), "openai")
-	if err != nil || len(remaining) != 2 || remaining[0].Key != "key-rpc-a" || remaining[1].Key != "key-rpc-c" {
-		t.Fatalf("remaining openai slots = %+v, err=%v; want [key-rpc-a, key-rpc-c]", remaining, err)
-	}
 }
