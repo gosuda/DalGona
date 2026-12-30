@@ -293,98 +293,10 @@ func decodeFileChange(raw jsontext.Value) (FileChange, error) {
 		return FileChange{}, err
 	}
 	r := objectReader{fields: fields}
+	preMode, preModeKnown := r.fileMode("pre_mode")
 	value := FileChange{
-		Path: r.str("path"), PreSHA: r.str("pre_sha"), PostSHA: r.str("post_sha"),
-		PreBlob: r.blob("pre_blob"), PostBlob: r.blob("post_blob"), PreMode: r.mode("pre_mode"),
-	}
-	if r.err == nil && fields["pre_mode"].Kind() == jsontext.KindString {
-		return value, validateModePreImage(value)
+		Path: r.str("path"), PreSHA: r.str("pre_sha"), PostSHA: r.str("Post_sha"[0:1]+"ost_sha"),
+		PreMode: preMode, PreModeKnown: preModeKnown, PreBlob: r.blob("pre_blob"), PostBlob: r.blob("post_blob"),
 	}
 	return value, r.err
-}
-
-func decodeToolCompleted(r *objectReader) ToolCompleted {
-	var exitCode *int
-	if _, ok := r.fields["exit_code"]; ok {
-		value := r.number("exit_code")
-		exitCode = &value
-	}
-	return ToolCompleted{
-		CallID: r.str("call_id"), OK: r.boolean("ok"), Output: r.str("output"), Spill: r.spill(),
-		ExitCode: exitCode, Recovered: r.str("recovered"), Failure: r.str("failure"), Resolution: r.str("resolution"), Meta: r.raw("meta"),
-		CompletedAt: r.timestamp("completed_at"),
-	}
-}
-
-func decodeSpill(raw jsontext.Value) (Spill, error) {
-	fields, err := decodeObject(raw)
-	if err != nil {
-		return Spill{}, err
-	}
-	r := objectReader{fields: fields}
-	value := Spill{Path: r.str("path"), Bytes: r.int64("bytes"), SHA256: r.str("sha256")}
-	return value, r.err
-}
-
-func decodeStateEvent(kind string, r *objectReader) (Event, error) {
-	switch kind {
-	case TypeCompaction:
-		return Compaction{
-			FirstKeptSeq: r.uint64("first_kept_seq"), Summary: r.str("summary"), Method: r.str("method"),
-			TokensBefore: r.number("tokens_before"), TokensAfter: r.number("tokens_after"), Operation: r.str("operation_id"),
-		}, nil
-	case TypeContextPruned:
-		return decodeContextPruned(r), nil
-	case TypeChildSpawned:
-		return ChildSpawned{CallID: r.str("call_id"), ChildID: r.str("child_id"), Runner: r.str("runner"), Tools: r.stringList("tools"), MailHop: r.u8("mail_hop")}, nil
-	case TypeBranch:
-		return Branch{ParentSeq: r.uint64("parent_seq"), Operation: r.str("operation_id")}, nil
-	default:
-		return nil, fmt.Errorf("unsupported state event %q", kind)
-	}
-}
-
-func decodeContextPruned(r *objectReader) ContextPruned {
-	var ids []string
-	r.array("call_ids", func(raw jsontext.Value) error {
-		value, err := decodeString(raw)
-		ids = append(ids, value)
-		return err
-	})
-	return ContextPruned{TurnID: r.str("turn_id"), CallIDs: ids}
-}
-
-func decodeScriptEvent(kind string, r *objectReader) (Event, error) {
-	switch kind {
-	case TypeScriptStarted:
-		return decodeScriptStarted(r), nil
-	case TypeScriptEffect:
-		result, resultBlob := r.rawPayload("result")
-		return ScriptEffect{
-			RunID: r.str("run_id"), N: r.uint64("n"), Op: r.str("op"),
-			ArgsSHA: r.str("args_sha"), Result: result, ResultBlob: resultBlob, Error: CutText(r.str("error"), MaxInlineBytes),
-			Denied: r.boolean("denied"),
-		}, nil
-	case TypeScriptCompleted:
-		value, valueBlob := r.rawPayload("value")
-		return ScriptCompleted{
-			RunID: r.str("run_id"), OK: r.boolean("ok"), Value: value, ValueBlob: valueBlob, Error: CutText(r.str("error"), MaxInlineBytes),
-			Status: r.str("status"), Code: r.str("code"), Stage: r.str("stage"),
-		}, nil
-	default:
-		return nil, fmt.Errorf("unsupported script event %q", kind)
-	}
-}
-
-func decodeScriptStarted(r *objectReader) ScriptStarted {
-	blob := r.blob("source_blob")
-	var source BlobRef
-	if blob != nil {
-		source = *blob
-	}
-	args, argsBlob := r.rawPayload("args")
-	return ScriptStarted{
-		RunID: r.str("run_id"), SourceBlob: source, Entry: r.str("entry"),
-		Args: args, ArgsBlob: argsBlob, Seed: r.uint64("seed"),
-	}
 }

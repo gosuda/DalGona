@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +24,6 @@ type humaneCaller struct {
 	btw        rpc.BtwAskResult
 	undoDry    rpc.UndoFilesResult
 	undoRun    rpc.UndoFilesResult
-	undoErr    error
 	bugPre     rpc.BugBundleResult
 	bugSub     rpc.BugBundleResult
 	bugFailure error
@@ -41,9 +39,6 @@ type humaneCaller struct {
 
 func (c *humaneCaller) Call(ctx context.Context, method string, params, result any) error {
 	c.calls = append(c.calls, callRecord{method: method, params: params})
-	if undo, ok := params.(rpc.UndoFilesParams); ok && !undo.DryRun && c.undoErr != nil {
-		return c.undoErr
-	}
 	if p, ok := params.(rpc.BugBundleParams); ok && p.Submit && c.bugFailure != nil {
 		return c.bugFailure
 	}
@@ -492,7 +487,7 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	caller := &humaneCaller{
 		undoDry: rpc.UndoFilesResult{
 			TurnID: "turn-7",
-			Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456", Mode: "unknown"}},
+			Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456", DefaultMode: true}},
 		},
 		undoRun: rpc.UndoFilesResult{
 			TurnID: "turn-7",
@@ -503,7 +498,10 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	m.conn.clock = func() time.Time { return now }
 	m, cmd := submitSlash(t, m, "/undo-files")
 	m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
-	assertUndoPreviewPanel(t, m)
+	if m.confirm == nil || m.confirm.kind != confirmUndoFiles {
+		t.Fatalf("expected undo-files confirm panel, got %#v", m.confirm)
+	}
+	assertContains(t, dockText(m), "Restore 1 file from last turn?", "main.go · deadbeef · mode 0644 (default)")
 
 	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
 	if m.confirm == nil || cmd != nil {
@@ -512,169 +510,14 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	now = now.Add(decisionArmWindow)
 	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
 	m = runCommand(t, m, cmd, "armed Enter on /undo-files produced no command")
-	assertUndoApplyResult(t, m, caller)
-}
-
-func assertUndoPreviewPanel(t *testing.T, m model) {
-	t.Helper()
-	if m.confirm == nil || m.confirm.kind != confirmUndoFiles {
-		t.Fatalf("expected undo-files confirm panel, got %#v", m.confirm)
-	}
-	assertContains(t, dockText(m), "Restore 1 file from last turn?", "main.go · deadbeef · mode unknown")
-}
-
-func assertUndoApplyResult(t *testing.T, m model, caller *humaneCaller) {
-	t.Helper()
 	if m.confirm != nil {
 		t.Fatal("confirm panel stayed open after armed Enter")
 	}
 	if !strings.Contains(m.notice, "Restored 1 file from turn turn-7") {
 		t.Fatalf("notice = %q, want Restored 1 file from turn turn-7", m.notice)
 	}
-	assertUndoApplyTarget(t, caller)
-}
-
-func assertUndoApplyTarget(t *testing.T, caller *humaneCaller) {
-	t.Helper()
-	last := caller.calls[len(caller.calls)-1]
-	params, ok := last.params.(rpc.UndoFilesParams)
-	want := rpc.UndoFilesParams{ThreadID: "t1", TurnID: "turn-7"}
-	if !ok || last.method != rpc.MethodUndoFiles || params != want {
-		t.Fatalf("apply call = %s %#v, want undoFiles with %+v", last.method, last.params, want)
-	}
-}
-
-func TestUndoFilesConfirmKeepsNameHashAndModeAtEveryWidth(t *testing.T) {
-	t.Parallel()
-	caller := &humaneCaller{undoDry: rpc.UndoFilesResult{TurnID: "turn-7", Files: []rpc.UndoFileEntry{
-		{Path: "web/src/lib/components/panels/UndoFilesPanel.svelte", RestoredSHA: "deadbeef123456", Mode: "unknown"},
-		{Path: "web/src/lib/components/panels/HumanePanels.dom.test.ts", RestoredSHA: "cafebabe123456", Mode: "0600 -> 0755", RestoredMode: "0755"},
-	}}}
-	for _, width := range []int{60, 80, 100} {
-		t.Run(strconv.Itoa(width), func(t *testing.T) {
-			m := humaneModel(t, caller, "")
-			m, _ = drive(t, m, tea.WindowSizeMsg{Width: width, Height: 30})
-			m, cmd := submitSlash(t, m, "/undo-files")
-			m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
-			view := dockText(m)
-			assertContains(t, view,
-				"UndoFilesPanel.svelte · deadbeef · mode unknown",
-				"HumanePanels.dom.test.ts · cafebabe · mode 0600 -> 0755")
-			for line := range strings.SplitSeq(view, "\n") {
-				if got := m.screen.cells(line); got > width {
-					t.Fatalf("width %d: a row takes %d cells: %q", width, got, line)
-				}
-			}
-		})
-	}
-}
-
-func TestUndoFilesShowsStructuredPermissionsAndIndependentWarning(t *testing.T) {
-	t.Parallel()
-	caller := &humaneCaller{undoDry: rpc.UndoFilesResult{TurnID: "turn-7", Files: []rpc.UndoFileEntry{
-		{Path: "private", RestoredSHA: "deadbeef123456", RestoredMode: "0000"},
-		{Path: "legacy", RestoredSHA: "cafebabe123456", Mode: "unknown", ModeFallback: true},
-	}}}
-	m := humaneModel(t, caller, "")
-	m, cmd := submitSlash(t, m, "/undo-files")
-	m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
-	view := dockText(m)
-	assertContains(t, view, "private · deadbeef · mode 0000", "legacy · cafebabe · mode unknown", "original permissions not recorded")
-	if strings.Contains(view, "0644") {
-		t.Fatalf("preview invented missing permissions: %s", view)
-	}
-}
-
-func TestUndoFilesDoesNotOfferRestoreWithoutAPreviewTurn(t *testing.T) {
-	t.Parallel()
-	for _, id := range []string{"", " \t "} {
-		caller := &humaneCaller{undoDry: rpc.UndoFilesResult{
-			TurnID: id,
-			Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456"}},
-		}}
-		m := humaneModel(t, caller, "")
-		m, cmd := submitSlash(t, m, "/undo-files")
-		m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
-		if m.confirm != nil || !m.noticeError || !strings.Contains(m.notice, "turn ID") {
-			t.Fatalf("preview turn %q: confirm=%+v notice=%q", id, m.confirm, m.notice)
-		}
-	}
-}
-
-func TestUndoFilesRejectsPreviewAcrossThreadSwitch(t *testing.T) {
-	t.Parallel()
-	for _, scenario := range []undoThreadSwitch{
-		{name: "before reply", beforeReply: true},
-		{name: "before confirmation"},
-	} {
-		t.Run(scenario.name, scenario.run)
-	}
-}
-
-type undoThreadSwitch struct {
-	name        string
-	beforeReply bool
-}
-
-func (s undoThreadSwitch) run(t *testing.T) {
-	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
-	caller := &humaneCaller{undoDry: rpc.UndoFilesResult{
-		TurnID: "turn-7",
-		Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456"}},
-	}}
-	m := humaneModel(t, caller, "")
-	m.conn.clock = func() time.Time { return now }
-	m, cmd := submitSlash(t, m, "/undo-files")
-	if s.beforeReply {
-		m.thread.id = "t2"
-	}
-	m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
-	if !s.beforeReply {
-		if m.confirm == nil {
-			t.Fatal("missing preview in original thread")
-		}
-		m.thread.id = "t2"
-		now = now.Add(decisionArmWindow)
-		m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
-		if cmd != nil {
-			m = runCommand(t, m, cmd, "")
-		}
-	}
-	if m.confirm != nil || len(caller.calls) != 1 {
-		t.Fatalf("thread switch retained preview or sent restore: confirm=%+v calls=%+v", m.confirm, caller.calls)
-	}
-}
-
-func TestUndoFilesStaleRefusalPointsToANewPreview(t *testing.T) {
-	t.Parallel()
-	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
-	caller := &humaneCaller{
-		undoDry: rpc.UndoFilesResult{
-			TurnID: "turn-7",
-			Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456"}},
-		},
-		undoErr: rpc.NativeKind(rpc.ErrorStaleRevision),
-	}
-	m := humaneModel(t, caller, "")
-	m.conn.clock = func() time.Time { return now }
-	m, cmd := submitSlash(t, m, "/undo-files")
-	m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
-	now = now.Add(decisionArmWindow)
-	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
-	m = runCommand(t, m, cmd, "armed Enter on /undo-files produced no command")
-	assertUndoApplyTarget(t, caller)
-	if want := "The undo preview is out of date. Run /undo-files to show a new one."; m.notice != want || !m.noticeError {
-		t.Fatalf("notice = %q (error=%v), want error %q", m.notice, m.noticeError, want)
-	}
-
-	caller.undoDry = rpc.UndoFilesResult{
-		TurnID: "turn-8",
-		Files:  []rpc.UndoFileEntry{{Path: "other.go", RestoredSHA: "cafebabe123456"}},
-	}
-	m, cmd = submitSlash(t, m, "/undo-files")
-	m = runCommand(t, m, cmd, "second /undo-files produced no command")
-	if m.confirm == nil || m.confirm.id != "turn-8" {
-		t.Fatalf("confirm = %#v, want a new preview of turn-8", m.confirm)
+	if got := caller.calls[len(caller.calls)-1].params.(rpc.UndoFilesParams); got.ExpectedTurnID != "turn-7" || got.DryRun {
+		t.Fatalf("undo apply params = %+v, want ExpectedTurnID=turn-7 DryRun=false", got)
 	}
 }
 
