@@ -12,7 +12,6 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/config"
-	"github.com/gosuda/dalgona/internal/dal/fsutil"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 	asktool "github.com/gosuda/dalgona/internal/dal/tool/ask"
@@ -151,7 +150,12 @@ func (w *worker) recoverStarted(ctx context.Context, v view, state event.ToolSta
 	if err != nil {
 		return err
 	}
-	p := &prepared{call: event.ToolCall{ID: state.CallID, Name: state.Tool}, tool: item, class: item.Class(), args: args, execID: state.ExecID}
+	startSeq, startHash := startedOriginFromView(v, state.CallID)
+	p := &prepared{
+		call: event.ToolCall{ID: state.CallID, Name: state.Tool}, tool: item, class: item.Class(),
+		args: args, execID: state.ExecID, startSeq: startSeq, startHash: startHash,
+		files: startedFiles(v, state.CallID), invocation: state.Invocation,
+	}
 	p.verdict = verdict{allow: true, unsandboxed: w.settings.Approval == config.ApprovalYolo}
 	switch item.Class() {
 	case tool.ClassExec:
@@ -269,12 +273,24 @@ func (w *worker) recoverEdit(ctx context.Context, v view, p *prepared) error {
 	}
 	switch {
 	case matched.post:
-		_, err := w.t.appendEvents(context.WithoutCancel(ctx), event.ToolCompleted{CallID: p.call.ID, OK: true, Output: editReplayed, Recovered: recoveredReplay})
+		completed := event.ToolCompleted{CallID: p.call.ID, OK: true, Output: editReplayed, Recovered: recoveredReplay}
+		records := []event.Event{completed}
+		states := make([]tool.PathState, len(files))
+		for i, fc := range files {
+			states[i] = tool.PathState{Path: fc.Path, State: tool.PathAfter}
+		}
+		if editEv, ok := w.buildRecoveryEditEvent(recoveryReceiptInput{
+			view: v, callID: p.call.ID, toolName: p.call.Name, outcome: "complete",
+			commit: tool.CommitComplete, files: files, states: states,
+		}); ok {
+			records = []event.Event{editEv, completed}
+		}
+		_, err := w.t.appendEvents(context.WithoutCancel(ctx), records...)
 		return err
 	case matched.pre:
 		return w.replanEdit(ctx, p)
 	default:
-		return w.restoreEdit(ctx, p.call.ID, files, matched.current)
+		return w.restoreEdit(ctx, v, p, files, matched.current)
 	}
 }
 
@@ -312,6 +328,7 @@ func (w *worker) replanEdit(ctx context.Context, p *prepared) error {
 		return w.finishRecovered(ctx, p)
 	}
 	env := w.baseEnv(runner.Sandbox{Mode: runner.SandboxOff})
+	w.attachProvenanceEnv(&env, p)
 	plan, err := editor.Plan(ctx, p.toolCall(), env)
 	if err != nil {
 		return w.completeRecovered(ctx, p.call.ID, err.Error(), recoveredReplay)
@@ -331,110 +348,96 @@ func (w *worker) fileSHA(ctx context.Context, path string) (string, error) {
 	return snapshot.Digest(data), nil
 }
 
-type editRestore struct {
-	name    string
-	path    string
-	data    []byte
-	preMode *fs.FileMode
-	remove  bool
-}
-
-func (w *worker) restoreEdit(ctx context.Context, callID string, files []event.FileChange, current []string) error {
+func (w *worker) restoreEdit(ctx context.Context, v view, p *prepared, files []event.FileChange, current []string) error {
 	var changed []string
+	var targets []event.FileChange
 	for i, file := range files {
-		if current[i] != file.PreSHA {
-			changed = append(changed, file.Path)
-		}
-	}
-	restores, err := w.verifiedRestores(ctx, files, current)
-	if err != nil {
-		return err
-	}
-	for _, restore := range restores {
-		if writeErr := w.writeRestored(ctx, restore); writeErr != nil {
-			return writeErr
-		}
-	}
-	output := "interrupted: files changed during recovery: " + strings.Join(changed, ", ")
-	return w.completeRecovered(ctx, callID, output, recoveredStopped)
-}
-
-func (w *worker) verifiedRestores(ctx context.Context, files []event.FileChange, current []string) ([]editRestore, error) {
-	var restores []editRestore
-	for i, file := range files {
-		data, err := w.preImage(file)
-		if err != nil {
-			return nil, err
-		}
-		if current[i] == file.PreSHA || current[i] != file.PostSHA {
+		if current[i] == file.PreSHA {
 			continue
 		}
-		restore := editRestore{
-			name: file.Path, path: absPath(w.t.created.Cwd, file.Path), data: data,
-			preMode: file.PreMode, remove: file.PreSHA == "",
+		changed = append(changed, file.Path)
+		if current[i] != file.PostSHA {
+			continue
 		}
-		if !restore.remove {
-			if _, modeErr := w.recoveryMode(ctx, restore); modeErr != nil {
-				return nil, modeErr
-			}
-		}
-		restores = append(restores, restore)
+		targets = append(targets, file)
 	}
-	return restores, nil
+	restored := make([][]byte, len(targets))
+	for i, file := range targets {
+		data, err := w.preImage(file)
+		if err != nil {
+			return err
+		}
+		restored[i] = data
+	}
+	for i, file := range targets {
+		if err := w.writeRestored(ctx, file, restored[i]); err != nil {
+			return err
+		}
+	}
+	w.recordRestoredEditProvenance(ctx, v, p, files)
+	output := "interrupted: files changed during recovery: " + strings.Join(changed, ", ")
+	return w.completeRecovered(ctx, p.call.ID, output, recoveredStopped)
 }
 
-func (w *worker) preImage(file event.FileChange) ([]byte, error) {
-	if file.PreSHA == "" {
+func (w *worker) recordRestoredEditProvenance(ctx context.Context, v view, p *prepared, files []event.FileChange) {
+	states, serr := w.pathStates(ctx, files)
+	if serr != nil {
+		return
+	}
+	editEv, ok := w.buildRecoveryEditEvent(recoveryReceiptInput{
+		view: v, callID: p.call.ID, toolName: p.call.Name, outcome: "restored",
+		commit: tool.CommitRestored, files: files, states: states,
+	})
+	if ok {
+		_, _ = w.t.appendEvents(context.WithoutCancel(ctx), editEv)
+	}
+}
+
+func (w *worker) preImage(file event.FileChange) ([]byte, error) { //nolint:cyclop // blob, inline, masked, creation, and absent preimages are ordered recovery states
+	if file.PreSHA == "" && file.PreBlob == nil {
 		return nil, nil
 	}
-	if file.PreBlob == nil {
-		return nil, fmt.Errorf("agent: pre-image of %s is missing", file.Path)
+	if file.PreSHA == "" || file.PreBlob == nil {
+		return nil, fmt.Errorf("agent: missing pre-image reference for %s", file.Path)
 	}
 	data, err := w.t.host.journal.Blob(file.PreBlob.Blob)
 	if err != nil {
 		return nil, fmt.Errorf("agent: load pre-image of %s: %w", file.Path, err)
 	}
 	if int64(len(data)) != file.PreBlob.Bytes || snapshot.Digest(data) != file.PreBlob.Blob {
-		return nil, fmt.Errorf("agent: stored pre-image of %s does not match its blob reference", file.Path)
+		return nil, fmt.Errorf("agent: pre-image blob mismatch for %s", file.Path)
 	}
 	raw, err := w.t.host.unmaskStrict(string(data))
 	if err != nil {
-		return nil, fmt.Errorf("agent: restore %s: %w", file.Path, err)
+		return nil, fmt.Errorf("agent: restore pre-image placeholder for %s", file.Path)
 	}
-	restored := []byte(raw)
-	if snapshot.Digest(restored) != file.PreSHA {
-		return nil, fmt.Errorf("agent: pre-image of %s does not match its recorded digest", file.Path)
+	out := []byte(raw)
+	if snapshot.Digest(out) != file.PreSHA {
+		return nil, fmt.Errorf("agent: pre-image digest mismatch for %s", file.Path)
 	}
-	return restored, nil
+	return out, nil
 }
 
-func (w *worker) recoveryMode(ctx context.Context, restore editRestore) (fs.FileMode, error) {
-	info, err := w.t.runner.Stat(ctx, restore.path)
-	if err == nil {
-		return info.Mode & fsutil.ModeBits, nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return 0, fmt.Errorf("agent: stat %s for recovery: %w", restore.name, err)
-	}
-	if restore.preMode != nil {
-		return *restore.preMode, nil
-	}
-	return 0o644, nil
-}
-
-func (w *worker) writeRestored(ctx context.Context, restore editRestore) error {
-	if restore.remove {
-		if err := w.t.runner.Remove(ctx, restore.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("agent: restore %s: %w", restore.name, err)
+func (w *worker) writeRestored(ctx context.Context, file event.FileChange, data []byte) error {
+	path := absPath(w.t.created.Cwd, file.Path)
+	defer w.t.snapshots.Invalidate(file.Path)
+	if file.PreSHA == "" {
+		if err := w.t.runner.Remove(ctx, path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("agent: restore %s: %w", file.Path, err)
 		}
 		return nil
 	}
-	mode, err := w.recoveryMode(ctx, restore)
-	if err != nil {
-		return err
+	mode := fs.FileMode(0o644)
+	if file.PreModeKnown {
+		mode = fs.FileMode(file.PreMode).Perm()
 	}
-	if err = w.t.runner.WriteFile(ctx, restore.path, restore.data, mode); err != nil {
-		return fmt.Errorf("agent: restore %s: %w", restore.name, err)
+	if info, statErr := w.t.runner.Stat(ctx, path); statErr == nil {
+		mode = info.Mode.Perm()
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		return fmt.Errorf("agent: stat %s for recovery: %w", file.Path, statErr)
+	}
+	if err := w.t.runner.WriteFile(ctx, path, data, mode); err != nil {
+		return fmt.Errorf("agent: restore %s: %w", file.Path, err)
 	}
 	return nil
 }
