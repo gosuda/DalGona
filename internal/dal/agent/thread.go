@@ -35,6 +35,7 @@ type loadedSession struct {
 	created event.SessionCreated
 	records []event.Seqd
 	sizes   []int
+	hashes  []string
 	state   event.State
 	damage  error
 }
@@ -61,60 +62,52 @@ type Thread struct {
 	openGeneration    uint64
 	release           func() error
 
-	inbox           chan func(*actor)
-	closing         chan struct{}
-	closingOnce     sync.Once
-	quit            chan struct{}
-	stopped         chan struct{}
-	closed          chan struct{}
-	beginCloseOnce  sync.Once
-	closeOnce       sync.Once
-	closeErr        error
-	workers         sync.WaitGroup
-	effortSlot      chan struct{}
-	mailMu          sync.Mutex
-	output          outputRelay
-	shellNotice     atomic.Pointer[shellNotice]
-	shellNoticeSeen atomic.Uint64
-	skipped         *skippedCompaction
-	images          verifiedImages
-	undoAdmitHook   func()
-}
-
-type shellNotice struct {
-	generation uint64
-	text       string
+	inbox          chan func(*actor)
+	closing        chan struct{}
+	closingOnce    sync.Once
+	quit           chan struct{}
+	stopped        chan struct{}
+	closed         chan struct{}
+	beginCloseOnce sync.Once
+	closeOnce      sync.Once
+	closeErr       error
+	workers        sync.WaitGroup
+	effortSlot     chan struct{}
+	mailMu         sync.Mutex
+	output         outputRelay
+	onUndoAdmit    func()
+	skipped        *skippedCompaction
+	images         verifiedImages
 }
 
 type actor struct {
 	t                  *Thread
 	records            []event.Seqd
 	sizes              []int
+	hashes             []string
 	state              event.State
 	damage             error
 	subs               map[chan Update]struct{}
 	seededSubs         map[chan Update]*atomic.Bool
 	activeDeltas       activeDeltas
 	busy               bool
+	undoing            bool
 	undoOwner          uint64
 	undoSeq            uint64
 	closing            bool
 	cancel             context.CancelCauseFunc
 	approvals          map[string]*pendingApproval
 	questions          map[string]*pendingQuestion
-	requestSeq         uint64
+	questionSeq        uint64
 	autoContinue       bool
 	hook               BoundaryHook
 	interruptOperation string
-	decidedTurn        string
-	unsettled          *unsettledTurn
-	warnedTurn         string
 }
 
 func (h *Host) load(id string) (loadedSession, error) {
 	var out loadedSession
 	var acc event.State
-	err := h.journal.Replay(id, func(seq uint64, raw []byte) error {
+	err := h.journal.ReplayRecords(id, func(seq uint64, hash string, raw []byte) error {
 		decoded, err := event.Decode(raw)
 		if err != nil {
 			return &journal.DamageError{Session: id, Seq: seq}
@@ -129,6 +122,7 @@ func (h *Host) load(id string) (loadedSession, error) {
 		}
 		out.records = append(out.records, event.Seqd{Seq: seq, Event: decoded})
 		out.sizes = append(out.sizes, len(raw))
+		out.hashes = append(out.hashes, hash)
 		return nil
 	})
 	if _, damaged := errors.AsType[*journal.DamageError](err); damaged {
@@ -195,16 +189,13 @@ func (h *Host) openLocked(ctx context.Context, loaded loadedSession, overrides O
 	h.threads[t.id] = t
 	h.hostStateMu.Unlock()
 	a := &actor{
-		t: t, records: loaded.records, sizes: loaded.sizes, state: loaded.state, damage: loaded.damage,
+		t: t, records: loaded.records, sizes: loaded.sizes, hashes: loaded.hashes, state: loaded.state, damage: loaded.damage,
 		subs: make(map[chan Update]struct{}), approvals: make(map[string]*pendingApproval), questions: make(map[string]*pendingQuestion), autoContinue: !endedByInterrupt(loaded.records),
 	}
 	err := a.resumeOpenTurn(ctx)
 	go a.loop()
 	if err != nil {
 		return nil, errors.Join(cancellationCause(ctx, err), t.Close())
-	}
-	if generation, notice := h.retainedShellNotice(); notice != "" {
-		t.offerShellNotice(generation, notice)
 	}
 	return t, nil
 }
@@ -627,10 +618,6 @@ func (t *Thread) closeClosing() {
 func (t *Thread) beginClose() {
 	t.beginCloseOnce.Do(func() {
 		_, _ = ask(context.Background(), t, func(a *actor) struct{} {
-			a.writeUnsettled()
-			if a.cancel != nil {
-				a.decideEnd(a.state.TurnID, outcome{status: statusInterrupted})
-			}
 			a.beginClose()
 			return struct{}{}
 		})
@@ -651,12 +638,8 @@ func (t *Thread) do(fn func(*actor)) error {
 
 func ask[T any](ctx context.Context, t *Thread, fn func(*actor) T) (T, error) {
 	reply := make(chan T, 1)
-	return exchange(ctx, t, reply, func(a *actor) { reply <- fn(a) })
-}
-
-func exchange[T any](ctx context.Context, t *Thread, reply <-chan T, request func(*actor)) (T, error) {
 	var zero T
-	if err := t.do(request); err != nil {
+	if err := t.do(func(a *actor) { reply <- fn(a) }); err != nil {
 		return zero, err
 	}
 	select {
@@ -710,65 +693,98 @@ type appendResult struct {
 	err  error
 }
 
+type appendRecordsResult struct {
+	head   uint64
+	hashes []string
+	err    error
+}
+
 func (t *Thread) appendEvents(ctx context.Context, events ...event.Event) (uint64, error) {
-	result, err := ask(ctx, t, func(a *actor) appendResult {
-		head, err := a.append(ctx, events...)
-		return appendResult{head: head, err: err}
+	head, _, err := t.appendEventsWithHashes(ctx, events...)
+	return head, err
+}
+
+func (t *Thread) appendEventsWithHashes(ctx context.Context, events ...event.Event) (uint64, []string, error) {
+	result, err := ask(ctx, t, func(a *actor) appendRecordsResult {
+		head, hashes, aerr := a.appendWithHashes(ctx, events...)
+		return appendRecordsResult{head: head, hashes: hashes, err: aerr}
 	})
-	return result.head, errors.Join(err, result.err)
+	return result.head, result.hashes, errors.Join(err, result.err)
 }
 
 func (a *actor) head() uint64 { return uint64(len(a.records)) }
 
 func (a *actor) append(ctx context.Context, events ...event.Event) (uint64, error) {
+	head, _, err := a.appendWithHashes(ctx, events...)
+	return head, err
+}
+
+func (a *actor) appendWithHashes(ctx context.Context, events ...event.Event) (uint64, []string, error) {
 	if a.damage != nil {
-		return a.head(), fmt.Errorf("%w: %w", ErrDamaged, a.damage)
+		return a.head(), nil, fmt.Errorf("%w: %w", ErrDamaged, a.damage)
 	}
 	if len(events) == 0 {
-		return a.head(), nil
+		return a.head(), nil, nil
 	}
 	events = stampTimes(events, a.t.host.clock().UTC())
 	state, raws, err := a.prepareAppend(events)
 	if err != nil {
-		return a.head(), err
+		return a.head(), nil, err
 	}
-	last, err := a.t.host.journal.Append(ctx, a.t.id, raws...)
-	result := a.finishAppend(ctx, events, state, raws, appendResult{last, err})
-	return result.head, result.err
+	last, hashes, err := a.t.host.journal.AppendRecords(ctx, a.t.id, raws...)
+	result := a.finishAppendWithHashes(ctx, events, state, raws, appendRecordsResult{head: last, hashes: hashes, err: err})
+	return result.head, result.hashes, result.err
 }
 
 func (a *actor) finishAppend(ctx context.Context, events []event.Event, state appendState, raws [][]byte, result appendResult) appendResult {
+	res := a.finishAppendWithHashes(ctx, events, state, raws, appendRecordsResult{head: result.head, err: result.err})
+	return appendResult{head: res.head, err: res.err}
+}
+
+func (a *actor) finishAppendWithHashes(ctx context.Context, events []event.Event, state appendState, raws [][]byte, result appendRecordsResult) appendRecordsResult {
 	last, err := result.head, result.err
 	_, failed := errors.AsType[*journal.AppendError](err)
 	end := a.head() + uint64(len(events))
 	if failed && last > a.head() && last < end {
-		prefix := events[:last-a.head()]
-		partial, _, foldErr := a.prepareAppend(prefix)
-		if foldErr != nil {
-			a.damage = foldErr
-			return appendResult{a.head(), errors.Join(err, foldErr)}
+		if foldErr := a.recordPartialPrefix(events, raws, result.hashes, last); foldErr != nil {
+			return appendRecordsResult{head: a.head(), err: errors.Join(err, foldErr)}
 		}
-		a.recordAppend(prefix, partial, raws)
 	}
 	if last == end {
-		a.recordAppend(events, state, raws)
+		a.recordAppendWithHashes(events, state, raws, result.hashes)
 		if !failed {
 			if err != nil {
 				a.t.host.log.Warn("agent: journal mirror or volume sync failed after the fsynced append", "thread", a.t.id, "seq", last, "error", err)
 			}
-			return appendResult{a.head(), nil}
+			return appendRecordsResult{head: a.head(), hashes: result.hashes}
 		}
 	}
 	if err != nil {
 		a.captureJournalFailure(ctx, err)
-		return appendResult{a.head(), cancellationCause(ctx, err)}
+		return appendRecordsResult{head: a.head(), err: cancellationCause(ctx, err)}
 	}
 	a.damage = fmt.Errorf("agent: append to %s: journal head %d after appending %d events at %d", a.t.id, last, len(events), a.head())
 	a.captureJournalFailure(ctx, a.damage)
-	return appendResult{a.head(), a.damage}
+	return appendRecordsResult{head: a.head(), err: a.damage}
 }
 
-func (a *actor) recordAppend(events []event.Event, state appendState, raws [][]byte) {
+func (a *actor) recordPartialPrefix(events []event.Event, raws [][]byte, hashes []string, last uint64) error {
+	count := min(int(last-a.head()), len(events)) //nolint:gosec // bounded by len(events)
+	prefix := events[:count]
+	partial, _, foldErr := a.prepareAppend(prefix)
+	if foldErr != nil {
+		a.damage = foldErr
+		return foldErr
+	}
+	var prefixHashes []string
+	if count <= len(hashes) {
+		prefixHashes = hashes[:count]
+	}
+	a.recordAppendWithHashes(prefix, partial, raws, prefixHashes)
+	return nil
+}
+
+func (a *actor) recordAppendWithHashes(events []event.Event, state appendState, raws [][]byte, hashes []string) {
 	a.state = state.state
 	for i, item := range events {
 		seq := a.head() + 1
@@ -778,6 +794,11 @@ func (a *actor) recordAppend(events []event.Event, state appendState, raws [][]b
 		}
 		a.records = append(a.records, event.Seqd{Seq: seq, Event: item})
 		a.sizes = append(a.sizes, len(raws[i]))
+		var h string
+		if i < len(hashes) {
+			h = hashes[i]
+		}
+		a.hashes = append(a.hashes, h)
 		a.publish(Update{Kind: UpdateEvent, Thread: a.t.id, Seq: seq, Event: item})
 		if effort, ok := item.(event.TurnEffort); ok && effort.CacheWarning {
 			a.publish(Update{Kind: UpdateWarning, Thread: a.t.id, Warning: "Changing thinking effort can invalidate the prompt cache and increase costs. Keep the same effort to reuse cached prompts."})
@@ -863,25 +884,9 @@ func (t *Thread) publish(update Update) {
 	}
 }
 
-func (t *Thread) offerShellNotice(generation uint64, notice string) {
-	t.shellNotice.Store(&shellNotice{generation: generation, text: notice})
-	if err := t.do(func(a *actor) { a.deliverShellNotice() }); err != nil {
-		t.host.log.Debug("agent: drop shell notice after close", "thread", t.id)
-	}
-}
-
-func (a *actor) deliverShellNotice() {
-	notice := a.t.shellNotice.Load()
-	if notice == nil || len(a.subs) == 0 || a.t.shellNoticeSeen.Load() >= notice.generation {
-		return
-	}
-	a.t.shellNoticeSeen.Store(notice.generation)
-	a.publish(Update{Kind: UpdateWarning, Thread: a.t.id, Warning: notice.text})
-}
-
 func (t *Thread) Subscribe() <-chan Update {
 	ch := make(chan Update, subscriberBuffer)
-	if err := t.do(func(a *actor) { a.subscribe(ch); a.deliverShellNotice() }); err != nil {
+	if err := t.do(func(a *actor) { a.subscribe(ch) }); err != nil {
 		close(ch)
 	}
 	return ch
@@ -906,6 +911,7 @@ func (a *actor) unsubscribe(target <-chan Update) {
 type view struct {
 	records []event.Seqd
 	sizes   []int
+	hashes  []string
 	state   event.State
 }
 
@@ -920,7 +926,7 @@ func (v view) contextPath() []event.Seqd {
 }
 
 func (a *actor) view() view {
-	return view{records: a.records, sizes: a.sizes, state: a.state}
+	return view{records: a.records, sizes: a.sizes, hashes: a.hashes, state: a.state}
 }
 
 func (t *Thread) view(ctx context.Context) (view, error) {

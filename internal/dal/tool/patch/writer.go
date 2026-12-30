@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/gosuda/dalgona/internal/dal/fsutil"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 	"github.com/gosuda/dalgona/internal/dal/tool/snapshot"
@@ -50,33 +49,53 @@ func applyBatch(ctx context.Context, env tool.Env, batch stagedBatch) (tool.Resu
 
 func commitBatch(ctx context.Context, env tool.Env, batch stagedBatch) (tool.Result, tool.Outcome, error) {
 	if len(batch.files) == 0 {
+		emitNoopReceipt(ctx, env, batch.style)
 		return tool.Result{Output: []byte("no_change\n"), OK: true}, noChangeOutcome, nil
 	}
 	defer batch.closePins()
 	locked := lockPaths(batch.files)
 	pathLocks.acquire(locked)
 	defer pathLocks.release(locked)
-	if err := verifyBatch(ctx, env, batch.files); err != nil {
-		return failedBatch(ctx, err)
-	}
-	if err := checkNoReplaceSupport(env, batch.files); err != nil {
-		return failedBatch(ctx, err)
-	}
-	states, err := stageWriteSet(ctx, env, batch.files)
+	states, err := preflightCommitBatch(ctx, env, batch)
 	if err != nil {
 		return failedBatch(ctx, err)
 	}
+	settleCtx := context.WithoutCancel(ctx)
 	effects, failed, commitErr := commitWriteSet(ctx, env, states)
 	if commitErr != nil {
 		run := commitRun{files: batch.files, states: states, effects: effects, failed: failed, cause: commitErr}
-		outcome, err := failCommit(context.WithoutCancel(ctx), env, batch.style, run)
-		return tool.Result{Failure: commitFailure(ctx, outcome, commitErr)}, outcome, err
+		outcome, ferr := failCommit(settleCtx, env, batch.style, run)
+		emitSettledReceipt(settleCtx, env, batch, outcome, false)
+		return tool.Result{Failure: commitFailure(ctx, outcome, commitErr)}, outcome, ferr
 	}
-	if outcome, err := settleCommit(context.WithoutCancel(ctx), env, batch, states); err != nil {
-		return tool.Result{Failure: commitFailure(ctx, outcome, err)}, outcome, err
+	if outcome, serr := settleCommit(settleCtx, env, batch, states); serr != nil {
+		emitSettledReceipt(settleCtx, env, batch, outcome, false)
+		return tool.Result{Failure: commitFailure(ctx, outcome, serr)}, outcome, serr
 	}
+	emitSettledReceipt(settleCtx, env, batch, appliedOutcome, true)
 	refs := recordSnapshots(env, batch.files)
 	return tool.Result{Output: appliedOutput(batch, refs), OK: true}, appliedOutcome, nil
+}
+
+func preflightCommitBatch(ctx context.Context, env tool.Env, batch stagedBatch) ([]*writeState, error) {
+	if obs, err := verifyBatch(ctx, env, batch.files); err != nil {
+		if obs.file != nil {
+			emitConflictReceipt(ctx, env, batch, obs)
+		} else {
+			emitPreWriteFailureReceipt(ctx, env, batch)
+		}
+		return nil, err
+	}
+	if err := checkNoReplaceSupport(env, batch.files); err != nil {
+		emitPreWriteFailureReceipt(ctx, env, batch)
+		return nil, err
+	}
+	states, err := stageWriteSet(ctx, env, batch.files)
+	if err != nil {
+		emitPreWriteFailureReceipt(ctx, env, batch)
+		return nil, err
+	}
+	return states, nil
 }
 
 func failedBatch(ctx context.Context, err error) (tool.Result, tool.Outcome, error) {
@@ -317,58 +336,56 @@ func currentSHA(ctx context.Context, env tool.Env, check pathCheck) (string, boo
 	return snapshot.Digest(data), true
 }
 
-func verifyBatch(ctx context.Context, env tool.Env, files []*stagedFile) error {
+func verifyBatch(ctx context.Context, env tool.Env, files []*stagedFile) (conflictObservation, error) {
 	for _, file := range files {
-		if err := verifySource(ctx, env, file); err != nil {
-			return err
+		if obs, err := verifySource(ctx, env, file); err != nil {
+			return obs, err
 		}
 		if file.renameTo != "" {
-			if err := verifyAbsent(ctx, env, file.renamePin, file.renameAbs, file.renameTo); err != nil {
-				return err
+			if obsSHA, err := verifyAbsent(ctx, env, file.renamePin, file.renameAbs, file.renameTo); err != nil {
+				var obs conflictObservation
+				if isConflictReason(err) {
+					obs = conflictObservation{
+						file: file, absPath: file.renameAbs, displayPath: file.renameTo, expectedSHA: "", observedSHA: obsSHA,
+					}
+				}
+				return obs, err
 			}
 		}
 	}
-	return nil
+	return conflictObservation{}, nil
 }
 
-func verifySource(ctx context.Context, env tool.Env, file *stagedFile) error {
+func isConflictReason(err error) bool {
+	reason, _ := classify(err)
+	return reason == tool.ReasonPathChanged || reason == tool.ReasonTargetChanged
+}
+
+func verifySource(ctx context.Context, env tool.Env, file *stagedFile) (conflictObservation, error) {
 	if !file.exists {
-		return verifyAbsent(ctx, env, file.pin, file.absolute, file.path)
+		obsSHA, err := verifyAbsent(ctx, env, file.pin, file.absolute, file.path)
+		if err != nil && isConflictReason(err) {
+			return conflictObservation{
+				file: file, absPath: file.absolute, displayPath: file.path, expectedSHA: "", observedSHA: obsSHA,
+			}, err
+		}
+		return conflictObservation{}, err
 	}
 	current, err := readPinned(ctx, env, file.pin, file.absolute)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return reasoned(tool.ReasonPathChanged, fmt.Errorf("patch: %s changed while you were approving. Nothing was written. Try again: %w", file.path, err))
+			return conflictObservation{
+				file: file, absPath: file.absolute, displayPath: file.path, expectedSHA: file.beforeSHA, observedSHA: "",
+			}, reasoned(tool.ReasonPathChanged, fmt.Errorf("patch: %s changed while you were approving. Nothing was written. Try again: %w", file.path, err))
 		}
-		return fmt.Errorf("patch: cannot read %s before commit: %w", file.path, err)
+		return conflictObservation{}, fmt.Errorf("patch: cannot read %s before commit: %w", file.path, err)
 	}
 	if !bytes.Equal(current, file.before) {
-		return reasoned(tool.ReasonTargetChanged, fmt.Errorf("patch: %s changed while you were approving. Nothing was written. Try again", file.path))
+		return conflictObservation{
+			file: file, absPath: file.absolute, displayPath: file.path, expectedSHA: file.beforeSHA, observedSHA: snapshot.Digest(current),
+		}, reasoned(tool.ReasonTargetChanged, fmt.Errorf("patch: %s changed while you were approving. Nothing was written. Try again", file.path))
 	}
-	return settleSourceMode(ctx, env, file)
-}
-
-func settleSourceMode(ctx context.Context, env tool.Env, file *stagedFile) error {
-	mode, err := modePinned(ctx, env, file.pin, file.absolute)
-	if err != nil {
-		return fmt.Errorf("patch: cannot inspect %s before commit: %w", file.path, err)
-	}
-	if mode != file.mode && (file.deleted || file.renameTo != "") {
-		return reasoned(tool.ReasonTargetChanged, fmt.Errorf("patch: the mode of %s changed while you were approving. Nothing was written. Try again", file.path))
-	}
-	file.mode = mode
-	return nil
-}
-
-func modePinned(ctx context.Context, env tool.Env, pin *dirPin, path string) (fs.FileMode, error) {
-	if pin != nil {
-		return pin.leafMode(filepath.Base(path))
-	}
-	info, err := env.Runner.Stat(ctx, path)
-	if err != nil {
-		return 0, err
-	}
-	return info.Mode & fsutil.ModeBits, nil
+	return conflictObservation{}, nil
 }
 
 func readPinned(ctx context.Context, env tool.Env, pin *dirPin, path string) ([]byte, error) {
@@ -378,11 +395,19 @@ func readPinned(ctx context.Context, env tool.Env, pin *dirPin, path string) ([]
 	return env.Runner.ReadFile(ctx, path)
 }
 
-func verifyAbsent(ctx context.Context, env tool.Env, pin *dirPin, absolute, display string) error {
+func verifyAbsent(ctx context.Context, env tool.Env, pin *dirPin, absolute, display string) (string, error) {
+	var err error
 	if pin != nil {
-		return verifyAbsentAt(pin, absolute, display)
+		err = verifyAbsentAt(pin, absolute, display)
+	} else {
+		err = verifyAbsentPath(ctx, env, absolute, display)
 	}
-	return verifyAbsentPath(ctx, env, absolute, display)
+	if err != nil && isConflictReason(err) {
+		if data, rerr := readPinned(ctx, env, pin, absolute); rerr == nil {
+			return snapshot.Digest(data), err
+		}
+	}
+	return "", err
 }
 
 func verifyAbsentAt(pin *dirPin, absolute, display string) error {
