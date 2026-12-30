@@ -82,6 +82,7 @@ func nativeRange(first platform.SemanticNode, start int, last platform.SemanticN
 func copiedTranscript(t *testing.T, h *harness) string {
 	t.Helper()
 	h.keyPress("C", key.ModShortcut)
+	finishSelectionCopy(t, h)
 	mime, text, ok := h.router.WriteClipboard()
 	if !ok || mime != "application/text" || len(text) == 0 {
 		t.Fatalf("no transcript text was copied: %q, %s, %v", text, mime, ok)

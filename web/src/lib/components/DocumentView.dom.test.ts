@@ -1068,7 +1068,69 @@ describe("ReviewView document rendering", () => {
 	});
 });
 
-describe("DocumentView linked inline code", () => {
+describe("DocumentView linked inline content", () => {
+	test("preserves the destination when a link label is an image", () => {
+		const document = view([
+			{
+				id: `${ITEM}#0`,
+				kind: "paragraph",
+				span: { start: 0, end: 4 },
+				runs: [
+					run("badge", 0, {
+						kind: "image",
+						imageUrl: "https://example.com/badge.svg",
+						link: "https://example.com/project",
+						linkStart: 0,
+						title: "Project",
+					}),
+				],
+			},
+		]);
+		const { container } = render(DocumentView, {
+			props: {
+				threadId: THREAD,
+				itemId: ITEM,
+				document,
+				fallbackText: "raw",
+			},
+		});
+		const anchor = container.querySelector("a");
+		expect(anchor?.getAttribute("href")).toBe("https://example.com/project");
+		expect(anchor?.querySelector("img")?.getAttribute("src")).toBe(
+			"https://example.com/badge.svg",
+		);
+	});
+
+	test("keeps an unsafe destination inert when a link label is an image", () => {
+		const document = view([
+			{
+				id: `${ITEM}#0`,
+				kind: "paragraph",
+				span: { start: 0, end: 4 },
+				runs: [
+					run("badge", 0, {
+						kind: "image",
+						imageUrl: "https://example.com/badge.svg",
+						link: "javascript:alert(1)",
+						linkStart: 0,
+					}),
+				],
+			},
+		]);
+		const { container } = render(DocumentView, {
+			props: {
+				threadId: THREAD,
+				itemId: ITEM,
+				document,
+				fallbackText: "raw",
+			},
+		});
+		expect(container.querySelector("a")).toBeNull();
+		expect(container.querySelector("img")?.getAttribute("src")).toBe(
+			"https://example.com/badge.svg",
+		);
+	});
+
 	test("preserves the destination when a link label is inline code", () => {
 		const document = view([
 			{

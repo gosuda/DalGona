@@ -79,6 +79,7 @@ func (h *harness) expectRefusedCopy(action func()) {
 	h.t.Helper()
 	h.tr.notice = ""
 	action()
+	finishSelectionCopy(h.t, h)
 	if mime, content, ok := h.router.WriteClipboard(); ok {
 		h.t.Fatalf("a copy holding NUL wrote %q as %q", content, mime)
 	}

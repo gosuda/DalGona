@@ -238,6 +238,8 @@ Reclaiming those pages MUST preserve the source identity, selection, search and 
 | Pending figure jobs | Eight per application, including the running job |
 
 Selection, Find, and export MUST page source as needed.
+Selection copy MUST gather network-backed source outside input and frame handlers with cancellation.
+It MUST write the clipboard on the GUI loop only after the complete requested content arrives.
 They MUST report cancellation and source retrieval failures without truncating successful-looking output.
 A selection across rows MUST include each row's complete selected text projection, including nonresident prefixes.
 A complete cached tail MUST NOT stand in for a complete source.

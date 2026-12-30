@@ -169,6 +169,7 @@ func TestTripleClickSelectsOneVisualLine(t *testing.T) {
 			h.tap(at)
 		}
 		h.keyPress("C", key.ModShortcut)
+		finishSelectionCopy(t, h)
 		_, content, ok := h.router.WriteClipboard()
 		got := string(content)
 		if !ok || !strings.Contains(strings.TrimSpace(got), " ") || len(got) >= len(paragraph) || !strings.HasPrefix(paragraph, got) {

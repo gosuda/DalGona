@@ -44,40 +44,41 @@ type factKey struct {
 }
 
 type Transcript struct {
-	deps              Deps
-	loader            *loader
-	panes             map[state.ThreadKey]*pane
-	bound             state.ThreadKey
-	restoreReader     state.ThreadKey
-	facts             map[factKey]facts
-	geometry          *document.Cache[*document.RowLayout]
-	level             Level
-	focus             struct{ _ byte }
-	jump              form.Control
-	review            *reviewer
-	notice            string
-	feedback          noticeViewport
-	env               shell.Env
-	palette           theme.Palette
-	ctrl              control
-	waiting           map[document.Identity]bool
-	observed          map[document.Identity]callFact
-	figures           map[document.Key]*figureState
-	formulas          map[formulaKey]*gmath.Layout
-	figureFetches     map[string]*figureFetch
-	figurePixels      *figure.PixelLedger
-	figureRecency     uint64
-	figureResults     map[string]figureReply
-	exports           exporter
-	linkMu            sync.Mutex
-	linkGen           uint64
-	pendingImageCopy  *pendingImageCopy
-	pendingSourceCopy *pendingSourceCopy
-	linkPending       *linkResult
-	figureClock       uint64
-	pendingCopy       *pendingCopy
-	find              finder
-	eligiblePrepares  int
+	deps                 Deps
+	loader               *loader
+	panes                map[state.ThreadKey]*pane
+	bound                state.ThreadKey
+	restoreReader        state.ThreadKey
+	facts                map[factKey]facts
+	geometry             *document.Cache[*document.RowLayout]
+	level                Level
+	focus                struct{ _ byte }
+	jump                 form.Control
+	review               *reviewer
+	notice               string
+	feedback             noticeViewport
+	env                  shell.Env
+	palette              theme.Palette
+	ctrl                 control
+	waiting              map[document.Identity]bool
+	observed             map[document.Identity]callFact
+	figures              map[document.Key]*figureState
+	formulas             map[formulaKey]*gmath.Layout
+	figureFetches        map[string]*figureFetch
+	figurePixels         *figure.PixelLedger
+	figureRecency        uint64
+	figureResults        map[string]figureReply
+	exports              exporter
+	linkMu               sync.Mutex
+	linkGen              uint64
+	pendingImageCopy     *pendingImageCopy
+	pendingSourceCopy    *pendingSourceCopy
+	pendingSelectionCopy *pendingSelectionCopy
+	linkPending          *linkResult
+	figureClock          uint64
+	pendingCopy          *pendingCopy
+	find                 finder
+	eligiblePrepares     int
 }
 
 func New(deps Deps) *Transcript {
@@ -96,6 +97,7 @@ func (t *Transcript) Close() {
 	t.cancelImageCopy()
 	t.releaseFigures()
 	t.cancelSourceCopy()
+	t.cancelSelectionCopy()
 	t.exports.cancel()
 	for _, p := range t.panes {
 		for _, r := range p.rows {
@@ -223,6 +225,7 @@ func (t *Transcript) leaveReaderThread() {
 	t.cancelImageCopy()
 	t.releaseFigures()
 	t.cancelSourceCopy()
+	t.cancelSelectionCopy()
 	if previous := t.panes[t.env.Thread]; previous != nil {
 		if t.copyNeedsCachedRows(previous) {
 			t.pendingCopy = nil
@@ -302,6 +305,7 @@ func (t *Transcript) layoutLoading(gtx layout.Context, env shell.Env, tv *state.
 	t.cancelImageCopy()
 	t.releaseFigures()
 	t.cancelSourceCopy()
+	t.cancelSelectionCopy()
 	if p != nil {
 		if t.restoreReader != p.key {
 			t.restoreReader = state.ThreadKey{}
@@ -371,6 +375,7 @@ func (t *Transcript) layoutTranscript(gtx layout.Context, env shell.Env, tv *sta
 	keepMatch := !covered && p.scrolled == 0
 	p.prepareRows(rows)
 	t.finishSourceCopy(gtx, p)
+	t.finishSelectionCopy(gtx)
 	viewport, jump := t.layoutJump(gtx, p)
 	room, noticeCall := t.layoutNotice(gtx, viewport)
 	gtx.Constraints = layout.Exact(room)
@@ -984,11 +989,12 @@ func (t *Transcript) copySelection(gtx layout.Context, p *pane) {
 		return
 	}
 	t.cancelSourceCopy()
+	t.cancelSelectionCopy()
 	if t.copySpilledSelection(gtx, p) {
 		return
 	}
 	if t.copyComplete(p, p.sel.Selection) {
-		t.writeCopy(gtx, p, p.sel.Selection)
+		t.writeCopy(p, p.sel.Selection)
 		return
 	}
 	if !t.armCopy(p, p.sel.Selection) {
@@ -1129,7 +1135,7 @@ func (t *Transcript) settleCopy(gtx layout.Context) {
 		return
 	}
 	t.pendingCopy = nil
-	t.writeCopy(gtx, p, sel)
+	t.writeCopy(p, sel)
 }
 
 func (t *Transcript) sheetWaiting(p *pane, sel document.Selection) bool {
@@ -1166,28 +1172,6 @@ func (t *Transcript) parkedSelection(p *pane, pc *pendingCopy) (document.Selecti
 		return document.Selection{}, false
 	}
 	return p.sel.Selection, true
-}
-
-func (t *Transcript) writeCopy(gtx layout.Context, p *pane, sel document.Selection) {
-	pager := t.pagerFor(p.key)
-	var parked []*document.Document
-	if _, resident := pager.(residentPager); !resident {
-		for i := 0; i < p.scope.Len(); i++ {
-			if doc, ok := p.scope.Loaded(i); ok && doc.Format() == document.FormatReplica {
-				parked = append(parked, doc)
-				p.scope.Unload(i)
-			}
-		}
-	}
-	err := p.scope.CopyText(context.Background(), gtx.Source, sel, pager)
-	for _, doc := range parked {
-		_, _ = p.scope.Put(doc)
-	}
-	if err != nil {
-		t.notice = messages.ReaderCopyFailed(err.Error())
-		return
-	}
-	t.notice = "Copied the selection."
 }
 
 type residentPager struct{}

@@ -65,6 +65,7 @@ func TestTranscriptDocumentActionsCopyAndSaveOriginalMarkdown(t *testing.T) {
 
 func assertActionClipboard(t *testing.T, h *harness, want string) {
 	t.Helper()
+	finishSelectionCopy(t, h)
 	mime, got, ok := h.router.WriteClipboard()
 	if !ok || mime != "application/text" || string(got) != want {
 		t.Fatalf("clipboard wrote (%q, %q, %t), want exact bytes %q; notice %q", mime, got, ok, want, h.tr.notice)

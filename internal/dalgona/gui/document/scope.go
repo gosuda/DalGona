@@ -120,6 +120,21 @@ func (s *Scope) Unload(i int) {
 	s.entries[i].doc = nil
 }
 
+func (s *Scope) CopySnapshot() *Scope {
+	snapshot := NewScope(s.endpoint, s.thread)
+	snapshot.entries = make([]entry, len(s.entries))
+	copy(snapshot.entries, s.entries)
+	snapshot.clock = s.clock
+	if s.folds != nil {
+		snapshot.folds = make(map[Key]bool, len(s.folds))
+		for key, folded := range s.folds {
+			snapshot.folds[key] = folded
+		}
+	}
+	snapshot.reindex()
+	return snapshot
+}
+
 func (s *Scope) Resident() int {
 	total := 0
 	for _, e := range s.entries {

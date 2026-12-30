@@ -138,6 +138,8 @@ func (d *daemon) awaitCallGate(ctx context.Context, method string, in map[string
 	switch method {
 	case rpc.MethodDocumentSnapshot:
 		return d.awaitSnapshot(ctx, in)
+	case rpc.MethodDocumentSource:
+		return d.awaitDocumentSource(ctx, in)
 	case "dalgona/history/content/read":
 		return d.awaitRead(ctx, in)
 	}
@@ -184,6 +186,20 @@ func (d *daemon) awaitSnapshot(ctx context.Context, in map[string]any) error {
 	}
 	d.mu.Lock()
 	gate := d.readGate[readCall{content: id, offset: inlineLimit}]
+	d.mu.Unlock()
+	return awaitTranscriptGate(ctx, gate)
+}
+
+func (d *daemon) awaitDocumentSource(ctx context.Context, in map[string]any) error {
+	itemID, _ := in["itemId"].(string)
+	spanMap, _ := in["span"].(map[string]any)
+	startFloat, _ := spanMap["start"].(float64)
+	id := d.textContentID(itemID)
+	if id == "" {
+		return nil
+	}
+	d.mu.Lock()
+	gate := d.readGate[readCall{content: id, offset: uint64(startFloat)}]
 	d.mu.Unlock()
 	return awaitTranscriptGate(ctx, gate)
 }
@@ -836,6 +852,17 @@ func (h *harness) settle() {
 	}
 }
 
+func finishSelectionCopy(t *testing.T, h *harness) {
+	t.Helper()
+	for range 12 {
+		if h.tr.pendingSelectionCopy == nil {
+			return
+		}
+		h.frame()
+	}
+	t.Fatalf("selection copy did not finish: notice %q", h.tr.notice)
+}
+
 func (h *harness) labels() []string {
 	out := make([]string, 0, len(h.nodes))
 	for _, n := range h.nodes {
@@ -1376,6 +1403,7 @@ func TestSelectionAcrossRowsCopiesSourceText(t *testing.T) {
 		)
 		h.frame()
 		h.keyPress("C", key.ModShortcut)
+		finishSelectionCopy(t, h)
 		mime, content, ok := h.router.WriteClipboard()
 		if !ok || mime != "application/text" {
 			t.Fatalf("copy wrote nothing (%q); transcript notice %q, selected %v", mime, h.tr.notice, h.tr.panes[h.key].sel.Selected)

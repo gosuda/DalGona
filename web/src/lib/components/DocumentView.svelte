@@ -165,7 +165,13 @@ async function copyBlock(block: DocBlock): Promise<void> {
 		<br />{run.text}
 	{:else if run.kind === "image"}
 		{#if run.imageUrl !== undefined && isSafeHttpUrl(run.imageUrl)}
-			<img src={run.imageUrl} alt={run.text} title={run.title} />
+			{#if run.link !== undefined && isSafeHttpUrl(run.link)}
+				<a href={run.link} target="_blank" rel="noopener noreferrer" title={run.title}
+					><img src={run.imageUrl} alt={run.text} title={run.title} /></a
+				>
+			{:else}
+				<img src={run.imageUrl} alt={run.text} title={run.title} />
+			{/if}
 		{:else}<span>{run.text}</span>{/if}
 	{:else if run.kind === "formula"}
 		{@const ownerId = top?.id}
