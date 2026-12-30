@@ -29,13 +29,6 @@ type Attachment struct {
 	Name string
 	Text string
 	URL  string
-	lost imageRef
-}
-
-type imageRef struct {
-	blob  string
-	media string
-	size  int64
 }
 
 type Draft struct {
@@ -65,13 +58,7 @@ type Notice struct {
 	Tone     NoticeTone
 }
 
-func (f FollowUp) draft() Draft {
-	return Draft{Text: f.Text, Attachments: f.Attachments}
-}
-
 func (d Draft) empty() bool { return d.Text == "" && len(d.Attachments) == 0 }
-
-func (a Attachment) Missing() bool { return a.Kind == AttachmentImage && a.URL == "" }
 
 func (d Draft) input() []rpc.InputItem {
 	items := make([]rpc.InputItem, 0, 1+len(d.Attachments))
@@ -132,7 +119,7 @@ func (m *machine) place(key DraftKey, d Draft) bool {
 }
 
 func (m *machine) submit(key DraftKey, d Draft, mu *mutation) {
-	if !m.fresh(key, d) || d.empty() || m.refuseImage(key, d) {
+	if !m.fresh(key, d) || d.empty() {
 		return
 	}
 	if m.admit(m.endpoint(key.Endpoint), mu) {
@@ -150,46 +137,8 @@ func (m *machine) activeTurn(key ThreadKey) string {
 	return ts.proj.activeTurn
 }
 
-func (d Draft) missingImage() string {
-	for _, a := range d.Attachments {
-		if a.Missing() {
-			return cmp.Or(a.Name, "image")
-		}
-	}
-	return ""
-}
-
-func (m *machine) refuseImage(key DraftKey, d Draft) bool {
-	name := d.missingImage()
-	if name != "" {
-		m.notify(Notice{Endpoint: key.Endpoint, Thread: key.Thread, Text: messages.EndpointDraftImageBlocked(name)})
-	}
-	return name != ""
-}
-
-func (m *machine) unsavedDrafts() {
-	clear(m.unsaved)
-	for key, d := range m.drafts {
-		if !d.empty() {
-			m.unsaved[key] = true
-		}
-	}
-}
-
-func (m *machine) requireTurn(key ThreadKey, turn, refusal string) bool {
-	if turn != m.activeTurn(key) {
-		refusal = messages.EndpointTurnEnded
-	} else if turn != "" {
-		return true
-	}
-	if refusal != "" {
-		m.notify(Notice{Endpoint: key.Endpoint, Thread: key.Thread, Text: refusal})
-	}
-	return false
-}
-
 func (m *machine) enqueue(key DraftKey, d Draft) {
-	if !m.fresh(key, d) || d.empty() || m.refuseImage(key, d) {
+	if !m.fresh(key, d) || d.empty() {
 		return
 	}
 	queue := m.queues[key]
@@ -204,6 +153,23 @@ func (m *machine) enqueue(key DraftKey, d Draft) {
 	}
 	m.queues[key] = append(queue, FollowUp{ID: m.next(), Text: d.Text, Attachments: d.Attachments})
 	m.consume(key, d)
+	if ep, ts := m.thread(key.thread()); ts != nil {
+		m.progress(ep, ts)
+	}
+}
+
+func (m *machine) holdFollowUps(thread ThreadKey) {
+	for key, queue := range m.queues {
+		if key.thread() != thread || len(queue) == 0 {
+			continue
+		}
+		m.heldQueues[key] = true
+		for _, mu := range m.mutations {
+			if mu.key == key && mu.method == methodTurnStart && mu.holdOnFailure {
+				mu.holdRearmed = true
+			}
+		}
+	}
 }
 
 func (m *machine) busy(key ThreadKey) bool {
@@ -211,59 +177,53 @@ func (m *machine) busy(key ThreadKey) bool {
 }
 
 func (m *machine) progress(ep *endpointState, ts *threadState) {
-	earned := ts.turns.advance
-	if earned == 0 || !ep.seq.passed(ts.cut.cut) || !m.ready(ep, ts) {
+	if ts.awaitingInitialPage || !m.ready(ep, ts) {
 		return
 	}
 	keys := slices.SortedFunc(maps.Keys(m.queues), func(a, b DraftKey) int { return cmp.Compare(a.Window, b.Window) })
-	at := slices.IndexFunc(keys, func(k DraftKey) bool {
-		return k.thread() == ts.key && len(m.queues[k]) > 0 && m.queues[k][0].ID < earned
-	})
+	at := slices.IndexFunc(keys, func(k DraftKey) bool { return k.thread() == ts.key && len(m.queues[k]) > 0 && !m.heldQueues[k] })
 	if at < 0 {
-		ts.turns.advance = 0
 		return
 	}
-	m.sendHead(ep, ts, keys[at])
+	m.sendFollowUpFrom(ep, keys[at])
 }
 
-func (m *machine) progressCovered(ep *endpointState, e envelope) {
-	for _, ts := range ep.threads {
-		if e.first <= ts.cut.cut && ts.cut.cut <= e.last {
-			m.progress(ep, ts)
-		}
+func (m *machine) sendFollowUpFrom(ep *endpointState, key DraftKey) bool {
+	queue := m.queues[key]
+	if len(queue) == 0 {
+		return false
 	}
-}
-
-func (m *machine) sendHead(ep *endpointState, ts *threadState, key DraftKey) {
-	if m.admit(ep, m.startMutation(key, m.queues[key][0].draft())) {
-		ts.turns.advance = 0
-		m.dropFollowUpAt(key, 0)
-	}
-}
-
-func (m *machine) startMutation(key DraftKey, payload Draft) *mutation {
+	head := queue[0]
+	payload := Draft{Text: head.Text, Attachments: head.Attachments}
 	params := rpc.TurnStartParams{ThreadID: key.Thread, Input: payload.input(), SandboxPolicy: m.sandboxPolicyFor(key.thread())}
-	return &mutation{key: key, method: methodTurnStart, params: params, payload: payload}
+	mu := &mutation{key: key, method: methodTurnStart, params: params, payload: payload, holdOnFailure: m.heldQueues[key]}
+	if !m.admit(ep, mu) {
+		return false
+	}
+	m.dropFollowUp(key, head.ID)
+	return true
 }
 
 func (m *machine) ready(ep *endpointState, ts *threadState) bool {
 	if ts.proj != nil && ts.proj.finished(ts.starting) {
 		ts.starting = ""
 	}
-	idle := ts.current() && ts.proj.activeTurn == "" && ts.starting == ""
-	return ep.live && idle && !m.busy(ts.key)
+	return ep.live && ts.proj != nil && ts.proj.activeTurn == "" && ts.starting == "" && !m.busy(ts.key)
 }
 
-func (m *machine) followUpIndex(key DraftKey, id uint64) int {
-	return slices.IndexFunc(m.queues[key], func(f FollowUp) bool { return f.ID == id })
-}
-
-func (m *machine) dropFollowUpAt(key DraftKey, at int) {
+func (m *machine) dropFollowUp(key DraftKey, id uint64) {
 	queue := m.queues[key]
-	if len(queue) == 1 {
+	at := slices.IndexFunc(queue, func(f FollowUp) bool { return f.ID == id })
+	if at < 0 {
+		return
+	}
+
+	queue = slices.Delete(slices.Clone(queue), at, at+1)
+	if len(queue) == 0 {
 		delete(m.queues, key)
+		delete(m.heldQueues, key)
 	} else {
-		m.queues[key] = slices.Concat(queue[:at], queue[at+1:])
+		m.queues[key] = queue
 	}
 }
 
