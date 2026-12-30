@@ -297,7 +297,7 @@ func fieldActions(add func(*form.Control, string, bool, func()), f *viewField) {
 }
 
 func loadMarkdownDocument(ctx context.Context, doc *document.Document, pager document.Pager) (*document.Document, error) {
-	if _, typed := doc.Typed(); !typed {
+	if rep, typed := doc.Typed(); !typed || len(doc.Source()) == rep.Through {
 		return doc, nil
 	}
 	id := doc.Identity()

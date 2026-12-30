@@ -855,12 +855,13 @@ func (h *harness) settle() {
 func finishSelectionCopy(t *testing.T, h *harness) {
 	t.Helper()
 	for range 12 {
-		if h.tr.pendingSelectionCopy == nil {
+		if h.tr.pendingSelectionCopy == nil && h.tr.pendingSourceCopy == nil {
 			return
 		}
 		h.frame()
+		time.Sleep(60 * time.Millisecond)
 	}
-	t.Fatalf("selection copy did not finish: notice %q", h.tr.notice)
+	t.Fatalf("copy did not finish: notice %q", h.tr.notice)
 }
 
 func (h *harness) labels() []string {

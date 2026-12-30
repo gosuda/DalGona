@@ -144,7 +144,7 @@ func (d *Dock) escape(gtx layout.Context, env frame) {
 		d.palette.closed = true
 	case d.files.open(d) || d.files.pending(env):
 		d.files.dismiss(env)
-	case tv != nil && d.acceptsTurn(env):
+	case tv != nil:
 		if d.guard.escape(gtx.Now, tv.ActiveTurn, rateLimited(tv, gtx.Now)) {
 			d.interruptTurn(env, tv.ActiveTurn)
 		}
