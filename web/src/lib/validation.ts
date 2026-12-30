@@ -22,9 +22,37 @@ import type {
 	AuthStatus,
 	AuthTarget,
 	AuthTargetKind,
+	BlameAliasFileEntry,
+	BlameAliasKind,
+	BlameAliasRecordResult,
+	BlameAliasWatermark,
+	BlameAttribution,
+	BlameCapturePolicy,
+	BlameCommitState,
+	BlameContextReadResult,
+	BlameDiffEntry,
+	BlameInterference,
+	BlameLineEnding,
+	BlameOrigin,
+	BlamePathOp,
+	BlamePathState,
+	BlamePlanItem,
+	BlamePlanRef,
+	BlamePromptRef,
+	BlameQueryResult,
+	BlameSpan,
+	BlameSpanEvidence,
+	BlameSpanState,
+	BlameSplice,
+	BlameStatusResult,
+	BlameTargetKind,
+	BlameThreadWatermark,
+	BlameToolCallRef,
 	BtwAskResult,
 	BugBundleResult,
 	CapabilitiesReadResult,
+	ChangePathEntry,
+	ChangeReadResult,
 	CommandExecResult,
 	DocBlock,
 	DocDiagnostic,
@@ -3369,12 +3397,14 @@ export function parseUsageReadResponse(value: unknown): UsageReadResult {
 	const rawModels = body["models"] ?? [];
 	const rawQuotas = body["quotas"] ?? [];
 	if (!Array.isArray(rawModels) || !Array.isArray(rawQuotas)) fail(label);
+	const incomplete = optBool(body, "incomplete", label);
 	return {
 		reservePct: requiredNumber(body, "reservePct", label),
 		totalCostUsd: requiredString(body, "totalCostUsd", label),
 		threadCostUsd: requiredString(body, "threadCostUsd", label),
 		models: rawModels.map((entry) => parseSpendRow(entry, label)),
 		quotas: rawQuotas.map((entry) => parseQuotaSnapshot(entry, label)),
+		...(incomplete === undefined ? {} : { incomplete }),
 	};
 }
 
@@ -3438,26 +3468,11 @@ export function parseUndoFilesResponse(value: unknown): UndoFilesResult {
 	if (!Array.isArray(rawFiles)) fail(label);
 	const files: UndoFileEntry[] = rawFiles.map((entry) => {
 		const row = object(entry, label);
-		const mode = row["mode"];
-		if (
-			mode !== undefined &&
-			(typeof mode !== "string" ||
-				!/^(?:unknown|[0-7]{4}(?: -> [0-7]{4})?)$/.test(mode))
-		)
-			fail(label);
-		const restoredMode = row["restoredMode"];
-		if (
-			restoredMode !== undefined &&
-			(typeof restoredMode !== "string" || !/^[0-7]{4}$/.test(restoredMode))
-		)
-			fail(label);
-		const modeFallback = optBool(row, "modeFallback", label);
+		const defaultMode = optBool(row, "defaultMode", label);
 		return {
 			path: requiredString(row, "path", label),
 			restoredSha: requiredString(row, "restoredSha", label),
-			...(mode === undefined ? {} : { mode }),
-			...(restoredMode === undefined ? {} : { restoredMode }),
-			...(modeFallback === undefined ? {} : { modeFallback }),
+			...(defaultMode === undefined ? {} : { defaultMode }),
 		};
 	});
 	return {
@@ -3795,5 +3810,590 @@ export function parseDeciderCheckResponse(value: unknown): DeciderCheck {
 		model: requiredString(body, "model", label),
 		elapsedMs,
 		...(error === undefined ? {} : { error }),
+	};
+}
+
+function requiredBlameVersion(source: Members, label: string): 1 {
+	if (source["schemaVersion"] !== 1) fail(label);
+	return 1;
+}
+
+function requiredNonEmptyString(
+	source: Members,
+	key: string,
+	label: string,
+): string {
+	const value = requiredString(source, key, label);
+	if (value.length === 0) fail(label);
+	return value;
+}
+
+function requiredNonNegInt(
+	source: Members,
+	key: string,
+	label: string,
+): number {
+	const value = requiredNumber(source, key, label);
+	if (!Number.isInteger(value) || value < 0) fail(label);
+	return value;
+}
+
+function optExactString(
+	source: Members,
+	key: string,
+	label: string,
+): string | undefined {
+	const value = source[key];
+	if (value === undefined) return undefined;
+	if (typeof value !== "string") fail(label);
+	return value;
+}
+
+function optMinInt(
+	source: Members,
+	key: string,
+	min: number,
+	label: string,
+): number | undefined {
+	const value = source[key];
+	if (value === undefined) return undefined;
+	if (typeof value !== "number" || !Number.isInteger(value) || value < min) {
+		fail(label);
+	}
+	return value;
+}
+
+function parseBlameTargetKind(value: unknown, label: string): BlameTargetKind {
+	if (value === "version" || value === "commit" || value === "working_tree") {
+		return value;
+	}
+	fail(label);
+}
+
+function parseBlameLineEnding(value: unknown, label: string): BlameLineEnding {
+	if (
+		value === "none" ||
+		value === "lf" ||
+		value === "crlf" ||
+		value === "cr" ||
+		value === "mixed"
+	) {
+		return value;
+	}
+	fail(label);
+}
+
+function parseBlameCapturePolicy(
+	value: unknown,
+	label: string,
+): BlameCapturePolicy {
+	if (
+		value === "captured" ||
+		value === "masked" ||
+		value === "excluded" ||
+		value === "unavailable"
+	) {
+		return value;
+	}
+	fail(label);
+}
+
+function parseBlameSpanState(value: unknown, label: string): BlameSpanState {
+	if (
+		value === "exact" ||
+		value === "candidate" ||
+		value === "ambiguous" ||
+		value === "unknown" ||
+		value === "withheld" ||
+		value === "unavailable"
+	) {
+		return value;
+	}
+	fail(label);
+}
+
+function parseBlameSpanEvidence(
+	value: unknown,
+	label: string,
+): BlameSpanEvidence {
+	if (
+		value === "splice_lineage" ||
+		value === "alias_lineage" ||
+		value === "legacy_diff" ||
+		value === "correspondence" ||
+		value === "unattributed" ||
+		value === "policy_withheld" ||
+		value === "blob_unavailable"
+	) {
+		return value;
+	}
+	fail(label);
+}
+
+function parseBlameCommitState(
+	value: unknown,
+	label: string,
+): BlameCommitState {
+	if (
+		value === "none" ||
+		value === "restored" ||
+		value === "complete" ||
+		value === "partial" ||
+		value === "unknown"
+	) {
+		return value;
+	}
+	fail(label);
+}
+
+function parseBlameInterference(
+	value: unknown,
+	label: string,
+): BlameInterference {
+	if (value === "coordinated_conflict" || value === "external_interference") {
+		return value;
+	}
+	fail(label);
+}
+
+function parseBlamePathOp(value: unknown, label: string): BlamePathOp {
+	if (
+		value === "create" ||
+		value === "update" ||
+		value === "delete" ||
+		value === "rename"
+	) {
+		return value;
+	}
+	fail(label);
+}
+
+function parseBlamePathState(value: unknown, label: string): BlamePathState {
+	if (value === "before" || value === "after" || value === "unknown") {
+		return value;
+	}
+	fail(label);
+}
+
+function parseBlameAliasKind(value: unknown, label: string): BlameAliasKind {
+	if (
+		value === "commit" ||
+		value === "squash" ||
+		value === "rebase" ||
+		value === "amend" ||
+		value === "cherry_pick" ||
+		value === "post_rewrite"
+	) {
+		return value;
+	}
+	fail(label);
+}
+
+function parseBlameOrigin(value: unknown, label: string): BlameOrigin {
+	const row = object(value, label);
+	const turnId = optExactString(row, "turnId", label);
+	const startSeq = optMinInt(row, "startSeq", 1, label);
+	const startHash = optExactString(row, "startHash", label);
+	const callId = optExactString(row, "callId", label);
+	const invocationId = optExactString(row, "invocationId", label);
+	return {
+		threadId: requiredNonEmptyString(row, "threadId", label),
+		...(turnId === undefined ? {} : { turnId }),
+		...(startSeq === undefined ? {} : { startSeq }),
+		...(startHash === undefined ? {} : { startHash }),
+		...(callId === undefined ? {} : { callId }),
+		...(invocationId === undefined ? {} : { invocationId }),
+	};
+}
+
+function parseBlameAttribution(
+	value: unknown,
+	label: string,
+): BlameAttribution {
+	const row = object(value, label);
+	const style = optExactString(row, "style", label);
+	return {
+		editId: requiredNonEmptyString(row, "editId", label),
+		applicationId: requiredNonEmptyString(row, "applicationId", label),
+		tool: requiredNonEmptyString(row, "tool", label),
+		...(style === undefined ? {} : { style }),
+		outcome: requiredString(row, "outcome", label),
+		origin: parseBlameOrigin(row["origin"], label),
+	};
+}
+
+function parseBlameSpan(value: unknown, label: string): BlameSpan {
+	const row = object(value, label);
+	const startLine = optMinInt(row, "startLine", 1, label);
+	const endLine = optMinInt(row, "endLine", 1, label);
+	const reason = optExactString(row, "reason", label);
+	const sourceVersionId = optExactString(row, "sourceVersionId", label);
+	let attributions: readonly BlameAttribution[] | undefined;
+	if (row["attributions"] !== undefined) {
+		if (!Array.isArray(row["attributions"])) fail(label);
+		attributions = row["attributions"].map((entry) =>
+			parseBlameAttribution(entry, label),
+		);
+	}
+	return {
+		startByte: requiredNonNegInt(row, "startByte", label),
+		endByte: requiredNonNegInt(row, "endByte", label),
+		...(startLine === undefined ? {} : { startLine }),
+		...(endLine === undefined ? {} : { endLine }),
+		state: parseBlameSpanState(row["state"], label),
+		evidence: parseBlameSpanEvidence(row["evidence"], label),
+		...(reason === undefined ? {} : { reason }),
+		...(sourceVersionId === undefined ? {} : { sourceVersionId }),
+		...(attributions === undefined ? {} : { attributions }),
+	};
+}
+
+export function parseBlameQueryResponse(value: unknown): BlameQueryResult {
+	const label = "dalgona/blame/query";
+	const body = object(value, label);
+	const rawSpans = body["spans"];
+	if (!Array.isArray(rawSpans)) fail(label);
+	const repoId = optExactString(body, "repoId", label);
+	const fileId = optExactString(body, "fileId", label);
+	const versionId = optExactString(body, "versionId", label);
+	const commit = optExactString(body, "commit", label);
+	const contentSha = optExactString(body, "contentSha", label);
+	return {
+		schemaVersion: requiredBlameVersion(body, label),
+		workspaceId: requiredNonEmptyString(body, "workspaceId", label),
+		...(repoId === undefined ? {} : { repoId }),
+		targetKind: parseBlameTargetKind(body["targetKind"], label),
+		path: requiredString(body, "path", label),
+		...(fileId === undefined ? {} : { fileId }),
+		...(versionId === undefined ? {} : { versionId }),
+		...(commit === undefined ? {} : { commit }),
+		...(contentSha === undefined ? {} : { contentSha }),
+		totalBytes: requiredNonNegInt(body, "totalBytes", label),
+		totalLines: requiredNonNegInt(body, "totalLines", label),
+		validUtf8: requiredBool(body, "validUtf8", label),
+		lineEnding: parseBlameLineEnding(body["lineEnding"], label),
+		hasFinalNewline: requiredBool(body, "hasFinalNewline", label),
+		capturePolicy: parseBlameCapturePolicy(body["capturePolicy"], label),
+		spans: rawSpans.map((entry) => parseBlameSpan(entry, label)),
+	};
+}
+
+function parseBlameSplice(value: unknown, label: string): BlameSplice {
+	const row = object(value, label);
+	return {
+		beforeOffset: requiredNonNegInt(row, "beforeOffset", label),
+		beforeLen: requiredNonNegInt(row, "beforeLen", label),
+		afterOffset: requiredNonNegInt(row, "afterOffset", label),
+		afterLen: requiredNonNegInt(row, "afterLen", label),
+	};
+}
+
+function parseChangePathEntry(value: unknown, label: string): ChangePathEntry {
+	const row = object(value, label);
+	const fromPath = optExactString(row, "fromPath", label);
+	const fileId = optExactString(row, "fileId", label);
+	const outcome = optExactString(row, "outcome", label);
+	const parentVersionId = optExactString(row, "parentVersionId", label);
+	const resultVersionId = optExactString(row, "resultVersionId", label);
+	const preSha = optExactString(row, "preSha", label);
+	const postSha = optExactString(row, "postSha", label);
+	const observedSha = optExactString(row, "observedSha", label);
+	let splices: readonly BlameSplice[] | undefined;
+	if (row["splices"] !== undefined) {
+		if (!Array.isArray(row["splices"])) fail(label);
+		splices = row["splices"].map((entry) => parseBlameSplice(entry, label));
+	}
+	return {
+		path: requiredNonEmptyString(row, "path", label),
+		...(fromPath === undefined ? {} : { fromPath }),
+		...(fileId === undefined ? {} : { fileId }),
+		op: parseBlamePathOp(row["op"], label),
+		pathState: parseBlamePathState(row["pathState"], label),
+		installed: requiredBool(row, "installed", label),
+		...(outcome === undefined ? {} : { outcome }),
+		...(parentVersionId === undefined ? {} : { parentVersionId }),
+		...(resultVersionId === undefined ? {} : { resultVersionId }),
+		...(preSha === undefined ? {} : { preSha }),
+		...(postSha === undefined ? {} : { postSha }),
+		...(observedSha === undefined ? {} : { observedSha }),
+		totalBytes: requiredNonNegInt(row, "totalBytes", label),
+		capturePolicy: parseBlameCapturePolicy(row["capturePolicy"], label),
+		...(splices === undefined ? {} : { splices }),
+	};
+}
+
+export function parseChangeReadResponse(value: unknown): ChangeReadResult {
+	const label = "dalgona/change/read";
+	const body = object(value, label);
+	const rawPaths = body["paths"];
+	if (!Array.isArray(rawPaths)) fail(label);
+	const repoId = optExactString(body, "repoId", label);
+	const style = optExactString(body, "style", label);
+	const legacy = optBool(body, "legacy", label);
+	const interference =
+		body["interference"] === undefined
+			? undefined
+			: parseBlameInterference(body["interference"], label);
+	const supersededBy = optExactString(body, "supersededBy", label);
+	const restoresApplicationId = optExactString(
+		body,
+		"restoresApplicationId",
+		label,
+	);
+	const recordedAt = optExactString(body, "recordedAt", label);
+	return {
+		schemaVersion: requiredBlameVersion(body, label),
+		editId: requiredNonEmptyString(body, "editId", label),
+		applicationId: requiredNonEmptyString(body, "applicationId", label),
+		workspaceId: requiredNonEmptyString(body, "workspaceId", label),
+		...(repoId === undefined ? {} : { repoId }),
+		origin: parseBlameOrigin(body["origin"], label),
+		tool: requiredNonEmptyString(body, "tool", label),
+		...(style === undefined ? {} : { style }),
+		outcome: requiredString(body, "outcome", label),
+		commitState: parseBlameCommitState(body["commitState"], label),
+		installed: requiredBool(body, "installed", label),
+		...(legacy === undefined ? {} : { legacy }),
+		...(interference === undefined ? {} : { interference }),
+		...(supersededBy === undefined ? {} : { supersededBy }),
+		...(restoresApplicationId === undefined ? {} : { restoresApplicationId }),
+		...(recordedAt === undefined ? {} : { recordedAt }),
+		paths: rawPaths.map((entry) => parseChangePathEntry(entry, label)),
+	};
+}
+
+function parseBlamePromptRef(value: unknown, label: string): BlamePromptRef {
+	const row = object(value, label);
+	const threadId = optExactString(row, "threadId", label);
+	const turnId = optExactString(row, "turnId", label);
+	const itemId = optExactString(row, "itemId", label);
+	const seq = optMinInt(row, "seq", 1, label);
+	const hash = optExactString(row, "hash", label);
+	const kind = optExactString(row, "kind", label);
+	const truncated = optBool(row, "truncated", label);
+	const text = optExactString(row, "text", label);
+	return {
+		...(threadId === undefined ? {} : { threadId }),
+		...(turnId === undefined ? {} : { turnId }),
+		...(itemId === undefined ? {} : { itemId }),
+		...(seq === undefined ? {} : { seq }),
+		...(hash === undefined ? {} : { hash }),
+		...(kind === undefined ? {} : { kind }),
+		available: requiredBool(row, "available", label),
+		bytes: requiredNonNegInt(row, "bytes", label),
+		...(truncated === undefined ? {} : { truncated }),
+		...(text === undefined ? {} : { text }),
+	};
+}
+
+function parseBlamePlanItem(value: unknown, label: string): BlamePlanItem {
+	const row = object(value, label);
+	return {
+		text: requiredString(row, "text", label),
+		status: requiredString(row, "status", label),
+	};
+}
+
+function parseBlamePlanRef(value: unknown, label: string): BlamePlanRef {
+	const row = object(value, label);
+	const threadId = optExactString(row, "threadId", label);
+	const turnId = optExactString(row, "turnId", label);
+	const callId = optExactString(row, "callId", label);
+	const seq = optMinInt(row, "seq", 1, label);
+	const hash = optExactString(row, "hash", label);
+	const truncated = optBool(row, "truncated", label);
+	let items: readonly BlamePlanItem[] | undefined;
+	if (row["items"] !== undefined) {
+		if (!Array.isArray(row["items"])) fail(label);
+		items = row["items"].map((entry) => parseBlamePlanItem(entry, label));
+	}
+	return {
+		...(threadId === undefined ? {} : { threadId }),
+		...(turnId === undefined ? {} : { turnId }),
+		...(callId === undefined ? {} : { callId }),
+		...(seq === undefined ? {} : { seq }),
+		...(hash === undefined ? {} : { hash }),
+		available: requiredBool(row, "available", label),
+		itemCount: requiredNonNegInt(row, "itemCount", label),
+		...(truncated === undefined ? {} : { truncated }),
+		...(items === undefined ? {} : { items }),
+	};
+}
+
+function parseBlameToolCallRef(
+	value: unknown,
+	label: string,
+): BlameToolCallRef {
+	const row = object(value, label);
+	const turnId = optExactString(row, "turnId", label);
+	const callId = optExactString(row, "callId", label);
+	const style = optExactString(row, "style", label);
+	const startSeq = optMinInt(row, "startSeq", 1, label);
+	const startHash = optExactString(row, "startHash", label);
+	const completedSeq = optMinInt(row, "completedSeq", 1, label);
+	const completedHash = optExactString(row, "completedHash", label);
+	return {
+		threadId: requiredNonEmptyString(row, "threadId", label),
+		...(turnId === undefined ? {} : { turnId }),
+		...(callId === undefined ? {} : { callId }),
+		tool: requiredNonEmptyString(row, "tool", label),
+		...(style === undefined ? {} : { style }),
+		...(startSeq === undefined ? {} : { startSeq }),
+		...(startHash === undefined ? {} : { startHash }),
+		...(completedSeq === undefined ? {} : { completedSeq }),
+		...(completedHash === undefined ? {} : { completedHash }),
+		outcome: requiredString(row, "outcome", label),
+	};
+}
+
+function parseBlameDiffEntry(value: unknown, label: string): BlameDiffEntry {
+	const row = object(value, label);
+	const withheld = optBool(row, "withheld", label);
+	const unavailable = optBool(row, "unavailable", label);
+	const truncated = optBool(row, "truncated", label);
+	const diff = optExactString(row, "diff", label);
+	return {
+		path: requiredNonEmptyString(row, "path", label),
+		op: requiredString(row, "op", label),
+		capturePolicy: parseBlameCapturePolicy(row["capturePolicy"], label),
+		...(withheld === undefined ? {} : { withheld }),
+		...(unavailable === undefined ? {} : { unavailable }),
+		...(truncated === undefined ? {} : { truncated }),
+		...(diff === undefined ? {} : { diff }),
+	};
+}
+
+export function parseBlameContextReadResponse(
+	value: unknown,
+): BlameContextReadResult {
+	const label = "dalgona/blame/context/read";
+	const body = object(value, label);
+	const repoId = optExactString(body, "repoId", label);
+	let diffs: readonly BlameDiffEntry[] | undefined;
+	if (body["diffs"] !== undefined) {
+		if (!Array.isArray(body["diffs"])) fail(label);
+		diffs = body["diffs"].map((entry) => parseBlameDiffEntry(entry, label));
+	}
+	return {
+		schemaVersion: requiredBlameVersion(body, label),
+		editId: requiredNonEmptyString(body, "editId", label),
+		applicationId: requiredNonEmptyString(body, "applicationId", label),
+		workspaceId: requiredNonEmptyString(body, "workspaceId", label),
+		...(repoId === undefined ? {} : { repoId }),
+		origin: parseBlameOrigin(body["origin"], label),
+		promptRef: parseBlamePromptRef(body["promptRef"], label),
+		planRef: parseBlamePlanRef(body["planRef"], label),
+		toolCallRef: parseBlameToolCallRef(body["toolCallRef"], label),
+		...(diffs === undefined ? {} : { diffs }),
+	};
+}
+
+function parseBlameThreadWatermark(
+	value: unknown,
+	label: string,
+): BlameThreadWatermark {
+	const row = object(value, label);
+	const verifiedHash = optExactString(row, "verifiedHash", label);
+	const damagedSeq = optMinInt(row, "damagedSeq", 1, label);
+	return {
+		threadId: requiredNonEmptyString(row, "threadId", label),
+		status: requiredString(row, "status", label),
+		headSeq: requiredNonNegInt(row, "headSeq", label),
+		verifiedSeq: requiredNonNegInt(row, "verifiedSeq", label),
+		...(verifiedHash === undefined ? {} : { verifiedHash }),
+		...(damagedSeq === undefined ? {} : { damagedSeq }),
+	};
+}
+
+function parseBlameAliasWatermark(
+	value: unknown,
+	label: string,
+): BlameAliasWatermark {
+	const row = object(value, label);
+	const verifiedHash = optExactString(row, "verifiedHash", label);
+	const damagedSeq = optMinInt(row, "damagedSeq", 1, label);
+	return {
+		status: requiredString(row, "status", label),
+		verifiedSeq: requiredNonNegInt(row, "verifiedSeq", label),
+		...(verifiedHash === undefined ? {} : { verifiedHash }),
+		...(damagedSeq === undefined ? {} : { damagedSeq }),
+		aliasCount: requiredNonNegInt(row, "aliasCount", label),
+	};
+}
+
+export function parseBlameStatusResponse(value: unknown): BlameStatusResult {
+	const label = "dalgona/blame/status";
+	const body = object(value, label);
+	const rawThreads = body["threads"];
+	if (!Array.isArray(rawThreads)) fail(label);
+	const workspaceId = optExactString(body, "workspaceId", label);
+	const repoId = optExactString(body, "repoId", label);
+	return {
+		schemaVersion: requiredBlameVersion(body, label),
+		...(workspaceId === undefined ? {} : { workspaceId }),
+		...(repoId === undefined ? {} : { repoId }),
+		threadCount: requiredNonNegInt(body, "threadCount", label),
+		damagedThreadCount: requiredNonNegInt(body, "damagedThreadCount", label),
+		editCount: requiredNonNegInt(body, "editCount", label),
+		applicationCount: requiredNonNegInt(body, "applicationCount", label),
+		installedApplicationCount: requiredNonNegInt(
+			body,
+			"installedApplicationCount",
+			label,
+		),
+		legacyApplicationCount: requiredNonNegInt(
+			body,
+			"legacyApplicationCount",
+			label,
+		),
+		versionCount: requiredNonNegInt(body, "versionCount", label),
+		fileCount: requiredNonNegInt(body, "fileCount", label),
+		aliasCount: requiredNonNegInt(body, "aliasCount", label),
+		excludedPathCount: requiredNonNegInt(body, "excludedPathCount", label),
+		threads: rawThreads.map((entry) => parseBlameThreadWatermark(entry, label)),
+		aliasWatermark: parseBlameAliasWatermark(body["aliasWatermark"], label),
+	};
+}
+
+function parseBlameAliasFileEntry(
+	value: unknown,
+	label: string,
+): BlameAliasFileEntry {
+	const row = object(value, label);
+	const fromPath = optExactString(row, "fromPath", label);
+	const fileId = optExactString(row, "fileId", label);
+	const sourceVersionId = optExactString(row, "sourceVersionId", label);
+	const resultVersionId = optExactString(row, "resultVersionId", label);
+	const blobSha = optExactString(row, "blobSha", label);
+	return {
+		path: requiredNonEmptyString(row, "path", label),
+		...(fromPath === undefined ? {} : { fromPath }),
+		...(fileId === undefined ? {} : { fileId }),
+		op: parseBlamePathOp(row["op"], label),
+		...(sourceVersionId === undefined ? {} : { sourceVersionId }),
+		...(resultVersionId === undefined ? {} : { resultVersionId }),
+		...(blobSha === undefined ? {} : { blobSha }),
+		capturePolicy: parseBlameCapturePolicy(row["capturePolicy"], label),
+		survivingCount: requiredNonNegInt(row, "survivingCount", label),
+	};
+}
+
+export function parseBlameAliasRecordResponse(
+	value: unknown,
+): BlameAliasRecordResult {
+	const label = "dalgona/blame/alias/record";
+	const body = object(value, label);
+	const rawFiles = body["files"];
+	if (!Array.isArray(rawFiles)) fail(label);
+	const repoId = optExactString(body, "repoId", label);
+	return {
+		schemaVersion: requiredBlameVersion(body, label),
+		aliasId: requiredNonEmptyString(body, "aliasId", label),
+		workspaceId: requiredNonEmptyString(body, "workspaceId", label),
+		...(repoId === undefined ? {} : { repoId }),
+		kind: parseBlameAliasKind(body["kind"], label),
+		targetCommit: requiredNonEmptyString(body, "targetCommit", label),
+		replayed: requiredBool(body, "replayed", label),
+		files: rawFiles.map((entry) => parseBlameAliasFileEntry(entry, label)),
 	};
 }
