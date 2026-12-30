@@ -589,12 +589,18 @@ func TestDaemonBugBundleTier1LocalAndTier2Gate(t *testing.T) {
 		t.Fatalf("bundle leaked secret or PII:\n%s", raw)
 	}
 
-	err = peer.Call(t.Context(), rpc.MethodBugBundle, rpc.BugBundleParams{
-		Note:   "submit attempt without consent",
-		Submit: true,
+	requireOverriddenHomeRefusal(t, peer, local)
+}
+
+func requireOverriddenHomeRefusal(t *testing.T, peer *rpc.Conn, preview rpc.BugBundleResult) {
+	t.Helper()
+	err := peer.Call(t.Context(), rpc.MethodBugBundle, rpc.BugBundleParams{
+		Submit:     true,
+		BundlePath: preview.BundlePath,
+		Digest:     preview.Digest,
 	}, &rpc.BugBundleResult{})
-	if err == nil {
-		t.Fatal("submit=true succeeded on overridden home without consent, want failure")
+	if !rpc.Refused(err) || !strings.Contains(err.Error(), "off for an overridden home") {
+		t.Fatalf("approved submit on an overridden home = %v, want the reporting refusal", err)
 	}
 }
 

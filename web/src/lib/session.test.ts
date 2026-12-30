@@ -8,6 +8,7 @@ import {
 	vi,
 } from "vitest";
 import batch from "../../../internal/dal/tool/ask/testdata/transitions/client-batch.json";
+import type { Attachments } from "./attachments";
 import { RpcError } from "./protocol";
 import { parseQuestionRequest } from "./question";
 import { newOperationId } from "./session/turns";
@@ -124,6 +125,10 @@ function answers(runningThread: string): Record<string, Answer> {
 		"thread/resume": resumeAnswer(runningThread),
 		"thread/read": (params) => ({ thread: thread(threadIdOf(params), []) }),
 		"dalgona/advisor/status": () => [],
+		"dalgona/capabilities/read": () => ({
+			features: { mutationReceipts: 1, nonNativeOperationIds: 1 },
+			receiptMethods: ["turn/start", "turn/steer"],
+		}),
 		"dalgona/settings/read": () => ({
 			version: "a".repeat(64),
 			settings: [
@@ -187,7 +192,7 @@ class FakePort implements RpcPort {
 		this.log.push(method);
 		const answer = this.table[method];
 		if (answer === undefined) {
-			return Promise.reject(new Error(`no answer for ${method}`));
+			return Promise.reject(new RpcError(-32020, "not_found"));
 		}
 		return Promise.resolve(parse(answer(params)));
 	}
@@ -1007,7 +1012,7 @@ describe("session", () => {
 		await openThread(session, "t1");
 		await session.interruptTurn();
 		expect(session.notices.at(-1)?.text).toBe(
-			"Interrupt failed: no answer for turn/interrupt.",
+			"Interrupt failed: rpc error -32020: not_found.",
 		);
 		session.stop();
 	});
@@ -1050,16 +1055,17 @@ describe("session", () => {
 		await vi.waitFor(() => expect(steered).toHaveLength(1));
 		expect(session.queuedFollowups).toEqual(["first", "last"]);
 		expect(steered).toEqual([
-			{
+			expect.objectContaining({
 				threadId: "t1",
 				expectedTurnId: "turn-1",
+				dalgonaOperationId: expect.any(String),
 				input: [{ type: "text", text: "urgent", text_elements: [] }],
-			},
+			}),
 		]);
 		session.stop();
 	});
 
-	test("opening another thread discards queued follow-ups", async () => {
+	test("opening another thread keeps each thread's queued follow-ups", async () => {
 		const { dial } = fakeDial("t1");
 		const session = new Session(dial);
 		session.start(location);
@@ -1070,6 +1076,9 @@ describe("session", () => {
 		await session.selectThread("t2");
 		expect(session.activeThreadId).toBe("t2");
 		expect(session.queuedFollowups).toEqual([]);
+
+		await session.selectThread("t1");
+		expect(session.queuedFollowups).toEqual(["later"]);
 		session.stop();
 	});
 
@@ -1787,7 +1796,7 @@ describe("recovery actions", () => {
 		void session.saveModel("gpt-next", null);
 		await vi.waitFor(() => {
 			expect(session.notices.map((notice) => notice.text)).toContain(
-				"Could not save: no answer for config/batchWrite.",
+				"Could not save: rpc error -32020: not_found.",
 			);
 		});
 		const notice = session.notices.find((item) =>
@@ -1834,6 +1843,110 @@ describe("automatic reconnect", () => {
 	afterEach(() => {
 		vi.useRealTimers();
 		vi.unstubAllGlobals();
+	});
+
+	test.each(["settings", "model"])(
+		"connection generation keeps only the reconnect warning for a dropped send and %s save",
+		async (save) => {
+			const sent: string[] = [];
+			const { dial, ports } = fakeDial("none", {
+				"turn/start": failingOnce(sent),
+			});
+			const session = new Session(dial);
+			await startConnected(session);
+			await session.selectThread("t1");
+			const first = portAt(ports, 0);
+			const closed = Promise.withResolvers<void>();
+			holdMethod(first, "turn/start", closed.promise);
+			holdMethod(first, "config/batchWrite", closed.promise);
+			const requests = vi.spyOn(first, "call");
+			const sending = session.sendMessage("keep this draft");
+			session.openPanel("settings");
+			const retry = vi.fn();
+			const saving =
+				save === "settings"
+					? session.saveSettings(
+							[{ keyPath: "notifications", value: false }],
+							retry,
+						)
+					: session.saveModel("gpt-new", "high");
+			expect(requests.mock.calls.map(([method]) => method)).toEqual(
+				expect.arrayContaining(["turn/start", "config/batchWrite"]),
+			);
+			first.drop();
+			closed.reject(new Error("connection closed"));
+			expect(await Promise.all([sending, saving])).toEqual([false, false]);
+			expect.soft(session.notices).toMatchObject([
+				{
+					tone: "warning",
+					text: reconnecting(1),
+					actions: [{ label: "Reconnect" }],
+				},
+			]);
+			expect(session.panel).toBe("settings");
+			expect(session.settingsFailure).toBeUndefined();
+			expect(session.history).toEqual([]);
+
+			await vi.advanceTimersByTimeAsync(1000);
+			const second = portAt(ports, 1);
+			expect(session.connection).toBe("connected");
+			expect(second.calls).not.toContain("turn/start");
+			expect(second.calls).not.toContain("config/batchWrite");
+			expect(retry).not.toHaveBeenCalled();
+			expect(session.notices).toEqual([]);
+			expect(await session.sendMessage("fresh message")).toBe(false);
+			expect(noticeTexts(session)).toEqual([
+				"Unable to send message: network down.",
+			]);
+			retryAction(session, "Try again")();
+			await vi.advanceTimersByTimeAsync(0);
+			expect(sent).toEqual(["fresh message"]);
+			session.stop();
+		},
+	);
+
+	test("connection generation restores the Escape guard until the resumed turn reports a new wait", async () => {
+		const interrupts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"turn/interrupt": (params) => {
+				interrupts.push(params);
+				return {};
+			},
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t1");
+		const first = portAt(ports, 0);
+		const turn = { threadId: "t1", turnId: "turn-1" };
+		first.deliver({ type: "retryWait", ...turn, remainingMs: 90000 });
+		expect(session.retryRemainingMs).toBe(90000);
+		first.drop();
+		expect.soft(session.retryRemainingMs).toBeNull();
+
+		await vi.advanceTimersByTimeAsync(1000);
+		const second = portAt(ports, 1);
+		expect(second.calls).toContain("thread/resume");
+		expect(session.activeThreadId).toBe(turn.threadId);
+		expect(session.transcript.turnId).toBe(turn.turnId);
+		expect(session.running).toBe(true);
+		const delta = parseNotification({
+			method: "item/agentMessage/delta",
+			params: { ...turn, itemId: "answer", delta: "back online" },
+		});
+		if (delta === null) throw new Error("message delta did not parse");
+		second.deliver(delta);
+		expect(session.transcript.items.at(-1)).toMatchObject({
+			id: "answer",
+			text: "back online",
+		});
+		expect.soft(session.retryRemainingMs).toBeNull();
+		expect(interrupts).toEqual([]);
+
+		second.deliver({ type: "retryWait", ...turn, remainingMs: 30000 });
+		expect(session.retryRemainingMs).toBe(30000);
+		await session.interruptTurn();
+		expect(interrupts).toEqual([turn]);
+		session.stop();
 	});
 
 	test("reconnects with backoff and stops after three", async () => {
@@ -2188,9 +2301,13 @@ function completion(threadId: string, turnId: string): AppNotification {
 	return parsed;
 }
 
-function retryAction(session: Session, label: string): () => void {
+function retryAction(
+	session: Session,
+	label: string,
+	failure = "Unable to send message",
+): () => void {
 	const notice = session.notices.find((entry) =>
-		entry.text.startsWith("Unable to send message"),
+		entry.text.startsWith(failure),
 	);
 	const action = notice?.actions.find((entry) => entry.label === label);
 	if (action === undefined) throw new Error(`no ${label} action`);
@@ -2262,16 +2379,390 @@ describe("failed follow-up sends", () => {
 	});
 });
 
+const screenshot: Attachments = {
+	texts: [],
+	images: [
+		{
+			kind: "image",
+			id: 1,
+			name: "shot.png",
+			mime: "image/png",
+			size: 8,
+			dataUrl: "data:image/png;base64,iVBORw0KGgo=",
+		},
+	],
+};
+
+function screenshotInput(text: string): JsonValue {
+	return [
+		{ type: "text", text, text_elements: [] },
+		{
+			type: "image",
+			url: "data:image/png;base64,iVBORw0KGgo=",
+			name: "shot.png",
+		},
+	];
+}
+
+function failingTimes(
+	times: number,
+	calls: JsonValue[],
+	result: JsonValue,
+): Answer {
+	return (params) => {
+		calls.push(params);
+		if (calls.length <= times) throw new Error("network down");
+		return result;
+	};
+}
+
+async function settle(): Promise<void> {
+	await vi.advanceTimersByTimeAsync(0);
+}
+
+function resumeWithTurn(params: JsonValue, status: string): JsonValue {
+	const id = threadIdOf(params);
+	const turns = id === "t1" ? [{ id: "turn-1", status, items: [] }] : [];
+	return { ...resumeAnswer("none")(params), thread: thread(id, turns) };
+}
+
+describe("send and steer retries", () => {
+	const startedTurn = {
+		turn: { id: "turn-2", status: "inProgress", items: [] },
+	};
+	const steerFailure = "Unable to steer turn";
+	const endedTurn = "Message not sent. The turn it was steering has ended.";
+
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.stubGlobal("history", { replaceState: vi.fn() });
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	test.each(["before", "after"])(
+		"a send retry stays on its thread when the failure settles %s the switch",
+		async (phase) => {
+			const starts: JsonValue[] = [];
+			const { dial, ports } = fakeDial("none", {
+				"thread/resume": effectiveStatusResume,
+				"turn/start": failingTimes(1, starts, startedTurn),
+			});
+			const session = new Session(dial);
+			session.start(location);
+			await openThread(session, "t1");
+			session.setThreadSandboxMode("read-only");
+			const failure = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "turn/start", failure.promise);
+			const sending = session.sendMessage("for t1", screenshot);
+			if (phase === "after") await session.selectThread("t2");
+			failure.resolve();
+			expect(await sending).toBe(false);
+			const retry = retryAction(session, "Try again");
+			if (phase === "before") await session.selectThread("t2");
+			await settle();
+			expect(session.activeThreadId).toBe("t2");
+			expect(starts).toHaveLength(1);
+
+			retry();
+			retry();
+			await vi.waitFor(() => {
+				expect(session.sentTexts).toEqual(["for t1"]);
+			});
+			await settle();
+			expect(starts).toHaveLength(2);
+			expect(starts[0]).toMatchObject({
+				threadId: "t1",
+				input: screenshotInput("for t1"),
+				sandboxPolicy: { type: "readOnly" },
+			});
+			expect(starts[1]).toEqual(starts[0]);
+			expect(session.activeThreadId).toBe("t2");
+			expect(session.running).toBe(false);
+			session.stop();
+		},
+	);
+
+	test("a send retry runs once and only a new failure offers another", async () => {
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("none", {
+			"turn/start": failingTimes(2, starts, startedTurn),
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const failure = "Unable to send message: network down.";
+		expect(await session.sendMessage("once", screenshot)).toBe(false);
+		const consumed = session.notices.find((entry) => entry.text === failure);
+		const first = retryAction(session, "Try again");
+		const attempt = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 0), "turn/start", attempt.promise);
+
+		first();
+		first();
+		expect(noticeTexts(session)).not.toContain(failure);
+		attempt.resolve();
+		await vi.waitFor(() => {
+			expect(noticeTexts(session)).toContain(failure);
+		});
+		await settle();
+		expect(starts).toHaveLength(2);
+		const offered = session.notices.filter((entry) => entry.text === failure);
+		expect(offered).toHaveLength(1);
+		expect(offered[0]?.id).not.toBe(consumed?.id);
+		expect(offered[0]?.actions.map((action) => action.label)).toEqual([
+			"Try again",
+		]);
+		const second = retryAction(session, "Try again");
+		first();
+		await settle();
+		expect(starts).toHaveLength(2);
+		expect(noticeTexts(session)).toContain(failure);
+
+		second();
+		second();
+		await vi.waitFor(() => {
+			expect(session.sentTexts).toEqual(["once"]);
+		});
+		first();
+		second();
+		await settle();
+		expect(starts).toHaveLength(3);
+		for (const start of starts) {
+			expect(start).toMatchObject({
+				threadId: "t1",
+				input: screenshotInput("once"),
+			});
+		}
+		expect(noticeTexts(session)).not.toContain(failure);
+		session.stop();
+	});
+
+	test("a steer retry on its running turn sends once", async () => {
+		const steers: JsonValue[] = [];
+		const { dial } = fakeDial("t1", {
+			"turn/steer": failingTimes(1, steers, { turnId: "turn-1" }),
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		await session.steerMessage("go left", screenshot);
+		const retry = retryAction(session, "Try again", steerFailure);
+		retry();
+		retry();
+		await vi.waitFor(() => {
+			expect(session.sentTexts).toEqual(["go left"]);
+		});
+		const steer = {
+			threadId: "t1",
+			expectedTurnId: "turn-1",
+			input: screenshotInput("go left"),
+		};
+		expect(steers).toHaveLength(2);
+		expect(steers[1]).toEqual(steers[0]);
+		expect(steers[0]).toMatchObject(steer);
+		expect(
+			noticeTexts(session).some((text) => text.startsWith(steerFailure)),
+		).toBe(false);
+		session.stop();
+	});
+
+	test.each(["no turn", "a new turn"])(
+		"a steer retry sends nothing when its turn ended and %s runs",
+		async (next) => {
+			const steers: JsonValue[] = [];
+			const { dial, ports } = fakeDial("t1", {
+				"turn/steer": failingTimes(1, steers, { turnId: "turn-2" }),
+			});
+			const session = new Session(dial);
+			session.start(location);
+			await openThread(session, "t1");
+			await session.steerMessage("go left");
+			const retry = retryAction(session, "Try again", steerFailure);
+			const port = portAt(ports, 0);
+			port.deliver(completion("t1", "turn-1"));
+			if (next === "a new turn") port.deliver(turnStarted("t1", "turn-2"));
+			expect(session.running).toBe(next === "a new turn");
+
+			retry();
+			retry();
+			await settle();
+			expect(steers).toHaveLength(1);
+			expect(noticeTexts(session)).toContain(endedTurn);
+			expect(
+				noticeTexts(session).some((text) => text.startsWith(steerFailure)),
+			).toBe(false);
+			session.stop();
+		},
+	);
+
+	test.each(["running", "ended", "replaced"])(
+		"a steer retry from another thread never reaches the open thread when its turn is %s",
+		async (state) => {
+			const steers: JsonValue[] = [];
+			const { dial, ports } = fakeDial("t1", {
+				"turn/steer": failingTimes(1, steers, { turnId: "turn-1" }),
+			});
+			const session = new Session(dial);
+			session.start(location);
+			await openThread(session, "t1");
+			const port = portAt(ports, 0);
+			const failure = Promise.withResolvers<void>();
+			holdMethod(port, "turn/steer", failure.promise);
+			const steering = session.steerMessage("go left");
+			await session.selectThread("t2");
+			port.deliver(turnStarted("t2", "turn-9"));
+			if (state !== "running") port.deliver(completion("t1", "turn-1"));
+			if (state === "replaced") port.deliver(turnStarted("t1", "turn-2"));
+			failure.resolve();
+			await steering;
+			expect(session.transcript.turnId).toBe("turn-9");
+			expect(session.running).toBe(true);
+
+			const retry = retryAction(session, "Try again", steerFailure);
+			retry();
+			retry();
+			await settle();
+			const steer = { threadId: "t1", expectedTurnId: "turn-1" };
+			expect(steers).toMatchObject(
+				state === "running" ? [steer, steer] : [steer],
+			);
+			expect(noticeTexts(session).includes(endedTurn)).toBe(
+				state !== "running",
+			);
+			session.stop();
+		},
+	);
+
+	test("a steer that fails before the resume shows its turn ended offers no send from another thread", async () => {
+		const steers: JsonValue[] = [];
+		let status = "inProgress";
+		const opening = Promise.withResolvers<void>();
+		const { dial, ports } = fakeDial(
+			"none",
+			{
+				"thread/resume": (params) => resumeWithTurn(params, status),
+				"turn/steer": failingTimes(1, steers, { turnId: "turn-1" }),
+			},
+			(index) => (index === 1 ? opening.promise : "open"),
+		);
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t1");
+		expect(session.running).toBe(true);
+		portAt(ports, 0).drop();
+		status = "completed";
+		await vi.advanceTimersByTimeAsync(1000);
+		const resumed = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 1), "thread/resume", resumed.promise);
+		opening.resolve();
+		await settle();
+		expect(session.connection).toBe("connected");
+		expect(session.running).toBe(true);
+		await session.steerMessage("go left");
+		expect(steers).toHaveLength(1);
+		const retry = retryAction(session, "Try again", steerFailure);
+		resumed.resolve();
+		await settle();
+		expect(session.transcript.turnStatus).toBe("completed");
+
+		await session.selectThread("t2");
+		retry();
+		retry();
+		await settle();
+		expect(steers).toHaveLength(1);
+		expect(noticeTexts(session)).toContain(endedTurn);
+		session.stop();
+	});
+
+	test.each(["completed", "inProgress"])(
+		"a steer retry kept from before a drop follows the resumed turn when it is %s",
+		async (resumedStatus) => {
+			const steers: JsonValue[] = [];
+			let status = "inProgress";
+			const { dial, ports } = fakeDial("none", {
+				"thread/resume": (params) => resumeWithTurn(params, status),
+				"turn/steer": failingTimes(1, steers, { turnId: "turn-1" }),
+			});
+			const session = new Session(dial);
+			await startConnected(session);
+			await session.selectThread("t1");
+			await session.steerMessage("go left");
+			const retry = retryAction(session, "Try again", steerFailure);
+			portAt(ports, 0).drop();
+			status = resumedStatus;
+			await vi.advanceTimersByTimeAsync(1000);
+			await settle();
+			expect(session.connection).toBe("connected");
+			expect(session.transcript.turnStatus).toBe(resumedStatus);
+
+			await session.selectThread("t2");
+			retry();
+			retry();
+			await settle();
+			const steer = { threadId: "t1", expectedTurnId: "turn-1" };
+			const running = resumedStatus === "inProgress";
+			expect(steers).toMatchObject(running ? [steer, steer] : [steer]);
+			expect(noticeTexts(session).includes(endedTurn)).toBe(!running);
+			session.stop();
+		},
+	);
+
+	test.each([
+		["thread/resume", "no turn"],
+		["thread/resume", "a new turn"],
+		["thread/read", "no turn"],
+		["thread/read", "a new turn"],
+	])(
+		"a late %s reply cannot revive a turn that ended before %s started",
+		async (method, next) => {
+			const steers: JsonValue[] = [];
+			const { dial, ports } = fakeDial("none", {
+				[method]: (params: JsonValue) => resumeWithTurn(params, "inProgress"),
+				"turn/steer": failingTimes(1, steers, { turnId: "turn-1" }),
+			});
+			const session = new Session(dial);
+			await startConnected(session);
+			await session.selectThread("t1");
+			expect(session.running).toBe(true);
+			await session.steerMessage("go left");
+			const retry = retryAction(session, "Try again", steerFailure);
+			const port = portAt(ports, 0);
+			const reply = Promise.withResolvers<void>();
+			holdMethod(port, method, reply.promise);
+			const selecting = session.selectThread("t1");
+			await settle();
+			expect(session.loadingTranscript).toBe(true);
+			port.deliver(completion("t1", "turn-1"));
+			if (next === "a new turn") port.deliver(turnStarted("t1", "turn-2"));
+			reply.resolve();
+			await selecting;
+
+			await session.selectThread("t2");
+			retry();
+			retry();
+			await settle();
+			expect(steers).toHaveLength(1);
+			expect(noticeTexts(session)).toContain(endedTurn);
+			session.stop();
+		},
+	);
+});
+
 function turnNotice(
 	method: "turn/started" | "turn/completed",
 	threadId: string,
+	turnId: string,
 	status: string,
 ): AppNotification {
 	const parsed = parseNotification({
 		method,
 		params: {
 			threadId,
-			turn: { id: "turn-2", status, items: [], error: null },
+			turn: { id: turnId, status, items: [], error: null },
 		},
 	});
 	if (parsed === null) throw new Error("turn notice did not parse");
@@ -2296,9 +2787,9 @@ describe("terminal turn outcomes", () => {
 		});
 		const port = ports[0];
 		if (port === undefined) throw new Error("no port was dialled");
-		port.deliver(turnNotice("turn/completed", "t2", "completed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-2", "completed"));
 		expect(turnOutcome(session, "t2")).toBe("completed");
-		port.deliver(turnNotice("turn/started", "t2", "inProgress"));
+		port.deliver(turnNotice("turn/started", "t2", "turn-3", "inProgress"));
 		expect(turnOutcome(session, "t2")).toBeUndefined();
 		session.stop();
 	});
@@ -2312,8 +2803,8 @@ describe("terminal turn outcomes", () => {
 		});
 		const port = ports[0];
 		if (port === undefined) throw new Error("no port was dialled");
-		port.deliver(turnNotice("turn/completed", "t2", "completed"));
-		port.deliver(turnNotice("turn/completed", "t2", "interrupted"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-2", "completed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-3", "interrupted"));
 		expect(turnOutcome(session, "t2")).toBe("interrupted");
 		session.stop();
 	});
@@ -2471,6 +2962,95 @@ function holdMethod(port: FakePort, method: string, gate: Promise<void>): void {
 		name === method
 			? gate.then(() => call(name, params, parse))
 			: call(name, params, parse);
+}
+
+function agentMessageNotice(
+	method: "item/started" | "item/completed",
+	text: string,
+): AppNotification {
+	const parsed = parseNotification({
+		method,
+		params: {
+			threadId: "t1",
+			turnId: "turn-1",
+			startedAtMs: 1,
+			completedAtMs: 1,
+			item: { id: "answer", type: "agentMessage", text },
+		},
+	});
+	if (parsed === null) throw new Error("agent message did not parse");
+	return parsed;
+}
+
+function documentSnapshotRecord(
+	itemId: string,
+	revision: string,
+	text: string,
+	final: boolean,
+): JsonValue {
+	return {
+		schemaVersion: 1,
+		threadId: "t1",
+		itemId,
+		generation: itemId,
+		dialectRevision: 1,
+		revision,
+		through: String(text.length),
+		final,
+		sealed: [],
+		tail: [
+			{
+				id: `${itemId}#0`,
+				kind: "paragraph",
+				span: { start: 0, end: text.length },
+				runs: [
+					{
+						kind: "text",
+						span: { start: 0, end: text.length },
+						text,
+					},
+				],
+			},
+		],
+	};
+}
+
+function documentFragmentsFor(
+	itemId: string,
+	revision: string,
+	record: JsonValue,
+	method: "dalgona/document/patch" | "dalgona/document/snapshot",
+	parts: number,
+): JsonValue[] {
+	const encoded = Buffer.from(JSON.stringify(record), "utf8");
+	const size = Math.ceil(encoded.length / parts);
+	const fragments: JsonValue[] = [];
+	for (let index = 0; index < parts; index += 1) {
+		const slice = encoded.subarray(index * size, (index + 1) * size);
+		fragments.push({
+			schemaVersion: 1,
+			threadId: "t1",
+			itemId,
+			generation: itemId,
+			dialectRevision: 1,
+			transaction: `${itemId}:${revision}`,
+			method,
+			index,
+			count: parts,
+			total: encoded.length,
+			payload: slice.toString("base64"),
+		});
+	}
+	return fragments;
+}
+
+function documentFragmentNotice(fragment: JsonValue): AppNotification {
+	const parsed = parseNotification({
+		method: "dalgona/document/fragment",
+		params: fragment,
+	});
+	if (parsed === null) throw new Error("document fragment did not parse");
+	return parsed;
 }
 
 function turnStarted(threadId: string, turnId: string): AppNotification {
@@ -2902,7 +3482,7 @@ describe("desktop notifications", () => {
 		expect(shown).toEqual([]);
 		loading.resolve();
 		await vi.waitFor(() => expect(session.settingValues).toHaveLength(1));
-		port.deliver(turnNotice("turn/completed", "t2", "completed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-2", "completed"));
 		expect(shown).toEqual([]);
 
 		const edits = [{ keyPath: "notifications", value: true }];
@@ -3019,7 +3599,7 @@ describe("desktop notifications", () => {
 		if (port === undefined) throw new Error("no port was dialled");
 
 		port.request(approval("req-1"));
-		port.deliver(turnNotice("turn/completed", "t1", "completed"));
+		port.deliver(turnNotice("turn/completed", "t1", "turn-2", "completed"));
 		expect(requestPermission).not.toHaveBeenCalled();
 		expect(session.desktopNotifications).toBe("off");
 
@@ -3037,9 +3617,9 @@ describe("desktop notifications", () => {
 		const port = ports[0];
 		if (port === undefined) throw new Error("no port was dialled");
 
-		port.deliver(turnNotice("turn/completed", "t2", "interrupted"));
-		port.deliver(turnNotice("turn/completed", "t2", "completed"));
-		port.deliver(turnNotice("turn/completed", "t2", "failed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-2", "interrupted"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-3", "completed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-4", "failed"));
 		expect(shown).toEqual([
 			{ text: "Stopped", body: "Untitled thread", tag: "t2" },
 			{ text: "Done", body: "Untitled thread", tag: "t2" },
@@ -3093,9 +3673,9 @@ describe("desktop notifications", () => {
 		const port = ports[0];
 		if (port === undefined) throw new Error("no port was dialled");
 
-		port.deliver(turnNotice("turn/completed", "t2", "completed"));
-		port.deliver(turnNotice("turn/completed", "t2", "failed"));
-		port.deliver(turnNotice("turn/completed", "t2", "interrupted"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-2", "completed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-3", "failed"));
+		port.deliver(turnNotice("turn/completed", "t2", "turn-4", "interrupted"));
 		expect(shown.map((entry) => entry.text)).toEqual([
 			"Done",
 			"Failed",
@@ -4083,6 +4663,150 @@ describe("offer dispatch", () => {
 		expect(port.responses).toEqual([["req-display", { decision: "accept" }]]);
 		session.stop();
 	});
+
+	test("a completion snapshot request during an open flight repeats once after it settles", async () => {
+		const firstText = Array.from(
+			{ length: 385 },
+			(_, index) => `line ${index + 1}`,
+		).join("\n");
+		const secondText = Array.from(
+			{ length: 400 },
+			(_, index) => `line ${index + 1}`,
+		).join("\n");
+		let snapshotCount = 0;
+		const { dial, ports } = fakeDial("t1", {
+			"dalgona/document/snapshot": () => {
+				snapshotCount += 1;
+				return snapshotCount === 1
+					? documentSnapshotRecord("answer", "1", firstText, false)
+					: documentSnapshotRecord("answer", "2", secondText, true);
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const gate = Promise.withResolvers<void>();
+		holdMethod(port, "dalgona/document/snapshot", gate.promise);
+		port.deliver(agentMessageNotice("item/started", firstText));
+		port.deliver(agentMessageNotice("item/completed", firstText));
+		port.deliver(agentMessageNotice("item/completed", secondText));
+
+		gate.resolve();
+		await vi.waitFor(() => {
+			expect(session.documents.get("t1", "answer")?.final).toBe(true);
+		});
+		expect(
+			port.calls.filter((call) => call === "dalgona/document/snapshot"),
+		).toHaveLength(2);
+		expect(snapshotCount).toBe(2);
+		expect(session.documents.get("t1", "answer")?.through).toBe(
+			String(secondText.length),
+		);
+		session.stop();
+	});
+
+	test("snapshot paging survives an interleaved live patch fragment", async () => {
+		const snapshot = documentSnapshotRecord(
+			"answer",
+			"1",
+			"paged snapshot",
+			true,
+		);
+		const pages = documentFragmentsFor(
+			"answer",
+			"1",
+			snapshot,
+			"dalgona/document/snapshot",
+			2,
+		);
+		const live = {
+			schemaVersion: 1,
+			threadId: "t1",
+			itemId: "answer",
+			generation: "answer",
+			dialectRevision: 1,
+			transaction: "answer:2",
+			method: "dalgona/document/patch",
+			index: 0,
+			count: 2,
+			total: 2,
+			payload: "QQ==",
+		};
+		let injected = false;
+		const { dial, ports } = fakeDial("t1", {
+			"dalgona/document/snapshot": (params) => {
+				const index =
+					asObject<{ readonly index?: JsonValue }>(params) &&
+					typeof params.index === "number"
+						? params.index
+						: 0;
+				if (index === 1 && !injected) {
+					injected = true;
+					ports[0]?.deliver(documentFragmentNotice(live));
+				}
+				return pages[index] ?? {};
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+
+		await session.requestDocumentSnapshot("t1", "answer");
+
+		expect(injected).toBe(true);
+		expect(session.documents.get("t1", "answer")?.revision).toBe("1");
+		expect(
+			ports[0]?.calls.filter((call) => call === "dalgona/document/snapshot"),
+		).toHaveLength(2);
+		session.stop();
+	});
+
+	test("switching threads discards a pending snapshot repeat", async () => {
+		const firstText = Array.from(
+			{ length: 385 },
+			(_, index) => `line ${index + 1}`,
+		).join("\n");
+		const secondText = Array.from(
+			{ length: 400 },
+			(_, index) => `line ${index + 1}`,
+		).join("\n");
+		let snapshotCount = 0;
+		const { dial, ports } = fakeDial("t1", {
+			"dalgona/document/snapshot": () => {
+				snapshotCount += 1;
+				return snapshotCount === 1
+					? documentSnapshotRecord("answer", "1", firstText, false)
+					: documentSnapshotRecord("answer", "2", secondText, true);
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const gate = Promise.withResolvers<void>();
+		holdMethod(port, "dalgona/document/snapshot", gate.promise);
+		port.deliver(agentMessageNotice("item/started", firstText));
+		port.deliver(agentMessageNotice("item/completed", firstText));
+		port.deliver(agentMessageNotice("item/completed", secondText));
+
+		await session.selectThread("t2");
+		gate.resolve();
+		await vi.waitFor(() => {
+			expect(
+				port.calls.filter((call) => call === "dalgona/document/snapshot"),
+			).toHaveLength(1);
+		});
+		await Promise.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(
+			port.calls.filter((call) => call === "dalgona/document/snapshot"),
+		).toHaveLength(1);
+		expect(snapshotCount).toBe(1);
+		expect(session.documents.get("t1", "answer")).toBeNull();
+		session.stop();
+	});
 });
 
 function approval(id: string): ApprovalRequest {
@@ -4667,6 +5391,2230 @@ describe("auto effort display", () => {
 		const { session, port } = await resumed();
 		port.deliver(effortNotice("t1", "turn-1", "medium"));
 		expect(session.effortPick).toEqual({ effort: "medium", auto: false });
+		session.stop();
+	});
+});
+
+interface LateAction {
+	readonly name: string;
+	readonly method: string;
+	readonly run: (session: Session) => Promise<void>;
+	readonly opens: string;
+	readonly shows: string;
+}
+
+const lateActions: readonly LateAction[] = [
+	{
+		name: "rewind",
+		method: "thread/revert",
+		run: (session) => session.rewindTo("turn-1"),
+		opens: "t1",
+		shows: "changed prompt",
+	},
+	{
+		name: "leaf switch",
+		method: "dalgona/thread/leaf/set",
+		run: (session) => session.setLeaf("turn-1"),
+		opens: "t1",
+		shows: "changed prompt",
+	},
+	{
+		name: "file undo",
+		method: "dalgona/thread/undoFiles",
+		run: async (session) => {
+			await session.restoreUndoFiles("turn-1");
+		},
+		opens: "t1",
+		shows: "changed prompt",
+	},
+	{
+		name: "fork",
+		method: "thread/fork",
+		run: (session) => session.forkThread("turn-1"),
+		opens: "t3",
+		shows: "new thread prompt",
+	},
+	{
+		name: "handoff",
+		method: "dalgona/thread/handoff",
+		run: async (session) => {
+			await session.handoffThread("finish");
+		},
+		opens: "t3",
+		shows: "new thread prompt",
+	},
+];
+
+function promptTurn(text: string): JsonValue {
+	return {
+		id: "turn-1",
+		status: "completed",
+		error: null,
+		items: [
+			{ type: "userMessage", id: "u-1", content: [{ type: "text", text }] },
+		],
+	};
+}
+
+async function openForAction(
+	mode: (index: number) => OpenMode = () => "open",
+): Promise<{
+	session: Session;
+	ports: FakePort[];
+	resumed: string[];
+	failLists: (fail: boolean) => void;
+	failOpens: (id: string, error?: Error) => void;
+	serveList: (ids: readonly string[]) => void;
+}> {
+	const resumed: string[] = [];
+	let firstPrompt = "original prompt";
+	let created = false;
+	let listsFail = false;
+	let failedOpen = "";
+	let openError = new Error("open failed");
+	let served: readonly string[] | null = null;
+	const change = (): void => {
+		firstPrompt = "changed prompt";
+	};
+	const turnsOf = (id: string): JsonValue => {
+		if (id === "t2") {
+			return [{ id: "turn-2", status: "inProgress", items: [] }];
+		}
+		return [promptTurn(id === "t1" ? firstPrompt : "new thread prompt")];
+	};
+	const resume = (params: JsonValue): JsonValue => ({
+		...resumeAnswer("none")(params),
+		thread: thread(threadIdOf(params), turnsOf(threadIdOf(params))),
+	});
+	const { dial, ports } = fakeDial(
+		"none",
+		{
+			"thread/list": () => {
+				if (listsFail) throw new Error("list failed");
+				if (served !== null) {
+					return {
+						data: served.map((id) => ({ ...thread(id, []), updatedAt: 2 })),
+						nextCursor: null,
+					};
+				}
+				const ids = created ? ["t3", "t4", "t1", "t2"] : ["t4", "t1", "t2"];
+				return { data: ids.map((id) => thread(id, [])), nextCursor: null };
+			},
+			"thread/resume": (params) => {
+				resumed.push(threadIdOf(params));
+				if (threadIdOf(params) === failedOpen) throw openError;
+				return resume(params);
+			},
+			"thread/revert": () => {
+				change();
+				return {};
+			},
+			"dalgona/thread/leaf/set": () => {
+				change();
+				return {};
+			},
+			"dalgona/thread/undoFiles": () => {
+				change();
+				return {
+					turnId: "turn-1",
+					files: [{ path: "a.go", restoredSha: "abc123" }],
+				};
+			},
+			"thread/fork": () => {
+				created = true;
+				return resume({ threadId: "t3" });
+			},
+			"dalgona/thread/handoff": () => {
+				const newThreadId = created ? "t5" : "t3";
+				created = true;
+				return { newThreadId, brief: "Continue" };
+			},
+		},
+		mode,
+	);
+	const session = new Session(dial);
+	await startConnected(session);
+	await session.selectThread("t1");
+	expect(session.history).toEqual(["original prompt"]);
+	return {
+		session,
+		ports,
+		resumed,
+		failLists: (fail) => {
+			listsFail = fail;
+		},
+		failOpens: (id, error = openError) => {
+			failedOpen = id;
+			openError = error;
+		},
+		serveList: (ids) => {
+			served = ids;
+		},
+	};
+}
+
+function threadIds(session: Session): string[] {
+	return session.threads.map((entry) => entry.id);
+}
+
+function expectNothingSent(ports: readonly FakePort[]): void {
+	expect(ports.flatMap((port) => port.calls)).not.toContain("turn/start");
+}
+
+describe("late thread action replies", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.stubGlobal("history", { replaceState: vi.fn() });
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	describe.each(lateActions)("$name", ({ method, run, opens, shows }) => {
+		test("leaves a newer thread and its queue alone", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const reply = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), method, reply.promise);
+			const acting = run(session);
+			await session.selectThread("t2");
+			session.queueFollowup("mine");
+
+			reply.resolve();
+			await acting;
+			await settle();
+			expect(session.activeThreadId).toBe("t2");
+			expect(session.queuedFollowups).toEqual(["mine"]);
+			expect(resumed).toEqual(["t1", "t2"]);
+			expect(threadIds(session)).toContain(opens);
+			expectNothingSent(ports);
+			session.stop();
+		});
+
+		test("shows its result when nothing newer was selected", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const reply = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), method, reply.promise);
+			const acting = run(session);
+			await settle();
+			expect(session.history).toEqual(["original prompt"]);
+
+			reply.resolve();
+			await acting;
+			expect(session.activeThreadId).toBe(opens);
+			expect(session.history).toEqual([shows]);
+			expect(session.loadingTranscript).toBe(false);
+			expect(resumed).toEqual(["t1", opens]);
+			expect(threadIds(session)).toContain(opens);
+			session.stop();
+		});
+
+		test("leaves the first thread alone after a switch away and back", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const reply = Promise.withResolvers<void>();
+			const port = portAt(ports, 0);
+			holdMethod(port, method, reply.promise);
+			const acting = run(session);
+			await session.selectThread("t2");
+			await session.selectThread("t1");
+			port.deliver(turnStarted("t1", "turn-9"));
+			session.queueFollowup("mine");
+
+			reply.resolve();
+			await acting;
+			await settle();
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.running).toBe(true);
+			expect(session.queuedFollowups).toEqual(["mine"]);
+			expect(resumed).toEqual(["t1", "t2", "t1"]);
+			expect(threadIds(session)).toContain(opens);
+			expectNothingSent(ports);
+			session.stop();
+		});
+
+		test("does not replace a newer selection that is still loading", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const port = portAt(ports, 0);
+			const reply = Promise.withResolvers<void>();
+			const opening = Promise.withResolvers<void>();
+			holdMethod(port, method, reply.promise);
+			holdMethod(port, "thread/resume", opening.promise);
+			const acting = run(session);
+			const selecting = session.selectThread("t2");
+
+			reply.resolve();
+			await settle();
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.loadingTranscript).toBe(true);
+			opening.resolve();
+			await Promise.all([acting, selecting]);
+			expect(session.activeThreadId).toBe("t2");
+			expect(resumed).toEqual(["t1", "t2"]);
+			expect(threadIds(session)).toContain(opens);
+			session.stop();
+		});
+
+		test("leaves a thread alone that was already loading when it started", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const port = portAt(ports, 0);
+			const reply = Promise.withResolvers<void>();
+			const opening = Promise.withResolvers<void>();
+			holdMethod(port, method, reply.promise);
+			holdMethod(port, "thread/resume", opening.promise);
+			const selecting = session.selectThread("t2");
+			const acting = run(session);
+			opening.resolve();
+			await selecting;
+			session.queueFollowup("mine");
+
+			reply.resolve();
+			await acting;
+			await settle();
+			expect(session.activeThreadId).toBe("t2");
+			expect(session.queuedFollowups).toEqual(["mine"]);
+			expect(resumed).toEqual(["t1", "t2"]);
+			expect(threadIds(session)).toContain(opens);
+			session.stop();
+		});
+
+		test("shows its result when the older loading selection fails", async () => {
+			const { session, ports, resumed, failOpens } = await openForAction();
+			const opening = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "thread/resume", opening.promise);
+			failOpens("t2");
+			const selecting = session.selectThread("t2");
+			await run(session);
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.history).toEqual(["original prompt"]);
+
+			opening.resolve();
+			await selecting;
+			expect(session.activeThreadId).toBe(opens);
+			expect(session.history).toEqual([shows]);
+			expect(session.loadingTranscript).toBe(false);
+			expect(resumed).toEqual(["t1", "t2", opens]);
+			expect(noticeTexts(session)).toEqual([
+				"Unable to open thread: open failed.",
+			]);
+			session.stop();
+		});
+
+		test("shows its result when the older thread start fails", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const starting = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "thread/start", starting.promise);
+			const creating = session.createThread();
+			await run(session);
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.startingThread).toBe(true);
+			expect(resumed).toEqual(["t1"]);
+
+			starting.resolve();
+			await creating;
+			expect(session.activeThreadId).toBe(opens);
+			expect(session.history).toEqual([shows]);
+			expect(session.startingThread).toBe(false);
+			expect(resumed).toEqual(["t1", opens]);
+			expect(noticeTexts(session)).toEqual([
+				expect.stringContaining("Unable to start thread"),
+			]);
+			session.stop();
+		});
+
+		test("opens only a new thread when the older selection leaves none open", async () => {
+			const { session, ports, resumed, failOpens } = await openForAction();
+			const opening = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "thread/resume", opening.promise);
+			failOpens("t2", new RpcError(-32602, "unknown thread t2"));
+			const selecting = session.selectThread("t2");
+			await run(session);
+
+			opening.resolve();
+			await selecting;
+			const created = opens === "t3";
+			expect(session.activeThreadId).toBe(created ? "t3" : null);
+			expect(session.history).toEqual(created ? [shows] : []);
+			expect(resumed).toEqual(created ? ["t1", "t2", "t3"] : ["t1", "t2"]);
+			expect(noticeTexts(session)).toEqual([
+				expect.stringContaining("Unable to open thread"),
+			]);
+			session.stop();
+		});
+
+		test("does not replace the view after a connection change", async () => {
+			const { session, ports, resumed } = await openForAction();
+			const reply = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), method, reply.promise);
+			const acting = run(session);
+			portAt(ports, 0).drop();
+			await vi.advanceTimersByTimeAsync(1000);
+			expect(session.connection).toBe("connected");
+			expect(resumed).toEqual(["t1", "t1"]);
+			portAt(ports, 1).deliver(turnStarted("t1", "turn-9"));
+			session.queueFollowup("mine");
+
+			reply.resolve();
+			await acting;
+			await settle();
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.running).toBe(true);
+			expect(session.queuedFollowups).toEqual(["mine"]);
+			expect(resumed).toEqual(["t1", "t1"]);
+			expect(threadIds(session)).toContain(opens);
+			expectNothingSent(ports);
+			session.stop();
+		});
+
+		test("shows its result after an automatic resume of its own thread", async () => {
+			const opening = Promise.withResolvers<void>();
+			const { session, ports, resumed } = await openForAction((index) =>
+				index === 1 ? opening.promise : "open",
+			);
+			portAt(ports, 0).drop();
+			await vi.advanceTimersByTimeAsync(1000);
+			const port = portAt(ports, 1);
+			const listing = Promise.withResolvers<void>();
+			const reply = Promise.withResolvers<void>();
+			holdMethod(port, "thread/list", listing.promise);
+			holdMethod(port, method, reply.promise);
+			opening.resolve();
+			await settle();
+			expect(session.connection).toBe("connected");
+			const acting = run(session);
+			listing.resolve();
+			await settle();
+			expect(resumed).toEqual(["t1", "t1"]);
+
+			reply.resolve();
+			await acting;
+			expect(session.activeThreadId).toBe(opens);
+			expect(session.history).toEqual([shows]);
+			expect(resumed).toEqual(["t1", "t1", opens]);
+			session.stop();
+		});
+	});
+
+	test.each([new Error("open failed"), new RpcError(-32602, "open failed")])(
+		"a waiting rewind still refreshes its thread when the fork does not open: %o",
+		async (error) => {
+			const { session, ports, resumed, failOpens } = await openForAction();
+			const starting = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "thread/start", starting.promise);
+			failOpens("t3", error);
+			const creating = session.createThread();
+			await session.rewindTo("turn-1");
+			await session.forkThread("turn-1");
+
+			starting.resolve();
+			await creating;
+			await settle();
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.history).toEqual(["changed prompt"]);
+			expect(resumed).toEqual(["t1", "t3", "t1"]);
+			expect(noticeTexts(session)).toContainEqual(
+				expect.stringContaining("Unable to open thread"),
+			);
+			session.stop();
+		},
+	);
+
+	test("a rewind refresh replaced by a fork that does not open runs again", async () => {
+		const { session, ports, resumed, failOpens } = await openForAction();
+		const opening = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 0), "thread/resume", opening.promise);
+		failOpens("t3");
+		const rewinding = session.rewindTo("turn-1");
+		await settle();
+		const forking = session.forkThread("turn-1");
+		await settle();
+
+		opening.resolve();
+		await Promise.all([rewinding, forking]);
+		expect(session.activeThreadId).toBe("t1");
+		expect(session.history).toEqual(["changed prompt"]);
+		expect(resumed).toEqual(["t1", "t1", "t3", "t1"]);
+		expect(noticeTexts(session)).toEqual([
+			"Unable to open thread: open failed.",
+		]);
+		session.stop();
+	});
+
+	test("a failed refresh of the same thread is not repeated", async () => {
+		const { session, resumed, failOpens } = await openForAction();
+		failOpens("t1", new RpcError(-32602, "unknown thread t1"));
+
+		await session.rewindTo("turn-1");
+		await settle();
+
+		expect(resumed).toEqual(["t1", "t1"]);
+		expect(noticeTexts(session)).toEqual([
+			expect.stringContaining("Unable to open thread"),
+		]);
+		session.stop();
+	});
+
+	test.each([
+		[
+			"a newer selection",
+			(session: Session) => session.selectThread("t2"),
+			["t1", "t2"],
+		],
+		[
+			"a connection drop",
+			async (_session: Session, port: FakePort) => port.drop(),
+			["t1"],
+		],
+	])(
+		"a failed fork open after %s refreshes nothing",
+		async (_name, supersede, opened) => {
+			const { session, ports, resumed } = await openForAction();
+			const port = portAt(ports, 0);
+			const forked = Promise.withResolvers<void>();
+			const call = port.call.bind(port);
+			port.call = <T>(
+				method: string,
+				params: JsonValue,
+				parse: (value: unknown) => T,
+			): Promise<T> =>
+				method === "thread/resume" && threadIdOf(params) === "t3"
+					? forked.promise.then(() => call(method, params, parse))
+					: call(method, params, parse);
+			const forking = session.forkThread("turn-1");
+			await settle();
+
+			await supersede(session, port);
+			forked.reject(new Error("connection closed"));
+			await forking;
+			await settle();
+
+			expect(resumed).toEqual(opened);
+			session.stop();
+		},
+	);
+
+	test("a switch during the handoff list refresh keeps the newer thread", async () => {
+		const { session, ports, resumed } = await openForAction();
+		const port = portAt(ports, 0);
+		const listing = Promise.withResolvers<void>();
+		holdMethod(port, "thread/list", listing.promise);
+		const acting = session.handoffThread("finish");
+		await settle();
+		expect(port.calls).toContain("dalgona/thread/handoff");
+		expect(session.loadingThreads).toBe(true);
+		await session.selectThread("t2");
+		session.queueFollowup("mine");
+
+		listing.resolve();
+		await acting;
+		await settle();
+		expect(session.activeThreadId).toBe("t2");
+		expect(session.queuedFollowups).toEqual(["mine"]);
+		expect(resumed).toEqual(["t1", "t2"]);
+		expect(threadIds(session)).toContain("t3");
+		expectNothingSent(ports);
+		session.stop();
+	});
+
+	test.each([
+		{ newer: null, active: "t3", resumes: ["t1", "t3"] },
+		{ newer: "t2", active: "t2", resumes: ["t1", "t2"] },
+	])(
+		"a handoff keeps the server order with newer selection $newer",
+		async ({ newer, active, resumes }) => {
+			const { session, ports, resumed, serveList } = await openForAction();
+			expect(threadIds(session)).toEqual(["t4", "t1", "t2"]);
+			const reply = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "dalgona/thread/handoff", reply.promise);
+			const acting = session.handoffThread("finish");
+			if (newer !== null) await session.selectThread(newer);
+			serveList(["t3", "t2", "t4", "t1"]);
+
+			reply.resolve();
+			await acting;
+			expect(threadIds(session)).toEqual(["t3", "t2", "t4", "t1"]);
+			expect(
+				session.threads
+					.filter((entry) => entry.id !== "t3")
+					.map((entry) => entry.updatedAt),
+			).toEqual([2, 2, 2]);
+			expect(session.activeThreadId).toBe(active);
+			expect(resumed).toEqual(resumes);
+			session.stop();
+		},
+	);
+
+	test.each([{ switches: ["t2"] }, { switches: ["t2", "t1"] }])(
+		"a switch to $switches during the handoff list refresh keeps the server order",
+		async ({ switches }) => {
+			const { session, ports, resumed, serveList } = await openForAction();
+			const listing = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "thread/list", listing.promise);
+			serveList(["t3", "t2", "t4", "t1"]);
+			const acting = session.handoffThread("finish");
+			await settle();
+			expect(session.loadingThreads).toBe(true);
+			for (const id of switches) await session.selectThread(id);
+
+			listing.resolve();
+			await acting;
+			expect(threadIds(session)).toEqual(["t3", "t2", "t4", "t1"]);
+			expect(session.activeThreadId).toBe(switches.at(-1));
+			expect(resumed).toEqual(["t1", ...switches]);
+			session.stop();
+		},
+	);
+
+	test.each([
+		{ newer: null, order: ["t1", "t3", "t4", "t5"] },
+		{ newer: "t2", order: ["t2", "t3", "t4", "t5"] },
+	])(
+		"a handoff keeps an open thread the server page omits with newer selection $newer",
+		async ({ newer, order }) => {
+			const { session, ports, serveList } = await openForAction();
+			const reply = Promise.withResolvers<void>();
+			holdMethod(portAt(ports, 0), "dalgona/thread/handoff", reply.promise);
+			const acting = session.handoffThread("finish");
+			if (newer !== null) await session.selectThread(newer);
+			serveList(["t3", "t4", "t5"]);
+
+			reply.resolve();
+			await acting;
+			expect(threadIds(session)).toEqual(order);
+			session.stop();
+		},
+	);
+
+	test("a failed handoff list refresh offers a retry that lists the new thread", async () => {
+		const { session, ports, resumed, failLists } = await openForAction();
+		const reply = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 0), "dalgona/thread/handoff", reply.promise);
+		const acting = session.handoffThread("finish");
+		await session.selectThread("t2");
+		failLists(true);
+		reply.resolve();
+		await acting;
+		expect(threadIds(session)).not.toContain("t3");
+
+		failLists(false);
+		retryAction(session, "Try again", "Unable to refresh threads")();
+		await settle();
+		expect(threadIds(session)).toContain("t3");
+		expect(session.activeThreadId).toBe("t2");
+		expect(resumed).toEqual(["t1", "t2"]);
+		session.stop();
+	});
+
+	test("a failed handoff list refresh stays visible when a loading selection opens", async () => {
+		const { session, ports, failLists } = await openForAction();
+		const opening = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 0), "thread/resume", opening.promise);
+		const acting = session.handoffThread("finish");
+		const selecting = session.selectThread("t2");
+		failLists(true);
+		await acting;
+		expect(session.loadingTranscript).toBe(true);
+		const listFailure = "Unable to refresh threads: list failed";
+		session.reportFailure("Other failure", new Error("gone"), () => {});
+		expect(noticeTexts(session)).toEqual([
+			expect.stringContaining(listFailure),
+			expect.stringContaining("Other failure"),
+		]);
+
+		opening.resolve();
+		await selecting;
+		expect(session.activeThreadId).toBe("t2");
+		expect(noticeTexts(session)).toEqual([
+			expect.stringContaining(listFailure),
+		]);
+
+		failLists(false);
+		retryAction(session, "Try again", "Unable to refresh threads")();
+		await settle();
+		expect(threadIds(session)).toContain("t3");
+		expect(noticeTexts(session)).toEqual([]);
+		session.stop();
+	});
+
+	test("failed list refreshes keep every unlisted handoff until a list contains it", async () => {
+		const { session, ports, failLists, serveList } = await openForAction();
+		const listFailure = "Unable to refresh threads: list failed.";
+		const retry = () =>
+			retryAction(session, "Try again", "Unable to refresh threads")();
+		const listCalls = () =>
+			portAt(ports, 0).calls.filter((name) => name === "thread/list").length;
+		failLists(true);
+		const first = session.handoffThread("one");
+		await session.selectThread("t2");
+		await first;
+		await session.handoffThread("two");
+		expect(session.activeThreadId).toBe("t5");
+		expect(threadIds(session)).not.toContain("t3");
+		expect(noticeTexts(session)).toEqual([listFailure]);
+
+		retry();
+		await settle();
+		expect(noticeTexts(session)).toEqual([listFailure]);
+
+		failLists(false);
+		serveList(["t5", "t4", "t1", "t2"]);
+		retry();
+		await settle();
+		expect(noticeTexts(session)).toEqual([listFailure]);
+
+		serveList(["t5", "t3", "t4", "t1", "t2"]);
+		const before = listCalls();
+		retry();
+		retry();
+		await settle();
+		expect(listCalls()).toBe(before + 1);
+		expect(threadIds(session)).toEqual(["t5", "t3", "t4", "t1", "t2"]);
+		expect(noticeTexts(session)).toEqual([]);
+		session.stop();
+	});
+
+	test("opening the new thread clears a failed handoff list refresh", async () => {
+		const { session, failLists } = await openForAction();
+		failLists(true);
+		await session.handoffThread("finish");
+		expect(session.activeThreadId).toBe("t3");
+		expect(threadIds(session)).toContain("t3");
+		expect(noticeTexts(session)).toEqual([]);
+		session.stop();
+	});
+
+	test("two late actions on one thread each refresh it", async () => {
+		const { session, ports, resumed } = await openForAction();
+		const port = portAt(ports, 0);
+		const rewound = Promise.withResolvers<void>();
+		const restored = Promise.withResolvers<void>();
+		holdMethod(port, "thread/revert", rewound.promise);
+		holdMethod(port, "dalgona/thread/undoFiles", restored.promise);
+		const rewinding = session.rewindTo("turn-1");
+		const restoring = session.restoreUndoFiles("turn-1");
+		rewound.resolve();
+		await rewinding;
+		expect(resumed).toEqual(["t1", "t1"]);
+		restored.resolve();
+		await restoring;
+		expect(resumed).toEqual(["t1", "t1", "t1"]);
+		expect(session.history).toEqual(["changed prompt"]);
+		session.stop();
+	});
+});
+
+function live(
+	method: string,
+	params: Record<string, JsonValue>,
+): AppNotification {
+	const parsed = parseNotification({ method, params });
+	if (parsed === null) throw new Error(`${method} did not parse`);
+	return parsed;
+}
+
+function liveItem(
+	phase: "started" | "completed",
+	item: JsonValue,
+): AppNotification {
+	return live(`item/${phase}`, {
+		threadId: "t1",
+		turnId: "turn-1",
+		item,
+		startedAtMs: 1,
+		completedAtMs: 1,
+	});
+}
+
+function textDelta(
+	turnId: string,
+	itemId: string,
+	delta: string,
+	threadId = "t1",
+): AppNotification {
+	return live("item/agentMessage/delta", { threadId, turnId, itemId, delta });
+}
+
+function outputDelta(itemId: string, delta: string): AppNotification {
+	return live("item/commandExecution/outputDelta", {
+		threadId: "t1",
+		turnId: "turn-1",
+		itemId,
+		delta,
+	});
+}
+
+function agentText(id: string, text: string): JsonValue {
+	return { type: "agentMessage", id, text };
+}
+
+function commandItem(status: string, output: string): JsonValue {
+	return {
+		type: "commandExecution",
+		id: "c1",
+		command: "ls",
+		status,
+		aggregatedOutput: output,
+	};
+}
+
+function resumeWithTurns(
+	turnsOf: (threadId: string) => JsonValue,
+): (params: JsonValue) => Record<string, JsonValue> {
+	return (params) => ({
+		...resumeAnswer("none")(params),
+		thread: thread(threadIdOf(params), turnsOf(threadIdOf(params))),
+	});
+}
+
+function usageOf(tokens: number): JsonValue {
+	const breakdown = {
+		totalTokens: tokens,
+		inputTokens: tokens,
+		cachedInputTokens: 0,
+		cacheWriteInputTokens: 0,
+		outputTokens: 0,
+		reasoningOutputTokens: 0,
+	};
+	return { last: breakdown, total: breakdown };
+}
+
+function contents(session: Session): string[][] {
+	return session.transcript.items.map((item) => [
+		item.id,
+		"text" in item ? item.text : "output" in item ? item.output : "",
+	]);
+}
+
+function startsTurns(sent: JsonValue[]): Answer {
+	return (params) => {
+		sent.push(params);
+		return {
+			turn: {
+				id: `turn-${sent.length + 1}`,
+				status: "inProgress",
+				items: [],
+			},
+		};
+	};
+}
+
+describe("replies older than live events", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.stubGlobal("history", { replaceState: vi.fn() });
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	test("a resume reply keeps a completion that arrived first and sends one follow-up", async () => {
+		const starts: JsonValue[] = [];
+		const resume = resumeWithTurns(() => [
+			{
+				id: "turn-1",
+				status: "inProgress",
+				items: [commandItem("inProgress", "")],
+			},
+		]);
+		const { dial, ports } = fakeDial("none", {
+			"thread/resume": (params) => ({
+				...resume(params),
+				turnEffort: "low",
+				turnEffortAuto: true,
+			}),
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t1");
+		session.queueFollowup("first");
+		session.queueFollowup("second");
+		const port = portAt(ports, 0);
+		const reply = Promise.withResolvers<void>();
+		holdMethod(port, "thread/resume", reply.promise);
+		const selecting = session.selectThread("t1");
+		port.deliver(liveItem("completed", commandItem("completed", "done")));
+		port.deliver(completion("t1", "turn-1"));
+		await settle();
+
+		reply.resolve();
+		await selecting;
+		await settle();
+		expect(session.transcript.items).toEqual([
+			expect.objectContaining({ status: "completed", output: "done" }),
+		]);
+		expect(session.transcript.turnId).toBe("turn-2");
+		expect(session.running).toBe(true);
+		expect(session.effortPick).toBeNull();
+		expect(session.queuedFollowups).toEqual(["second"]);
+		expect(starts).toHaveLength(1);
+		session.stop();
+	});
+
+	test("a resume reply keeps the name, status, usage and outcome reported first", async () => {
+		const { dial, ports } = fakeDial("none", {
+			"thread/resume": (params) => ({
+				...resumeAnswer("none")(params),
+				thread: {
+					...thread("t1", [{ id: "turn-1", status: "inProgress", items: [] }]),
+					name: "Old name",
+					status: { type: "active" },
+				},
+				tokenUsage: usageOf(1),
+			}),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t1");
+		const port = portAt(ports, 0);
+		const reply = Promise.withResolvers<void>();
+		holdMethod(port, "thread/resume", reply.promise);
+		const selecting = session.selectThread("t1");
+		port.deliver(completion("t1", "turn-1"));
+		port.deliver(statusNotice(5, "idle"));
+		port.deliver(
+			live("thread/name/updated", { threadId: "t1", threadName: "New name" }),
+		);
+		port.deliver(
+			live("thread/tokenUsage/updated", {
+				threadId: "t1",
+				turnId: "turn-1",
+				tokenUsage: usageOf(9),
+			}),
+		);
+
+		reply.resolve();
+		await selecting;
+		expect(session.threads.find((entry) => entry.id === "t1")).toMatchObject({
+			title: "New name",
+			status: "idle",
+		});
+		expect(session.usage).toHaveProperty(["t1", "total", "totalTokens"], 9);
+		expect(turnOutcome(session, "t1")).toBe("completed");
+		session.stop();
+	});
+
+	test.each([
+		["is still running", false],
+		["has completed", true],
+	])(
+		"an empty fallback read keeps a new turn and its text when the turn %s",
+		async (_, completed) => {
+			const { dial, ports } = fakeDial("none");
+			const session = new Session(dial);
+			await startConnected(session);
+			const port = portAt(ports, 0);
+			const read = Promise.withResolvers<void>();
+			holdMethod(port, "thread/read", read.promise);
+			const selecting = session.selectThread("t1");
+			await settle();
+			port.deliver(turnStarted("t1", "turn-2"));
+			port.deliver(textDelta("turn-2", "a1", "Hello"));
+			if (completed) port.deliver(completion("t1", "turn-2"));
+
+			read.resolve();
+			await selecting;
+			expect(contents(session)).toEqual([["a1", "Hello"]]);
+			expect(session.transcript.turnId).toBe("turn-2");
+			expect(session.running).toBe(!completed);
+			expect(turnOutcome(session, "t1")).toBe(
+				completed ? "completed" : undefined,
+			);
+			session.stop();
+		},
+	);
+
+	test("history and live items that overlap keep one copy each, in order", async () => {
+		const { dial, ports } = fakeDial("none", {
+			"thread/resume": resumeWithTurns((id) =>
+				id === "t1"
+					? [
+							{ id: "turn-0", status: "failed", items: [] },
+							{
+								id: "turn-1",
+								status: "inProgress",
+								items: [
+									agentText("a1", "Hello"),
+									commandItem("inProgress", ""),
+								],
+							},
+						]
+					: [],
+			),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t2");
+		const port = portAt(ports, 0);
+		const reply = Promise.withResolvers<void>();
+		holdMethod(port, "thread/resume", reply.promise);
+		const selecting = session.selectThread("t1");
+		port.deliver(turnStarted("t1", "turn-0"));
+		port.deliver(
+			live("error", {
+				threadId: "t1",
+				turnId: "turn-0",
+				error: { message: "boom" },
+				willRetry: false,
+			}),
+		);
+		port.deliver(completion("t1", "turn-0"));
+		port.deliver(liveItem("started", agentText("a1", "")));
+		port.deliver(textDelta("turn-1", "a1", "Hel"));
+		port.deliver(textDelta("turn-1", "a1", "lo"));
+		port.deliver(liveItem("started", commandItem("inProgress", "")));
+		port.deliver(outputDelta("c1", "ok\n"));
+		port.deliver(textDelta("turn-1", "a2", "Next"));
+
+		reply.resolve();
+		await selecting;
+		expect(contents(session)).toEqual([
+			["a1", "Hello"],
+			["c1", "ok\n"],
+			["a2", "Next"],
+		]);
+		expect(session.transcript.turnId).toBe("turn-1");
+		expect(session.running).toBe(true);
+		expect(session.transcript.error).toBeNull();
+		session.stop();
+	});
+
+	test("a switch while a reply is pending keeps the newest thread's live turn", async () => {
+		const { dial, ports } = fakeDial("none");
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t1");
+		const port = portAt(ports, 0);
+		const reply = Promise.withResolvers<void>();
+		holdMethod(port, "thread/resume", reply.promise);
+		const first = session.selectThread("t1");
+		const second = session.selectThread("t2");
+		port.deliver(turnStarted("t1", "turn-2"));
+		port.deliver(textDelta("turn-2", "a1", "one"));
+		port.deliver(turnStarted("t2", "turn-9"));
+		port.deliver(textDelta("turn-9", "b1", "two", "t2"));
+
+		reply.resolve();
+		await Promise.all([first, second]);
+		expect(session.activeThreadId).toBe("t2");
+		expect(contents(session)).toEqual([["b1", "two"]]);
+		expect(session.transcript.turnId).toBe("turn-9");
+		expect(session.running).toBe(true);
+		session.stop();
+	});
+
+	test("a reconnect keeps order and adds no text twice", async () => {
+		let turns: JsonValue = [{ id: "turn-1", status: "inProgress", items: [] }];
+		const opening = Promise.withResolvers<void>();
+		const { dial, ports } = fakeDial(
+			"none",
+			{ "thread/resume": resumeWithTurns(() => turns) },
+			(index) => (index === 1 ? opening.promise : "open"),
+		);
+		const session = new Session(dial);
+		await startConnected(session);
+		await session.selectThread("t1");
+		portAt(ports, 0).deliver(textDelta("turn-1", "a1", "Hel"));
+		portAt(ports, 0).drop();
+		const connecting = session.connect();
+		const port = portAt(ports, 1);
+		const reply = Promise.withResolvers<void>();
+		holdMethod(port, "thread/resume", reply.promise);
+		turns = [
+			{
+				id: "turn-1",
+				status: "inProgress",
+				items: [agentText("a1", "Hello"), commandItem("inProgress", "")],
+			},
+		];
+		opening.resolve();
+		await settle();
+		expect(session.loadingTranscript).toBe(true);
+		port.deliver(textDelta("turn-1", "a1", "lo"));
+		port.deliver(outputDelta("c1", "two\n"));
+		port.deliver(textDelta("turn-1", "a2", "Next"));
+
+		reply.resolve();
+		await connecting;
+		await settle();
+		expect(contents(session)).toEqual([
+			["a1", "Hello"],
+			["c1", "two\n"],
+			["a2", "Next"],
+		]);
+		session.stop();
+	});
+
+	test.each([
+		["is running", false],
+		["has also completed", true],
+	])(
+		"a late turn/start reply does not revive its turn once a newer turn %s",
+		async (_, completed) => {
+			const starts: JsonValue[] = [];
+			const { dial, ports } = fakeDial("none", {
+				"turn/start": startsTurns(starts),
+			});
+			const session = new Session(dial);
+			await startConnected(session);
+			await session.selectThread("t1");
+			const port = portAt(ports, 0);
+			const first = Promise.withResolvers<void>();
+			holdMethod(port, "turn/start", first.promise);
+			const sendingFirst = session.sendMessage("one");
+			port.deliver(turnStarted("t1", "turn-2"));
+			port.deliver(completion("t1", "turn-2"));
+			first.resolve();
+			await sendingFirst;
+			expect(session.running).toBe(false);
+
+			const second = Promise.withResolvers<void>();
+			holdMethod(port, "turn/start", second.promise);
+			const sendingSecond = session.sendMessage("two");
+			port.deliver(turnStarted("t1", "turn-3"));
+			port.deliver(completion("t1", "turn-3"));
+			port.deliver(turnStarted("t1", "turn-4"));
+			if (completed) port.deliver(completion("t1", "turn-4"));
+
+			second.resolve();
+			await sendingSecond;
+			expect(starts).toHaveLength(2);
+			expect(session.transcript.turnId).toBe("turn-4");
+			expect(session.running).toBe(!completed);
+			session.stop();
+		},
+	);
+});
+
+function endedTurn(
+	threadId: string,
+	turnId: string,
+	status: "completed" | "failed" | "interrupted",
+): AppNotification {
+	const parsed = parseNotification({
+		method: "turn/completed",
+		params: {
+			threadId,
+			turn: {
+				id: turnId,
+				status,
+				items: [],
+				error: status === "failed" ? { message: "boom" } : null,
+			},
+		},
+	});
+	if (parsed === null) throw new Error("completion did not parse");
+	return parsed;
+}
+
+function operationIdOf(params: JsonValue): string {
+	if (typeof params !== "object" || params === null || Array.isArray(params))
+		return "";
+	const value = Reflect.get(params, "dalgonaOperationId");
+	return typeof value === "string" ? value : "";
+}
+
+const UUID_V7 =
+	/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+describe("follow-up release", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.stubGlobal("history", { replaceState: vi.fn() });
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.unstubAllGlobals();
+	});
+
+	test("a repeated completion sends one follow-up and keeps the next queued", async () => {
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await openThread(session, "t1");
+		session.queueFollowup("first");
+		session.queueFollowup("second");
+		const port = portAt(ports, 0);
+		port.deliver(completion("t1", "turn-1"));
+		port.deliver(completion("t1", "turn-1"));
+		await vi.waitFor(() => {
+			expect(starts.map(sentText)).toEqual(["first"]);
+		});
+		expect(operationIdOf(starts[0] ?? null)).toMatch(UUID_V7);
+		expect(session.queuedFollowups).toEqual(["second"]);
+		session.stop();
+	});
+
+	test("a follow-up released while a steer is in flight is re-held when another turn is running", async () => {
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await openThread(session, "t1");
+		session.queueFollowup("held-one");
+		const port = portAt(ports, 0);
+		const gate = Promise.withResolvers<void>();
+		holdMethod(port, "turn/steer", gate.promise);
+		const steering = session.steerMessage("urgent");
+		await settle();
+		port.deliver(completion("t1", "turn-1"));
+		port.deliver(turnStarted("t1", "turn-9"));
+		gate.resolve();
+		await steering;
+		await settle();
+		expect(starts).toEqual([]);
+		expect(session.queuedFollowups).toEqual(["held-one"]);
+		session.stop();
+	});
+
+	test("a second sendNextHeld while the first released follow-up is sending releases nothing", async () => {
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"turn/start": (params) => {
+				starts.push(params);
+				return {
+					turn: { id: "turn-2", status: "completed", items: [] },
+				};
+			},
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await openThread(session, "t1");
+		session.queueFollowup("first");
+		session.queueFollowup("second");
+		portAt(ports, 0).deliver(endedTurn("t1", "turn-1", "failed"));
+		await settle();
+		expect(session.running).toBe(false);
+		const gate = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 0), "turn/start", gate.promise);
+		session.sendNextHeld();
+		session.sendNextHeld();
+		gate.resolve();
+		await vi.waitFor(() => {
+			expect(starts).toHaveLength(1);
+		});
+		expect(starts.map(sentText)).toEqual(["first"]);
+		expect(session.queuedFollowups).toEqual(["second"]);
+		session.stop();
+	});
+
+	test("an older completion while the follow-up turn runs releases nothing and keeps it active", async () => {
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await openThread(session, "t1");
+		session.queueFollowup("first");
+		session.queueFollowup("second");
+		const port = portAt(ports, 0);
+		port.deliver(completion("t1", "turn-1"));
+		await vi.waitFor(() => {
+			expect(session.transcript.turnId).toBe("turn-2");
+		});
+		expect(session.running).toBe(true);
+		port.deliver(completion("t1", "turn-1"));
+		await settle();
+		expect(session.transcript.turnId).toBe("turn-2");
+		expect(session.running).toBe(true);
+		expect(session.queuedFollowups).toEqual(["second"]);
+		expect(starts).toHaveLength(1);
+		port.deliver(completion("t1", "turn-2"));
+		await vi.waitFor(() => {
+			expect(starts).toHaveLength(2);
+		});
+		expect(session.queuedFollowups).toEqual([]);
+		port.deliver(completion("t1", "turn-2"));
+		await settle();
+		expect(starts).toHaveLength(2);
+		session.stop();
+	});
+
+	test("a failed turn keeps the queued follow-ups and starts no turn", async () => {
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await openThread(session, "t1");
+		session.queueFollowup("first");
+		session.queueFollowup("second");
+		portAt(ports, 0).deliver(endedTurn("t1", "turn-1", "failed"));
+		await settle();
+		expect(session.running).toBe(false);
+		expect(session.transcript.turnStatus).toBe("failed");
+		expect(session.transcript.error).toBe("boom");
+		expect(session.queuedFollowups).toEqual(["first", "second"]);
+		expect(starts).toEqual([]);
+		session.sendNextHeld();
+		await vi.waitFor(() => {
+			expect(starts.map(sentText)).toEqual(["first"]);
+		});
+		expect(session.queuedFollowups).toEqual(["second"]);
+		session.stop();
+	});
+
+	test("an interrupted turn keeps the queued follow-ups and starts no turn", async () => {
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await openThread(session, "t1");
+		session.queueFollowup("first");
+		session.queueFollowup("second");
+		portAt(ports, 0).deliver(endedTurn("t1", "turn-1", "interrupted"));
+		await settle();
+		expect(session.running).toBe(false);
+		expect(session.transcript.turnStatus).toBe("interrupted");
+		expect(session.transcript.error).toBeNull();
+		expect(session.queuedFollowups).toEqual(["first", "second"]);
+		expect(starts).toEqual([]);
+		session.stop();
+	});
+
+	test("an idle follow-up sends immediately instead of queueing", async () => {
+		const starts: JsonValue[] = [];
+		const { dial } = fakeDial("none", {
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await openThread(session, "t1");
+		expect(session.queueFollowup("now")).toBe(true);
+		await vi.waitFor(() => {
+			expect(starts.map(sentText)).toEqual(["now"]);
+		});
+		expect(operationIdOf(starts[0] ?? null)).toMatch(UUID_V7);
+		expect(session.queuedFollowups).toEqual([]);
+		session.stop();
+	});
+
+	test("the first completion after a reconnect sends one follow-up and a repeat sends none", async () => {
+		const turns: JsonValue = [
+			{ id: "turn-1", status: "inProgress", items: [] },
+		];
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"thread/resume": resumeWithTurns((id) => (id === "t1" ? turns : [])),
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await openThread(session, "t1");
+		session.queueFollowup("first");
+		session.queueFollowup("second");
+		portAt(ports, 0).drop();
+		await vi.advanceTimersByTimeAsync(1000);
+		const second = portAt(ports, 1);
+		await vi.waitFor(() => {
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.loadingTranscript).toBe(false);
+		});
+		second.deliver(completion("t1", "turn-1"));
+		second.deliver(completion("t1", "turn-1"));
+		await vi.waitFor(() => {
+			expect(starts.map(sentText)).toEqual(["first"]);
+		});
+		expect(session.queuedFollowups).toEqual(["second"]);
+		session.stop();
+	});
+
+	test("a reconnect snapshot that already ended the turn does not replay its release", async () => {
+		let turns: JsonValue = [{ id: "turn-1", status: "inProgress", items: [] }];
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"thread/resume": resumeWithTurns((id) => (id === "t1" ? turns : [])),
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await openThread(session, "t1");
+		session.queueFollowup("first");
+		session.queueFollowup("second");
+		portAt(ports, 0).drop();
+		turns = [{ id: "turn-1", status: "completed", items: [] }];
+		await vi.advanceTimersByTimeAsync(1000);
+		const second = portAt(ports, 1);
+		await vi.waitFor(() => {
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.loadingTranscript).toBe(false);
+		});
+		second.deliver(completion("t1", "turn-1"));
+		second.deliver(completion("t1", "turn-1"));
+		await settle();
+		expect(starts).toEqual([]);
+		expect(session.queuedFollowups).toEqual(["first", "second"]);
+		session.sendNextHeld();
+		await vi.waitFor(() => {
+			expect(starts.map(sentText)).toEqual(["first"]);
+		});
+		session.stop();
+	});
+
+	test("a reconnect never replays the release of an older completion", async () => {
+		let turns: JsonValue = [{ id: "turn-1", status: "inProgress", items: [] }];
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"thread/resume": resumeWithTurns((id) => (id === "t1" ? turns : [])),
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await openThread(session, "t1");
+		session.queueFollowup("first");
+		session.queueFollowup("second");
+		const first = portAt(ports, 0);
+		first.deliver(completion("t1", "turn-1"));
+		await vi.waitFor(() => {
+			expect(session.transcript.turnId).toBe("turn-2");
+		});
+		turns = [
+			{ id: "turn-1", status: "completed", items: [] },
+			{ id: "turn-2", status: "inProgress", items: [] },
+		];
+		first.drop();
+		await vi.advanceTimersByTimeAsync(1000);
+		const second = portAt(ports, 1);
+		await vi.waitFor(() => {
+			expect(session.activeThreadId).toBe("t1");
+			expect(session.loadingTranscript).toBe(false);
+		});
+		second.deliver(completion("t1", "turn-1"));
+		await settle();
+		expect(session.transcript.turnId).toBe("turn-2");
+		expect(session.running).toBe(true);
+		expect(session.queuedFollowups).toEqual(["second"]);
+		expect(starts).toHaveLength(1);
+		second.deliver(completion("t1", "turn-2"));
+		await vi.waitFor(() => {
+			expect(starts).toHaveLength(2);
+		});
+		expect(session.queuedFollowups).toEqual([]);
+		session.stop();
+	});
+
+	test("an older completion that was never counted does not end the running turn", async () => {
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		port.deliver(turnStarted("t1", "turn-2"));
+		expect(session.running).toBe(true);
+		session.queueFollowup("second");
+		port.deliver(completion("t1", "turn-1"));
+		await settle();
+		expect(session.transcript.turnId).toBe("turn-2");
+		expect(session.running).toBe(true);
+		expect(session.queuedFollowups).toEqual(["second"]);
+		expect(starts).toEqual([]);
+		port.deliver(completion("t1", "turn-2"));
+		await vi.waitFor(() => {
+			expect(starts.map(sentText)).toEqual(["second"]);
+		});
+		expect(session.queuedFollowups).toEqual([]);
+		session.stop();
+	});
+
+	test("a completion releases the queued follow-up of its own thread while another thread is open", async () => {
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await openThread(session, "t1");
+		session.queueFollowup("first");
+		await session.selectThread("t2");
+		expect(session.queuedFollowups).toEqual([]);
+		portAt(ports, 0).deliver(completion("t1", "turn-1"));
+		await vi.waitFor(() => {
+			expect(starts.map(sentText)).toEqual(["first"]);
+		});
+		expect(starts[0]).toMatchObject({ threadId: "t1" });
+		expect(session.activeThreadId).toBe("t2");
+		session.stop();
+	});
+
+	test("releasing one held follow-up frees a queue slot under the cap of 32", async () => {
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"turn/start": startsTurns(starts),
+		});
+		const session = new Session(dial);
+		await startConnected(session);
+		await openThread(session, "t1");
+		for (let i = 0; i < 32; i++) session.queueFollowup(`queued ${i}`);
+		expect(session.queueFollowup("overflow")).toBe(false);
+		portAt(ports, 0).deliver(completion("t1", "turn-1"));
+		await vi.waitFor(() => {
+			expect(session.queuedFollowups).toHaveLength(31);
+		});
+		expect(session.queueFollowup("extra")).toBe(true);
+		expect(session.queuedFollowups).toHaveLength(32);
+		expect(session.queuedFollowups.at(-1)).toBe("extra");
+		session.stop();
+	});
+});
+
+describe("outbox unknown outcomes", () => {
+	beforeEach(() => {
+		vi.stubGlobal("history", { replaceState: vi.fn() });
+	});
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	test("an unknown send resolved as succeeded by operation read is not resent", async () => {
+		const starts: JsonValue[] = [];
+		const reads: JsonValue[] = [];
+		const { dial } = fakeDial("none", {
+			"turn/start": (params) => {
+				starts.push(params);
+				throw new Error("network down");
+			},
+			"dalgona/operation/read": (params) => {
+				reads.push(params);
+				return {
+					state: "succeeded",
+					method: "turn/start",
+					result: {
+						turn: { id: "turn-9", status: "inProgress", items: [] },
+					},
+					expiresAt: "2099-01-01T00:00:00Z",
+				};
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		expect(await session.sendMessage("lost reply")).toBe(false);
+		await vi.waitFor(() => {
+			expect(session.unsentEntries).toEqual([]);
+		});
+		expect(starts).toHaveLength(1);
+		expect(reads).toHaveLength(1);
+		expect(reads[0]).toMatchObject({
+			operationId: operationIdOf(starts[0] ?? null),
+		});
+		expect(session.sentTexts).toEqual(["lost reply"]);
+		expect(session.transcript.turnId).toBe("turn-9");
+		session.stop();
+	});
+
+	test("an unknown send still pending offers Check again and a failed outcome offers Send as new message", async () => {
+		const starts: JsonValue[] = [];
+		let readState = "running";
+		const { dial } = fakeDial("none", {
+			"turn/start": (params) => {
+				starts.push(params);
+				if (starts.length === 1) throw new Error("network down");
+				return { turn: { id: "turn-3", status: "inProgress", items: [] } };
+			},
+			"dalgona/operation/read": () =>
+				readState === "running"
+					? {
+							state: "running",
+							method: "turn/start",
+							expiresAt: "2099-01-01T00:00:00Z",
+						}
+					: {
+							state: "failed",
+							method: "turn/start",
+							error: { code: -32602, message: "boom" },
+							expiresAt: "2099-01-01T00:00:00Z",
+						},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		expect(await session.sendMessage("check me")).toBe(false);
+		retryAction(session, "Try again")();
+		await vi.waitFor(() => {
+			const labels = session.notices
+				.flatMap((notice) => notice.actions)
+				.map((action) => action.label);
+			expect(labels).toContain("Check again");
+		});
+		expect(starts).toHaveLength(1);
+		expect(session.unsentEntries.map((entry) => entry.state)).toEqual([
+			"unknown",
+		]);
+		readState = "failed";
+		session.checkOutboxEntry(session.unsentEntries[0]?.operationId ?? "");
+		await vi.waitFor(() => {
+			expect(session.unsentEntries.map((entry) => entry.state)).toEqual([
+				"refused",
+			]);
+		});
+		expect(starts).toHaveLength(1);
+		retryAction(session, "Send as new message", "Unable to send message")();
+		await vi.waitFor(() => {
+			expect(starts).toHaveLength(2);
+		});
+		expect(sentText(starts[1] ?? null)).toBe("check me");
+		expect(operationIdOf(starts[1] ?? null)).not.toBe(
+			operationIdOf(starts[0] ?? null),
+		);
+		expect(session.unsentEntries).toEqual([]);
+		session.stop();
+	});
+
+	test("an unknown send with no receipt is resent with the same operation id only after a read", async () => {
+		const starts: JsonValue[] = [];
+		const reads: JsonValue[] = [];
+		const { dial } = fakeDial("none", {
+			"turn/start": failingTimes(1, starts, {
+				turn: { id: "turn-2", status: "inProgress", items: [] },
+			}),
+			"dalgona/operation/read": (params) => {
+				reads.push(params);
+				throw new RpcError(-32020, "not_found");
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		expect(await session.sendMessage("retry me")).toBe(false);
+		retryAction(session, "Try again")();
+		await vi.waitFor(() => {
+			expect(starts).toHaveLength(2);
+		});
+		expect(reads.length).toBeGreaterThanOrEqual(1);
+		expect(operationIdOf(starts[1] ?? null)).toBe(
+			operationIdOf(starts[0] ?? null),
+		);
+		expect(session.unsentEntries).toEqual([]);
+		session.stop();
+	});
+
+	test("a resolved older send does not overwrite the newer running turn", async () => {
+		const starts: JsonValue[] = [];
+		let resolved = false;
+		const { dial } = fakeDial("none", {
+			"turn/start": (params) => {
+				starts.push(params);
+				if (starts.length === 1) throw new Error("network down");
+				return { turn: { id: "turn-2", status: "inProgress", items: [] } };
+			},
+			"dalgona/operation/read": () =>
+				resolved
+					? {
+							state: "succeeded",
+							method: "turn/start",
+							result: {
+								turn: { id: "turn-9", status: "inProgress", items: [] },
+							},
+							expiresAt: "2099-01-01T00:00:00Z",
+						}
+					: {
+							state: "running",
+							method: "turn/start",
+							expiresAt: "2099-01-01T00:00:00Z",
+						},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		expect(await session.sendMessage("first")).toBe(false);
+		expect(await session.sendMessage("second")).toBe(true);
+		expect(session.transcript.turnId).toBe("turn-2");
+		expect(session.running).toBe(true);
+		resolved = true;
+		session.checkOutboxEntry(session.unsentEntries[0]?.operationId ?? "");
+		await vi.waitFor(() => {
+			expect(session.unsentEntries).toEqual([]);
+		});
+		expect(session.transcript.turnId).toBe("turn-2");
+		expect(session.running).toBe(true);
+		expect(session.sentTexts).toContain("first");
+		session.stop();
+	});
+
+	test("a resolved older send does not overwrite a newer completed turn", async () => {
+		const starts: JsonValue[] = [];
+		let resolved = false;
+		const { dial, ports } = fakeDial("none", {
+			"turn/start": (params) => {
+				starts.push(params);
+				if (starts.length === 1) throw new Error("network down");
+				return { turn: { id: "turn-2", status: "inProgress", items: [] } };
+			},
+			"dalgona/operation/read": () =>
+				resolved
+					? {
+							state: "succeeded",
+							method: "turn/start",
+							result: {
+								turn: { id: "turn-9", status: "inProgress", items: [] },
+							},
+							expiresAt: "2099-01-01T00:00:00Z",
+						}
+					: {
+							state: "running",
+							method: "turn/start",
+							expiresAt: "2099-01-01T00:00:00Z",
+						},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		expect(await session.sendMessage("first")).toBe(false);
+		expect(await session.sendMessage("second")).toBe(true);
+		portAt(ports, 0).deliver(completion("t1", "turn-2"));
+		await vi.waitFor(() => {
+			expect(session.running).toBe(false);
+		});
+		resolved = true;
+		session.checkOutboxEntry(session.unsentEntries[0]?.operationId ?? "");
+		await vi.waitFor(() => {
+			expect(session.unsentEntries).toEqual([]);
+		});
+		expect(session.transcript.turnId).toBe("turn-2");
+		expect(session.transcript.turnStatus).toBe("completed");
+		expect(session.running).toBe(false);
+		session.stop();
+	});
+
+	test("a steer goes ahead of the queued follow-ups", async () => {
+		const starts: JsonValue[] = [];
+		const steers: JsonValue[] = [];
+		const { dial } = fakeDial("t1", {
+			"turn/start": startsTurns(starts),
+			"turn/steer": (params) => {
+				steers.push(params);
+				return { turnId: "turn-1" };
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		session.queueFollowup("first");
+		session.queueFollowup("second");
+		await session.steerMessage("urgent");
+		expect(steers).toHaveLength(1);
+		expect(starts).toEqual([]);
+		expect(session.queuedFollowups).toEqual(["first", "second"]);
+		session.stop();
+	});
+
+	test("a refused steer is offered as a new message and is not resent as a steer", async () => {
+		const starts: JsonValue[] = [];
+		const steers: JsonValue[] = [];
+		const { dial } = fakeDial("t1", {
+			"turn/start": (params) => {
+				starts.push(params);
+				return { turn: { id: "turn-2", status: "inProgress", items: [] } };
+			},
+			"turn/steer": (params) => {
+				steers.push(params);
+				throw new RpcError(-32600, "turn turn-1 is not running");
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		await session.steerMessage("go left");
+		expect(steers).toHaveLength(1);
+		expect(starts).toEqual([]);
+		expect(session.unsentEntries.map((entry) => entry.state)).toEqual([
+			"refused",
+		]);
+		expect(session.unsentEntries[0]?.kind).toBe("steer");
+		retryAction(session, "Send as new message", "Unable to steer turn")();
+		await vi.waitFor(() => {
+			expect(starts).toHaveLength(1);
+		});
+		expect(sentText(starts[0] ?? null)).toBe("go left");
+		expect(steers).toHaveLength(1);
+		expect(session.unsentEntries).toEqual([]);
+		session.stop();
+	});
+
+	test("a failed operation read for a steer whose turn ended keeps the entry unknown and offers retry", async () => {
+		const starts: JsonValue[] = [];
+		const steers: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"turn/start": (params) => {
+				starts.push(params);
+				return { turn: { id: "turn-2", status: "inProgress", items: [] } };
+			},
+			"turn/steer": (params) => {
+				steers.push(params);
+				throw new Error("connection closed");
+			},
+			"dalgona/operation/read": () => {
+				throw new Error("not open");
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		await session.steerMessage("go left");
+		await vi.waitFor(() => {
+			expect(session.unsentEntries[0]?.state).toBe("unknown");
+		});
+		expect(session.unsentEntries[0]?.kind).toBe("steer");
+		portAt(ports, 0).deliver(completion("t1", "turn-1"));
+		session.checkOutboxEntry(session.unsentEntries[0]?.operationId ?? "");
+		await vi.waitFor(() => {
+			const labels = session.notices
+				.flatMap((notice) => notice.actions)
+				.map((action) => action.label);
+			expect(labels).toContain("Try again");
+		});
+		expect(steers).toHaveLength(1);
+		expect(starts).toEqual([]);
+		expect(session.unsentEntries.map((entry) => entry.state)).toEqual([
+			"unknown",
+		]);
+		expect(noticeTexts(session)).not.toContain(
+			"Message not sent. The turn it was steering has ended.",
+		);
+		session.stop();
+	});
+
+	test("an operation read whose method does not match the entry stays unknown", async () => {
+		const starts: JsonValue[] = [];
+		const { dial } = fakeDial("none", {
+			"turn/start": (params) => {
+				starts.push(params);
+				throw new Error("network down");
+			},
+			"dalgona/operation/read": () => ({
+				state: "succeeded",
+				method: "turn/steer",
+				result: {
+					turn: { id: "turn-9", status: "inProgress", items: [] },
+				},
+				expiresAt: "2099-01-01T00:00:00Z",
+			}),
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		expect(await session.sendMessage("check me")).toBe(false);
+		await vi.waitFor(() => {
+			expect(session.unsentEntries[0]?.state).toBe("unknown");
+		});
+		session.checkOutboxEntry(session.unsentEntries[0]?.operationId ?? "");
+		await vi.waitFor(() => {
+			expect(
+				noticeTexts(session).some((text) =>
+					text.includes("could not read the send outcome"),
+				),
+			).toBe(true);
+		});
+		expect(starts).toHaveLength(1);
+		expect(session.unsentEntries.map((entry) => entry.state)).toEqual([
+			"unknown",
+		]);
+		expect(session.transcript.turnId).toBeNull();
+		session.stop();
+	});
+
+	test("a reply overtaken by a newer running turn does not overwrite it", async () => {
+		const { dial, ports } = fakeDial("none", {
+			"turn/start": () => ({
+				turn: { id: "turn-2", status: "inProgress", items: [] },
+			}),
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const port = portAt(ports, 0);
+		const gate = Promise.withResolvers<void>();
+		holdMethod(port, "turn/start", gate.promise);
+		const sending = session.sendMessage("first");
+		await vi.waitFor(() => {
+			expect(session.outbox[0]?.state).toBe("sending");
+		});
+		port.deliver(turnStarted("t1", "turn-9"));
+		gate.resolve();
+		expect(await sending).toBe(true);
+		expect(session.transcript.turnId).toBe("turn-9");
+		expect(session.running).toBe(true);
+		session.stop();
+	});
+
+	test("a steer is inserted ahead of held follow-ups in outbox order", async () => {
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"turn/start": startsTurns(starts),
+			"turn/steer": () => ({ turnId: "turn-1" }),
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		session.queueFollowup("first");
+		session.queueFollowup("second");
+		const gate = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 0), "turn/steer", gate.promise);
+		const steering = session.steerMessage("urgent");
+		await vi.waitFor(() =>
+			expect(session.outbox.map((entry) => entry.text)).toContain("urgent"),
+		);
+		expect(session.outbox.map((entry) => entry.text)).toEqual([
+			"urgent",
+			"first",
+			"second",
+		]);
+		gate.resolve();
+		await steering;
+		session.stop();
+	});
+
+	test("discarding an unknown entry while its read is in flight raises no refused notice", async () => {
+		const starts: JsonValue[] = [];
+		const reads: JsonValue[] = [];
+		let readState = "running";
+		const { dial, ports } = fakeDial("none", {
+			"turn/start": (params) => {
+				starts.push(params);
+				throw new Error("network down");
+			},
+			"dalgona/operation/read": (params) => {
+				reads.push(params);
+				return readState === "running"
+					? {
+							state: readState,
+							method: "turn/start",
+							expiresAt: "2099-01-01T00:00:00Z",
+						}
+					: {
+							state: readState,
+							method: "turn/start",
+							error: { code: -32602, message: "boom" },
+							expiresAt: "2099-01-01T00:00:00Z",
+						};
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		expect(await session.sendMessage("check me")).toBe(false);
+		expect(starts).toHaveLength(1);
+		await vi.waitFor(() => {
+			expect(reads.length).toBeGreaterThanOrEqual(1);
+			expect(session.unsentEntries.map((entry) => entry.state)).toEqual([
+				"unknown",
+			]);
+		});
+		readState = "failed";
+		const gate = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 0), "dalgona/operation/read", gate.promise);
+		const id = session.unsentEntries[0]?.operationId ?? "";
+		session.checkOutboxEntry(id);
+		session.discardOutboxEntry(id);
+		expect(session.unsentEntries).toEqual([]);
+		gate.resolve();
+		await vi.waitFor(() => {
+			expect(reads.length).toBeGreaterThanOrEqual(2);
+		});
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(
+			noticeTexts(session).some((text) =>
+				text.includes("the server refused it"),
+			),
+		).toBe(false);
+		expect(
+			session.notices
+				.flatMap((notice) => notice.actions)
+				.map((action) => action.label),
+		).not.toContain("Send as new message");
+		expect(session.unsentEntries).toEqual([]);
+		session.stop();
+	});
+
+	test("sends no operation id when the daemon does not advertise mutation receipts", async () => {
+		const starts: JsonValue[] = [];
+		const steers: JsonValue[] = [];
+		const { dial } = fakeDial("none", {
+			"dalgona/capabilities/read": () => ({
+				features: {},
+				receiptMethods: [],
+			}),
+			"turn/start": (params) => {
+				starts.push(params);
+				return {
+					turn: { id: "turn-2", status: "inProgress", items: [] },
+				};
+			},
+			"turn/steer": (params) => {
+				steers.push(params);
+				return { turnId: "turn-2" };
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		expect(await session.sendMessage("first")).toBe(true);
+		expect(starts[0]).not.toHaveProperty("dalgonaOperationId");
+		await session.steerMessage("urgent");
+		expect(steers[0]).not.toHaveProperty("dalgonaOperationId");
+		session.stop();
+	});
+
+	test("sends no operation id for a method missing from receiptMethods", async () => {
+		const starts: JsonValue[] = [];
+		const steers: JsonValue[] = [];
+		const { dial } = fakeDial("none", {
+			"dalgona/capabilities/read": () => ({
+				features: { mutationReceipts: 1, nonNativeOperationIds: 1 },
+				receiptMethods: ["turn/steer"],
+			}),
+			"turn/start": (params) => {
+				starts.push(params);
+				return {
+					turn: { id: "turn-2", status: "inProgress", items: [] },
+				};
+			},
+			"turn/steer": (params) => {
+				steers.push(params);
+				return { turnId: "turn-2" };
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		expect(await session.sendMessage("first")).toBe(true);
+		expect(starts[0]).not.toHaveProperty("dalgonaOperationId");
+		await session.steerMessage("urgent");
+		expect(steers[0]).toMatchObject({
+			dalgonaOperationId: expect.any(String),
+		});
+		session.stop();
+	});
+
+	test("sends no operation id without nonNativeOperationIds", async () => {
+		const starts: JsonValue[] = [];
+		const steers: JsonValue[] = [];
+		const { dial } = fakeDial("none", {
+			"dalgona/capabilities/read": () => ({
+				features: { mutationReceipts: 1 },
+				receiptMethods: ["turn/start", "turn/steer"],
+			}),
+			"turn/start": (params) => {
+				starts.push(params);
+				return {
+					turn: { id: "turn-2", status: "inProgress", items: [] },
+				};
+			},
+			"turn/steer": (params) => {
+				steers.push(params);
+				return { turnId: "turn-2" };
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		expect(await session.sendMessage("first")).toBe(true);
+		expect(starts[0]).not.toHaveProperty("dalgonaOperationId");
+		await session.steerMessage("urgent");
+		expect(steers[0]).not.toHaveProperty("dalgonaOperationId");
+		session.stop();
+	});
+
+	test("an id-less unknown send is not resent on a missing receipt while capabilities are still loading", async () => {
+		const starts: JsonValue[] = [];
+		const gate = Promise.withResolvers<void>();
+		const { dial: baseDial, ports } = fakeDial("none", {
+			"turn/start": (params) => {
+				starts.push(params);
+				throw new Error("connection closed");
+			},
+			"dalgona/operation/read": () => {
+				throw new RpcError(-32020, "not_found");
+			},
+		});
+		const dial = (url: string, handlers: RpcHandlers): RpcPort => {
+			const port = baseDial(url, handlers);
+			holdMethod(
+				ports.length > 0 ? portAt(ports, ports.length - 1) : (port as FakePort),
+				"dalgona/capabilities/read",
+				gate.promise,
+			);
+			return port;
+		};
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		expect(await session.sendMessage("maybe sent")).toBe(false);
+		expect(starts).toHaveLength(1);
+		expect(starts[0]).not.toHaveProperty("dalgonaOperationId");
+		expect(session.unsentEntries[0]?.operationIdSent).toBe(false);
+		retryAction(session, "Try again")();
+		await vi.waitFor(() => {
+			expect(
+				noticeTexts(session).some((text) =>
+					text.includes("may already have been sent"),
+				),
+			).toBe(true);
+		});
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(starts).toHaveLength(1);
+		expect(session.unsentEntries.map((entry) => entry.state)).toEqual([
+			"unknown",
+		]);
+		gate.resolve();
+		session.stop();
+	});
+
+	test("an id-less unknown send is not resent on a missing receipt when the capabilities read failed", async () => {
+		const starts: JsonValue[] = [];
+		const { dial, ports } = fakeDial("none", {
+			"dalgona/capabilities/read": () => {
+				throw new Error("no such method");
+			},
+			"turn/start": (params) => {
+				starts.push(params);
+				throw new Error("connection closed");
+			},
+			"dalgona/operation/read": () => {
+				throw new RpcError(-32020, "not_found");
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		await vi.waitFor(() => {
+			expect(portAt(ports, 0).calls).toContain("dalgona/capabilities/read");
+		});
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(await session.sendMessage("maybe sent")).toBe(false);
+		expect(starts).toHaveLength(1);
+		expect(starts[0]).not.toHaveProperty("dalgonaOperationId");
+		expect(session.unsentEntries[0]?.operationIdSent).toBe(false);
+		retryAction(session, "Try again")();
+		await vi.waitFor(() => {
+			expect(
+				noticeTexts(session).some((text) =>
+					text.includes("may already have been sent"),
+				),
+			).toBe(true);
+		});
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(starts).toHaveLength(1);
+		expect(session.unsentEntries.map((entry) => entry.state)).toEqual([
+			"unknown",
+		]);
+		session.stop();
+	});
+
+	test("an id-less unknown steer whose turn ended is not reported as not sent", async () => {
+		const starts: JsonValue[] = [];
+		const steers: JsonValue[] = [];
+		const { dial, ports } = fakeDial("t1", {
+			"dalgona/capabilities/read": () => {
+				throw new Error("no such method");
+			},
+			"turn/start": (params) => {
+				starts.push(params);
+				return { turn: { id: "turn-2", status: "inProgress", items: [] } };
+			},
+			"turn/steer": (params) => {
+				steers.push(params);
+				throw new Error("connection closed");
+			},
+			"dalgona/operation/read": () => {
+				throw new RpcError(-32020, "not_found");
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		await session.steerMessage("go left");
+		await vi.waitFor(() => {
+			expect(session.unsentEntries[0]?.state).toBe("unknown");
+		});
+		expect(steers).toHaveLength(1);
+		expect(steers[0]).not.toHaveProperty("dalgonaOperationId");
+		expect(session.unsentEntries[0]?.operationIdSent).toBe(false);
+		portAt(ports, 0).deliver(completion("t1", "turn-1"));
+		session.checkOutboxEntry(session.unsentEntries[0]?.operationId ?? "");
+		await vi.waitFor(() => {
+			expect(
+				noticeTexts(session).some((text) =>
+					text.includes("may already have applied"),
+				),
+			).toBe(true);
+		});
+		expect(steers).toHaveLength(1);
+		expect(starts).toEqual([]);
+		expect(session.unsentEntries.map((entry) => entry.state)).toEqual([
+			"unknown",
+		]);
+		expect(noticeTexts(session)).not.toContain(
+			"Message not sent. The turn it was steering has ended.",
+		);
+		session.stop();
+	});
+
+	test("discarding during the automatic resolve read raises no refused notice", async () => {
+		const starts: JsonValue[] = [];
+		const reads: JsonValue[] = [];
+		const { dial, ports } = fakeDial("none", {
+			"turn/start": (params) => {
+				starts.push(params);
+				throw new Error("network down");
+			},
+			"dalgona/operation/read": (params) => {
+				reads.push(params);
+				return {
+					state: "failed",
+					method: "turn/start",
+					expiresAt: "2099-01-01T00:00:00Z",
+				};
+			},
+		});
+		const session = new Session(dial);
+		session.start(location);
+		await openThread(session, "t1");
+		const gate = Promise.withResolvers<void>();
+		holdMethod(portAt(ports, 0), "dalgona/operation/read", gate.promise);
+		expect(await session.sendMessage("check me")).toBe(false);
+		await vi.waitFor(() => {
+			expect(session.unsentEntries[0]?.state).toBe("unknown");
+		});
+		const id = session.unsentEntries[0]?.operationId ?? "";
+		session.discardOutboxEntry(id);
+		expect(session.unsentEntries).toEqual([]);
+		gate.resolve();
+		await vi.waitFor(() => {
+			expect(reads.length).toBeGreaterThanOrEqual(1);
+		});
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(
+			noticeTexts(session).some((text) =>
+				text.includes("the server refused it"),
+			),
+		).toBe(false);
+		expect(
+			session.notices
+				.flatMap((notice) => notice.actions)
+				.map((action) => action.label),
+		).not.toContain("Send as new message");
 		session.stop();
 	});
 });

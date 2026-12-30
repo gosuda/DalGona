@@ -5,6 +5,7 @@ import (
 )
 
 func TestBackupSyncsDirectory(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	defer closeStore(t, store)

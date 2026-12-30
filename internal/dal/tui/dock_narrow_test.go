@@ -215,9 +215,9 @@ func TestLiveRowFailedNoticeTakesBlankElapsedCells(t *testing.T) {
 func TestLiveRowKeepsFieldsThatShowTextBesideActivity(t *testing.T) {
 	t.Parallel()
 	calls := narrowRunningModel(t, 100)
-	calls.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "x", Status: "inProgress"}}
+	calls.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "x", Target: "x", Status: "inProgress"}}
 	for i := 2; i <= 3; i++ {
-		calls.live.items = append(calls.live.items, liveItem{ID: fmt.Sprintf("c%d", i), Type: "commandExecution", Command: "x", Status: "inProgress"})
+		calls.live.items = append(calls.live.items, liveItem{ID: fmt.Sprintf("c%d", i), Type: "commandExecution", Command: "x", Target: "x", Status: "inProgress"})
 	}
 	requireWholeDockPhrases(t, calls, "3 run", "Running x", narrowStopPhrase)
 	plan := narrowRunningModel(t, 100)
@@ -233,7 +233,7 @@ func TestLiveRowDropsQueuedThenPlanThenCallsInANarrowWindow(t *testing.T) {
 			t.Parallel()
 			m := narrowRunningModel(t, width)
 			for i := 1; i <= 3; i++ {
-				m.live.items = append(m.live.items, liveItem{ID: fmt.Sprintf("c%d", i), Type: "commandExecution", Command: "x", Status: "inProgress"})
+				m.live.items = append(m.live.items, liveItem{ID: fmt.Sprintf("c%d", i), Type: "commandExecution", Command: "x", Target: "x", Status: "inProgress"})
 			}
 			m.live.plan = decoderPlan()
 			m.queue = []followup{{text: "next"}}
@@ -274,7 +274,7 @@ func TestLiveRowMessageCoversCountFieldsToKeepItsCells(t *testing.T) {
 		t.Run(fmt.Sprintf("%dcols", width), func(t *testing.T) {
 			t.Parallel()
 			m := narrowRetryModel(t, width)
-			m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "x", Status: "inProgress"}}
+			m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "x", Target: "x", Status: "inProgress"}}
 			m.live.plan = decoderPlan()
 			m.queue = []followup{{text: "next"}}
 			requireWholeDockPhrases(t, m, narrowRetryPhrase)
@@ -331,7 +331,7 @@ func TestLiveRowDecisionReservesTwentyTwoCells(t *testing.T) {
 	t.Parallel()
 	m := narrowRunningModel(t, 40)
 	m.thread.state = stateAwaitingApproval
-	m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "x", Status: "inProgress"}}
+	m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "x", Target: "x", Status: "inProgress"}}
 	m.live.plan = decoderPlan()
 	m.queue = []followup{{text: "next"}}
 	row := liveRowText(m)
@@ -387,7 +387,7 @@ func TestLiveRowKeyHintCoversTheHeadBelowFortyColumns(t *testing.T) {
 func TestLiveRowClipsActivityBeforeRunningTag(t *testing.T) {
 	t.Parallel()
 	m := narrowRunningModel(t, 40)
-	m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "go test ./...", Status: "inProgress"}}
+	m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "go test ./...", Target: "go test ./...", Status: "inProgress"}}
 	row := liveRowText(m)
 	if !strings.Contains(row, "Working Running go t... Esc Esc stops") {
 		t.Fatalf("clipped activity lost the state or stop cue: %q", row)

@@ -93,15 +93,43 @@ func writeSeparator(w io.Writer, tail byte) error {
 }
 
 func (d *Document) WriteSource(i int, w io.Writer) error {
+	if d.replica != nil && len(d.source) != d.sourceLen() {
+		return fmt.Errorf("%w: typed block source pages through pager", ErrTyped)
+	}
 	b := d.blocks[i]
-	if d.literal || d.header.Format != FormatMarkdown {
-		_, err := io.WriteString(w, d.source[b.Span.Start:b.Span.End])
+	if d.replica != nil {
+		return d.writeReplicaSource(w, b)
+	}
+	if text, ok := d.literalSourceText(b); ok {
+		_, err := io.WriteString(w, text)
 		return err
+	}
+	return d.writeKindSource(w, b)
+}
+
+func (d *Document) writeReplicaSource(w io.Writer, b Block) error {
+	if isRunSourceKind(b.Kind) {
+		return d.writeRunSources(w, b)
+	}
+	_, err := io.WriteString(w, d.source[b.Span.Start:b.Span.End])
+	return err
+}
+
+func isRunSourceKind(kind Kind) bool {
+	return kind == KindCode || kind == KindFigure || kind == KindMath
+}
+
+func (d *Document) literalSourceText(b Block) (string, bool) {
+	if d.literal || d.header.Format != FormatReplica {
+		return d.source[b.Span.Start:b.Span.End], true
 	}
 	if b.Kind == KindMath && b.Math.Len() > 0 {
-		_, err := io.WriteString(w, d.source[b.Math.Start:b.Math.End])
-		return err
+		return d.source[b.Math.Start:b.Math.End], true
 	}
+	return "", false
+}
+
+func (d *Document) writeKindSource(w io.Writer, b Block) error {
 	switch b.Kind {
 	case KindCode, KindFigure, KindMath, KindDiff, KindHTML:
 		_, err := io.WriteString(w, d.copyText(b.Projection, b.Body.Start, b.Body.End))
@@ -113,6 +141,81 @@ func (d *Document) WriteSource(i int, w io.Writer) error {
 		return fmt.Errorf("%w: block kind %d has no source export", ErrExport, b.Kind)
 	}
 	return fmt.Errorf("%w: block kind %d has no source export", ErrExport, b.Kind)
+}
+
+func (d *Document) writeRunSources(w io.Writer, b Block) error {
+	for _, span := range b.runSourceSpans() {
+		if _, err := io.WriteString(w, d.source[span.Start:span.End]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b Block) runSourceSpans() []Span {
+	var spans []Span
+	for _, run := range b.Projection.Runs {
+		if run.Source.Len() == 0 || run.Text.End <= b.Body.Start || run.Text.Start >= b.Body.End {
+			continue
+		}
+		spans = append(spans, run.Source)
+	}
+	return spans
+}
+
+const sourceChunkBytes = 256 << 10
+
+func (d *Document) SourceSpan(block int) Span {
+	b := d.blocks[block]
+	if b.Kind == KindMath && b.Math.Len() > 0 {
+		return b.Math
+	}
+	if (b.Kind == KindFigure || b.Kind == KindCode || b.Kind == KindMath) && b.Content.Len() > 0 {
+		return b.Content
+	}
+	return b.Span
+}
+
+func (d *Document) WriteSourcePaged(ctx context.Context, pager Pager, block int, w io.Writer) error {
+	if d.replica == nil {
+		return d.WriteSource(block, w)
+	}
+	ref := Ref{Header: d.header, Revision: d.revision, Length: d.replica.Through}
+	for _, span := range d.pagedSourceSpans(block) {
+		if err := d.writeSourceSpanPaged(ctx, pager, ref, span, w); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *Document) pagedSourceSpans(block int) []Span {
+	b := d.blocks[block]
+	if isRunSourceKind(b.Kind) {
+		return b.runSourceSpans()
+	}
+	return []Span{d.SourceSpan(block)}
+}
+
+func (d *Document) writeSourceSpanPaged(ctx context.Context, pager Pager, ref Ref, span Span, w io.Writer) error {
+	for offset := span.Start; offset < span.End; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		limit := min(sourceChunkBytes, span.End-offset)
+		page, pageErr := pager.Page(ctx, ref, offset, limit)
+		if pageErr != nil {
+			return pageErr
+		}
+		if page == "" || len(page) > limit {
+			return fmt.Errorf("%w: block source at byte %d returned %d bytes for a %d byte limit", ErrPage, offset, len(page), limit)
+		}
+		if _, err := io.WriteString(w, page); err != nil {
+			return err
+		}
+		offset += len(page)
+	}
+	return nil
 }
 
 type exportDisk interface {

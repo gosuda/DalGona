@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -11,6 +12,28 @@ import (
 	"testing/synctest"
 	"time"
 )
+
+func TestStartGatePreservesTransportErrorUntilCanceled(t *testing.T) {
+	t.Parallel()
+	for _, target := range []error{context.DeadlineExceeded, context.Canceled} {
+		t.Run(target.Error(), func(t *testing.T) {
+			parent, cancel := context.WithCancelCause(t.Context())
+			defer cancel(nil)
+			ctx, gate := NewStartGate(parent, 0)
+			defer gate.Close()
+			wrapped := fmt.Errorf("waiting for response headers: %w", target)
+			if got := gate.Error(ctx, wrapped); !errors.Is(got, wrapped) || !errors.Is(wrapped, got) || !errors.Is(got, target) {
+				t.Errorf("live gate returned %v, want original wrapper %v", got, wrapped)
+			}
+
+			cause := errors.New("caller stopped stream")
+			cancel(cause)
+			if got := gate.Error(ctx, wrapped); !errors.Is(got, cause) || !errors.Is(cause, got) || errors.Is(got, target) {
+				t.Errorf("canceled gate returned %v, want %v", got, cause)
+			}
+		})
+	}
+}
 
 func TestReadSSE(t *testing.T) {
 	t.Parallel()

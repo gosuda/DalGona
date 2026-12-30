@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/app"
+	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dal/rpcserver"
@@ -120,18 +121,22 @@ func diagnosticChecks(d rpc.DiagnosticsRunResult) []string {
 
 func clearProviderEnvironment(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{
-		"OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY", "DEVIN_API_KEY",
-		"CHATGPT_API_KEY", "ANTIGRAVITY_API_KEY", "CURSOR_API_KEY", "OPENAI_BASE_URL",
-	} {
-		t.Setenv(name, "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	for _, id := range auth.Providers() {
+		for _, name := range auth.ProviderEnvNames(id) {
+			t.Setenv(name, "")
+		}
 	}
 }
 
 func TestDiagnosticsRunReturnsDoctorRowsWithoutWriting(t *testing.T) {
 	clearProviderEnvironment(t)
 	var probes atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/" && r.Header.Get("Authorization") == "" && r.UserAgent() == "Go-http-client/1.1" && r.Close {
+			http.NotFound(w, r)
+			return
+		}
 		probes.Add(1)
 		fmt.Fprint(w, `{"data":[{"id":"m1"},{"id":"m2"}]}`)
 	}))

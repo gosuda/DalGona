@@ -16,26 +16,41 @@ type selectionProjection struct {
 	input  sheetInput
 	fields []logicalField
 	bytes  int
+	ref    document.Ref
+	hasRef bool
+	pager  document.Pager
 }
 
 func (t *Transcript) captureOrdinaryRow(p *pane, r *row, span spillBounds) (logicalField, error) {
-	if completeSelectionRow(r) {
+	typed := false
+	if r.doc != nil {
+		_, typed = r.doc.Typed()
+	}
+	if completeUntypedSelectionRow(r, typed) {
 		text, err := selectionText(r.doc, span)
 		return logicalField{inline: text}, err
 	}
-	if r.synth != synthNone || toolKind(r.entry.Kind) && !rowExpanded(p, r) {
+	if useSheetProjection(p, r) {
 		s := t.sheetFor(p, r)
 		text, err := projectSelection(r.id, s, span)
 		return logicalField{inline: text}, err
 	}
-	selection, err := captureProjection(p, r, span)
+	selection, err := captureProjection(p, r, span, t.pagerFor(r.entry.Thread))
 	if err != nil {
 		return logicalField{}, err
 	}
-	if field, ok := selection.literal(); ok {
+	if field, ok := selection.literal(); ok && !typed {
 		return r.captureLiteral(field, span, selection)
 	}
 	return logicalField{projection: &selection}, nil
+}
+
+func completeUntypedSelectionRow(r *row, typed bool) bool {
+	return completeSelectionRow(r) && !typed
+}
+
+func useSheetProjection(p *pane, r *row) bool {
+	return r.synth != synthNone || toolKind(r.entry.Kind) && !rowExpanded(p, r)
 }
 
 func (r *row) captureLiteral(f logicalField, span spillBounds, selection selectionProjection) (logicalField, error) {
@@ -68,12 +83,15 @@ func selectionBodiesComplete(sources []*body, cropped bool) bool {
 	return true
 }
 
-func captureProjection(p *pane, r *row, span spillBounds) (selectionProjection, error) {
+func captureProjection(p *pane, r *row, span spillBounds, pager document.Pager) (selectionProjection, error) {
 	e := r.entry
-	projection := selectionProjection{id: r.id, span: span, input: sheetInput{
-		entry: e, pres: r.pres, expanded: rowExpanded(p, r),
+	projection := selectionProjection{id: r.id, span: span, pager: pager, input: sheetInput{
+		entry: e, pres: r.pres, expanded: rowExpanded(p, r), replica: r.replica,
 		diffSplit: r.diffActions.split, diffFull: r.diffActions.full,
 	}}
+	if idx, ok := p.scope.Index(r.id); ok {
+		projection.ref, projection.hasRef = p.scope.Ref(idx), true
+	}
 	projection.input.entry.Item.Tail = nil
 	projection.input.entry.Item.Changes = nil
 	if err := projection.captureDisplayFields(r.sheet.sources); err != nil {
@@ -168,12 +186,20 @@ func (p selectionProjection) write(ctx context.Context, r *reviewer, out io.Writ
 	if err != nil {
 		return err
 	}
-	text, err := projectSelection(p.id, s, p.span)
+	text, err := p.text(ctx, s)
 	if err != nil {
 		return err
 	}
 	_, err = io.WriteString(out, text)
 	return err
+}
+
+func (p selectionProjection) text(ctx context.Context, s sheet) (string, error) {
+	fromDocument := s.format == document.FormatReplica && p.hasRef && p.pager != nil && p.ref.Length <= document.MaxCopyBytes
+	if fromDocument {
+		return pagedDocText(ctx, p.pager, p.ref, p.span)
+	}
+	return projectSelection(p.id, s, p.span)
 }
 
 func (p selectionProjection) rebuild(ctx context.Context, r *reviewer, l *loader) (sheet, error) {
@@ -220,21 +246,30 @@ func loadSelectionField(ctx context.Context, r *reviewer, read *reader, f logica
 	return nil
 }
 
-func projectSelection(id document.Identity, s sheet, span spillBounds) (string, error) {
-	doc, err := document.New(document.Header{Identity: id, Format: s.format, Open: s.open, PatchProjection: s.patchProjection}, clean(s.source))
+func pagedDocText(ctx context.Context, pager document.Pager, ref document.Ref, span spillBounds) (string, error) {
+	scope := document.NewScope(string(ref.Header.Identity.Endpoint), ref.Header.Identity.Thread)
+	if err := scope.Prepend(ref); err != nil {
+		return "", err
+	}
+	doc, err := scope.Load(ctx, 0, pager)
 	if err != nil {
 		return "", err
 	}
 	return selectionText(doc, span)
 }
 
-func selectionText(doc *document.Document, span spillBounds) (string, error) {
-	if doc.Len() == 0 {
-		return "", nil
+func projectSelection(id document.Identity, s sheet, span spillBounds) (string, error) {
+	if s.format == document.FormatReplica && s.replica != nil {
+		rep := replicaOf(s.replica)
+		doc, _, err := document.NewReplicaSource(document.Header{Identity: id, Format: document.FormatReplica, Open: !rep.Final}, nil, rep, s.source)
+		if err != nil {
+			return "", err
+		}
+		return selectionText(doc, span)
 	}
-	from, to := span.from, span.to
-	if !span.partialEnd {
-		to.Offset = len(doc.Source())
+	doc, err := document.New(document.Header{Identity: id, Format: s.format, Open: s.open, PatchProjection: s.patchProjection}, clean(s.source))
+	if err != nil {
+		return "", err
 	}
-	return doc.Text(from, to)
+	return selectionText(doc, span)
 }

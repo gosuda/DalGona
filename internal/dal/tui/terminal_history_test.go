@@ -132,6 +132,20 @@ func thNoCalls(t *testing.T, caller *fakeCaller, step string) {
 	}
 }
 
+func reviewWaiting(t *testing.T, m model) string {
+	t.Helper()
+	if m.review == nil {
+		t.Fatal("the review is closed")
+	}
+	for line := range strings.SplitSeq(stripANSI(m.View().Content), "\n") {
+		if strings.HasPrefix(line, "Review · ") {
+			return line
+		}
+	}
+	t.Fatalf("no review header in:\n%s", m.View().Content)
+	return ""
+}
+
 func thCompleteInReview(t *testing.T, m model) model {
 	t.Helper()
 	m, _ = drive(t, m, commandOutputIn("turn-1", "seq 31", thPendingMarker))

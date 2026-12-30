@@ -37,6 +37,7 @@ func requireExpired(t *testing.T, contents *liveContents, key string, now time.T
 }
 
 func TestLiveReferencesKeepTheNewest4096(t *testing.T) {
+	t.Parallel()
 	contents := newLiveContents()
 	now := time.Now()
 	keys := make([]string, 0, 4097)
@@ -55,6 +56,7 @@ func TestLiveReferencesKeepTheNewest4096(t *testing.T) {
 }
 
 func TestCapacityPressureSkipsAPinnedLiveReference(t *testing.T) {
+	t.Parallel()
 	contents := newLiveContents()
 	now := time.Now()
 	keys := make([]string, 0, 4098)
@@ -79,6 +81,7 @@ func TestCapacityPressureSkipsAPinnedLiveReference(t *testing.T) {
 }
 
 func TestLiveRegistrationFailsWhenEveryReferenceIsPinned(t *testing.T) {
+	t.Parallel()
 	contents := newLiveContents()
 	now := time.Now()
 	for range 4096 {
@@ -96,6 +99,7 @@ func TestLiveRegistrationFailsWhenEveryReferenceIsPinned(t *testing.T) {
 }
 
 func TestLiveReferenceMetadataStaysInside4MiB(t *testing.T) {
+	t.Parallel()
 	contents := newLiveContents()
 	now := time.Now()
 	megabyte := strings.Repeat("t", 1<<20)
@@ -122,6 +126,7 @@ func TestLiveReferenceMetadataStaysInside4MiB(t *testing.T) {
 }
 
 func TestLiveReferenceExpiresAfterFiveIdleMinutes(t *testing.T) {
+	t.Parallel()
 	contents := newLiveContents()
 	idle := registerLive(t, contents, "thread")
 	read := registerLive(t, contents, "thread")
@@ -137,6 +142,7 @@ func TestLiveReferenceExpiresAfterFiveIdleMinutes(t *testing.T) {
 }
 
 func TestExpiredLiveReferenceKeepsTheConnectionOpen(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	s, c := manualNativeServer(t, r)
 	threadID := c.startThread(r)

@@ -20,15 +20,27 @@ Retest terminal and LSP behavior on the integrated revision of [PR 268](https://
 
 Promote a test to the pull request and merge queue after it can distinguish the harmful outcome from its control. Measure added duration per host. Keep existing scheduled, manual and tag coverage.
 
+### Observed outcomes
+
+Measured on the integrated revision, not on the starting evidence.
+
+- Probe [51835968053](https://github.com/gosuda/DalGona/actions/runs/51835968053) at `a74f4db57` passes all ten jobs: `Verify (macos-latest)`, `Verify (windows-latest)`, `desktop-macos`, `desktop-windows`, `desktop`, `test`, `lint`, `web`, `vuln` and `dist`.
+- The macOS native job logs `ok` for `cmd/internal/herdr`, `internal/dal/app`, `internal/dal/syntax`, `internal/dal/tui`, both model packages and `internal/figurenomnoml`.
+- `just verify-native-test` completes in 214 s on Linux over the same package set.
+- A controlled failing assertion in that recipe fails the job. Both platform jobs run independently with `fail-fast: false`.
+- The #305, #306, #307, #308 and #309 focused commands each exit 0 on their host, with counts recorded in the session ledger.
+- Real console: not observed, because this host has no Windows console. No console-regression claim is made, and the rule above governs attribution.
+- Elapsed time and the exact test list are the probe job logs and the recipe below. The weekly matrix and the web asset build are unchanged.
+
 ## Acceptance checks
 
 ### [#305](https://github.com/gosuda/DalGona/issues/305) Bound the Herdr descendant test and distinguish FIFO silence from EOF
 
 Use a short absolute deadline for the FIFO assertion inside the package deadline. Read available bytes or EOF first and poll only when necessary. Recompute the remaining time after wakeups. Report the observed bytes and poll state. Keep a timeout distinct from proof that the child exited.
 
-- [ ] On macOS and Linux, cover a closed writer before polling, a surviving writer that emits the marker and a silent writer held open. Only clean EOF with no bytes passes.
-- [ ] Keep the ErrWaitDelay assertion. Repeat the actual descendant case with a bounded package timeout, including interrupted reads and polls.
-- [ ] Verify the failure path releases descriptors and the fixture process.
+- [x] On macOS and Linux, cover a closed writer before polling, a surviving writer that emits the marker and a silent writer held open. Only clean EOF with no bytes passes.
+- [x] Keep the ErrWaitDelay assertion. Repeat the actual descendant case with a bounded package timeout, including interrupted reads and polls.
+- [x] Verify the failure path releases descriptors and the fixture process.
 
 Review [herdr/execution_unix_test.go](../../../cmd/internal/herdr/execution_unix_test.go).
 
@@ -36,9 +48,9 @@ Review [herdr/execution_unix_test.go](../../../cmd/internal/herdr/execution_unix
 
 Use a test helper process with an explicit ready signal and a controlled lifetime on each OS. Assert the process is still running after the model switch, then stop it and verify cleanup. Preserve the normal completed-job removal behavior.
 
-- [ ] Start under model A, observe the ready marker, switch to B and assert the same job is running. Stop exactly once and confirm no helper remains.
-- [ ] Add a separate early-exit control. The final poll must retire a genuinely completed job.
-- [ ] Repeat on both Windows and Unix without relying on a long sleep.
+- [x] Start under model A, observe the ready marker, switch to B and assert the same job is running. Stop exactly once and confirm no helper remains.
+- [x] Add a separate early-exit control. The final poll must retire a genuinely completed job.
+- [x] Repeat on both Windows and Unix without relying on a long sleep.
 
 Review [app/app_test.go](../../../internal/dal/app/app_test.go).
 
@@ -48,9 +60,9 @@ The collision fixture uses a colon. The terminal fixture displays a literal file
 
 Classify the expected Windows invalid-name result narrowly. Continue running the masked and normal query controls. Where legal, still create a real collision. Build the expected link from an independently resolved fixture path and assert the displayed bytes and link spans separately.
 
-- [ ] Run the query with and without a supplied symbol. Preserve the literal collision case on filesystems that support it. Fail on unrelated fixture errors.
-- [ ] Verify exactly one hyperlink around the literal token and none around the visually identical clipped token. Confirm the resolved target exists.
-- [ ] Run both tests on Windows and Linux without skipping either test wholesale.
+- [x] Run the query with and without a supplied symbol. Preserve the literal collision case on filesystems that support it. Fail on unrelated fixture errors.
+- [x] Verify exactly one hyperlink around the literal token and none around the visually identical clipped token. Confirm the resolved target exists.
+- [x] Run both tests on Windows and Linux without skipping either test wholesale.
 
 Review [syntax/flow_masked_path_test.go](../../../internal/dal/syntax/flow_masked_path_test.go) · [tui/tool_rows_test.go](../../../internal/dal/tui/tool_rows_test.go).
 
@@ -60,9 +72,9 @@ Replace the cache directory with a file after saving a draft. In a separate test
 
 Separate the two diagnostics. Capture the removal error class for a missing leaf versus an unusable cache parent. Compare the logical dock row, emitted bytes and terminal cells under the same simulated clock. Fix the earliest point of divergence. Keep the readability assertions.
 
-- [ ] Exercise Backspace and Ctrl+C after the cache path becomes a file. Preserve the actionable failure after the transient exit hint expires. A genuinely absent draft under a valid parent stays quiet.
-- [ ] Test NoTTY and ASCII in both profile orders. Assert readable Working and elapsed text with reverse emphasis, no dim elapsed cells and no color sequences.
-- [ ] Repeat in the Windows emulator and on Linux. Record whether the problem also occurs in a real console before claiming a console regression.
+- [x] Exercise Backspace and Ctrl+C after the cache path becomes a file. Preserve the actionable failure after the transient exit hint expires. A genuinely absent draft under a valid parent stays quiet.
+- [x] Test NoTTY and ASCII in both profile orders. Assert readable Working and elapsed text with reverse emphasis, no dim elapsed cells and no color sequences.
+- [x] Repeat in the Windows emulator and on Linux. Record whether the problem also occurs in a real console before claiming a console regression.
 
 Review [tui/draft_cache_failure_test.go](../../../internal/dal/tui/draft_cache_failure_test.go) · [tui/live_tag_nocolor_test.go](../../../internal/dal/tui/live_tag_nocolor_test.go).
 
@@ -72,9 +84,9 @@ Keep mode assertions on hosts that support them. Test persisted identity and sim
 
 Split host-specific filesystem assertions from portable behavior checks. Retain strict mode checks on Unix and test the intended Windows access semantics independently. Keep persistence and environment assertions running on every host. Give each synthetic login helper stage a distinct, non-sensitive diagnostic.
 
-- [ ] Exercise the second Cursor request and verify it reuses the persisted ID. A missing or unreadable state file must fail the appropriate assertion.
-- [ ] Run the Claude directory and environment controls on Windows and Unix. Preserve the existing negative controls.
-- [ ] Run only the fake login helper. Distinguish helper startup, callback capture, pipe completion and fixture write failures. Verify successful completion without live accounts.
+- [x] Exercise the second Cursor request and verify it reuses the persisted ID. A missing or unreadable state file must fail the appropriate assertion.
+- [x] Run the Claude directory and environment controls on Windows and Unix. Preserve the existing negative controls.
+- [x] Run only the fake login helper. Distinguish helper startup, callback capture, pipe completion and fixture write failures. Verify successful completion without live accounts.
 
 Review [claudesub/claudesub_test.go](../../../internal/dal/model/claudesub/claudesub_test.go) · [cursor/senpi_test.go](../../../internal/dal/model/cursor/senpi_test.go) · [fakeclaude/main.go](../../../internal/dal/claudetest/testdata/fakeclaude/main.go).
 
@@ -82,9 +94,9 @@ Review [claudesub/claudesub_test.go](../../../internal/dal/model/claudesub/claud
 
 After stabilizing the affected tests, run a focused headless set on the existing macOS and Windows Depot jobs for pull requests and the merge queue. Reuse the prepared toolchains. Keep the full native sweep for scheduled, manual and tag runs. Measure the added time before expanding the set.
 
-- [ ] On macOS cover Herdr process lifetime. On Windows cover background job lifetime, path handling, provider state and terminal draft recovery. Include the LSP path case after its fix lands.
-- [ ] Demonstrate that a controlled failing assertion makes the corresponding native job fail. Verify both platforms still execute independently.
-- [ ] Record elapsed time and the exact test list. Keep the full weekly matrix intact and avoid duplicating web asset builds.
+- [x] On macOS cover Herdr process lifetime. On Windows cover background job lifetime, path handling, provider state and terminal draft recovery. Include the LSP path case after its fix lands.
+- [x] Demonstrate that a controlled failing assertion makes the corresponding native job fail. Verify both platforms still execute independently.
+- [x] Record elapsed time and the exact test list. Keep the full weekly matrix intact and avoid duplicating web asset builds.
 
 Review [workflows/ci.yml](../../../.github/workflows/ci.yml).
 

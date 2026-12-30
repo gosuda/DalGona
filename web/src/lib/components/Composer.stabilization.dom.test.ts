@@ -86,7 +86,8 @@ describe("pending image reads and cross-thread workbench actions", () => {
 		);
 
 		secondRead.resolve("data:image/png;base64,QkJCQg==");
-		await tick();
+		await screen.findByText("Image · second.png · 8 B");
+		expect(sendButton.getAttribute("aria-disabled")).toBe("true");
 		expect(onSend).not.toHaveBeenCalled();
 
 		firstRead.resolve("data:image/png;base64,QUFBQQ==");
@@ -98,6 +99,9 @@ describe("pending image reads and cross-thread workbench actions", () => {
 		expect(sendButton.getAttribute("aria-disabled")).toBeNull();
 		expect(document.getElementById("composer-error")?.textContent).toBe("");
 
+		await fireEvent.keyDown(field, { key: "Enter", repeat: true });
+		expect(onSend).not.toHaveBeenCalled();
+		expect(field.value).toBe("compare both");
 		await fireEvent.keyDown(field, { key: "Enter" });
 		expect(onSend).toHaveBeenCalledExactlyOnceWith("compare both", {
 			texts: [],
@@ -147,6 +151,8 @@ describe("pending image reads and cross-thread workbench actions", () => {
 			"Wait for pasted images to finish reading, or remove them before steering.",
 		);
 		steerSecond.resolve("data:image/png;base64,U1RFRVIy");
+		await screen.findByText("Image · s2.png · 8 B");
+		expect(onSteer).not.toHaveBeenCalled();
 		steerFirst.resolve("data:image/png;base64,U1RFRVIx");
 		await waitFor(() => {
 			expect(
@@ -155,6 +161,10 @@ describe("pending image reads and cross-thread workbench actions", () => {
 					.getAttribute("aria-disabled"),
 			).toBeNull();
 		});
+		expect(onSteer).not.toHaveBeenCalled();
+		expect(document.getElementById("composer-error")?.textContent).toBe("");
+		await fireEvent.keyDown(steerField, { key: "Enter", repeat: true });
+		expect(onSteer).not.toHaveBeenCalled();
 		await fireEvent.keyDown(steerField, { key: "Enter" });
 		expect(onSteer).toHaveBeenCalledExactlyOnceWith("", {
 			texts: [],
@@ -202,13 +212,15 @@ describe("pending image reads and cross-thread workbench actions", () => {
 				pngFile("ok.png"),
 			]),
 		});
+		await fireEvent.keyDown(field, { key: "Enter" });
+		expect(onSend).not.toHaveBeenCalled();
 		const removeButtons = screen.getAllByRole("button", { name: "Remove" });
 		await fireEvent.click(removeButtons[0] as HTMLElement);
 		removedRead.resolve("data:image/png;base64,UkVNT1ZFRA==");
 		badRead.reject(new Error("disk unreadable"));
 		await waitFor(() => {
-			expect(document.getElementById("composer-error")?.textContent).toContain(
-				"Unable to read the image: disk unreadable.",
+			expect(document.getElementById("composer-error")?.textContent).toBe(
+				"Unable to read bad.png: disk unreadable. Attach it again or choose another file.",
 			);
 		});
 		hugeRead.resolve(`data:image/png;base64,${"A".repeat(7_000_000)}`);
@@ -218,13 +230,14 @@ describe("pending image reads and cross-thread workbench actions", () => {
 			);
 		});
 		expect(screen.queryByText(/removed\.png/)).toBeNull();
-		expect(screen.queryByText(/bad\.png/)).toBeNull();
+		expect(screen.getByText("Image read failed · bad.png")).toBeTruthy();
 		expect(screen.queryByText(/huge\.png/)).toBeNull();
 
 		okRead.resolve("data:image/png;base64,T0s=");
 		await waitFor(() => {
 			expect(screen.getByText(/Image · ok\.png/)).toBeTruthy();
 		});
+		expect(onSend).not.toHaveBeenCalled();
 		await view.rerender({ acceptsImages: false });
 		await fireEvent.keyDown(field, { key: "Enter" });
 		expect(onSend).not.toHaveBeenCalled();
@@ -232,19 +245,32 @@ describe("pending image reads and cross-thread workbench actions", () => {
 			"This model does not accept images. Choose an image model with /model.",
 		);
 		await view.rerender({ acceptsImages: true });
+		expect(onSend).not.toHaveBeenCalled();
 		await fireEvent.keyDown(field, { key: "Enter" });
-		expect(onSend).toHaveBeenCalledTimes(1);
+		expect(onSend).toHaveBeenCalledExactlyOnceWith("", {
+			texts: [],
+			images: [
+				expect.objectContaining({
+					name: "ok.png",
+					dataUrl: "data:image/png;base64,T0s=",
+				}),
+			],
+		});
+		expect(screen.queryByRole("list", { name: "Attachments" })).toBeNull();
 
 		await fireEvent.paste(field, {
 			clipboardData: pastedFiles([pngFile("switch.png")]),
 		});
 		expect(screen.getByText("Reading image · switch.png · 8 B")).toBeTruthy();
+		await fireEvent.keyDown(field, { key: "Enter" });
+		expect(onSend).toHaveBeenCalledTimes(1);
 		await view.rerender({ draftKey: "draft-b" });
 		lateSwitchRead.resolve("data:image/png;base64,TEFURQ==");
 		await tick();
 		expect(screen.queryByText(/switch\.png/)).toBeNull();
 		await view.rerender({ draftKey: "draft-a" });
 		expect(screen.queryByText(/switch\.png/)).toBeNull();
+		expect(onSend).toHaveBeenCalledTimes(1);
 	});
 
 	test("restores the two-press Escape interrupt guard when retry wait clears and interrupts immediately during retry wait", async () => {
@@ -465,7 +491,7 @@ describe("pending image reads and cross-thread workbench actions", () => {
 		session.stop();
 	});
 
-	test("restores failed draft and attachments in App and clears unchanged recovery when single-use Try again succeeds", async () => {
+	test("keeps the recovered draft and image until an explicit single-use resend succeeds without receipts", async () => {
 		vi.stubGlobal("history", { replaceState: vi.fn() });
 		let attempts = 0;
 		const session = new Session((_url, handlers) => ({
@@ -478,7 +504,7 @@ describe("pending image reads and cross-thread workbench actions", () => {
 			respond: () => true,
 			call: async <T>(
 				method: string,
-				_params: unknown,
+				params: unknown,
 				parse: (value: unknown) => T,
 			): Promise<T> => {
 				switch (method) {
@@ -542,6 +568,7 @@ describe("pending image reads and cross-thread workbench actions", () => {
 						});
 					case "turn/start":
 						attempts += 1;
+						expect(params).toMatchObject({ threadId: "t1" });
 						if (attempts === 1) {
 							throw new Error("temporary outage");
 						}
@@ -604,6 +631,21 @@ describe("pending image reads and cross-thread workbench actions", () => {
 
 		await fireEvent.click(retryBtn);
 		await fireEvent.click(retryBtn);
+
+		const warning = await screen.findByText(/no operation id was sent/i, {
+			selector: ".notice p",
+		});
+		const notice = warning.closest<HTMLElement>(".notice");
+		if (!notice) throw new Error("missing id-less send notice");
+		const resendBtn = within(notice).getByRole("button", {
+			name: "Send as new message",
+		});
+		expect(attempts).toBe(1);
+		expect(field.value).toBe("retry with image");
+		expect(screen.getByText("Image · recover.png · 8 B")).toBeTruthy();
+
+		await fireEvent.click(resendBtn);
+		await fireEvent.click(resendBtn);
 		await waitFor(() => {
 			expect(attempts).toBe(2);
 			expect(field.value).toBe("");

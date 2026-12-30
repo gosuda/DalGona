@@ -42,6 +42,7 @@ func requireRefusedAndUnchanged(t *testing.T, c *wireClient, path string, edits 
 }
 
 func TestSettingsBatchRefusesHostileEditsLeavingFileIdentical(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	setDefaultSettings(t, r)
 	c := r.connect()
@@ -104,6 +105,7 @@ func TestSettingsBatchRefusesHostileEditsLeavingFileIdentical(t *testing.T) {
 }
 
 func TestSettingsBatchRefusesMalformedEnvelope(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	setDefaultSettings(t, r)
 	c := r.connect()
@@ -132,6 +134,7 @@ func TestSettingsBatchRefusesMalformedEnvelope(t *testing.T) {
 }
 
 func TestSettingsDalRefusesDalgonaOnlyKeysLeavingFileIdentical(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Product = config.ProductDal
 	setDefaultSettings(t, r)
@@ -164,6 +167,7 @@ func soleSettingsWinner(t *testing.T, wins []bool, version string) int {
 }
 
 func TestSettingsConcurrentVersionedWritersNeverLoseAnUpdate(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	setDefaultSettings(t, r)
 	path := filepath.Join(r.home, "settings.toml")

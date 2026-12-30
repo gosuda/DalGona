@@ -5,11 +5,9 @@ package transcript
 import (
 	"image"
 	"image/color"
-	"math"
 	"strings"
 	"time"
 
-	"gioui.org/io/pointer"
 	"gioui.org/io/semantic"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -23,14 +21,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
 )
 
-const (
-	copiedConfirmDuration = 1500 * time.Millisecond
-	codeHBarTrackHeight   = theme.ScrollTrackWidth
-	codeHBarRestHeight    = theme.Space1
-	codeHBarActiveHeight  = theme.ScrollThumbActiveWidth
-	codeHBarPad           = theme.ScrollInset
-	codeHBarMinThumb      = theme.Space7
-)
+const copiedConfirmDuration = 1500 * time.Millisecond
 
 type cardSegmentEdges struct {
 	first bool
@@ -86,50 +77,26 @@ func (cb *codeButtons) extend(before, after document.Block) {
 	}
 }
 
-func (cb *codeButtons) scrollLimit() float32 { return max(cb.maxWidth-float32(cb.viewWidth), 0) }
-
-func (cb *codeButtons) scrollHorizontal(dx float32) bool {
-	maxScroll := cb.scrollLimit()
-	if maxScroll <= 0 {
-		return false
-	}
-	next := min(max(cb.scrollX+dx, 0), maxScroll)
-	if next == cb.scrollX {
-		return false
-	}
-	cb.scrollX = next
-	return true
-}
-
-func (cb *codeButtons) ensureVisible(x float32) {
-	maxScroll := cb.scrollLimit()
-	if maxScroll <= 0 || cb.viewWidth <= 0 {
-		return
-	}
-	view := float32(cb.viewWidth)
-	switch {
-	case x < cb.scrollX:
-		cb.scrollX = max(x, 0)
-	case x > cb.scrollX+view:
-		cb.scrollX = min(x-view, maxScroll)
-	}
-}
-
-func (p *pane) revealCodeX(i int, x float32) {
+func (p *pane) revealX(i int, x float32, flow *document.Flow) *hscroll {
 	ref := p.vp.Row(i)
 	r := p.order[ref.Entry]
-	if ref.Block < 0 || ref.Block >= r.doc.Len() || r.doc.Block(ref.Block).Kind != document.KindCode {
-		return
+	if ref.Block < 0 || ref.Block >= r.doc.Len() {
+		return nil
 	}
-	if cb := r.sourceActions.code[ref.Block]; cb != nil {
-		cb.ensureVisible(x)
+	s := r.blockScroll(ref.Block, r.doc.Block(ref.Block).Kind)
+	if s == nil {
+		return nil
 	}
-}
-
-func (cb *codeButtons) clampScroll() int {
-	maxScroll := cb.scrollLimit()
-	cb.scrollX = min(max(cb.scrollX, 0), maxScroll)
-	return int(math.Round(float64(cb.scrollX)))
+	before := s.scrollX
+	if left, right, ok := flow.CellAt(x); ok {
+		s.ensureCellVisible(left-flow.Inset, right-flow.Inset, x-flow.Inset)
+	} else {
+		s.ensureVisible(x)
+	}
+	if s.scrollX == before {
+		return nil
+	}
+	return s
 }
 
 func (cb *codeButtons) copiedActive(gtx layout.Context) bool {
@@ -171,7 +138,7 @@ func (t *Transcript) paintCodeRow(f *frame, info *placed, b document.Block, line
 	rl, at, scrollX := t.paintCodeLine(f, b, line, buttons, image.Pt(padX, codeWidth))
 	t.foldNoteInset(f, padX)
 	if edges.last {
-		t.layoutCodeHScrollBar(f, buttons, padX, codeWidth)
+		t.layoutHScrollBar(f, &buttons.hscroll, padX, codeWidth)
 		f.y += padY
 	}
 	call := macro.Stop()
@@ -180,7 +147,7 @@ func (t *Transcript) paintCodeRow(f *frame, info *placed, b document.Block, line
 	call.Add(gtx.Ops)
 	info.layout = rl
 	info.text = at
-	info.code = buttons
+	info.scroll = &buttons.hscroll
 	info.scrollX = scrollX
 	info.clipWidth = codeWidth
 }
@@ -360,70 +327,4 @@ func (t *Transcript) foldNoteInset(f *frame, padX int) {
 			return chrome.DrawText(gtx, f.env.Shaper, caption(t.palette.Dim), messages.FoldedLines(f.ref.Hidden))
 		})
 	})
-}
-
-type hScrollSpan struct {
-	start float32
-	end   float32
-}
-
-func (t *Transcript) layoutCodeHScrollBar(f *frame, buttons *codeButtons, padX, codeWidth int) {
-	maxW := buttons.maxWidth
-	if maxW <= float32(codeWidth)+1 || codeWidth <= 0 {
-		return
-	}
-	span := hScrollSpan{
-		start: min(max(buttons.scrollX/maxW, 0), 1),
-		end:   min(max((buttons.scrollX+float32(codeWidth))/maxW, 0), 1),
-	}
-	if span.end-span.start >= 1 {
-		return
-	}
-	f.stack(func(gtx layout.Context) layout.Dimensions {
-		trackH := chrome.Dp(gtx, codeHBarTrackHeight)
-		trackSize := image.Pt(codeWidth, trackH)
-		barGtx := gtx
-		barGtx.Constraints = layout.Exact(trackSize)
-		off := op.Offset(image.Pt(padX, 0)).Push(gtx.Ops)
-		buttons.hbar.Update(barGtx, layout.Horizontal, span.start, span.end)
-		paintCodeHScrollTrack(barGtx, t.palette, buttons, trackSize, span)
-		off.Pop()
-		if delta := buttons.hbar.ScrollDistance(); delta != 0 && buttons.scrollHorizontal(delta*maxW) {
-			gtx.Execute(op.InvalidateCmd{})
-		}
-		return layout.Dimensions{Size: image.Pt(f.column, trackH)}
-	})
-}
-
-func paintCodeHScrollTrack(gtx layout.Context, p theme.Palette, buttons *codeButtons, size image.Point, span hScrollSpan) {
-	area := image.Rectangle{Max: size}
-	defer clip.Rect(area).Push(gtx.Ops).Pop()
-	chrome.Cursor(gtx, area, pointer.CursorPointer)
-	buttons.hbar.AddDrag(gtx.Ops)
-	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
-	track := clip.Rect(area).Push(gtx.Ops)
-	buttons.hbar.AddTrack(gtx.Ops)
-	track.Pop()
-	pad := chrome.Dp(gtx, codeHBarPad)
-	trackLen := max(0, size.X-2*pad)
-	if trackLen <= 0 {
-		return
-	}
-	viewStart := int(math.Round(float64(span.start) * float64(trackLen)))
-	viewEnd := int(math.Round(float64(span.end) * float64(trackLen)))
-	thumbLen := min(trackLen, max(viewEnd-viewStart, chrome.Dp(gtx, codeHBarMinThumb)))
-	thumbLeft := min(max(viewStart, 0), max(0, trackLen-thumbLen))
-	active := buttons.hbar.Dragging() || buttons.hbar.IndicatorHovered() || buttons.hbar.TrackHovered()
-	thumbH := chrome.Dp(gtx, codeHBarRestHeight)
-	thumbColor := p.Line
-	if active {
-		thumbH = chrome.Dp(gtx, codeHBarActiveHeight)
-		thumbColor = p.Strong
-	}
-	thumbY := max(0, size.Y-pad-thumbH)
-	rect := image.Rect(pad+thumbLeft, thumbY, pad+thumbLeft+thumbLen, thumbY+thumbH)
-	chrome.FillRRect(gtx, thumbColor, rect, max(1, thumbH/2))
-	ind := clip.Rect(rect).Push(gtx.Ops)
-	buttons.hbar.AddIndicator(gtx.Ops)
-	ind.Pop()
 }

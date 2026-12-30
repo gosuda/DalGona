@@ -199,36 +199,18 @@ func awaitAllExits(graceCtx, killCtx context.Context, killWait time.Duration, ta
 }
 
 func awaitTargetExit(graceCtx, killCtx context.Context, killWait time.Duration, target stopTarget) error {
-	for {
-		if graceCtx.Err() != nil {
-			return errors.Join(target.termErr, killTargetAndAwait(killCtx, killWait, target))
-		}
-		current, readErr := readOnce(graceCtx, target.run, target.id, target.offset)
-		if readErr == nil && current.Exit != nil {
-			return target.termErr
-		}
-		if target.termErr != nil || graceCtx.Err() != nil || sleep(graceCtx, exitPollDelay) != nil {
-			return errors.Join(target.termErr, killTargetAndAwait(killCtx, killWait, target))
-		}
+	exit, _, termReadErr := target.pollExit(graceCtx, nil, target.termErr)
+	if exit != nil {
+		return target.termErr
 	}
-}
-
-func killTargetAndAwait(killCtx context.Context, killWait time.Duration, target stopTarget) error {
 	killErr := signalProcess(context.WithoutCancel(killCtx), target.run, target.id, runner.SignalKill)
 	waitCtx, cancel := context.WithTimeout(killCtx, killWait)
 	defer cancel()
-	for {
-		if waitCtx.Err() != nil {
-			return errors.Join(killErr, errNoExit)
-		}
-		current, readErr := readOnce(waitCtx, target.run, target.id, target.offset)
-		if readErr == nil && current.Exit != nil {
-			return killErr
-		}
-		if waitCtx.Err() != nil || sleep(waitCtx, exitPollDelay) != nil {
-			return errors.Join(killErr, readErr, errNoExit)
-		}
+	exit, _, killReadErr := target.pollExit(waitCtx, nil, nil)
+	if exit != nil {
+		return errors.Join(target.termErr, killErr)
 	}
+	return errors.Join(target.termErr, termReadErr, killErr, killReadErr, errNoExit)
 }
 
 func (t *Tool) startBackground(ctx context.Context, run runner.Runner, spec runner.ProcessSpec, args arguments) (tool.Result, error) {
@@ -297,12 +279,10 @@ func (t *Tool) expireJob(job *bgJob, gen uint64) {
 	}
 	job.expired = true
 	job.done = true
-	run, id, offset := job.run, job.runID, job.offset
+	target := stopTarget{run: job.run, id: job.runID, offset: job.offset}
 	job.mu.Unlock()
-	termErr := signalProcess(context.Background(), run, id, runner.SignalTerm)
-	state := waitState{offset: offset}
-	_, _, waitErr := t.awaitExit(context.Background(), run, id, &state, termErr)
-	table.finishExpiry(job.id, result, errors.Join(termErr, waitErr))
+	_, waitErr := t.awaitExit(context.Background(), target, nil)
+	table.finishExpiry(job.id, result, waitErr)
 }
 
 func (job *bgJob) launched() bool {
@@ -442,16 +422,14 @@ func (t *Tool) stopJob(ctx context.Context, job *bgJob) error {
 	if !ok {
 		return nil
 	}
-	termErr := signalProcess(ctx, target.run, target.id, runner.SignalTerm)
-	state := waitState{offset: target.offset}
-	exit, _, waitErr := t.awaitExit(ctx, target.run, target.id, &state, termErr)
+	exit, waitErr := t.awaitExit(ctx, target, nil)
 	if exit == nil {
 		table := t.ensureJobs()
 		table.mu.Lock()
 		table.missingExit = true
 		table.mu.Unlock()
 	}
-	return errors.Join(termErr, waitErr)
+	return waitErr
 }
 
 func (t *Tool) listBackground() tool.Result {

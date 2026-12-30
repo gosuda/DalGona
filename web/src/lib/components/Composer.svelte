@@ -6,14 +6,17 @@ import {
 	attachmentsOf,
 	type Chip,
 	dataUrlBytes,
+	type FailedImage,
 	IMAGE_TYPES,
 	type ImageChip,
+	imageReadError,
 	MAX_IMAGE_BYTES,
 	MAX_IMAGES,
 	MAX_MESSAGE_BYTES,
 	messageBytes,
 	NO_ATTACHMENTS,
 	PASTE_CHIP_LINES,
+	type ReadingImage,
 	readDataUrl,
 	type ShellRun,
 } from "#lib/attachments.ts";
@@ -39,11 +42,12 @@ import {
 	saveLocalDraft,
 	searchHistoryReverse,
 } from "#lib/composer-power.ts";
-import { handoffFocus } from "#lib/focus.ts";
+import { handoffFocus, restoreFocus } from "#lib/focus.ts";
 import { isImeKey } from "#lib/ime.ts";
 import { countLabel } from "#lib/labels.ts";
 import { errorSentence } from "#lib/session/connection.svelte.ts";
 import { effortView } from "#lib/session/effort.ts";
+import type { OutboxEntry } from "#lib/session/turns.ts";
 import { isSandboxMode, SANDBOX_MODES } from "#lib/settings.ts";
 import { clusterDeletion } from "#lib/text/editing.ts";
 import { checkText, isBlank, newlinesToLF } from "#lib/text/validate.ts";
@@ -64,15 +68,15 @@ const FILE_SEARCH_DEBOUNCE_MS = 120;
 const KEYWORD_MATCH_DEBOUNCE_MS = 120;
 const FILE_LIMIT = 20;
 const APPROVAL_CHOICES = ["ask", "auto", "yolo"] as const;
+const PENDING_SEND_NOTICE =
+	"Wait for pasted images to finish reading, or remove them before sending.";
+const PENDING_STEER_NOTICE =
+	"Wait for pasted images to finish reading, or remove them before steering.";
 const IMAGE_MODEL_NOTICE =
 	"This model does not accept images. Choose an image model with /model.";
 const IMAGE_SIZE_NOTICE = "Image too large. Choose an image of 5 MiB or less.";
 const IMAGE_LIMIT_NOTICE =
 	"This message has 10 images. Remove one to add another.";
-const PENDING_SEND_NOTICE =
-	"Wait for pasted images to finish reading, or remove them before sending.";
-const PENDING_STEER_NOTICE =
-	"Wait for pasted images to finish reading, or remove them before steering.";
 
 type PickerKind = "effort" | "approval" | "sandbox";
 
@@ -140,6 +144,11 @@ interface Props {
 	onEditFollowup: (index: number) => string | undefined;
 	onRemoveFollowup: (index: number) => void;
 	onSteerFollowup?: (index: number) => void;
+	unsent?: readonly OutboxEntry[];
+	onSendNextHeld?: () => void;
+	onSendAsNew?: (operationId: string) => void;
+	onCheckAgain?: (operationId: string) => void;
+	onDiscardUnsent?: (operationId: string) => void;
 	onMatch?: (text: string) => Promise<readonly KeywordMatch[]>;
 	fileSearchRoot: string | null;
 	onFileSearch?: (query: string) => Promise<readonly FileMatch[]>;
@@ -187,6 +196,11 @@ let {
 	onEditFollowup,
 	onRemoveFollowup,
 	onSteerFollowup,
+	unsent = [],
+	onSendNextHeld,
+	onSendAsNew,
+	onCheckAgain,
+	onDiscardUnsent,
 	onMatch,
 	fileSearchRoot,
 	onFileSearch,
@@ -232,6 +246,8 @@ const fieldId = $derived(localOnly ? "local-command" : "prompt");
 const activeDraft = $derived(localOnly ? localCommand : text);
 const exiting = $derived(activeDraft === "/exit");
 let error = $state("");
+let readNotice = $state("");
+const composerError = $derived(error || readNotice);
 let matches = $state<readonly KeywordMatch[]>([]);
 let browsing: number | null = null;
 let savedDraft = "";
@@ -243,21 +259,25 @@ const compact = new MediaQuery("(max-width: 28rem)");
 const showExtras = $derived(!compact.current || optionsOpen);
 let guardUntil = $state(0);
 let guardTimer: ReturnType<typeof setTimeout> | undefined;
-let chips = $state<readonly Chip[]>([]);
+let chips = $state.raw<readonly Chip[]>([]);
 let nextChipId = 0;
-let attachmentEpoch = 0;
-const parkedChipFailures = new Map<string, readonly Chip[]>();
+const pendingImageCount = $derived(
+	chips.filter((chip) => chip.kind === "image-reading").length,
+);
+const readingImages = $derived(pendingImageCount > 0);
+const imageCount = $derived(
+	chips.filter((chip) => chip.kind === "image" || chip.kind === "image-reading")
+		.length,
+);
 let openPicker = $state<PickerKind | null>(null);
 let pickerGroup = $state<HTMLElement>();
 let effortTrigger = $state<HTMLButtonElement>();
 let approvalTrigger = $state<HTMLButtonElement>();
 let sandboxTrigger = $state<HTMLButtonElement>();
 const interruptArmed = $derived(running && guardUntil > 0);
-const pendingImageCount = $derived(
-	chips.filter((chip) => chip.kind === "pendingImage").length,
+const hasDraft = $derived(
+	!isBlank(text) || chips.some((chip) => chip.kind !== "image-failed"),
 );
-const readingImages = $derived(pendingImageCount > 0);
-const hasDraft = $derived(!isBlank(text) || chips.length > 0);
 const primaryMode = $derived<"send" | "stop" | "steer">(
 	!running ? "send" : hasDraft ? "steer" : "stop",
 );
@@ -328,8 +348,8 @@ let lastDraftKey = $state<string | null | undefined>(undefined);
 let draftEpoch = 0;
 const pendingRecipes = new Set<string | null>();
 let lastInsertionId = 0;
-let lastRecoveredId = 0;
-let activeRecovery = $state<{
+let lastRecoveredId: number | null = null;
+let activeRecovery = $state.raw<{
 	readonly id: number;
 	readonly key: string;
 	readonly text: string;
@@ -480,11 +500,6 @@ function disarm(): void {
 	guardUntil = 0;
 }
 
-function discardChips(): void {
-	attachmentEpoch += 1;
-	chips = [];
-}
-
 function chooseCommand(panel: PanelKind | null): void {
 	if (panel === null && !exiting) {
 		if (localOnly) localCommand = "/exit";
@@ -499,7 +514,7 @@ function chooseCommand(panel: PanelKind | null): void {
 	else clearDraft();
 	error = "";
 	if (panel === null) {
-		discardChips();
+		chips = [];
 		onExit?.();
 	} else {
 		onOpenPanel?.(panel);
@@ -584,7 +599,10 @@ $effect(() => {
 	if (deciding || !connected) openPicker = null;
 });
 
-onDestroy(() => clearTimeout(guardTimer));
+onDestroy(() => {
+	clearTimeout(guardTimer);
+	chips = [];
+});
 
 function pickerTriggerOf(kind: PickerKind): HTMLButtonElement | undefined {
 	if (kind === "effort") return effortTrigger;
@@ -592,11 +610,11 @@ function pickerTriggerOf(kind: PickerKind): HTMLButtonElement | undefined {
 	return sandboxTrigger;
 }
 
-function closePicker(restoreFocus = false): void {
+function closePicker(refocus = false): void {
 	const current = openPicker;
 	openPicker = null;
-	if (restoreFocus && current !== null) {
-		pickerTriggerOf(current)?.focus();
+	if (refocus && current !== null) {
+		restoreFocus([pickerTriggerOf(current) ?? null]);
 	}
 }
 
@@ -720,26 +738,13 @@ function chipsFromAttachments(attachments: Attachments): readonly Chip[] {
 	];
 }
 
-function cloneReadyChips(entries: readonly Chip[]): readonly Chip[] {
-	return entries
-		.filter((chip) => chip.kind !== "pendingImage")
-		.map((chip) => ({ ...chip, id: ++nextChipId }));
-}
-
-$effect(() => {
-	const key = draftKey;
-	if (key === lastDraftKey) return;
+function loadDraft(key: string | null): void {
 	lastDraftKey = key;
 	draftEpoch += 1;
-	attachmentEpoch += 1;
 	const restored = loadLocalDraft(key);
-	const parked = key !== null ? (parkedChipFailures.get(key) ?? null) : null;
-	if (key !== null && parked !== null) {
-		parkedChipFailures.delete(key);
-	}
 	text = restored;
 	caret = restored.length;
-	chips = parked !== null ? cloneReadyChips(parked) : [];
+	chips = [];
 	error = "";
 	browsing = null;
 	savedDraft = "";
@@ -752,8 +757,8 @@ $effect(() => {
 	fileActive = 0;
 	fileResult = null;
 	activeRecovery = null;
-	lastRecoveredId = 0;
-});
+	lastRecoveredId = null;
+}
 
 function releaseActiveRecovery(): void {
 	if (activeRecovery === null) return;
@@ -765,6 +770,8 @@ function releaseActiveRecovery(): void {
 $effect(() => {
 	const recovered = recoveredDraft;
 	const key = draftKey;
+	const loading = key !== lastDraftKey;
+	if (loading) loadDraft(key);
 	if (key === null) return;
 	if (recovered === null) {
 		if (activeRecovery !== null && activeRecovery.key === key) {
@@ -773,7 +780,7 @@ $effect(() => {
 			if (text === current.text) {
 				text = "";
 				caret = 0;
-				clearLocalDraft(key);
+				if (loadLocalDraft(key) === current.text) clearLocalDraft(key);
 			}
 			if (current.chipIds.length > 0) {
 				const ids = new Set(current.chipIds);
@@ -782,29 +789,38 @@ $effect(() => {
 		}
 		return;
 	}
-	if (recovered.id === lastRecoveredId) return;
+	if (lastRecoveredId !== null && recovered.id <= lastRecoveredId) return;
 	lastRecoveredId = recovered.id;
-	let restoredText = "";
-	if (isBlank(text) && recovered.text !== "") {
+	const restored = loading && text === recovered.text;
+	if ((!restored && text !== "") || chips.length > 0) {
+		onConsumeRecoveredDraft?.(key, recovered.id);
+		return;
+	}
+	if (!restored) {
 		text = recovered.text;
-		caret = recovered.text.length;
-		saveLocalDraft(key, recovered.text);
-		restoredText = recovered.text;
+		caret = text.length;
+		if (text !== "") saveLocalDraft(key, text);
 	}
-	let restoredChipIds: readonly number[] = [];
-	if (chips.length === 0) {
-		const restored = chipsFromAttachments(recovered.attachments);
-		if (restored.length > 0) {
-			chips = restored;
-			restoredChipIds = restored.map((chip) => chip.id);
-		}
-	}
+	chips = chipsFromAttachments(recovered.attachments);
 	activeRecovery = {
 		id: recovered.id,
 		key,
-		text: restoredText,
-		chipIds: restoredChipIds,
+		text,
+		chipIds: chips.map((chip) => chip.id),
 	};
+});
+
+$effect(() => {
+	void draftKey;
+	void activeDraft;
+	void modelLabel;
+	void submitBlockedByReads;
+	readNotice = "";
+});
+
+$effect(() => {
+	if (acceptsImages) return;
+	untrack(dropPendingReads);
 });
 
 $effect(() => {
@@ -1008,108 +1024,75 @@ function clearDraft(): void {
 	clearLocalDraft(draftKey);
 }
 
-function imageSlotCount(): number {
-	return chips.filter(
-		(chip) => chip.kind === "image" || chip.kind === "pendingImage",
-	).length;
-}
-
-function pendingReadNotice(): string {
-	return running ? PENDING_STEER_NOTICE : PENDING_SEND_NOTICE;
-}
-
-function isPendingReadNotice(value: string): boolean {
-	return value === PENDING_SEND_NOTICE || value === PENDING_STEER_NOTICE;
-}
-
-function clearPendingReadNotice(): void {
-	if (
-		!chips.some((chip) => chip.kind === "pendingImage") &&
-		isPendingReadNotice(error)
-	) {
-		error = "";
-	}
-}
-
 function removeChip(id: number): void {
 	releaseActiveRecovery();
 	chips = chips.filter((chip) => chip.id !== id);
-	clearPendingReadNotice();
 }
 
 async function attachImage(file: File): Promise<void> {
+	if (!acceptsImage(file)) return;
+	const image: ReadingImage = {
+		kind: "image-reading",
+		id: ++nextChipId,
+		name: file.name,
+		mime: file.type,
+		size: file.size,
+	};
+	chips = [...chips, image];
+	error = "";
+	let dataUrl: string;
+	try {
+		dataUrl = await readImage(file);
+	} catch (failure) {
+		if (settleImage(image, { ...image, kind: "image-failed" })) {
+			error = imageReadError(image.name, failure);
+		}
+		return;
+	}
+	const size = Math.max(file.size, dataUrlBytes(dataUrl));
+	if (size > MAX_IMAGE_BYTES) {
+		if (settleImage(image, null)) error = IMAGE_SIZE_NOTICE;
+		return;
+	}
+	settleImage(image, { ...image, kind: "image", size, dataUrl });
+}
+
+function settleImage(
+	image: ReadingImage,
+	settled: ImageChip | FailedImage | null,
+): boolean {
+	if (draftKey !== lastDraftKey || !chips.includes(image)) return false;
+	chips =
+		settled === null
+			? chips.filter((chip) => chip !== image)
+			: chips.map((chip) => (chip === image ? settled : chip));
+	return true;
+}
+
+function acceptsImage(file: File): boolean {
 	if (!acceptsImages) {
 		error = IMAGE_MODEL_NOTICE;
-		return;
+		return false;
 	}
 	if (!IMAGE_TYPES.includes(file.type)) {
 		error = `Unsupported image type: ${file.type}. Use PNG, JPEG, WebP or GIF.`;
-		return;
+		return false;
 	}
 	if (file.size > MAX_IMAGE_BYTES) {
 		error = IMAGE_SIZE_NOTICE;
-		return;
+		return false;
 	}
-	if (imageSlotCount() >= MAX_IMAGES) {
+	if (imageCount >= MAX_IMAGES) {
 		error = IMAGE_LIMIT_NOTICE;
-		return;
+		return false;
 	}
-	const targetKey = draftKey;
-	const targetEpoch = draftEpoch;
-	const targetAttachmentEpoch = attachmentEpoch;
-	const slotId = ++nextChipId;
-	error = "";
-	chips = [
-		...chips,
-		{
-			kind: "pendingImage",
-			id: slotId,
-			name: file.name,
-			mime: file.type,
-			size: file.size,
-		},
-	];
-	try {
-		const dataUrl = await readImage(file);
-		if (
-			draftKey !== targetKey ||
-			draftEpoch !== targetEpoch ||
-			attachmentEpoch !== targetAttachmentEpoch
-		) {
-			return;
-		}
-		if (!chips.some((chip) => chip.id === slotId)) return;
-		const actualBytes = Math.max(file.size, dataUrlBytes(dataUrl));
-		if (actualBytes > MAX_IMAGE_BYTES) {
-			chips = chips.filter((chip) => chip.id !== slotId);
-			error = IMAGE_SIZE_NOTICE;
-			return;
-		}
-		chips = chips.map((chip) =>
-			chip.id === slotId
-				? {
-						kind: "image",
-						id: slotId,
-						name: file.name,
-						mime: file.type,
-						size: actualBytes,
-						dataUrl,
-					}
-				: chip,
-		);
-		clearPendingReadNotice();
-	} catch (failure) {
-		if (
-			draftKey !== targetKey ||
-			draftEpoch !== targetEpoch ||
-			attachmentEpoch !== targetAttachmentEpoch
-		) {
-			return;
-		}
-		if (!chips.some((chip) => chip.id === slotId)) return;
-		chips = chips.filter((chip) => chip.id !== slotId);
-		error = `Unable to read the image: ${failure instanceof Error ? failure.message : String(failure)}. Attach it again or choose another file.`;
-	}
+	return true;
+}
+
+function dropPendingReads(): void {
+	if (!readingImages) return;
+	chips = chips.filter((chip) => chip.kind !== "image-reading");
+	error = error ? `${error} ${IMAGE_MODEL_NOTICE}` : IMAGE_MODEL_NOTICE;
 }
 
 function onPaste(event: ClipboardEvent): void {
@@ -1167,38 +1150,11 @@ function validateImagesForDispatch(images: readonly ImageChip[]): boolean {
 	return true;
 }
 
-function restoreFailedSubmission(
-	submittedKey: string | null,
-	submittedText: string,
-	submittedChips: readonly Chip[],
-): void {
-	if (submittedKey === draftKey) {
-		if (isBlank(text) && submittedText !== "") {
-			text = submittedText;
-			caret = submittedText.length;
-			if (submittedKey !== null) saveLocalDraft(submittedKey, submittedText);
-		}
-		if (chips.length === 0 && submittedChips.length > 0) {
-			chips = cloneReadyChips(submittedChips);
-		}
-		return;
-	}
-	if (submittedKey === null) return;
-	if (loadLocalDraft(submittedKey) === "" && submittedText !== "") {
-		saveLocalDraft(submittedKey, submittedText);
-	}
-	if (submittedChips.length > 0 && !parkedChipFailures.has(submittedKey)) {
-		parkedChipFailures.set(submittedKey, submittedChips);
-	}
-}
-
-function dispatchDraft(
-	dispatch: (typed: string, attachments: Attachments) => void,
-): void {
+function dispatchDraft(): void {
 	const typed = messageText();
 	if (typed === null) return;
 	if (readingImages) {
-		error = pendingReadNotice();
+		readNotice = running ? PENDING_STEER_NOTICE : PENDING_SEND_NOTICE;
 		textarea?.focus();
 		return;
 	}
@@ -1208,38 +1164,22 @@ function dispatchDraft(
 		attachments.texts.length === 0 &&
 		attachments.images.length === 0
 	) {
-		validText();
+		if (!running && followups.length > 0 && onSendNextHeld !== undefined) {
+			error = "";
+			onSendNextHeld();
+		} else {
+			validText();
+		}
 		return;
 	}
 	if (refused([typed, ...attachments.texts])) return;
 	if (!validateImagesForDispatch(attachments.images)) return;
 	if (oversized(typed, attachments)) return;
 	error = "";
-	const submittedKey = draftKey;
-	const submittedChips = chips;
+	if (running) onSteer(typed, attachments);
+	else onSend(typed, attachments);
 	clearDraft();
-	discardChips();
-	const outcome: unknown = dispatch(typed, attachments);
-	if (outcome instanceof Promise) {
-		void outcome.then(
-			(accepted) => {
-				if (accepted === false) {
-					restoreFailedSubmission(submittedKey, typed, submittedChips);
-				}
-			},
-			() => {
-				restoreFailedSubmission(submittedKey, typed, submittedChips);
-			},
-		);
-	}
-}
-
-function sendDraft(): void {
-	dispatchDraft(onSend);
-}
-
-function steerDraft(): void {
-	dispatchDraft(onSteer);
+	chips = [];
 }
 
 function runShell(command: string): void {
@@ -1279,7 +1219,7 @@ function submitPrimary(): void {
 		return;
 	}
 	if (parsed.kind === "shell") {
-		void runShell(parsed.command);
+		runShell(parsed.command);
 		return;
 	}
 	if (parsed.kind === "command") {
@@ -1292,11 +1232,7 @@ function submitPrimary(): void {
 		else error = "";
 		return;
 	}
-	if (running) {
-		steerDraft();
-		return;
-	}
-	sendDraft();
+	dispatchDraft();
 }
 
 function queueFollowup(): void {
@@ -1307,8 +1243,7 @@ function queueFollowup(): void {
 	}
 	if (parsed.kind === "command") return;
 	const value = validText();
-	if (value === null) return;
-	if (onFollowup(value)) clearDraft();
+	if (value !== null && onFollowup(value)) clearDraft();
 }
 
 function editFollowup(index: number): void {
@@ -1463,12 +1398,17 @@ function onKeydown(event: KeyboardEvent): void {
 		return;
 	}
 	if (event.key !== "Enter") return;
-	if (event.altKey && running) {
+	const followup = event.altKey && running;
+	if (event.shiftKey && !followup) return;
+	event.preventDefault();
+	if (event.repeat) return;
+	if (followup) queueFollowup();
+	else submitPrimary();
+}
+
+function preventRepeatedEnter(event: KeyboardEvent): void {
+	if (event.key === "Enter" && event.repeat && !isImeKey(event)) {
 		event.preventDefault();
-		queueFollowup();
-	} else if (!event.shiftKey) {
-		event.preventDefault();
-		submitPrimary();
 	}
 }
 </script>
@@ -1554,19 +1494,23 @@ function onKeydown(event: KeyboardEvent): void {
 					{/if}
 				</div>
 			{/if}
-			{#if showExtras}
+			{#if showExtras || unsent.length > 0}
 				<FollowupQueue
-					items={followups}
+					items={showExtras ? followups : []}
 					{running}
+					unsent={unsent}
 					onSteerNow={onSteerFollowup}
+					onSendAsNew={onSendAsNew}
+					onCheckAgain={onCheckAgain}
+					onDiscardUnsent={onDiscardUnsent}
 					onEdit={editFollowup}
 					onRemove={onRemoveFollowup}
 				/>
 			{/if}
 			<div
 				class="composer-card"
-				class:has-queue={showExtras && followups.length > 0}
-				data-invalid={error ? "true" : undefined}
+				class:has-queue={(showExtras && followups.length > 0) || unsent.length > 0}
+				data-invalid={composerError ? "true" : undefined}
 			>
 				<textarea
 					bind:this={textarea}
@@ -1579,8 +1523,8 @@ function onKeydown(event: KeyboardEvent): void {
 					}}
 					disabled={disabled && !localOnly}
 					placeholder={localOnly ? "/exit" : "Fix the failing test"}
-					aria-invalid={error ? "true" : "false"}
-					aria-describedby="composer-help composer-error"
+					aria-invalid={composerError ? "true" : "false"}
+					aria-describedby={error && readNotice ? "composer-help composer-error composer-read-notice" : "composer-help composer-error"}
 					role={completionId === undefined ? undefined : "combobox"}
 					aria-expanded={completionId === undefined ? undefined : "true"}
 					aria-controls={completionId}
@@ -1593,18 +1537,20 @@ function onKeydown(event: KeyboardEvent): void {
 						browsing = null;
 						paletteClosed = false;
 						dismissedFileRoot = null;
-						if (!localOnly) {
-							releaseActiveRecovery();
-							saveLocalDraft(draftKey, event.currentTarget.value);
-						}
+						if (localOnly) return;
+						releaseActiveRecovery();
+						saveLocalDraft(draftKey, event.currentTarget.value);
 					}}
 					onkeyup={(event) => syncCaret(event.currentTarget)}
 					onclick={(event) => syncCaret(event.currentTarget)}
 					oncompositionstart={() => (composing = true)}
 					oncompositionend={() => (composing = false)}
 				></textarea>
-				{#if showExtras}
-					<AttachmentChips {chips} onRemove={removeChip} />
+				{#if chips.length > 0}
+					<AttachmentChips
+						chips={showExtras ? chips : chips.filter((chip) => chip.kind === "image-reading" || chip.kind === "image-failed")}
+						onRemove={removeChip}
+					/>
 				{/if}
 				{#if matches.length > 0}
 					<p class="keywords">Keywords: {matches.map((match) => match.word).join(", ")}</p>
@@ -1744,6 +1690,7 @@ function onKeydown(event: KeyboardEvent): void {
 								class="quiet"
 								type="button"
 								disabled={disabled}
+								onkeydown={preventRepeatedEnter}
 								onclick={queueFollowup}
 								{@attach handoffFocus(() => textarea)}
 							>Queue follow-up</button>
@@ -1764,6 +1711,7 @@ function onKeydown(event: KeyboardEvent): void {
 									? "quiet"
 									: "point"}
 							type="submit"
+							onkeydown={preventRepeatedEnter}
 							disabled={disabled && !exiting}
 							aria-disabled={submitBlockedByReads ? "true" : undefined}
 						>{exiting ? "Exit" : primaryLabel}</button>
@@ -1787,14 +1735,17 @@ function onKeydown(event: KeyboardEvent): void {
 					{running
 						? "Wait for the current turn to finish before running a recipe."
 						: "Enter runs recipe · /run <boost|teamwork|swarm|path.star> [prompt]"}
-				{:else if readingImages}
+				{:else if readingImages && !readNotice}
 					Reading {countLabel(pendingImageCount, "image", "images")} · Wait to {running ? "steer" : "send"} or remove {pendingImageCount === 1 ? "it" : "them"}
-				{:else}
+				{:else if !readingImages}
 					<span class="resting-hint">Enter to {running ? "steer" : "send"} · Shift+Enter for a new line{running ? " · Alt+Enter to queue" : ""}</span>
 				{/if}
 			</p>
+			{#if error && readNotice}
+				<p id="composer-read-notice" role="status">{readNotice}</p>
+			{/if}
 		</div>
-		<p id="composer-error" class="error" role="alert">{error}{#if mentionRoles?.kind === "failed"}
+		<p id="composer-error" class="error" role="alert">{composerError}{#if mentionRoles?.kind === "failed"}
 				Unable to load roles: {mentionRoles.detail}
 				<button type="button" onclick={() => roleAttempt++}>Try again</button>
 			{/if}</p>
@@ -2031,10 +1982,11 @@ function onKeydown(event: KeyboardEvent): void {
 
 	.composer.deciding {
 		--decision-field-height: var(--control-height);
-		flex: 0 1 auto;
-		min-height: calc(var(--control-height) * 2 + var(--space-2));
+		position: relative;
+		flex: none;
+		min-height: calc(var(--decision-field-height) * 2 + var(--space-2));
 		max-height: 40dvh;
-		overflow-y: auto;
+		overflow: auto;
 	}
 
 	.deciding textarea {

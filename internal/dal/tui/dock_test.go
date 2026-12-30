@@ -254,7 +254,7 @@ func TestStatusRowSeparatesOrdinaryFields(t *testing.T) {
 			m := liveModel(t, &now)
 			m.screen.width = width
 			now = now.Add(time.Second)
-			m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "x", Status: "inProgress"}}
+			m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "x", Target: "x", Status: "inProgress"}}
 			row := stripANSI(m.liveRow())
 			requireOrdinaryFieldSeparation(t, m, width, row)
 			if got := cellCount(m, row); got > width-1 {
@@ -328,7 +328,7 @@ func requireNarrowSaturatedRow(t *testing.T, m model, row string) {
 
 func saturateLiveRow(m *model) {
 	for i := range 100 {
-		m.live.items = append(m.live.items, liveItem{ID: fmt.Sprintf("c%d", i), Type: "commandExecution", Command: "x", Status: "inProgress"})
+		m.live.items = append(m.live.items, liveItem{ID: fmt.Sprintf("c%d", i), Type: "commandExecution", Command: "x", Target: "x", Status: "inProgress"})
 	}
 	m.queue = queued(strings.Fields(strings.Repeat("next ", 32))...)
 	for range 120 {
@@ -605,15 +605,15 @@ func TestActivityNamesCommandAndFileChange(t *testing.T) {
 	now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
 	m := liveModel(t, &now)
 	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 120, Height: 24})
-	m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "go test ./...\nexit"}}
+	m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "go test ./...\nexit", Target: "go test ./..."}}
 	if got := stripANSI(m.liveRow()); !strings.Contains(got, "Running go test ./...") || strings.Contains(got, "exit") {
 		t.Fatalf("command live row = %q, want it to contain %q and not %q", got, "Running go test ./...", "exit")
 	}
-	m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "go test ./...", output: []byte("ok\nPASS\n")}}
+	m.live.items = []liveItem{{ID: "c1", Type: "commandExecution", Command: "go test ./...", Target: "go test ./...", output: []byte("ok\nPASS\n")}}
 	if got := stripANSI(m.liveRow()); !strings.Contains(got, "Running go test ./...") || !strings.Contains(got, "PASS") {
 		t.Fatalf("command with output live row = %q, want it to contain %q and %q", got, "Running go test ./...", "PASS")
 	}
-	m.live.items = []liveItem{{ID: "f1", Type: "fileChange", Changes: []rpc.FileChange{{Path: "notes.md"}}}}
+	m.live.items = []liveItem{{ID: "f1", Type: "fileChange", Target: "notes.md", Changes: []rpc.FileChange{{Path: "notes.md"}}}}
 	if got := stripANSI(m.liveRow()); !strings.Contains(got, "Editing notes.md") {
 		t.Fatalf("file change live row = %q, want it to contain %q", got, "Editing notes.md")
 	}
@@ -671,7 +671,7 @@ func hintCoverModel(t *testing.T, now *time.Time) model {
 	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 40, Height: 8})
 	m, _ = drive(t, m, newNotification("turn/started", []byte(`{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}`)))
 	for i := range 3 {
-		m.live.items = append(m.live.items, liveItem{ID: fmt.Sprintf("c%d", i), Type: "commandExecution", Command: "x", Status: "inProgress"})
+		m.live.items = append(m.live.items, liveItem{ID: fmt.Sprintf("c%d", i), Type: "commandExecution", Command: "x", Target: "x", Status: "inProgress"})
 	}
 	for range 5 {
 		m.live.plan = append(m.live.plan, rpc.TurnPlanStep{Step: "s", Status: "pending"})
@@ -735,7 +735,7 @@ func TestStatusRowShowsCurrentPlanStep(t *testing.T) {
 func TestStatusRowRunningToolOutranksPlanStep(t *testing.T) {
 	t.Parallel()
 	writing := liveItem{ID: "a1", Type: "agentMessage", streamTail: "streamed answer"}
-	running := liveItem{ID: "c1", Type: "commandExecution", Command: "go test ./...", Status: "inProgress"}
+	running := liveItem{ID: "c1", Type: "commandExecution", Command: "go test ./...", Target: "go test ./...", Status: "inProgress"}
 	for _, tc := range []struct {
 		name  string
 		items []liveItem
@@ -813,7 +813,7 @@ func TestStatusRowPlanStepStaysOneRow(t *testing.T) {
 
 func TestStatusRowWaitsOutrankToolAndPlanStep(t *testing.T) {
 	t.Parallel()
-	running := liveItem{ID: "c1", Type: "commandExecution", Command: "go test ./...", Status: "inProgress"}
+	running := liveItem{ID: "c1", Type: "commandExecution", Command: "go test ./...", Target: "go test ./...", Status: "inProgress"}
 	plan := []rpc.TurnPlanStep{{Step: "Fix the decoder", Status: "inProgress"}}
 	m := planStepModel(t, 120, plan, []liveItem{running})
 	if got := liveFreeText(m); got != "Running go test ./..." {

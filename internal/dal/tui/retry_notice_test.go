@@ -107,6 +107,38 @@ func TestAsyncUnknownOutcomeOffersResumeInspect(t *testing.T) {
 	}
 }
 
+func attemptItemStartedMsg() notificationMsg {
+	return newNotification("item/started", []byte(`{"threadId":"t1","turnId":"turn-1","startedAtMs":1,"item":{"type":"agentMessage","id":"a1","text":""}}`))
+}
+
+func attemptDeltaMsg(text string) notificationMsg {
+	return newNotification("item/agentMessage/delta", []byte(fmt.Sprintf(`{"threadId":"t1","turnId":"turn-1","itemId":"a1","delta":%q}`, text)))
+}
+
+func attemptCompletedMsg(text string) notificationMsg {
+	return newNotification("item/completed", []byte(fmt.Sprintf(`{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"agentMessage","id":"a1","text":%q}}`, text)))
+}
+
+func attemptModel(t *testing.T) model {
+	t.Helper()
+	m := newTestModel(nil, Options{})
+	m.screen.width = 160
+	m, _ = drive(t, m, turnStartedMsg())
+	m, _ = drive(t, m, attemptItemStartedMsg())
+	return m
+}
+
+func entryContaining(t *testing.T, m model, mark string) string {
+	t.Helper()
+	for _, text := range entryTexts(m.out.entries) {
+		if strings.Contains(text, mark) {
+			return text
+		}
+	}
+	t.Fatalf("no committed entry contains %q; entries:\n%s", mark, strings.Join(entryTexts(m.out.entries), "\n---\n"))
+	return ""
+}
+
 func TestStaleTurnErrorsDoNotFailOrSeparateCurrentTurn(t *testing.T) {
 	t.Parallel()
 	m := attemptModel(t)
@@ -117,6 +149,7 @@ func TestStaleTurnErrorsDoNotFailOrSeparateCurrentTurn(t *testing.T) {
 	}
 	m, _ = drive(t, m, attemptDeltaMsg("lo world\n\n"))
 	m, _ = drive(t, m, attemptCompletedMsg("hello world\n\n"))
+	m, _ = drive(t, m, docSnapshotNotification(t, "t1", "a1", "hello world\n\n"))
 	entryContaining(t, m, "hello world")
 
 	m = attemptModel(t)
@@ -124,6 +157,7 @@ func TestStaleTurnErrorsDoNotFailOrSeparateCurrentTurn(t *testing.T) {
 	m, _ = drive(t, m, newNotification("error", []byte(`{"threadId":"t1","turnId":"turn-9","willRetry":true,"error":{"message":"boom"}}`)))
 	m, _ = drive(t, m, attemptDeltaMsg("ha\n\n"))
 	m, _ = drive(t, m, attemptCompletedMsg("alpha\n\n"))
+	m, _ = drive(t, m, docSnapshotNotification(t, "t1", "a1", "alpha\n\n"))
 	for _, text := range entryTexts(m.out.entries) {
 		if strings.Contains(text, "alp") && !strings.Contains(text, "alpha") {
 			t.Fatalf("stale retry error split the current attempt: %q", text)

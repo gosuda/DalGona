@@ -39,6 +39,7 @@ type card struct {
 	actions   []string
 	component int
 	blocked   []string
+	notice    string
 }
 
 func Cases() []cases.Case {
@@ -172,9 +173,21 @@ func (c card) inspectAsk(t *testing.T, r *guitest.Rig, dialog platform.SemanticN
 	t.Helper()
 	p := c.params.(rpc.ToolRequestUserInputParams)
 	q := p.Questions[0]
-	checkHeading(t, dialog, askPage(t, r, q.Header, 1, len(p.Questions)))
+	c.checkPage(t, r, dialog, 0)
 	if r.Access.Find(t, "Prompt", platform.RoleDocument).Value != q.Question || r.Access.Find(t, "Question", platform.RoleDocument).Value != q.Header {
 		t.Fatalf("%s lost the first question or header", c.name)
+	}
+}
+
+func (c card) checkPage(t *testing.T, r *guitest.Rig, dialog platform.SemanticNode, page int) {
+	t.Helper()
+	p := c.params.(rpc.ToolRequestUserInputParams)
+	heading := askPage(t, r, p.Questions[page].Header, page+1, len(p.Questions))
+	checkHeading(t, dialog, heading)
+	const suffix = " left. "
+	index := strings.LastIndex(heading.Description, suffix)
+	if index < 0 || heading.Description[index+len(suffix):] != c.notice {
+		t.Fatalf("%s: wrong timeout consequence: %q, want %q", c.name, heading.Description, c.notice)
 	}
 }
 
@@ -517,7 +530,7 @@ func (c card) checkAskTarget(t *testing.T, r *guitest.Rig, step string, req stat
 	if step == "scrolled" {
 		page, forward = len(p.Questions)-1, "Review"
 	}
-	checkHeading(t, dialog, askPage(t, r, p.Questions[page].Header, page+1, len(p.Questions)))
+	c.checkPage(t, r, dialog, page)
 	n := r.Access.Find(t, forward, platform.RoleButton)
 	if n.Parent != dialog.ID || n.Disabled || !visibleAction(r, n) {
 		t.Fatalf("%s unavailable on the final question page: %+v", forward, n)

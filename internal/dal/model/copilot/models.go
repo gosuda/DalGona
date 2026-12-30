@@ -35,33 +35,51 @@ type catalogEntry struct {
 	} `json:"capabilities"`
 }
 
+type listing struct {
+	token  string
+	status int
+	body   []byte
+}
+
 func (p *Provider) Models(ctx context.Context) ([]model.Model, error) {
-	token, err := p.tokens.bearer(ctx)
+	ctx, renew := p.tokens.reauthorizing(nil)(ctx)
+	reply, err := p.fetchListing(ctx)
+	if err == nil && reply.status == http.StatusUnauthorized && renew(ctx) {
+		reply, err = p.fetchListing(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
+	if len(reply.body) > maxCatalogBytes {
+		return nil, errors.New("copilot: models response exceeds 4 MiB")
+	}
+	if reply.status < http.StatusOK || reply.status >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("copilot: models request returned HTTP %d%s", reply.status, providerDetail(reply.body, reply.token))
+	}
+	return decodeModels(reply.body, p.windows)
+}
+
+func (p *Provider) fetchListing(ctx context.Context) (listing, error) {
+	token, err := p.tokens.bearer(ctx)
+	if err != nil {
+		return listing{}, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(p.baseURL, "/")+"/models", nil)
 	if err != nil {
-		return nil, fmt.Errorf("copilot: create models request: %w", err)
+		return listing{}, fmt.Errorf("copilot: create models request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("copilot: models request: %w", err)
+		return listing{}, fmt.Errorf("copilot: models request: %w", err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCatalogBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("copilot: read models response: %w", err)
+		return listing{}, fmt.Errorf("copilot: read models response: %w", err)
 	}
-	if len(body) > maxCatalogBytes {
-		return nil, errors.New("copilot: models response exceeds 4 MiB")
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("copilot: models request returned HTTP %d%s", resp.StatusCode, providerDetail(body, token))
-	}
-	return decodeModels(body, p.windows)
+	return listing{token: token, status: resp.StatusCode, body: body}, nil
 }
 
 func decodeModels(body []byte, windows map[string]int) ([]model.Model, error) {

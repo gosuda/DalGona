@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 )
@@ -47,6 +48,20 @@ func TestComposerSearchAndShellReuseOneHandlePerRight(t *testing.T) {
 		}
 		if opens := p.calls(methodWorkspaceOpen); len(opens) != 2 {
 			t.Fatalf("opened %d workspace handles, want one read and one terminal", len(opens))
+		}
+	})
+}
+
+func TestShellRequestOutlastsTheServerLimit(t *testing.T) {
+	withOwner(t, func(t *testing.T, p *fakePort) {
+		var limit time.Duration
+		shellAfter(t, p, func(ctx context.Context, _ portCall) (any, error) {
+			deadline, _ := ctx.Deadline()
+			limit = time.Until(deadline)
+			return execResult("exited", "", "0", false), nil
+		})
+		if limit <= rpc.WorkspaceExecDeadline {
+			t.Fatalf("dalgona/workspace/exec allows %v, want more than the server's %v", limit, rpc.WorkspaceExecDeadline)
 		}
 	})
 }

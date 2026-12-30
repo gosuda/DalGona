@@ -68,6 +68,7 @@ func requireListing(t *testing.T, page workspaceListing, more bool, want ...stri
 }
 
 func TestWorkspaceListPagesOneDirectoryState(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		writeTree(t, r.cwd, map[string]string{"a.txt": "alpha\n", "b.txt": "be", "c.txt": "", "d/inner.txt": "inner", "e.txt": "e"})
 		w := openWorkspaceWindow(t, r)
@@ -90,6 +91,7 @@ func TestWorkspaceListPagesOneDirectoryState(t *testing.T) {
 }
 
 func TestWorkspaceListRefusesPathsOutsideItsScope(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		writeTree(t, r.cwd, map[string]string{"a.txt": "alpha\n", "d/inner.txt": "inner"})
 		linkOutside(t, r.cwd)
@@ -107,6 +109,7 @@ func TestWorkspaceListRefusesPathsOutsideItsScope(t *testing.T) {
 }
 
 func TestWorkspaceRenameGuardsRevisionDestinationAndRoot(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		before := map[string]string{"a.txt": "alpha\n", "b.txt": "beta\n"}
 		writeTree(t, r.cwd, before)
@@ -162,6 +165,7 @@ func TestWorkspaceRenameGuardsRevisionDestinationAndRoot(t *testing.T) {
 }
 
 func TestWorkspaceRemoveGuardsRevisionAndRecursiveScope(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		before := map[string]string{"a.txt": "alpha\n", "d/inner.txt": "inner", "d/sub/deep.txt": "deep"}
 		writeTree(t, r.cwd, before)
@@ -334,6 +338,7 @@ func TestWorkspaceListWalksEveryNameOnce(t *testing.T) {
 }
 
 func TestWorkspacePathGrammar(t *testing.T) {
+	t.Parallel()
 	long := strings.Repeat("a", 4096)
 	cases := []struct {
 		name, path, style string

@@ -296,6 +296,7 @@ func (j *judges) buildClient(ctx context.Context, spec decide.Spec, threadModel 
 func (j *judges) judgeProvider(cfg config.Config, id string) (model.Provider, error) {
 	retry := model.DefaultRetryOptions()
 	retry.StartTimeout, retry.IdleTimeout = cfg.StreamStartTimeout, cfg.StreamIdleTimeout
+	retry.Authorize = j.creds.authorize
 	return buildProvider(providerBuildSpec{
 		id: id, cfg: cfg, creds: j.creds, retry: retry,
 		windows: contextWindows(cfg.Models)[id], cacheDir: filepath.Join(cfg.Home, "cache"),

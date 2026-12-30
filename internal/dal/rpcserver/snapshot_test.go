@@ -69,6 +69,7 @@ func assertSnapshotTurns(t *testing.T, c *wireClient, r *rig, threadID, turnID s
 }
 
 func TestSnapshotKeepsSessionCreatedAfterRevertToRoot(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)

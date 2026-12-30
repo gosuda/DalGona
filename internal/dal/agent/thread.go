@@ -62,22 +62,29 @@ type Thread struct {
 	openGeneration    uint64
 	release           func() error
 
-	inbox          chan func(*actor)
-	closing        chan struct{}
-	closingOnce    sync.Once
-	quit           chan struct{}
-	stopped        chan struct{}
-	closed         chan struct{}
-	beginCloseOnce sync.Once
-	closeOnce      sync.Once
-	closeErr       error
-	workers        sync.WaitGroup
-	effortSlot     chan struct{}
-	mailMu         sync.Mutex
-	output         outputRelay
-	onUndoAdmit    func()
-	skipped        *skippedCompaction
-	images         verifiedImages
+	inbox           chan func(*actor)
+	closing         chan struct{}
+	closingOnce     sync.Once
+	quit            chan struct{}
+	stopped         chan struct{}
+	closed          chan struct{}
+	beginCloseOnce  sync.Once
+	closeOnce       sync.Once
+	closeErr        error
+	workers         sync.WaitGroup
+	effortSlot      chan struct{}
+	mailMu          sync.Mutex
+	output          outputRelay
+	shellNotice     atomic.Pointer[shellNotice]
+	shellNoticeSeen atomic.Uint64
+	onUndoAdmit     func()
+	skipped         *skippedCompaction
+	images          verifiedImages
+}
+
+type shellNotice struct {
+	generation uint64
+	text       string
 }
 
 type actor struct {
@@ -98,10 +105,13 @@ type actor struct {
 	cancel             context.CancelCauseFunc
 	approvals          map[string]*pendingApproval
 	questions          map[string]*pendingQuestion
-	questionSeq        uint64
+	requestSeq         uint64
 	autoContinue       bool
 	hook               BoundaryHook
 	interruptOperation string
+	decidedTurn        string
+	unsettled          *unsettledTurn
+	warnedTurn         string
 }
 
 func (h *Host) load(id string) (loadedSession, error) {
@@ -196,6 +206,9 @@ func (h *Host) openLocked(ctx context.Context, loaded loadedSession, overrides O
 	go a.loop()
 	if err != nil {
 		return nil, errors.Join(cancellationCause(ctx, err), t.Close())
+	}
+	if generation, notice := h.retainedShellNotice(); notice != "" {
+		t.offerShellNotice(generation, notice)
 	}
 	return t, nil
 }
@@ -618,6 +631,10 @@ func (t *Thread) closeClosing() {
 func (t *Thread) beginClose() {
 	t.beginCloseOnce.Do(func() {
 		_, _ = ask(context.Background(), t, func(a *actor) struct{} {
+			a.writeUnsettled()
+			if a.cancel != nil {
+				a.decideEnd(a.state.TurnID, outcome{status: statusInterrupted})
+			}
 			a.beginClose()
 			return struct{}{}
 		})
@@ -638,8 +655,12 @@ func (t *Thread) do(fn func(*actor)) error {
 
 func ask[T any](ctx context.Context, t *Thread, fn func(*actor) T) (T, error) {
 	reply := make(chan T, 1)
+	return exchange(ctx, t, reply, func(a *actor) { reply <- fn(a) })
+}
+
+func exchange[T any](ctx context.Context, t *Thread, reply <-chan T, request func(*actor)) (T, error) {
 	var zero T
-	if err := t.do(func(a *actor) { reply <- fn(a) }); err != nil {
+	if err := t.do(request); err != nil {
 		return zero, err
 	}
 	select {
@@ -884,9 +905,25 @@ func (t *Thread) publish(update Update) {
 	}
 }
 
+func (t *Thread) offerShellNotice(generation uint64, notice string) {
+	t.shellNotice.Store(&shellNotice{generation: generation, text: notice})
+	if err := t.do(func(a *actor) { a.deliverShellNotice() }); err != nil {
+		t.host.log.Debug("agent: drop shell notice after close", "thread", t.id)
+	}
+}
+
+func (a *actor) deliverShellNotice() {
+	notice := a.t.shellNotice.Load()
+	if notice == nil || len(a.subs) == 0 || a.t.shellNoticeSeen.Load() >= notice.generation {
+		return
+	}
+	a.t.shellNoticeSeen.Store(notice.generation)
+	a.publish(Update{Kind: UpdateWarning, Thread: a.t.id, Warning: notice.text})
+}
+
 func (t *Thread) Subscribe() <-chan Update {
 	ch := make(chan Update, subscriberBuffer)
-	if err := t.do(func(a *actor) { a.subscribe(ch) }); err != nil {
+	if err := t.do(func(a *actor) { a.subscribe(ch); a.deliverShellNotice() }); err != nil {
 		close(ch)
 	}
 	return ch

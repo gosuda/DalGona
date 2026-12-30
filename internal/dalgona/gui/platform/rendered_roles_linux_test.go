@@ -294,7 +294,7 @@ func questionCheck(t *testing.T, r *guitest.Rig) {
 	dialog := r.Access.Find(t, "Answer this question", platform.RoleDialog)
 	requireIn(t, dialog, window)
 	heading := r.Access.Find(t, "Target", platform.RoleHeading)
-	want := "Question required · on Local. 1 of 1 · 5:00 left. Recommendations apply at timeout."
+	want := "Question required · on Local. 1 of 1 · 5:00 left. No choice is made at timeout."
 	if heading.Level != 2 || heading.Parent != dialog.ID || heading.Description != want {
 		t.Fatalf("question heading %+v, want description %q", heading, want)
 	}

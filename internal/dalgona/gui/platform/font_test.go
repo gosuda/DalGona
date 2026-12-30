@@ -99,7 +99,7 @@ func decoyShaper(t *testing.T) *text.Shaper {
 	if err != nil {
 		t.Fatal(err)
 	}
-	decoy, err := opentype.Parse(pretendard700)
+	decoy, err := opentype.Parse(face("Pretendard-700.otf"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -196,8 +196,8 @@ func TestProseEmphasisKeepsHangulUpright(t *testing.T) {
 	s := decoyShaper(t)
 	const sample = "달고나"
 	for w, data := range map[theme.Weight][]byte{
-		theme.WeightTitle:  pretendard600,
-		theme.WeightStrong: pretendard700,
+		theme.WeightTitle:  face("Pretendard-600.otf"),
+		theme.WeightStrong: face("Pretendard-700.otf"),
 	} {
 		got := shapeStyledGlyphs(s, ProseFace, w, giofont.Italic, sample)
 		want := uprightGlyphs(t, data, w, sample)
@@ -210,8 +210,8 @@ func TestProseEmphasisKeepsHangulUpright(t *testing.T) {
 func TestSemiboldCodeUsesBoldLatinAndSemiboldHangul(t *testing.T) {
 	s := decoyShaper(t)
 	got := shapeGlyphs(s, CodeFace, theme.WeightTitle, "im달고나")
-	latin := uprightGlyphs(t, sourceCode700, theme.WeightStrong, "im")
-	hangul := uprightGlyphs(t, pretendard600, theme.WeightTitle, "달고나")
+	latin := uprightGlyphs(t, face("SourceCodePro-700.ttf"), theme.WeightStrong, "im")
+	hangul := uprightGlyphs(t, face("Pretendard-600.otf"), theme.WeightTitle, "달고나")
 	if !slices.EqualFunc(got, append(latin, hangul...), sameInkAndAdvance) {
 		t.Error("semibold code ink or advances differ from Source Code Pro 700 followed by Pretendard 600")
 	}
@@ -221,8 +221,8 @@ func TestProseAndFigureMeasurementsUseUprightHanken(t *testing.T) {
 	s := bundledShaper(t)
 	sans, _, _ := FigureFaces()
 	for w, file := range map[theme.Weight]string{
-		theme.WeightTitle:  "fontfaces/HankenGrotesk-600.ttf",
-		theme.WeightStrong: "fontfaces/HankenGrotesk-700.ttf",
+		theme.WeightTitle:  "../../../../internal/fontfaces/fontfaces/HankenGrotesk-600.ttf",
+		theme.WeightStrong: "../../../../internal/fontfaces/fontfaces/HankenGrotesk-700.ttf",
 	} {
 		data, err := os.ReadFile(file)
 		if err != nil {
@@ -256,7 +256,7 @@ func TestSourceCodeProIsTheD2FaceByteForByte(t *testing.T) {
 	for _, face := range []struct {
 		style d2fonts.FontStyle
 		data  []byte
-	}{{d2fonts.FONT_STYLE_REGULAR, sourceCode400}, {d2fonts.FONT_STYLE_BOLD, sourceCode700}} {
+	}{{d2fonts.FONT_STYLE_REGULAR, face("SourceCodePro-400.ttf")}, {d2fonts.FONT_STYLE_BOLD, face("SourceCodePro-700.ttf")}} {
 		want, ok := d2fonts.LookupFace(d2fonts.SourceCodePro.Font(0, face.style))
 		if !ok || !bytes.Equal(face.data, want) {
 			t.Errorf("bundled Source Code Pro %s differs from the face that D2 ships", face.style)

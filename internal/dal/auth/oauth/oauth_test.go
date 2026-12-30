@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
@@ -447,6 +448,20 @@ func mustProvider(t *testing.T, id string) oauth.Provider {
 		t.Fatalf("ProviderByID(%q) found nothing", id)
 	}
 	return provider
+}
+
+func TestRefreshReadsAZeroLifetimeAsExpired(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"access_token":"opaque","refresh_token":"grant","expires_in":0}`)
+	}))
+	t.Cleanup(server.Close)
+
+	token, err := oauth.Refresh(t.Context(), oauth.Provider{ID: "test", TokenURL: server.URL}, "grant")
+
+	if err != nil || token.Expires.IsZero() || token.Expires.After(time.Now()) {
+		t.Fatalf("expires = %v, err = %v, want an expired token", token.Expires, err)
+	}
 }
 
 func TestProviderByIDUnknownReturnsZero(t *testing.T) {

@@ -3,6 +3,7 @@
 package transcript
 
 import (
+	"image"
 	"slices"
 	"strings"
 	"testing"
@@ -50,13 +51,18 @@ func installFigureOutcome(t *testing.T, h *harness) {
 	for i := range doc.Len() {
 		b := doc.Block(i)
 		if b.Kind == document.KindFigure {
-			data := &figure.List{Title: "Work flow", Width: 120, Height: 90, Labels: []string{"Source", "Result"}}
 			s := h.tr.figureState(b)
 			if s.key == "" {
 				t.Fatal("the visible diagram did not establish its render request key")
 			}
 			s.err = nil
-			s.canvas = figure.NewCanvas(data, h.shaper, figure.Faces{Sans: platform.ProseFace, Mono: platform.FigureCodeFace})
+			s.png = image.NewRGBA(image.Rect(0, 0, 120, 90))
+			s.accessible = "Work flow\nSource\nResult"
+			if h.tr.figureResults == nil {
+				h.tr.figureResults = make(map[string]figureReply)
+			}
+			h.tr.figureResults[s.key] = figureReply{img: s.png, width: 120, height: 90, accessible: s.accessible}
+			delete(h.tr.figureFetches, s.key)
 			h.frame()
 			return
 		}
@@ -101,6 +107,44 @@ func checkSemanticTable(t *testing.T, f *accesstest.Frame) {
 	if col != 1 || col != slices.Index(s.Children(rows[1]), cell.ID) || cell.RowSpan != 1 || cell.ColumnSpan != 1 || cell.Value != "7" {
 		t.Fatalf("Count header and cell are not in the same column or cell span/text is wrong: %+v", cell)
 	}
+}
+
+func TestTableSelectionKeepsCellNewlines(t *testing.T) {
+	const source = "| First | Second |\n| --- | --- |\n| Fig | foo&#10; |\n| Pear | foo&#10; |"
+	withTranscript(t, assistantTurn(source), func(t *testing.T, h *harness) {
+		h.ax = accesstest.New()
+		h.settle()
+		s := h.ax.Tree.Snapshot()
+		rows := s.Children(h.ax.Find(t, "Table", platform.RoleTable).ID)
+		if len(rows) != 3 {
+			t.Fatalf("expected header and two body rows, got %v", rows)
+		}
+		const cellText = "foo\n"
+		checkSecondTableCell(t, s, rows[1], cellText)
+		last := checkSecondTableCell(t, s, rows[2], cellText)
+		first := h.ax.Find(t, "Fig", platform.RoleCell)
+		got, err := h.ax.Tree.QueryTextRange(s, nativeRange(first, 0, last, len(cellText)))
+		const want = "Fig\tfoo\n\nPear\tfoo\n"
+		if err != nil || got != want {
+			t.Fatalf("table selection = %q, %v; want %q", got, err, want)
+		}
+	})
+}
+
+func checkSecondTableCell(t *testing.T, s *platform.SemanticSnapshot, row platform.NodeID, cellText string) platform.SemanticNode {
+	t.Helper()
+	cells := s.Children(row)
+	if len(cells) != 2 {
+		t.Fatalf("expected two cells in row %q, got %v", row, cells)
+	}
+	cell, ok := s.Node(cells[1])
+	if !ok || cell.Role != platform.RoleCell || cell.Parent != row {
+		t.Fatalf("second cell %q not admitted under row %q", cells[1], row)
+	}
+	if cell.Value != cellText {
+		t.Errorf("second cell in row %q = %q, want %q", row, cell.Value, cellText)
+	}
+	return cell
 }
 
 func TestAccessibleTableClipsEachColumnWithoutLosingText(t *testing.T) {

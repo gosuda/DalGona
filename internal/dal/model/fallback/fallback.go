@@ -497,11 +497,16 @@ func notifyHop(onNotice func(string), target Candidate, isTier2 bool) {
 }
 
 type attemptResult struct {
-	outcome         Outcome
-	failure         model.Error
-	postDelta       bool
-	pendingUsage    model.Usage
-	hasPendingUsage bool
+	outcome   Outcome
+	failure   model.Error
+	postDelta bool
+	held      heldEvents
+}
+
+type heldEvents struct {
+	usage   model.Event
+	usageAt int
+	done    []model.Event
 }
 
 type candidateOutcome struct {
@@ -663,7 +668,7 @@ func consumeAttempt(ctx context.Context, target Candidate, lease pool.Lease, req
 	for {
 		event, nextErr := stream.Next(ctx)
 		if errors.Is(nextErr, io.EOF) {
-			flushPendingUsage(&state, cb.Emit)
+			state.held.flush(cb.Emit)
 			return state, nil
 		}
 		if nextErr != nil {
@@ -684,48 +689,58 @@ func dispatchStreamEvent(event model.Event, state *attemptResult, emit func(mode
 		}
 		return fail, true
 	}
-	if usage, ok := event.(model.Usage); ok && !state.postDelta {
-		state.pendingUsage = usage
-		state.hasPendingUsage = true
-		return model.Error{}, false
+	if !state.postDelta {
+		if emit != nil && state.held.hold(event) {
+			return model.Error{}, false
+		}
+		if marksContent(event) {
+			state.postDelta = true
+			state.held.flush(emit)
+		}
 	}
-	wasPostDelta := state.postDelta
-	applyStreamEvent(event, state)
-	if (!wasPostDelta && state.postDelta) || isDoneEvent(event) {
-		flushPendingUsage(state, emit)
+	if handoff, ok := event.(model.Handoff); ok && handoff.To != "" {
+		state.outcome.ServingModel = handoff.To
 	}
 	emitEvent(emit, event)
 	return model.Error{}, false
 }
 
-func isDoneEvent(event model.Event) bool {
-	_, ok := event.(model.Done)
-	return ok
-}
-
-func flushPendingUsage(state *attemptResult, emit func(model.Event)) {
-	if state.hasPendingUsage {
-		state.hasPendingUsage = false
-		emitEvent(emit, state.pendingUsage)
+func (h *heldEvents) hold(event model.Event) bool {
+	switch event.(type) {
+	case model.Usage:
+		h.usage = event
+		h.usageAt = len(h.done)
+	case model.Done:
+		h.done = append(h.done, event)
+	default:
+		return false
 	}
+	return true
 }
 
-func applyStreamEvent(event model.Event, state *attemptResult) {
+func (h *heldEvents) flush(emit func(model.Event)) {
+	for _, done := range h.done[:h.usageAt] {
+		emitEvent(emit, done)
+	}
+	if h.usage != nil {
+		emitEvent(emit, h.usage)
+	}
+	for _, done := range h.done[h.usageAt:] {
+		emitEvent(emit, done)
+	}
+	*h = heldEvents{}
+}
+
+func marksContent(event model.Event) bool {
 	switch e := event.(type) {
-	case model.Handoff:
-		if e.To != "" {
-			state.outcome.ServingModel = e.To
-		}
 	case model.TextDelta:
-		if e.Text != "" {
-			state.postDelta = true
-		}
+		return e.Text != ""
 	case model.ReasoningDelta:
-		if e.Text != "" {
-			state.postDelta = true
-		}
+		return e.Text != ""
 	case model.ToolCall:
-		state.postDelta = true
+		return true
+	default:
+		return false
 	}
 }
 

@@ -197,7 +197,7 @@ func receiptCovered(name string, m method) method {
 		if op.id == "" || (name == rpc.MethodBugBundle && !isBugBundleSubmit(params)) {
 			return m(s, ctx, params)
 		}
-		if s.native.Load() == nil {
+		if s.native.Load() == nil && name != "turn/start" && name != "turn/steer" {
 			return nil, invalidParams(rpc.OperationMember + " requires the dalgonaNative capability")
 		}
 		return s.runOperation(ctx, op, func(ctx context.Context) (jsontext.Value, error) { return m(s, ctx, params) })

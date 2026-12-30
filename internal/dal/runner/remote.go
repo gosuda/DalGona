@@ -509,38 +509,33 @@ func (r *Remote) call(ctx context.Context, method string, params jsontext.Value)
 	}
 	payload, err := encodeRequest(id, method, params)
 	if err != nil {
-		r.cancel(id)
+		r.take(id)
 		return nil, err
 	}
 	if err := r.writePayload(ctx, payload); err != nil {
-		r.cancel(id)
-		return nil, err
+		return r.withdraw(id, ch, err)
 	}
 	return r.wait(ctx, id, ch)
 }
 
-func (r *Remote) wait(ctx context.Context, id int64, ch chan rpcResult) (jsontext.Value, error) {
-	if ctx.Err() == nil {
-		select {
-		case res := <-ch:
-			return res.value, res.err
-		default:
-		}
-	}
+func (r *Remote) wait(ctx context.Context, id int64, ch <-chan rpcResult) (jsontext.Value, error) {
 	select {
 	case <-ctx.Done():
-		r.cancel(id)
-		return nil, ctx.Err()
-	case <-r.done:
-		select {
-		case res := <-ch:
-			return res.value, res.err
-		default:
-			return nil, errRemoteClosed
-		}
+		return r.withdraw(id, ch, ctx.Err())
 	case res := <-ch:
 		return res.value, res.err
 	}
+}
+
+func (r *Remote) withdraw(id int64, ch <-chan rpcResult, cause error) (jsontext.Value, error) {
+	if r.take(id) != nil {
+		return nil, cause
+	}
+	res := <-ch
+	if errors.Is(res.err, errRemoteClosed) && errors.Is(cause, errRemoteClosed) {
+		return nil, cause
+	}
+	return res.value, res.err
 }
 
 func (r *Remote) begin() (int64, chan rpcResult, error) {
@@ -553,12 +548,6 @@ func (r *Remote) begin() (int64, chan rpcResult, error) {
 	ch := make(chan rpcResult, 1)
 	r.pending[r.next] = ch
 	return r.next, ch, nil
-}
-
-func (r *Remote) cancel(id int64) {
-	r.mu.Lock()
-	delete(r.pending, id)
-	r.mu.Unlock()
 }
 
 func (r *Remote) writePayload(ctx context.Context, payload []byte) error {

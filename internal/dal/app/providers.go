@@ -47,6 +47,7 @@ type credentials struct {
 	router      *fallback.Router
 	quotaCtx    context.Context
 	cancelQuota context.CancelFunc
+	copilot     *copilot.Sessions
 	quotaWG     sync.WaitGroup
 	quotaMu     sync.Mutex
 	quotaActive bool
@@ -76,6 +77,7 @@ func newCredentials(store *auth.Store, product config.Product, logger *slog.Logg
 		log:         cmp.Or(logger, slog.Default()),
 		quotaCtx:    quotaCtx,
 		cancelQuota: cancelQuota,
+		copilot:     copilot.NewSessions(),
 	}
 	c.quotas = auth.NewQuotaFetcher(auth.QuotaOptions{
 		Store:   store,
@@ -104,9 +106,8 @@ func (c *credentials) refreshQuotaCredential(ctx context.Context, provider strin
 	if err != nil {
 		return auth.Credential{}, err
 	}
-	targetKey := cred.IdentityKey()
 	for idx, slot := range slots {
-		if slot.IdentityKey() == targetKey {
+		if slot.ID == cred.ID {
 			return c.pool.EnsureFresh(ctx, provider, idx)
 		}
 	}
@@ -135,6 +136,7 @@ func (c *credentials) close() {
 		c.cancelQuota()
 	}
 	c.quotaWG.Wait()
+	c.pool.Close()
 }
 
 func (c *credentials) triggerQuotaRefresh(cfg config.Config) {
@@ -194,9 +196,13 @@ func (c *credentials) ensureFreshPrimary(ctx context.Context, provider string) (
 	if errors.Is(err, auth.ErrNoCredential) {
 		return auth.Credential{}, fmt.Errorf("%w for %s; run %s login %s", auth.ErrNoCredential, provider, c.product, provider)
 	}
+	if errors.Is(err, pool.ErrLoginRequired) {
+		return auth.Credential{}, fmt.Errorf("%s credential: %w; run %s login %s", provider, err, c.product, provider)
+	}
 	if err != nil {
 		return auth.Credential{}, fmt.Errorf("%s credential: %w", provider, err)
 	}
+	noteServed(ctx, provider, cred)
 	return cred, nil
 }
 
@@ -205,9 +211,16 @@ func (c *credentials) usable(provider, env string) bool {
 	return err == nil && cmp.Or(credential.Key, credential.Access, credential.Refresh) != ""
 }
 
+func (c *credentials) envOrFresh(ctx context.Context, provider, env string) (auth.Credential, error) {
+	if credential, ok := c.store.EnvCredential(provider, env); ok {
+		return credential, nil
+	}
+	return c.ensureFreshPrimary(ctx, provider)
+}
+
 func (c *credentials) apiKey(provider, env string) func(context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
-		credential, err := c.stored(ctx, provider, env)
+		credential, err := c.envOrFresh(ctx, provider, env)
 		if err != nil {
 			return "", err
 		}
@@ -257,6 +270,7 @@ func (c *credentials) access(provider string) func(context.Context) (string, err
 }
 
 func (c *credentials) anthropicToken(ctx context.Context) (string, error) {
+	ctx = c.pool.Asked(ctx)
 	credential, err := c.store.TokenWithEnv(ctx, "anthropic", "")
 	if err != nil {
 		if errors.Is(err, auth.ErrNoCredential) {
@@ -428,7 +442,7 @@ func buildProvider(spec providerBuildSpec) (model.Provider, error) {
 		ContextWindows: spec.windows,
 		SessionID:      spec.sessionID,
 	}); ok {
-		return router, nil
+		return askedProvider{askable: router, creds: spec.creds}, nil
 	}
 	return nil, fmt.Errorf("%w: %s", fallback.ErrUnlistedProvider, spec.id)
 }
@@ -436,20 +450,20 @@ func buildProvider(spec providerBuildSpec) (model.Provider, error) {
 var specialProviderBuilders = map[string]func(providerBuildSpec) model.Provider{
 	"anthropic": buildAnthropicProvider,
 	"chatgpt": func(spec providerBuildSpec) model.Provider {
-		return chatgpt.New(chatgpt.Config{
+		return askedProvider{creds: spec.creds, askable: chatgpt.New(chatgpt.Config{
 			BaseURL:        spec.baseURL(),
 			Token:          spec.chatgptTokenFunc(),
 			Retry:          spec.retry,
 			ContextWindows: spec.windows,
 			CacheDir:       spec.cacheDir,
 			Logger:         spec.creds.log,
-		})
+		})}
 	},
 	"google": func(spec providerBuildSpec) model.Provider {
 		return google.New(google.Config{BaseURL: spec.baseURL(), APIKey: spec.keyFunc(""), Retry: spec.retry, ContextWindows: spec.windows})
 	},
 	"copilot": func(spec providerBuildSpec) model.Provider {
-		return copilot.New(copilot.Config{BaseURL: spec.baseURL(), Token: spec.oauthTokenFunc(), Retry: spec.retry, ContextWindows: spec.windows})
+		return copilot.New(copilot.Config{BaseURL: spec.baseURL(), Token: spec.oauthTokenFunc(), Sessions: spec.creds.copilot, Retry: spec.retry, ContextWindows: spec.windows})
 	},
 	"antigravity": func(spec providerBuildSpec) model.Provider {
 		return antigravity.New(antigravity.Config{BaseURL: spec.baseURL(), Token: spec.oauthTokenFunc(), Retry: spec.retry, ContextWindows: spec.windows})
@@ -566,6 +580,9 @@ func (p anthropicDispatchProvider) WebSearch(ctx context.Context, id, query stri
 }
 
 func (p anthropicDispatchProvider) Stream(ctx context.Context, req model.Request) (model.Stream, error) {
+	if p.creds != nil {
+		ctx = p.creds.pool.Asked(ctx)
+	}
 	if cred, ok := p.resolveClaudeSub(ctx); ok {
 		dir := claudesub.ResolveSlotConfigDir(p.baseDir, cred.IdentityKey())
 		return p.sub.StreamWith(ctx, req, claudesub.StreamOptions{ConfigDir: dir})
@@ -583,6 +600,7 @@ func (p anthropicDispatchProvider) Models(ctx context.Context) ([]model.Model, e
 func (c *credentials) build(cfg config.Config, cfgFn func() config.Config, onRetry agent.RetryFunc, override keyOverride) (*model.Registry, error) {
 	retry := model.DefaultRetryOptions()
 	retry.StartTimeout, retry.IdleTimeout, retry.OnRetry = cfg.StreamStartTimeout, cfg.StreamIdleTimeout, onRetry
+	retry.Authorize = c.authorize
 	windows := contextWindows(cfg.Models)
 	cacheDir := filepath.Join(cfg.Home, "cache")
 	overrides := modelCapabilityOverrides(cfg.Models)

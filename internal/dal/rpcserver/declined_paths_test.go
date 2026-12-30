@@ -16,6 +16,7 @@ import (
 )
 
 func TestDeclinedEditExcludesQuotedHeadersAndKeepsMoves(t *testing.T) {
+	t.Parallel()
 	tr, _ := emissionTracker(t, nil)
 	for i, body := range []string{"*** Add File: private draft", "*** Update File: hidden", "*** Move to: text"} {
 		from, to := fmt.Sprintf("old%d.go", i), fmt.Sprintf("new%d.go", i)
@@ -47,6 +48,7 @@ func TestDeclinedEditExcludesQuotedHeadersAndKeepsMoves(t *testing.T) {
 }
 
 func TestDeclinedAnchorSearchTextStaysOutOfThreadRead(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	r.cfg.Tools = func(context.Context, string, string) ([]tool.Tool, error) {
 		return []tool.Tool{patch.New("anchor")}, nil

@@ -125,6 +125,7 @@ type ThreadView struct {
 	HistoryID       string
 	Thread          ThreadSummary
 	ActiveTurn      string
+	Idle            bool
 	Turns           []TurnView
 	Requests        []RequestView
 	Resolved        []ResolvedRequest
@@ -142,6 +143,7 @@ type ThreadView struct {
 	Topology        *rpc.TopologyReadResult
 	Warning         string
 	Applied         uint64
+	Documents       map[string]*DocumentReplica
 
 	Sandbox          string
 	EffectiveSandbox string
@@ -357,13 +359,31 @@ func (t *ThreadView) promptText(item ItemView) (string, bool) {
 	return "", false
 }
 
+func (m *machine) windowIDs() []WindowID {
+	ids := map[WindowID]bool{}
+	for id := range m.windows {
+		ids[id] = true
+	}
+	for key, d := range m.drafts {
+		if !d.empty() {
+			ids[key.Window] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(ids))
+}
+
+func sameDraftContent(a, b Draft) bool {
+	return a.Text == b.Text && slices.Equal(a.Attachments, b.Attachments)
+}
+
 func (m *machine) unsavedMap() map[DraftKey]bool {
 	out := map[DraftKey]bool{}
 	for key, d := range m.drafts {
 		if d.empty() {
 			continue
 		}
-		if rev, ok := m.committed[key]; !ok || rev != d.Revision {
+		committed, ok := m.committedDrafts[key]
+		if rev, exists := m.committed[key]; !ok || !exists || rev != d.Revision || !sameDraftContent(committed, d) {
 			out[key] = true
 		}
 	}
@@ -392,7 +412,7 @@ func (m *machine) view() *View {
 			v.order = append(v.order, ts.key)
 		}
 	}
-	for _, id := range slices.Sorted(maps.Keys(m.windows)) {
+	for _, id := range m.windowIDs() {
 		v.windows = append(v.windows, WindowView{ID: id, Threads: slices.Clone(m.windows[id]), Frame: m.frames[id], Refusal: m.refusals[id]})
 	}
 	for _, mu := range m.mutations {
@@ -445,6 +465,8 @@ func (m *machine) threadView(ep *endpointState, ts *threadState) *ThreadView {
 	t.contents, t.images = ts.pages.views()
 	m.describe(ep, ts, t)
 	applyProjectionView(ep, ts, t, live)
+	t.Idle = live && m.ready(ep, ts)
+	t.Documents = ep.documentViews(ts.key.Thread)
 	m.cache[ts.key] = cachedThread{version: ts.version, endpoint: ep.version, view: t}
 	return t
 }

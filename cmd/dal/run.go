@@ -49,33 +49,31 @@ func runRecipe(ctx context.Context, home string, args []string, stdout, stderr i
 		fmt.Fprintf(stderr, "%s: %v\n", binary, err)
 		return 1
 	}
-	sigpipe := make(chan os.Signal, 1)
-	signal.Notify(sigpipe, syscall.SIGPIPE)
-	writeErr := writeDalRecipeOutput(stdout, res.Final)
-	signal.Stop(sigpipe)
-	if err := writeErr; err != nil {
-		fmt.Fprintf(stderr, "%s: recipe completed, failed to write output: %v\n", binary, err)
+	if err := writeDalRunOutput(stdout, res.Final); err != nil {
+		fmt.Fprintf(stderr, "%s: recipe completed, failed to write output: %v (incomplete delivery)\n", binary, err)
 		return 1
 	}
 	return 0
 }
 
-func writeDalRecipeOutput(stdout io.Writer, final string) error {
+func writeDalRunOutput(stdout io.Writer, final string) error {
 	if final == "" {
 		return nil
 	}
-	out := final
-	if !strings.HasSuffix(out, "\n") {
-		out += "\n"
-	}
-	n, err := io.WriteString(stdout, out)
-	if err != nil {
+	sigpipe := make(chan os.Signal, 1)
+	signal.Notify(sigpipe, syscall.SIGPIPE)
+	defer signal.Stop(sigpipe)
+	write := func(text string) error {
+		n, err := io.WriteString(stdout, text)
+		if err == nil && n != len(text) {
+			return io.ErrShortWrite
+		}
 		return err
 	}
-	if n != len(out) {
-		return io.ErrShortWrite
+	if err := write(final); err != nil || strings.HasSuffix(final, "\n") {
+		return err
 	}
-	return nil
+	return write("\n")
 }
 
 func parseDalRunInvocation(args []string) (dalRunInvocation, error) {
@@ -155,11 +153,11 @@ func compileDalRecipe(inv dalRunInvocation) (scripthost.CompiledPlan, error) {
 		Goal:      strings.TrimSpace(inv.prompt),
 		ExtraArgs: extra,
 	}
-	if slices.Contains(scripthost.BuiltinRecipes(), inv.target) {
-		input.Recipe = inv.target
-		return scripthost.Compile(input)
-	}
 	if !strings.HasSuffix(inv.target, ".star") {
+		if slices.Contains(scripthost.BuiltinRecipes(), inv.target) {
+			input.Recipe = inv.target
+			return scripthost.Compile(input)
+		}
 		return scripthost.CompiledPlan{}, fmt.Errorf("unknown recipe %q: expected boost, teamwork, swarm, or a .star file", inv.target)
 	}
 	src, err := os.ReadFile(inv.target)

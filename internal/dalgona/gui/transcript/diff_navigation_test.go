@@ -239,7 +239,7 @@ func assertDiffVisible(t *testing.T, h *harness, label string) {
 
 func TestProjectedDiffCannotBeUsedForMarkdown(t *testing.T) {
 	id := document.Identity{Endpoint: "local", Thread: "t1", Turn: "u1", Item: "a"}
-	if _, err := document.New(document.Header{Identity: id, Format: document.FormatMarkdown, PatchProjection: true}, "text"); err == nil {
+	if _, err := document.New(document.Header{Identity: id, Format: document.FormatReplica, PatchProjection: true}, "text"); err == nil {
 		t.Fatal("Markdown accepted diff projection boundaries")
 	}
 }

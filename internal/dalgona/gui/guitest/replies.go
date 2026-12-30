@@ -4,6 +4,7 @@ package guitest
 
 import (
 	"encoding/json/jsontext"
+	"strings"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 )
@@ -71,7 +72,7 @@ func toolReply(method string) (any, bool) {
 	case rpc.MethodUndoFiles:
 		return rpc.UndoFilesResult{TurnID: "turn-1", Files: []rpc.UndoFileEntry{{Path: "internal/dalgona/gui/chrome/surface.go", RestoredSHA: "b0c531dc68da"}}}, true
 	case rpc.MethodBugBundle:
-		return rpc.BugBundleResult{BundlePath: "/tmp/dalgona-bug-bundle.json", IssueURL: "https://github.com/gosuda/dalgona/issues/new", RedactedCount: 2}, true
+		return rpc.BugBundleResult{BundlePath: "/tmp/dalgona-bug-bundle.json", IssueURL: "https://github.com/gosuda/dalgona/issues/new", RedactedCount: 2, Digest: strings.Repeat("a", 64), Title: "[dalgona] masked diagnostic report", Body: "## Summary\n- Synthetic gallery report."}, true
 	case rpc.MethodThreadExport:
 		return rpc.ThreadExportResult{Content: "# Thread export\n", Filename: "thread-gui-polish.md"}, true
 	case "dalgona/keywords/list":

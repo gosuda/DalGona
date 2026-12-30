@@ -1,7 +1,8 @@
 <script lang="ts">
+import { untrack } from "svelte";
 import MatchedText from "#lib/components/MatchedText.svelte";
 import ThreadIdentity from "#lib/components/ThreadIdentity.svelte";
-import { messageOrTranscript } from "#lib/focus.ts";
+import { openLayer } from "#lib/focus.ts";
 import { isImeKey } from "#lib/ime.ts";
 import { oneLine } from "#lib/oneLine.ts";
 import {
@@ -50,8 +51,6 @@ let pasteError = $state("");
 let activeIndex = $state(0);
 let composing = $state(false);
 let heldEscape = false;
-let opener: HTMLElement | null = null;
-let skipRestoreFocus = false;
 
 const groups = $derived(
 	open
@@ -85,38 +84,22 @@ $effect(() => {
 	activeIndex = 0;
 });
 
+const shown = $derived(open);
+
+function show(node: HTMLDialogElement): () => void {
+	query = "";
+	pasteError = "";
+	activeIndex = 0;
+	const release = openLayer(() => node);
+	node.showModal();
+	searchInput?.focus();
+	return () => release(() => node.close());
+}
+
 $effect(() => {
 	const node = dialog;
-	if (node === undefined) return;
-	if (open && !node.open) {
-		opener =
-			document.activeElement instanceof HTMLElement
-				? document.activeElement
-				: null;
-		skipRestoreFocus = false;
-		query = "";
-		pasteError = "";
-		activeIndex = 0;
-		node.showModal();
-		searchInput?.focus();
-	} else if (!open && node.open) {
-		node.close();
-		if (!skipRestoreFocus) {
-			if (
-				opener !== null &&
-				opener !== document.body &&
-				opener.isConnected &&
-				!opener.matches(":disabled")
-			) {
-				opener.focus();
-			} else {
-				const fallback = messageOrTranscript();
-				fallback?.focus({ preventScroll: fallback.id === "transcript" });
-			}
-		}
-		opener = null;
-		skipRestoreFocus = false;
-	}
+	if (node === undefined || !shown) return;
+	return untrack(() => show(node));
 });
 
 function move(step: number): void {
@@ -141,10 +124,6 @@ function activate(entry: PaletteEntry | undefined): void {
 		}
 		if (!onAction(entry.action)) return;
 		recentCommandIds = recordRecentCommand(recentCommandIds, entry.id);
-		skipRestoreFocus =
-			entry.action.kind === "panel" ||
-			entry.action.kind === "searchTranscript" ||
-			entry.action.kind === "toggleFilesDrawer";
 		onClose();
 		return;
 	}

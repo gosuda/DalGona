@@ -26,6 +26,7 @@ const (
 	runIDEnvironment = "DALGONA_RUN_ID"
 	runIDFile        = "runid"
 	leaseFile        = "lease"
+	subreaperFile    = "subreaper"
 )
 
 var outputLimit int64 = 1 << 30
@@ -40,8 +41,9 @@ type Local struct {
 }
 
 type processIdentity struct {
-	pid   int
-	start string
+	pid    int
+	start  string
+	adopts bool
 }
 
 func NewLocal(dir string) (*Local, error) {
@@ -757,7 +759,7 @@ func appendFileAt(path string, data []byte, offset int64, perm fs.FileMode) erro
 	if err := file.Sync(); err != nil {
 		return fmt.Errorf("runner: sync file %s: %w", path, err)
 	}
-	if err := file.Chmod(perm); err != nil {
+	if err := fsutil.ChmodKept(file, perm); err != nil {
 		return fmt.Errorf("runner: chmod file %s: %w", path, err)
 	}
 	if err := syncDir(filepath.Dir(path)); err != nil {
@@ -846,7 +848,7 @@ func readIdentity(path string) (processIdentity, error) {
 	if err != nil || pid <= 0 || parts[1] == "" {
 		return processIdentity{}, errors.New("runner: invalid pid file")
 	}
-	return processIdentity{pid: pid, start: parts[1]}, nil
+	return processIdentity{pid: pid, start: parts[1], adopts: hasSubreaper(filepath.Dir(path))}, nil
 }
 
 func processAlive(path string) bool {
@@ -891,13 +893,13 @@ func writeAtomic(path string, data []byte, perm fs.FileMode) error {
 	}
 	name := tmp.Name()
 	defer func() { _ = os.Remove(name) }()
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("set temporary mode: %w", err)
-	}
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return fmt.Errorf("write temporary file: %w", err)
+	}
+	if err := fsutil.ChmodKept(tmp, perm); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("set temporary mode: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()

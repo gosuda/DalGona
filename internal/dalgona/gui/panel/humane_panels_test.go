@@ -238,9 +238,12 @@ func TestUndoFilesPanelPreviewsDryRunThenRestoresExplicitly(t *testing.T) {
 	}
 	h.answer(dryCall, rpc.UndoFilesResult{
 		TurnID: "turn-9",
-		Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "abcdef1234567890", DefaultMode: true}},
+		Files: []rpc.UndoFileEntry{
+			{Path: "main.go", RestoredSHA: "abcdef1234567890", DefaultMode: true, Mode: "unknown", ModeFallback: true},
+			{Path: "legacy.go", RestoredSHA: "0123456789abcdef", DefaultMode: true},
+		},
 	})
-	h.want("Turn turn-9 · 1 file ready to restore", "main.go · abcdef123456 · mode 0644 (default)")
+	h.want("Turn turn-9 · 2 files ready to restore", "main.go · abcdef123456 · mode unknown · original permissions not recorded", "legacy.go · 0123456789ab · mode unknown · original permissions not recorded")
 	h.take()
 	h.click("Restore files")
 	applyCall := h.call(rpc.MethodUndoFiles)
@@ -252,39 +255,6 @@ func TestUndoFilesPanelPreviewsDryRunThenRestoresExplicitly(t *testing.T) {
 		Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "abcdef1234567890"}},
 	})
 	h.want("Turn turn-9 · Restored 1 file")
-}
-
-func TestBugPanelTwoTierLocalBundleAndConsentedSubmit(t *testing.T) {
-	h := newHarness(t)
-	h.snap.Threads = []*state.ThreadView{idleThread(threadA, "Main")}
-	h.thread = threadA
-	var openedURL string
-	h.panels.SetOpenLink(func(u string) error { openedURL = u; return nil })
-	h.open(shell.Route{Panel: "bug", Thread: threadA})
-	h.typeInto(&h.panels.bug.note, "Layout clipped on narrow screen")
-	h.take()
-	h.click("Create masked bundle")
-	localCall := h.call(rpc.MethodBugBundle)
-	if got := params[rpc.BugBundleParams](t, localCall); got.Submit || got.Note != "Layout clipped on narrow screen" {
-		t.Fatalf("Tier 1 BugBundleParams = %+v", got)
-	}
-	h.answer(localCall, rpc.BugBundleResult{
-		BundlePath:    "/tmp/dalgona-bug.json",
-		IssueURL:      "https://github.com/gosuda/dalgona/issues/new?title=bug",
-		RedactedCount: 4,
-	})
-	h.want("Bundle ready · 4 secrets masked", "/tmp/dalgona-bug.json")
-	h.click("Open issue draft")
-	if openedURL != "https://github.com/gosuda/dalgona/issues/new?title=bug" {
-		t.Fatalf("openedURL = %q", openedURL)
-	}
-	h.clickNode(semantic.CheckBox, "I consent to sending the masked diagnostic bundle")
-	h.take()
-	h.click("Submit with consent")
-	subCall := h.call(rpc.MethodBugBundle)
-	if got := params[rpc.BugBundleParams](t, subCall); !got.Submit {
-		t.Fatalf("Tier 2 BugBundleParams = %+v, want submit=true", got)
-	}
 }
 
 func TestHandoffAndCopyPanels(t *testing.T) {

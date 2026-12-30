@@ -8,6 +8,9 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -112,7 +115,7 @@ func (f *fakeWorktrees) Commit(context.Context, string, string) (string, error) 
 	return strings.Repeat("c", 40), nil
 }
 
-func (f *fakeWorktrees) Push(_ context.Context, intent PushIntent) error {
+func (f *fakeWorktrees) Push(_ context.Context, intent PushIntent, _ func() error) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.pushes = append(f.pushes, intent)
@@ -159,6 +162,8 @@ type fakeGitHub struct {
 	labelled     []map[string]any
 	comments     map[int64][]map[string]any
 	commentPosts int
+	pullList     []map[string]any
+	failRead     func(*http.Request) bool
 	pulls        []map[string]any
 	nextID       int64
 }
@@ -209,6 +214,12 @@ func (f *fakeGitHub) route(r *http.Request) (int, any) {
 		if r.Method == http.MethodPost {
 			return f.createPull(r)
 		}
+		if f.readFailed(r) {
+			return http.StatusInternalServerError, map[string]any{"message": "fake pull request lookup failure"}
+		}
+		if len(f.pullList) > 0 {
+			return http.StatusOK, f.pullList
+		}
 	}
 	return http.StatusOK, []any{}
 }
@@ -247,6 +258,15 @@ func (f *fakeGitHub) createPull(r *http.Request) (int, any) {
 	}
 	f.nextID++
 	f.pulls = append(f.pulls, payload)
+	f.pullList = append(f.pullList, map[string]any{
+		"id":       f.nextID,
+		"number":   12,
+		"html_url": "https://github.test/pull/12",
+		"state":    "open",
+		"body":     payload["body"],
+		"head":     map[string]any{"ref": payload["head"]},
+		"base":     map[string]any{"ref": payload["base"]},
+	})
 	return http.StatusCreated, map[string]any{
 		"id": f.nextID, "number": 12, "html_url": "https://github.test/pull/12", "head": map[string]any{"ref": payload["head"]},
 	}
@@ -260,6 +280,9 @@ func (f *fakeGitHub) createdPulls() []map[string]any {
 
 func (f *fakeGitHub) issueComments(r *http.Request, number int64) (int, any) {
 	if r.Method != http.MethodPost {
+		if f.readFailed(r) {
+			return http.StatusInternalServerError, map[string]any{"message": "fake comment lookup failure"}
+		}
 		return http.StatusOK, f.comments[number]
 	}
 	var payload struct {
@@ -273,6 +296,25 @@ func (f *fakeGitHub) issueComments(r *http.Request, number int64) (int, any) {
 	comment := map[string]any{"id": f.nextID, "body": payload.Body, "html_url": "https://github.test/c/" + strconv.FormatInt(f.nextID, 10), "user": map[string]any{"login": testBotLogin, "type": "Bot"}}
 	f.comments[number] = append(f.comments[number], comment)
 	return http.StatusCreated, comment
+}
+
+func (f *fakeGitHub) readFailed(r *http.Request) bool {
+	return f.failRead != nil && f.failRead(r)
+}
+
+func (f *fakeGitHub) setFailRead(failRead func(*http.Request) bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failRead = failRead
+}
+
+func (f *fakeGitHub) publications(kind DraftKind) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if kind == DraftComment {
+		return f.commentPosts
+	}
+	return len(f.pulls)
 }
 
 func (f *fakeGitHub) posts() int {
@@ -1330,5 +1372,459 @@ func TestThreadUsageSumsAssistantMessages(t *testing.T) {
 	got := threadUsage(records, price)
 	if got.Tokens != 19 || got.CostUSDMicros != 61 {
 		t.Fatalf("usage = %+v, want Tokens=19 CostUSDMicros=61", got)
+	}
+}
+
+func approvedLookupDraft(t *testing.T, svc *Service, kind DraftKind) Draft {
+	t.Helper()
+	if kind == DraftPullRequest {
+		return setupWaitingFixDraft(t, svc, github.Repository{Owner: "octo", Name: "repo"}, "")
+	}
+	draft, _ := setupApprovedCommentDraft(t, svc, "Looks like a nil map.")
+	return draft
+}
+
+type lookupWorld struct {
+	home   string
+	gh     *fakeGitHub
+	client *github.Client
+	svc    *Service
+	draft  Draft
+}
+
+func newLookupWorld(t *testing.T, kind DraftKind) *lookupWorld {
+	t.Helper()
+	home := t.TempDir()
+	gh, client := newFakeGitHub(t)
+	w := &lookupWorld{home: home, gh: gh, client: client, svc: openLookupService(t, home, client)}
+	w.draft = approvedLookupDraft(t, w.svc, kind)
+	t.Cleanup(func() { _ = w.svc.Close(context.Background()) })
+	return w
+}
+
+func (w *lookupWorld) admitted() bool {
+	return draftState(w.svc, w.draft.ID).State == DraftSending
+}
+
+func (w *lookupWorld) publishWithFailingLookup(ctx context.Context) error {
+	w.gh.setFailRead(func(*http.Request) bool { return w.admitted() })
+	defer w.gh.setFailRead(nil)
+	return w.svc.publish(ctx, w.draft)
+}
+
+func (w *lookupWorld) publishWithCanceledLookup(storeErr error) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	w.gh.setFailRead(func(r *http.Request) bool {
+		if !w.admitted() {
+			return false
+		}
+		w.rejectNextRecord(storeErr)
+		cancel()
+		select {
+		case <-r.Context().Done():
+		case <-time.After(10 * time.Second):
+		}
+		return true
+	})
+	defer w.gh.setFailRead(nil)
+	return w.svc.publish(ctx, w.draft)
+}
+
+func (w *lookupWorld) rejectNextRecord(err error) {
+	if err == nil {
+		return
+	}
+	w.svc.store.mu.Lock()
+	defer w.svc.store.mu.Unlock()
+	w.svc.store.damaged = err
+}
+
+func openLookupService(t *testing.T, home string, client *github.Client) *Service {
+	t.Helper()
+	deps := fakeDeps(t, home)
+	deps.Client = client
+	svc := newService(t, enabledConfig(), deps)
+	svc.publishing = true
+	return svc
+}
+
+func (w *lookupWorld) reopen(t *testing.T) {
+	t.Helper()
+	w.svc = openLookupService(t, w.home, w.client)
+}
+
+func (w *lookupWorld) restartResumed(t *testing.T) func() {
+	t.Helper()
+	w.reopen(t)
+	stop := startService(t, w.svc)
+	if err := w.svc.Resume(context.Background()); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	return stop
+}
+
+func (w *lookupWorld) requireState(t *testing.T, want DraftState) {
+	t.Helper()
+	if got := draftState(w.svc, w.draft.ID); got.State != want {
+		t.Fatalf("draft %s state = %s, want %s", w.draft.ID, got.State, want)
+	}
+}
+
+func (w *lookupWorld) requirePublications(t *testing.T, want int) {
+	t.Helper()
+	if got := w.gh.publications(w.draft.Kind); got != want {
+		t.Fatalf("publication requests = %d, want %d", got, want)
+	}
+}
+
+func (w *lookupWorld) seedReceipt() {
+	w.gh.mu.Lock()
+	defer w.gh.mu.Unlock()
+	w.placeReceipt()
+}
+
+func (w *lookupWorld) placeReceipt() {
+	if w.draft.Kind == DraftComment {
+		w.gh.comments[w.draft.Issue] = []map[string]any{{
+			"id": 4242, "body": w.draft.publishedBody(), "html_url": "https://github.test/c/4242", "user": map[string]any{"login": testBotLogin, "type": "Bot"},
+		}}
+		return
+	}
+	w.gh.pullList = []map[string]any{{
+		"id": 4242, "number": 12, "state": "open", "html_url": "https://github.test/pull/12", "body": w.draft.publishedBody(),
+		"head": map[string]any{"ref": w.draft.Head, "sha": w.draft.Commit},
+		"base": map[string]any{"ref": w.draft.Base},
+	}}
+}
+
+func linkSyncRoot(t *testing.T, root string) {
+	t.Helper()
+	if err := os.Symlink("/proc", root); err != nil {
+		t.Fatalf("link sync root: %v", err)
+	}
+}
+
+func (w *lookupWorld) withUnconfirmedReceipt(t *testing.T, syncRoot string, run func() error) error {
+	t.Helper()
+	fired := false
+	var removeErr error
+	w.gh.setFailRead(func(*http.Request) bool {
+		if !fired && draftState(w.svc, w.draft.ID).Sent {
+			fired = true
+			w.placeReceipt()
+			removeErr = os.Remove(syncRoot)
+		}
+		return false
+	})
+	err := run()
+	w.gh.setFailRead(nil)
+	if !fired || removeErr != nil {
+		t.Fatalf("receipt fault fired = %t, remove sync root = %v", fired, removeErr)
+	}
+	linkSyncRoot(t, syncRoot)
+	return err
+}
+
+func (w *lookupWorld) requireUnconfirmed(t *testing.T) {
+	t.Helper()
+	if got := draftState(w.svc, w.draft.ID); got.State != DraftSending || got.Reason != receiptUnconfirmed {
+		t.Fatalf("draft after a failed receipt write = %s (%q), want %s (%q)", got.State, got.Reason, DraftSending, receiptUnconfirmed)
+	}
+}
+
+func (w *lookupWorld) requirePostedAfterRestart(t *testing.T) {
+	t.Helper()
+	requireClosed(t, w.svc)
+	requireRecords(t, w.home, kindDraftReceipt, 1)
+	stop := w.restartResumed(t)
+	w.svc.publishApproved(t.Context())
+	w.requireState(t, DraftPosted)
+	if job, ok := w.svc.store.Job(w.draft.JobID); !ok || job.State != JobCompleted {
+		t.Fatalf("job = %+v, want completed", job)
+	}
+	stop()
+	w.requirePublications(t, 0)
+	requireRecords(t, w.home, kindDraftReceipt, 1)
+}
+
+func requireLookupFailure(t *testing.T, err error) {
+	t.Helper()
+	apiErr, ok := errors.AsType[*github.APIError](err)
+	if !ok || apiErr.Status != http.StatusInternalServerError {
+		t.Fatalf("publish = %v, want a failed receipt lookup", err)
+	}
+}
+
+func requireClosed(t *testing.T, svc *Service) {
+	t.Helper()
+	if err := svc.Close(context.Background()); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func requireRecords(t *testing.T, home, kind string, want int) {
+	t.Helper()
+	if got := len(recordsOfKind(t, home, kind)); got != want {
+		t.Fatalf("%s records = %d, want %d", kind, got, want)
+	}
+}
+
+func settledAfterLookupFailure(t *testing.T, kind DraftKind) *lookupWorld {
+	t.Helper()
+	w := newLookupWorld(t, kind)
+	requireLookupFailure(t, w.publishWithFailingLookup(context.Background()))
+	w.requirePublications(t, 0)
+	w.requireState(t, DraftUncertain)
+	requireClosed(t, w.svc)
+	requireRecords(t, w.home, kindDraftUncertain, 1)
+	return w
+}
+
+func TestPublishLookupFailureStaysActionable(t *testing.T) {
+	for _, kind := range []DraftKind{DraftComment, DraftPullRequest} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := settledAfterLookupFailure(t, kind)
+			w.reopen(t)
+			w.requireState(t, DraftUncertain)
+			if err := w.svc.recoverState(context.Background()); err != nil {
+				t.Fatalf("recoverState: %v", err)
+			}
+			w.svc.publishApproved(context.Background())
+			w.requirePublications(t, 0)
+			w.requireState(t, DraftUncertain)
+			if err := w.svc.DecideDraft(context.Background(), w.draft.ID, draftState(w.svc, w.draft.ID).Revision(), false); err != nil {
+				t.Fatalf("rejecting the uncertain draft: %v", err)
+			}
+			w.requireState(t, DraftRejected)
+			w.svc.publishApproved(context.Background())
+			w.requirePublications(t, 0)
+		})
+	}
+}
+
+func TestPublishLookupRestartRecordsMatchedReceiptOnce(t *testing.T) {
+	for _, kind := range []DraftKind{DraftComment, DraftPullRequest} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := settledAfterLookupFailure(t, kind)
+			w.seedReceipt()
+			w.reopen(t)
+			stop := startService(t, w.svc)
+			waitFor(t, "the matched receipt", func() bool { return draftState(w.svc, w.draft.ID).State == DraftPosted })
+			stop()
+			w.requirePublications(t, 0)
+			if got := draftState(w.svc, w.draft.ID); got.ReceiptID != 4242 {
+				t.Fatalf("receipt = %+v, want 4242", got)
+			}
+			if job, ok := w.svc.store.Job(w.draft.JobID); !ok || job.State != JobCompleted {
+				t.Fatalf("job = %+v, want completed", job)
+			}
+			requireRecords(t, w.home, kindDraftReceipt, 1)
+		})
+	}
+}
+
+func TestPublishLookupRestartWaitsForOperatorDecision(t *testing.T) {
+	for _, kind := range []DraftKind{DraftComment, DraftPullRequest} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := settledAfterLookupFailure(t, kind)
+			stop := w.restartResumed(t)
+			w.svc.publishApproved(context.Background())
+			w.requirePublications(t, 0)
+			w.requireState(t, DraftUncertain)
+			if err := w.svc.DecideDraft(context.Background(), w.draft.ID, draftState(w.svc, w.draft.ID).Revision(), true); err != nil {
+				t.Fatalf("approving the uncertain draft: %v", err)
+			}
+			waitFor(t, "the approved send", func() bool { return draftState(w.svc, w.draft.ID).State == DraftPosted })
+			stop()
+			w.requirePublications(t, 1)
+			stop = w.restartResumed(t)
+			w.svc.publishApproved(context.Background())
+			w.requireState(t, DraftPosted)
+			stop()
+			w.requirePublications(t, 1)
+			requireRecords(t, w.home, kindDraftReceipt, 1)
+		})
+	}
+}
+
+func TestPublishLookupKeepsDurableReceiptAfterStoreError(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the journal syncs the filesystem after an append only on Linux")
+	}
+	for _, kind := range []DraftKind{DraftComment, DraftPullRequest} {
+		t.Run(string(kind), func(t *testing.T) {
+			syncRoot := filepath.Join(t.TempDir(), "sync")
+			linkSyncRoot(t, syncRoot)
+			t.Setenv("DALGONA_SYNCFS", syncRoot)
+			w := newLookupWorld(t, kind)
+			err := w.withUnconfirmedReceipt(t, syncRoot, func() error { return w.svc.publish(t.Context(), w.draft) })
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("publish = %v, want the failed receipt write", err)
+			}
+			w.requirePostedAfterRestart(t)
+			requireRecords(t, w.home, kindDraftUncertain, 0)
+		})
+	}
+}
+
+func TestReceiptWriteErrorIsReadBackAsPosted(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the journal syncs the filesystem after an append only on Linux")
+	}
+	for _, kind := range []DraftKind{DraftComment, DraftPullRequest} {
+		for _, approved := range []bool{true, false} {
+			t.Run(string(kind)+"/approved="+strconv.FormatBool(approved), func(t *testing.T) {
+				requirePostedAfterReceiptStoreError(t, kind, approved)
+			})
+		}
+	}
+}
+
+func requirePostedAfterReceiptStoreError(t *testing.T, kind DraftKind, approved bool) {
+	t.Helper()
+	ctx := t.Context()
+	syncRoot := filepath.Join(t.TempDir(), "sync")
+	linkSyncRoot(t, syncRoot)
+	t.Setenv("DALGONA_SYNCFS", syncRoot)
+	w := settledAfterLookupFailure(t, kind)
+	w.reopen(t)
+	reconcile := w.svc.recoverState
+	if approved {
+		if err := w.svc.store.RecordControl(ctx, controlRecord{Shutdown: false}); err != nil {
+			t.Fatalf("lifting the shutdown hold: %v", err)
+		}
+		if err := w.svc.DecideDraft(ctx, w.draft.ID, draftState(w.svc, w.draft.ID).Revision(), true); err != nil {
+			t.Fatalf("approving the uncertain draft: %v", err)
+		}
+		reconcile = func(ctx context.Context) error {
+			w.svc.publishApproved(ctx)
+			return nil
+		}
+	}
+	if err := w.withUnconfirmedReceipt(t, syncRoot, func() error { return reconcile(ctx) }); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	w.requireState(t, DraftPosted)
+	if job, ok := w.svc.store.Job(w.draft.JobID); !ok || job.State != JobCompleted {
+		t.Fatalf("job after a stored receipt = %+v, want completed", job)
+	}
+	w.svc.publishApproved(ctx)
+	if err := w.svc.DecideDraft(ctx, w.draft.ID, draftState(w.svc, w.draft.ID).Revision(), true); !errors.Is(err, ErrDraftState) {
+		t.Fatalf("deciding a posted draft = %v, want %v", err, ErrDraftState)
+	}
+	w.requirePostedAfterRestart(t)
+}
+
+func TestPublishLookupRestartRechecksUnstoredReceipt(t *testing.T) {
+	for _, kind := range []DraftKind{DraftComment, DraftPullRequest} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newLookupWorld(t, kind)
+			storeErr := errors.New("daltoki test: the receipt was not stored")
+			w.gh.setFailRead(func(*http.Request) bool {
+				if w.admitted() {
+					w.placeReceipt()
+					w.rejectNextRecord(storeErr)
+				}
+				return false
+			})
+			err := w.svc.publish(t.Context(), w.draft)
+			w.gh.setFailRead(nil)
+			if !errors.Is(err, storeErr) {
+				t.Fatalf("publish = %v, want %v", err, storeErr)
+			}
+			w.requireUnconfirmed(t)
+			if closeErr := w.svc.Close(t.Context()); !errors.Is(closeErr, storeErr) {
+				t.Fatalf("Close = %v, want %v", closeErr, storeErr)
+			}
+			requireRecords(t, w.home, kindDraftReceipt, 0)
+			w.reopen(t)
+			stop := startService(t, w.svc)
+			waitFor(t, "the repeated receipt lookup", func() bool { return draftState(w.svc, w.draft.ID).State == DraftPosted })
+			stop()
+			w.requirePublications(t, 0)
+			requireRecords(t, w.home, kindDraftReceipt, 1)
+		})
+	}
+}
+
+func TestReconcileKeepsRejectionMadeDuringLookup(t *testing.T) {
+	for _, kind := range []DraftKind{DraftComment, DraftPullRequest} {
+		t.Run(string(kind), func(t *testing.T) {
+			ctx := t.Context()
+			w := settledAfterLookupFailure(t, kind)
+			w.reopen(t)
+			rejected := false
+			var rejectErr error
+			w.gh.setFailRead(func(*http.Request) bool {
+				if !rejected {
+					rejected = true
+					w.placeReceipt()
+					rejectErr = w.svc.DecideDraft(ctx, w.draft.ID, draftState(w.svc, w.draft.ID).Revision(), false)
+				}
+				return false
+			})
+			err := w.svc.recoverState(ctx)
+			w.gh.setFailRead(nil)
+			if err != nil || !rejected || rejectErr != nil {
+				t.Fatalf("recoverState = %v, rejected = %t, rejection = %v", err, rejected, rejectErr)
+			}
+			w.requireState(t, DraftRejected)
+			requireClosed(t, w.svc)
+			requireRecords(t, w.home, kindDraftReceipt, 0)
+			w.requirePublications(t, 0)
+		})
+	}
+}
+
+func TestPublishLookupCancelKeepsLookupAndStoreCauses(t *testing.T) {
+	for _, kind := range []DraftKind{DraftComment, DraftPullRequest} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newLookupWorld(t, kind)
+			storeErr := errors.New("daltoki test: the uncertain record was not stored")
+			err := w.publishWithCanceledLookup(storeErr)
+			if !errors.Is(err, context.Canceled) || !errors.Is(err, storeErr) {
+				t.Fatalf("publish = %v, want the canceled lookup and the store error", err)
+			}
+			w.requirePublications(t, 0)
+			w.requireState(t, DraftSending)
+		})
+	}
+}
+
+func TestPublishLookupCancelSettlesUncertain(t *testing.T) {
+	for _, kind := range []DraftKind{DraftComment, DraftPullRequest} {
+		t.Run(string(kind), func(t *testing.T) {
+			w := newLookupWorld(t, kind)
+			if err := w.publishWithCanceledLookup(nil); !errors.Is(err, context.Canceled) {
+				t.Fatalf("publish = %v, want the canceled lookup", err)
+			}
+			w.requirePublications(t, 0)
+			w.requireState(t, DraftUncertain)
+			requireClosed(t, w.svc)
+			requireRecords(t, w.home, kindDraftUncertain, 1)
+		})
+	}
+}
+
+func TestFailedLookupAfterAdmissionReturnsLandedPushToUncertain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	trees, intent := localFix(ctx, t)
+	fault := &lostPush{}
+	trees.publishGit = fault.run
+	svc, gh := localFixService(t, trees)
+	draft := requireUncertainThenApprove(ctx, t, svc, approveLocalFix(ctx, t, svc, intent))
+	fault.offline = false
+	gh.setFailRead(func(*http.Request) bool { return draftState(svc, draft.ID).State == DraftSending })
+	draft = requireUncertainThenApprove(ctx, t, svc, draft)
+	gh.setFailRead(nil)
+	if !strings.Contains(draft.Reason, "reconcile draft") {
+		t.Fatalf("reason = %q, want the failed lookup", draft.Reason)
+	}
+	err := svc.publish(ctx, draft)
+	requirePostedFix(t, svc, len(gh.createdPulls()), err)
+	if fault.pushes != 1 {
+		t.Fatalf("pushes = %d, want one", fault.pushes)
 	}
 }

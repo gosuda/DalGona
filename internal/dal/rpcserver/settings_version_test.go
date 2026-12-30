@@ -8,6 +8,7 @@ import (
 )
 
 func TestEmptyExpectedVersionCannotOverwritePeerSettings(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	writer := r.connect()
 	var initial settingsReadResult

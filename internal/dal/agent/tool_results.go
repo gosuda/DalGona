@@ -100,7 +100,8 @@ func (w *worker) completion(ctx context.Context, p *prepared, result tool.Result
 	}
 	return event.ToolCompleted{
 		CallID: p.call.ID, OK: ok, Output: text, Spill: spill, ExitCode: result.ExitCode, Recovered: "none", Meta: meta,
-		Failure: string(result.Failure),
+		Failure:    string(result.Failure),
+		Resolution: result.Resolution,
 	}, nil
 }
 

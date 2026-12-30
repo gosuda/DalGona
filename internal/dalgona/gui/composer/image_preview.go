@@ -43,6 +43,10 @@ func (img *chipImage) load(c state.Attachment) bool {
 }
 
 func (img *chipImage) inspect(c state.Attachment) {
+	if c.Missing() {
+		img.err = errImageMissing
+		return
+	}
 	if !img.load(c) {
 		return
 	}

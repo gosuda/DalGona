@@ -7,6 +7,7 @@ import {
 } from "@testing-library/svelte";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import FollowupQueue from "#lib/components/FollowupQueue.svelte";
+import type { OutboxEntry } from "../session/turns";
 
 afterEach(cleanup);
 
@@ -72,5 +73,88 @@ describe("queued follow-ups", () => {
 		});
 		expect(screen.queryAllByRole("button", { name: /steer/i })).toHaveLength(0);
 		expect(screen.getAllByRole("button", { name: /edit/i })).toHaveLength(2);
+	});
+});
+
+describe("unsent follow-ups", () => {
+	function unsentEntry(
+		operationId: string,
+		text: string,
+		state: OutboxEntry["state"],
+	): OutboxEntry {
+		return {
+			operationId,
+			threadId: "t1",
+			kind: "turn",
+			expectedTurnId: null,
+			text,
+			attachments: { texts: [], images: [] },
+			model: "",
+			state,
+			released: false,
+			held: false,
+		};
+	}
+
+	test("refused entries offer Send as new message and Discard with their operation id", async () => {
+		const onSendAsNew = vi.fn();
+		const onCheckAgain = vi.fn();
+		const onDiscardUnsent = vi.fn();
+		const operationId = "op-refused";
+		render(FollowupQueue, {
+			props: {
+				items: [],
+				unsent: [unsentEntry(operationId, "refused text", "refused")],
+				running: true,
+				onSteerNow: vi.fn(),
+				onEdit: vi.fn(),
+				onRemove: vi.fn(),
+				onSendAsNew,
+				onCheckAgain,
+				onDiscardUnsent,
+			},
+		});
+		expect(document.body.textContent).toContain("refused text");
+		expect(document.body.textContent).toContain("Refused");
+		await fireEvent.click(
+			screen.getByRole("button", { name: /send as new message/i }),
+		);
+		expect(onSendAsNew).toHaveBeenCalledTimes(1);
+		expect(onSendAsNew).toHaveBeenCalledWith(operationId);
+		await fireEvent.click(screen.getByRole("button", { name: /discard/i }));
+		expect(onDiscardUnsent).toHaveBeenCalledTimes(1);
+		expect(onDiscardUnsent).toHaveBeenCalledWith(operationId);
+		expect(screen.queryByRole("button", { name: /check again/i })).toBeNull();
+	});
+
+	test("unknown entries offer Check again and Discard, not Send as new", async () => {
+		const onSendAsNew = vi.fn();
+		const onCheckAgain = vi.fn();
+		const onDiscardUnsent = vi.fn();
+		const operationId = "op-unknown";
+		render(FollowupQueue, {
+			props: {
+				items: [],
+				unsent: [unsentEntry(operationId, "unknown text", "unknown")],
+				running: true,
+				onSteerNow: vi.fn(),
+				onEdit: vi.fn(),
+				onRemove: vi.fn(),
+				onSendAsNew,
+				onCheckAgain,
+				onDiscardUnsent,
+			},
+		});
+		expect(document.body.textContent).toContain("unknown text");
+		expect(document.body.textContent).toContain("Unknown");
+		await fireEvent.click(screen.getByRole("button", { name: /check again/i }));
+		expect(onCheckAgain).toHaveBeenCalledTimes(1);
+		expect(onCheckAgain).toHaveBeenCalledWith(operationId);
+		await fireEvent.click(screen.getByRole("button", { name: /discard/i }));
+		expect(onDiscardUnsent).toHaveBeenCalledTimes(1);
+		expect(onDiscardUnsent).toHaveBeenCalledWith(operationId);
+		expect(
+			screen.queryByRole("button", { name: /send as new message/i }),
+		).toBeNull();
 	});
 });

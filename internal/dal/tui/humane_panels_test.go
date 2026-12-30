@@ -2,10 +2,12 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,27 +19,35 @@ import (
 
 type humaneCaller struct {
 	fakeCaller
-	presets   rpc.PresetListResult
-	usage     rpc.UsageReadResult
-	flow      rpc.FlowQueryResult
-	topology  rpc.TopologyReadResult
-	btw       rpc.BtwAskResult
-	undoDry   rpc.UndoFilesResult
-	undoRun   rpc.UndoFilesResult
-	bugPre    rpc.BugBundleResult
-	bugSub    rpc.BugBundleResult
-	handoff   rpc.HandoffResult
-	mcpHealth mcpHealthResult
-	mcpToggle mcpToggleResult
-	mcpReconn mcpReconnectResult
-	symbols   rpc.SymbolSearchResult
-	files     []fileHit
-	resumed   rpc.ThreadResumeResponse
-	shellRes  rpc.CommandExecResponse
+	presets    rpc.PresetListResult
+	usage      rpc.UsageReadResult
+	flow       rpc.FlowQueryResult
+	topology   rpc.TopologyReadResult
+	btw        rpc.BtwAskResult
+	undoDry    rpc.UndoFilesResult
+	undoRun    rpc.UndoFilesResult
+	undoErr    error
+	bugPre     rpc.BugBundleResult
+	bugSub     rpc.BugBundleResult
+	bugFailure error
+	handoff    rpc.HandoffResult
+	mcpHealth  mcpHealthResult
+	mcpToggle  mcpToggleResult
+	mcpReconn  mcpReconnectResult
+	symbols    rpc.SymbolSearchResult
+	files      []fileHit
+	resumed    rpc.ThreadResumeResponse
+	shellRes   rpc.CommandExecResponse
 }
 
 func (c *humaneCaller) Call(ctx context.Context, method string, params, result any) error {
 	c.calls = append(c.calls, callRecord{method: method, params: params})
+	if undo, ok := params.(rpc.UndoFilesParams); ok && !undo.DryRun && c.undoErr != nil {
+		return c.undoErr
+	}
+	if p, ok := params.(rpc.BugBundleParams); ok && p.Submit && c.bugFailure != nil {
+		return c.bugFailure
+	}
 	if c.callReadMethod(method, result) || c.callActionMethod(method, params, result) {
 		return nil
 	}
@@ -396,7 +406,7 @@ func assertBtwUnchanged(t *testing.T, m model, entries []entry, pending []pendin
 func assertBtwActions(t *testing.T, m model, entries []entry, pending []pendingRow) {
 	t.Helper()
 	m, cmd := drive(t, m, press('c', 0, "c"))
-	if got := clipboardText(t, cmd); got != "Acquire conn lock before state lock." {
+	if got := clipboardText(t, flatten(cmd)); got != "Acquire conn lock before state lock." {
 		t.Fatalf("copied btw text = %q", got)
 	}
 	m, _ = drive(t, m, press('i', 0, "i"))
@@ -483,7 +493,7 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	caller := &humaneCaller{
 		undoDry: rpc.UndoFilesResult{
 			TurnID: "turn-7",
-			Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456", DefaultMode: true}},
+			Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456", Mode: "unknown"}},
 		},
 		undoRun: rpc.UndoFilesResult{
 			TurnID: "turn-7",
@@ -494,10 +504,7 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	m.conn.clock = func() time.Time { return now }
 	m, cmd := submitSlash(t, m, "/undo-files")
 	m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
-	if m.confirm == nil || m.confirm.kind != confirmUndoFiles {
-		t.Fatalf("expected undo-files confirm panel, got %#v", m.confirm)
-	}
-	assertContains(t, dockText(m), "Restore 1 file from last turn?", "main.go · deadbeef · mode 0644 (default)")
+	assertUndoPreviewPanel(t, m)
 
 	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
 	if m.confirm == nil || cmd != nil {
@@ -506,48 +513,178 @@ func TestUndoFilesDryRunPreviewAndArmedConfirm(t *testing.T) {
 	now = now.Add(decisionArmWindow)
 	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
 	m = runCommand(t, m, cmd, "armed Enter on /undo-files produced no command")
+	assertUndoApplyResult(t, m, caller)
+}
+
+func assertUndoPreviewPanel(t *testing.T, m model) {
+	t.Helper()
+	if m.confirm == nil || m.confirm.kind != confirmUndoFiles {
+		t.Fatalf("expected undo-files confirm panel, got %#v", m.confirm)
+	}
+	assertContains(t, dockText(m), "Restore 1 file from last turn?", "main.go · deadbeef · mode unknown")
+}
+
+func assertUndoApplyResult(t *testing.T, m model, caller *humaneCaller) {
+	t.Helper()
 	if m.confirm != nil {
 		t.Fatal("confirm panel stayed open after armed Enter")
 	}
 	if !strings.Contains(m.notice, "Restored 1 file from turn turn-7") {
 		t.Fatalf("notice = %q, want Restored 1 file from turn turn-7", m.notice)
 	}
-	if got := caller.calls[len(caller.calls)-1].params.(rpc.UndoFilesParams); got.ExpectedTurnID != "turn-7" || got.DryRun {
-		t.Fatalf("undo apply params = %+v, want ExpectedTurnID=turn-7 DryRun=false", got)
+	assertUndoApplyTarget(t, caller)
+}
+
+func assertUndoApplyTarget(t *testing.T, caller *humaneCaller) {
+	t.Helper()
+	last := caller.calls[len(caller.calls)-1]
+	params, ok := last.params.(rpc.UndoFilesParams)
+	want := rpc.UndoFilesParams{ThreadID: "t1", ExpectedTurnID: "turn-7", TurnID: "turn-7"}
+	if !ok || last.method != rpc.MethodUndoFiles || params != want {
+		t.Fatalf("apply call = %s %#v, want undoFiles with %+v", last.method, last.params, want)
 	}
 }
 
-func TestBugTwoTierPreviewAndOptInSubmit(t *testing.T) {
+func TestUndoFilesConfirmKeepsNameHashAndModeAtEveryWidth(t *testing.T) {
+	t.Parallel()
+	caller := &humaneCaller{undoDry: rpc.UndoFilesResult{TurnID: "turn-7", Files: []rpc.UndoFileEntry{
+		{Path: "web/src/lib/components/panels/UndoFilesPanel.svelte", RestoredSHA: "deadbeef123456", Mode: "unknown"},
+		{Path: "web/src/lib/components/panels/HumanePanels.dom.test.ts", RestoredSHA: "cafebabe123456", Mode: "0600 -> 0755", RestoredMode: "0755"},
+	}}}
+	for _, width := range []int{60, 80, 100} {
+		t.Run(strconv.Itoa(width), func(t *testing.T) {
+			m := humaneModel(t, caller, "")
+			m, _ = drive(t, m, tea.WindowSizeMsg{Width: width, Height: 30})
+			m, cmd := submitSlash(t, m, "/undo-files")
+			m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
+			view := dockText(m)
+			assertContains(t, view,
+				"UndoFilesPanel.svelte · deadbeef · mode unknown",
+				"HumanePanels.dom.test.ts · cafebabe · mode 0600 -> 0755")
+			for line := range strings.SplitSeq(view, "\n") {
+				if got := m.screen.cells(line); got > width {
+					t.Fatalf("width %d: a row takes %d cells: %q", width, got, line)
+				}
+			}
+		})
+	}
+}
+
+func TestUndoFilesShowsStructuredPermissionsAndIndependentWarning(t *testing.T) {
+	t.Parallel()
+	caller := &humaneCaller{undoDry: rpc.UndoFilesResult{TurnID: "turn-7", Files: []rpc.UndoFileEntry{
+		{Path: "private", RestoredSHA: "deadbeef123456", RestoredMode: "0000"},
+		{Path: "legacy", RestoredSHA: "cafebabe123456", Mode: "unknown", ModeFallback: true},
+	}}}
+	m := humaneModel(t, caller, "")
+	m, cmd := submitSlash(t, m, "/undo-files")
+	m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
+	view := dockText(m)
+	assertContains(t, view, "private · deadbeef · mode 0000", "legacy · cafebabe · mode unknown", "original permissions not recorded")
+	if strings.Contains(view, "0644") {
+		t.Fatalf("preview invented missing permissions: %s", view)
+	}
+}
+
+func TestUndoConfirmFileTreatsLegacyDefaultModeAsUnrecorded(t *testing.T) {
+	t.Parallel()
+	file := undoConfirmFile(rpc.UndoFileEntry{Path: "legacy.go", RestoredSHA: "0123456789abcdef", DefaultMode: true}, " · ")
+	if file.tail != " · 01234567 · mode unknown" || file.warning != "Warning: original permissions not recorded." {
+		t.Fatalf("undo confirm file = %+v", file)
+	}
+}
+
+func TestUndoFilesDoesNotOfferRestoreWithoutAPreviewTurn(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"", " \t "} {
+		caller := &humaneCaller{undoDry: rpc.UndoFilesResult{
+			TurnID: id,
+			Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456"}},
+		}}
+		m := humaneModel(t, caller, "")
+		m, cmd := submitSlash(t, m, "/undo-files")
+		m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
+		if m.confirm != nil || !m.noticeError || !strings.Contains(m.notice, "turn ID") {
+			t.Fatalf("preview turn %q: confirm=%+v notice=%q", id, m.confirm, m.notice)
+		}
+	}
+}
+
+func TestUndoFilesRejectsPreviewAcrossThreadSwitch(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []undoThreadSwitch{
+		{name: "before reply", beforeReply: true},
+		{name: "before confirmation"},
+	} {
+		t.Run(scenario.name, scenario.run)
+	}
+}
+
+type undoThreadSwitch struct {
+	name        string
+	beforeReply bool
+}
+
+func (s undoThreadSwitch) run(t *testing.T) {
+	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	caller := &humaneCaller{undoDry: rpc.UndoFilesResult{
+		TurnID: "turn-7",
+		Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456"}},
+	}}
+	m := humaneModel(t, caller, "")
+	m.conn.clock = func() time.Time { return now }
+	m, cmd := submitSlash(t, m, "/undo-files")
+	if s.beforeReply {
+		m.thread.id = "t2"
+	}
+	m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
+	if !s.beforeReply {
+		if m.confirm == nil {
+			t.Fatal("missing preview in original thread")
+		}
+		m.thread.id = "t2"
+		now = now.Add(decisionArmWindow)
+		m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
+		if cmd != nil {
+			m = runCommand(t, m, cmd, "")
+		}
+	}
+	if m.confirm != nil || len(caller.calls) != 1 {
+		t.Fatalf("thread switch retained preview or sent restore: confirm=%+v calls=%+v", m.confirm, caller.calls)
+	}
+}
+
+func TestUndoFilesStaleRefusalPointsToANewPreview(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	caller := &humaneCaller{
-		bugPre: rpc.BugBundleResult{BundlePath: "/tmp/dal-bug-1.tar.gz", IssueURL: "https://github.com/example/repo/issues/new", RedactedCount: 4},
-		bugSub: rpc.BugBundleResult{BundlePath: "/tmp/dal-bug-1.tar.gz", IssueURL: "https://github.com/example/repo/issues/99", RedactedCount: 4},
+		undoDry: rpc.UndoFilesResult{
+			TurnID: "turn-7",
+			Files:  []rpc.UndoFileEntry{{Path: "main.go", RestoredSHA: "deadbeef123456"}},
+		},
+		undoErr: errors.New("undo-files: preview turn no longer matches latest completed turn"),
 	}
 	m := humaneModel(t, caller, "")
 	m.conn.clock = func() time.Time { return now }
-	m, cmd := submitSlash(t, m, "/bug dock drift")
-	m = runCommand(t, m, cmd, "/bug preview produced no command")
-	if m.info == nil || m.info.kind != infoBug || m.info.bugSubmitted {
-		t.Fatalf("expected tier-1 bug preview panel, got %#v", m.info)
-	}
-	assertContains(t, dockText(m), "Tier 1 · Redacted local bundle ready", "/tmp/dal-bug-1.tar.gz", "4 secrets", "Tier 2 · GitHub issue (opt-in)")
-
-	m, cmd = drive(t, m, press('c', 0, "c"))
-	if got := clipboardText(t, cmd); got != "/tmp/dal-bug-1.tar.gz" {
-		t.Fatalf("c copied %q, want bundle path", got)
-	}
-	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
-	if cmd != nil {
-		t.Fatal("disarmed Enter submitted GitHub issue before arming window")
-	}
+	m, cmd := submitSlash(t, m, "/undo-files")
+	m = runCommand(t, m, cmd, "/undo-files dry-run produced no command")
 	now = now.Add(decisionArmWindow)
 	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
-	m = runCommand(t, m, cmd, "armed Enter on /bug produced no submit command")
-	if !m.info.bugSubmitted {
-		t.Fatal("bug panel did not transition to submitted state")
+	m = runCommand(t, m, cmd, "armed Enter on /undo-files produced no command")
+	assertUndoApplyTarget(t, caller)
+	if want := "The undo preview is out of date. Run /undo-files to show a new one."; m.notice != want || !m.noticeError {
+		t.Fatalf("notice = %q (error=%v), want error %q", m.notice, m.noticeError, want)
 	}
-	assertContains(t, dockText(m), "https://github.com/example/repo/issues/99")
+
+	caller.undoDry = rpc.UndoFilesResult{
+		TurnID: "turn-8",
+		Files:  []rpc.UndoFileEntry{{Path: "other.go", RestoredSHA: "cafebabe123456"}},
+	}
+	m, cmd = submitSlash(t, m, "/undo-files")
+	m = runCommand(t, m, cmd, "second /undo-files produced no command")
+	if m.confirm == nil || m.confirm.id != "turn-8" {
+		t.Fatalf("confirm = %#v, want a new preview of turn-8", m.confirm)
+	}
 }
 
 func TestHandoffGoalPromptSwitchesThread(t *testing.T) {
@@ -709,7 +846,7 @@ func TestAdaptiveASTDiffHeaderPreservesVerbatimDiff(t *testing.T) {
 	collapsedSummary.CollapseBody = true
 	changeCollapsed := change
 	changeCollapsed.ASTSummary = &collapsedSummary
-	item2 := rpc.Item{Type: "fileChange", ID: "fc2", Status: "completed", Changes: []rpc.FileChange{changeCollapsed}}
+	item2 := rpc.Item{Type: "fileChange", ID: "fc2", Status: "completed", Target: "auth.go", Changes: []rpc.FileChange{changeCollapsed}}
 	collapsed := stripANSI(strings.Join(m.renderFileChange(item2, verbosityMedium), "\n"))
 	assertContains(t, collapsed, "Edited auth.go", "+2 −1")
 	if strings.Contains(collapsed, "AST ·") || strings.Contains(collapsed, "+func Helper() {}") {

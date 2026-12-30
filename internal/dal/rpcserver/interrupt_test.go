@@ -9,6 +9,7 @@ import (
 )
 
 func TestTurnInterruptRejectsWrongTurn(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -17,6 +18,7 @@ func TestTurnInterruptRejectsWrongTurn(t *testing.T) {
 }
 
 func TestTurnInterruptRejectsMissingTurn(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)

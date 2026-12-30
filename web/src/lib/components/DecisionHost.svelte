@@ -521,6 +521,7 @@ function submitQuestion(
 <style>
 	.decision-host {
 		display: flex;
+		flex: 1 1 auto;
 		box-sizing: border-box;
 		width: 100%;
 		height: 100%;

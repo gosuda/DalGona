@@ -32,23 +32,27 @@ type leasePolicyWire struct {
 	MaxStagnationFailures int   `json:"maxStagnationFailures,omitzero"`
 }
 
-func (p LeasePolicy) MarshalJSONTo(enc *jsontext.Encoder) error {
-	return json.MarshalEncode(enc, leasePolicyWire{
-		MaxLeaseIdle:          int64(p.MaxLeaseIdle),
-		HeartbeatInterval:     int64(p.HeartbeatInterval),
+func (p LeasePolicy) wire() leasePolicyWire {
+	return leasePolicyWire{
+		MaxLeaseIdle:          p.MaxLeaseIdle.Nanoseconds(),
+		HeartbeatInterval:     p.HeartbeatInterval.Nanoseconds(),
 		MaxStagnationFailures: p.MaxStagnationFailures,
-	})
+	}
+}
+
+func (p LeasePolicy) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return json.MarshalEncode(enc, p.wire())
 }
 
 func (p *LeasePolicy) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	var w leasePolicyWire
-	if err := json.UnmarshalDecode(dec, &w); err != nil {
+	wire := p.wire()
+	if err := json.UnmarshalDecode(dec, &wire); err != nil {
 		return err
 	}
 	*p = LeasePolicy{
-		MaxLeaseIdle:          time.Duration(w.MaxLeaseIdle),
-		HeartbeatInterval:     time.Duration(w.HeartbeatInterval),
-		MaxStagnationFailures: w.MaxStagnationFailures,
+		MaxLeaseIdle:          time.Duration(wire.MaxLeaseIdle),
+		HeartbeatInterval:     time.Duration(wire.HeartbeatInterval),
+		MaxStagnationFailures: wire.MaxStagnationFailures,
 	}
 	return nil
 }

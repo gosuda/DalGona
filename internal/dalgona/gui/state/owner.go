@@ -10,6 +10,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/client"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 )
 
 const (
@@ -31,6 +32,8 @@ type Owner struct {
 	cancels     map[uint64]context.CancelFunc
 	saves       chan restoreImage
 	saving      sync.WaitGroup
+	release     func() error
+	readonly    bool
 	persistGate func(restoreImage)
 }
 
@@ -123,11 +126,11 @@ func requestCancellation(ctx context.Context, requestID string) error {
 func (o *Owner) Run(ctx context.Context, port Port) error {
 	o.ctx, o.port = ctx, port
 	defer o.shutdown()
-	restored, written := loadRestore(o.stateDir)
+	restored, store := o.open()
 	o.machine.handle(seedMsg{endpoints: port.Endpoints()})
 	o.machine.handle(restored)
 	o.machine.dirty = false
-	o.saving.Go(func() { o.persist(written) })
+	o.saving.Go(func() { o.persist(store) })
 	o.publish()
 	for {
 		select {
@@ -139,6 +142,33 @@ func (o *Owner) Run(ctx context.Context, port Port) error {
 			o.publish()
 		}
 	}
+}
+
+func (o *Owner) open() (restoredMsg, *draftStore) {
+	if problem := o.lock(); problem != "" {
+		o.readonly = true
+		restored, store := loadRestore("")
+		restored.problems = append(restored.problems, problem)
+		return restored, store
+	}
+	restored, store := loadRestore(o.stateDir)
+	o.readonly = store.unread
+	return restored, store
+}
+
+func (o *Owner) lock() string {
+	if o.stateDir == "" {
+		return ""
+	}
+	release, owned, err := client.TryLockHome(o.stateDir)
+	switch {
+	case err != nil:
+		return messages.EndpointDraftsNotLocked(err)
+	case !owned:
+		return messages.EndpointDraftsOwnedElsewhere()
+	}
+	o.release = release
+	return ""
 }
 
 func (o *Owner) handle(msg message) {
@@ -168,7 +198,12 @@ func (o *Owner) publish() {
 	}
 	if o.machine.dirty {
 		o.machine.dirty = false
-		o.save(o.machine.restoreImage())
+		switch {
+		case o.stateDir == "":
+		case o.readonly:
+		default:
+			o.save(o.machine.restoreImage())
+		}
 	}
 	o.view.Store(o.machine.view())
 	o.invalidate()
@@ -182,12 +217,12 @@ func (o *Owner) save(img restoreImage) {
 	o.saves <- img
 }
 
-func (o *Owner) persist(written map[string]draftDigest) {
+func (o *Owner) persist(store *draftStore) {
 	for img := range o.saves {
 		if o.persistGate != nil {
 			o.persistGate(img)
 		}
-		o.post(writeRestore(o.stateDir, img, written))
+		o.post(writeRestore(o.stateDir, img, store))
 	}
 }
 
@@ -204,6 +239,9 @@ func (o *Owner) shutdown() {
 	close(o.saves)
 	close(o.done)
 	o.saving.Wait()
+	if o.release != nil {
+		_ = o.release()
+	}
 	for _, scope := range o.links {
 		scope.cancel()
 	}

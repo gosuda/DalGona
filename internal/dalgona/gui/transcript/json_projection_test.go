@@ -234,6 +234,7 @@ func startArgumentCopy(t *testing.T, h *harness) {
 
 func checkArgumentClipboard(t *testing.T, h *harness, want string, oversize bool) {
 	t.Helper()
+	finishSelectionCopy(t, h)
 	_, copied, ok := h.router.WriteClipboard()
 	if oversize {
 		if ok || h.tr.notice != "Copy failed: "+errSourceBudget.Error() {

@@ -27,6 +27,7 @@ func (p *policyRunner) OpenTerminal(_ context.Context, spec runner.TerminalSpec)
 }
 
 func TestTerminalOpenRunsUnderTheThreadSandbox(t *testing.T) {
+	parallelRig(t)
 	cases := []struct {
 		name     string
 		approval config.Approval

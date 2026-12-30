@@ -138,6 +138,7 @@ func requireRepeatCloses(t *testing.T, table *workspaceTable, other *countingClo
 }
 
 func TestWorkspaceCloseOutsideTableLock(t *testing.T) {
+	t.Parallel()
 	table := &workspaceTable{}
 	blocked := &blockingCloseFiles{started: make(chan struct{}), release: make(chan struct{}), finished: make(chan struct{})}
 	other := &countingCloseFiles{}

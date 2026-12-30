@@ -16,6 +16,7 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 	asktool "github.com/gosuda/dalgona/internal/dal/tool/ask"
@@ -616,7 +617,7 @@ func (h *Host) maskedBlob(data []byte) (*event.BlobRef, error) {
 }
 
 func (w *worker) maskStartedArgs(p *prepared) (jsontext.Value, error) {
-	if p.call.Name == "ask" {
+	if p.call.Name == asktool.Name {
 		return jsontext.Value("{}"), nil
 	}
 	args, err := w.maskStoredArgs(p.args)
@@ -626,8 +627,19 @@ func (w *worker) maskStartedArgs(p *prepared) (jsontext.Value, error) {
 	return args, err
 }
 
+func askedQuestions(p *prepared) int {
+	if p.call.Name != asktool.Name {
+		return 0
+	}
+	questions, err := asktool.Parse(p.args)
+	if err != nil {
+		return 0
+	}
+	return len(questions)
+}
+
 func (w *worker) startedFileChange(file tool.FileChange) (event.FileChange, error) {
-	change := event.FileChange{Path: file.Path, PreSHA: file.PreSHA, PostSHA: file.PostSHA, PreMode: uint32(file.PreMode.Perm()), PreModeKnown: file.PreModeKnown}
+	change := event.FileChange{Path: file.Path, PreSHA: file.PreSHA, PostSHA: file.PostSHA, PreMode: fsutil.UnixMode(file.PreMode), PreModeKnown: file.PreModeKnown}
 	if w.t.host.IsProvenanceExcluded(w.t.created.Cwd, file.Path) {
 		return change, nil
 	}
@@ -681,6 +693,7 @@ func (w *worker) started(p *prepared, files []tool.FileChange) (event.ToolStarte
 		sum := sha256.Sum256(p.args)
 		started.ArgsSHA = hex.EncodeToString(sum[:])
 	}
+	started.Questions = askedQuestions(p)
 	for _, file := range files {
 		change, err := w.startedFileChange(file)
 		if err != nil {

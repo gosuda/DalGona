@@ -19,7 +19,11 @@ type focusTrack struct {
 	opener       event.Tag
 	restoring    bool
 	retryRestore bool
+	folded       standIn
+	lent         standIn
 }
+
+type standIn struct{ home, stand event.Tag }
 
 func newFocusTrack() focusTrack {
 	return focusTrack{seen: map[event.Tag]bool{}}
@@ -27,7 +31,7 @@ func newFocusTrack() focusTrack {
 
 func (t *focusTrack) begin(gtx layout.Context) {
 	clear(t.seen)
-	t.focusedNow = nil
+	t.focusedNow, t.folded = nil, standIn{}
 	if t.pending != nil {
 		gtx.Execute(key.FocusCmd{Tag: t.pending})
 		t.pending = nil
@@ -66,10 +70,34 @@ func (t *focusTrack) lostDrawnFocus(gtx layout.Context) bool {
 	return t.focusedLast != nil && !t.seen[t.focusedLast] && gtx.Focused(t.focusedLast)
 }
 
+func (t *focusTrack) fold(home, stand event.Tag) { t.folded = standIn{home: home, stand: stand} }
+
+func (t *focusTrack) heir(tag, otherwise event.Tag) event.Tag {
+	if tag == nil || tag != t.folded.home {
+		return otherwise
+	}
+	t.lent = t.folded
+	return t.folded.stand
+}
+
+func (t *focusTrack) handBack(gtx layout.Context) {
+	held := t.lent.stand != nil && gtx.Focused(t.lent.stand)
+	if held && t.folded.home != nil {
+		return
+	}
+	if held && t.usable(t.lent.home) {
+		gtx.Execute(key.FocusCmd{Tag: t.lent.home})
+	}
+	t.lent = standIn{}
+}
+
 func (t *focusTrack) end(gtx layout.Context, fallback event.Tag, blocked bool) {
 	if !blocked {
-		if t.lostDrawnFocus(gtx) && fallback != nil {
-			gtx.Execute(key.FocusCmd{Tag: fallback})
+		t.handBack(gtx)
+		if t.lostDrawnFocus(gtx) {
+			if target := t.heir(t.focusedLast, fallback); target != nil {
+				gtx.Execute(key.FocusCmd{Tag: target})
+			}
 		}
 		t.focusedLast = t.focusedNow
 		if t.restoring {
@@ -84,8 +112,8 @@ func (t *focusTrack) end(gtx layout.Context, fallback event.Tag, blocked bool) {
 
 func (t *focusTrack) applyRestore(gtx layout.Context, fallback event.Tag) {
 	target := fallback
-	if t.usable(t.opener) {
-		target = t.opener
+	if opener := t.heir(t.opener, t.opener); t.usable(opener) {
+		target = opener
 	}
 	t.restoring, t.opener = false, nil
 	if target == nil {

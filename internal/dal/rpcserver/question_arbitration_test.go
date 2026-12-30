@@ -75,6 +75,7 @@ func requireToolDecision(t *testing.T, done <-chan toolOutcome, want modelDecisi
 }
 
 func TestStructuredAskMixedSubscribers(t *testing.T) {
+	t.Parallel()
 	r := prepareDalgonaRig(t, exec.New())
 	synctest.Test(t, func(t *testing.T) {
 		r.t = t
@@ -114,6 +115,7 @@ type askRace struct {
 }
 
 func TestStructuredAskCorrectionArbitration(t *testing.T) {
+	t.Parallel()
 	fixture, err := os.ReadFile("../tool/ask/testdata/transitions/correction.json")
 	if err != nil {
 		t.Fatal(err)

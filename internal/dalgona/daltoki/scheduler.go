@@ -124,7 +124,7 @@ func (s *Scheduler) end(jobID string) {
 func (s *Scheduler) Run(ctx context.Context, run GraphRun) (GraphResult, error) {
 	result := GraphResult{Outputs: map[string]string{}, Usage: run.Spent}
 	if err := scripthost.Validate(run.Graph); err != nil {
-		return result, err
+		return result, definiteError{err}
 	}
 	runCtx, host, err := s.begin(ctx, run.JobID)
 	if err != nil {
@@ -217,10 +217,10 @@ func acceptNode(ctx context.Context, run GraphRun, node scripthost.Node, before 
 	}
 	changed := diffChangedPaths(before, after)
 	if wfPath, touched := workflowChange(changed); touched {
-		return fmt.Errorf("daltoki: fix changes workflow file %s", wfPath)
+		return definiteError{fmt.Errorf("daltoki: fix changes workflow file %s", wfPath)}
 	}
 	if path, outside := outsideClaims(node.Writes, changed); outside {
-		return fmt.Errorf("graph: node %q wrote outside its claims at %q", node.ID, path)
+		return definiteError{fmt.Errorf("graph: node %q wrote outside its claims at %q", node.ID, path)}
 	}
 	return checkClaims(run.Workspace, node)
 }
@@ -263,7 +263,7 @@ func checkClaims(workspace string, node scripthost.Node) error {
 			root = canonical
 		}
 		if !staysInside(root, claim) {
-			return fmt.Errorf("graph: node %q has invalid write path %q", node.ID, claim)
+			return definiteError{fmt.Errorf("graph: node %q has invalid write path %q", node.ID, claim)}
 		}
 	}
 	return nil
@@ -312,7 +312,7 @@ func (HostNodes) RunNode(ctx context.Context, host *agent.Host, run NodeRun) (No
 	}
 	price, priced := host.PriceOf(state.Model)
 	if !priced {
-		return NodeResult{}, fmt.Errorf("model %s has no price, so its cost budget cannot be enforced", state.Model)
+		return NodeResult{}, definiteError{fmt.Errorf("model %s has no price, so its cost budget cannot be enforced", state.Model)}
 	}
 	meter := nodeMeter{price: price, limit: run.Remaining}
 	runErr := meter.await(ctx, thread, run.Prompt)

@@ -16,6 +16,7 @@ func testHeader(it rpc.Item) (rpc.ItemHeader, error) {
 }
 
 func TestMetadataStringAbove4096BytesBecomesAReference(t *testing.T) {
+	t.Parallel()
 	command := rpc.Item{Type: rpc.KindCommand, ID: "c1", Command: "ls", Status: rpc.StatusCompleted}
 	command.Cwd = strings.Repeat("d", 4096)
 	header, err := testHeader(command)
@@ -39,6 +40,7 @@ func TestMetadataStringAbove4096BytesBecomesAReference(t *testing.T) {
 }
 
 func TestHeaderWithMembersAtTheStringLimitStaysInside64KiB(t *testing.T) {
+	t.Parallel()
 	near := strings.Repeat("s", 4096)
 	header, err := testHeader(rpc.Item{Type: rpc.KindMCP, ID: "m1", Server: near, Tool: near, Arguments: []byte("{}"), Status: rpc.StatusInProgress})
 	if err != nil {
@@ -63,6 +65,7 @@ func userImageHeader(t *testing.T, images ...rpc.ItemImage) rpc.ItemHeader {
 }
 
 func TestUserImageEntriesAbove4096BytesBecomeAJSONReference(t *testing.T) {
+	t.Parallel()
 	overhead := len(userImageHeader(t, rpc.ItemImage{Type: "localImage", Path: "p"}).Metadata["content"]) - 1
 	at := userImageHeader(t, rpc.ItemImage{Type: "localImage", Path: strings.Repeat("p", 4096-overhead)})
 	if len(at.Metadata["content"]) != 4096 {
@@ -84,6 +87,7 @@ func TestUserImageEntriesAbove4096BytesBecomeAJSONReference(t *testing.T) {
 }
 
 func TestUserHeaderWithLargeImageEntriesStaysInside64KiB(t *testing.T) {
+	t.Parallel()
 	images := make([]rpc.ItemImage, 0, 20)
 	for range 20 {
 		images = append(images, rpc.ItemImage{Type: "localImage", Path: strings.Repeat("p", 4000)})
@@ -170,6 +174,7 @@ func checkPlainHeader(t *testing.T, header rpc.ItemHeader) {
 }
 
 func TestSnapshotHeaderOmittedFrozenOutputOverLimitFails(t *testing.T) {
+	t.Parallel()
 	probe := mustEncodeHeader(t, mustSnapshotHeader(t, frozenCommandPage("c1")))
 	exactID := strings.Repeat("x", len("c1")+(64<<10-len(probe)))
 	overID := exactID + "x"
@@ -205,6 +210,7 @@ func TestSnapshotHeaderOmittedFrozenOutputOverLimitFails(t *testing.T) {
 }
 
 func TestSnapshotHeaderPresentFrozenOutputReplacedOnce(t *testing.T) {
+	t.Parallel()
 	snap := &historySnapshot{id: "hist-1"}
 	item := pageItem{item: rpc.Item{Type: rpc.KindCommand, ID: "c1", Command: "ls", Status: rpc.StatusCompleted, Output: "stale output"}}
 	item.frozen = frozenCommandOutput()

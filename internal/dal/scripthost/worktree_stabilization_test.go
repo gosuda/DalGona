@@ -242,6 +242,16 @@ func TestApplyPatchesAtomicStillRejectsConflictingPatchesUntouched(t *testing.T)
 	}
 }
 
+func requireIndexConflict(t *testing.T, dir, path string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "git", "-c", "core.attributesFile="+os.DevNull, "-c", "rerere.enabled=false", "merge", "--no-edit", "side")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err == nil || runTestGit(t, dir, "ls-files", "--unmerged", "--", path) == "" {
+		t.Fatalf("expected conflicting index entries for %s, got %v: %s", path, err, out)
+	}
+}
+
 func TestSnapshotTreeCommitCapturesIgnoredTrackedUnmergedPath(t *testing.T) {
 	t.Parallel()
 	dir := initIgnoredTrackedRepo(t)
@@ -254,9 +264,7 @@ func TestSnapshotTreeCommitCapturesIgnoredTrackedUnmergedPath(t *testing.T) {
 	writeWorktreeFile(t, dir, "tracked.secret", "base-edit\n")
 	runTestGit(t, dir, "add", "tracked.secret")
 	runTestGit(t, dir, "commit", "-m", "base edit")
-	mergeCmd := exec.CommandContext(t.Context(), "git", "merge", "side")
-	mergeCmd.Dir = dir
-	_ = mergeCmd.Run()
+	requireIndexConflict(t, dir, "tracked.secret")
 	writeWorktreeFile(t, dir, "tracked.secret", "live-conflict-bytes\n")
 
 	commitSHA, err := SnapshotTreeCommit(t.Context(), dir, t.TempDir())
@@ -280,9 +288,7 @@ func TestSnapshotTreeCommitCapturesLiveBytesDespiteUnmergedPath(t *testing.T) {
 	writeWorktreeFile(t, dir, "README.md", "base-edit\n")
 	runTestGit(t, dir, "add", "README.md")
 	runTestGit(t, dir, "commit", "-m", "base edit")
-	mergeCmd := exec.CommandContext(t.Context(), "git", "merge", "side")
-	mergeCmd.Dir = dir
-	_ = mergeCmd.Run()
+	requireIndexConflict(t, dir, "README.md")
 	writeWorktreeFile(t, dir, "README.md", "live-conflict-bytes\n")
 	indexBefore := readGitIndexBytes(t, dir)
 

@@ -21,40 +21,72 @@ func TestTerminalEquivalence(t *testing.T) {
 	if !filepath.IsAbs(fixtures) || !filepath.IsAbs(reference) {
 		t.Fatal("DALGONA_DEPTH_FIXTURES and DALGONA_TERMINAL_REFERENCE must both be absolute")
 	}
-	root, dir := referenceWorkspace(t)
+	terminalEquivalence(t, fixtures, reference,
+		workloadFixture{"in-4.jsonl", 4, "686cce60935ab590b3fc52f7e5640d49a1ad67e0c0f75c93aa6647ab36a6ba34", "approved"},
+		workloadFixture{"in-8.jsonl", 8, "a82bb96dc61cc92baa9ef4e9b7ba6f3702711b112ca3d270bbeadd1841ee8149", "approved"},
+		workloadFixture{"in-16.jsonl", 16, "15b8caf88210f62d1b1853ba9197a5526924c89c94f84adc3b7e37369e98f43b", "approved"},
+	)
+}
+
+func generatedReference(t *testing.T) string {
+	t.Helper()
+	reference, supplied := os.LookupEnv("DALGONA_GENERATED_REFERENCE")
+	if !supplied {
+		t.Skip("set DALGONA_GENERATED_REFERENCE to the pre-cutover terminal recorder to compare the generated threads")
+	}
+	if !filepath.IsAbs(reference) {
+		t.Fatal("DALGONA_GENERATED_REFERENCE must be absolute")
+	}
+	return reference
+}
+
+func TestGeneratedTerminalEquivalence(t *testing.T) {
+	reference := generatedReference(t)
+	var fixtures []workloadFixture
+	for _, g := range generatedThreads[:3] {
+		fixtures = append(fixtures, workloadFixture{g.file, g.answers, g.digest, "generated"})
+	}
+	terminalEquivalence(t, generatedStage(t), reference, fixtures...)
+}
+
+func TestGeneratedContentEquivalence(t *testing.T) {
+	reference := generatedReference(t)
+	g := generatedContent
+	terminalEquivalence(t, generatedStage(t), reference, workloadFixture{g.file, g.answers, g.digest, "generated"})
+}
+
+func terminalEquivalence(t *testing.T, dir, reference string, fixtures ...workloadFixture) {
+	t.Helper()
+	root, work := referenceWorkspace(t)
 	current := equivalenceTerminal(t, root)
 	original := current
 	original.probe = equivalenceReference(t, root, reference)
-	legacyDir := filepath.Join(dir, "original")
+	legacyDir := filepath.Join(work, "original")
 	if os.Mkdir(legacyDir, 0o700) != nil {
 		t.Fatal("cannot stage reference overlay")
 	}
 	legacy := equivalenceRecorder(t, root, legacyDir, original)
-	rec := equivalenceRecorder(t, root, dir, current)
-	for i, digest := range []string{
-		"686cce60935ab590b3fc52f7e5640d49a1ad67e0c0f75c93aa6647ab36a6ba34",
-		"a82bb96dc61cc92baa9ef4e9b7ba6f3702711b112ca3d270bbeadd1841ee8149",
-		"15b8caf88210f62d1b1853ba9197a5526924c89c94f84adc3b7e37369e98f43b",
-	} {
-		depth := 4 << i
-		p := equivalencePlan(t, rec, depth, digest)
+	rec := equivalenceRecorder(t, root, work, current)
+	for _, fixture := range fixtures {
+		depth := fixture.depth
+		p := equivalencePlan(t, rec, dir, fixture)
 		want := equivalenceOriginal(t, legacy, p)
-		d := equivalenceDepth{rec, p}
+		d := equivalenceDepth{rec, p, fixture.set}
 		assistant := d.equivalenceCapture(t, "live-assistant", 1, depth)
 		window := d.equivalenceCapture(t, "resumed", 1, depth)
 		for j := range depth {
-			equivalenceCompare(t, "V1", want[2*j], assistant[j])
-			equivalenceCompare(t, "V2", want[2*j+1], window[j])
+			d.legacyCompare(t, want[2*j], assistant[j], p.turns[p.answers[j]].Text)
+			d.compare(t, "V2", want[2*j+1], window[j])
 			single := d.equivalenceCapture(t, "resumed", j+1, j+1)
-			equivalenceCompare(t, "V2 singleton", single[0], window[j])
+			d.compare(t, "V2 singleton", single[0], window[j])
 		}
 		if depth == 16 {
 			live := d.equivalenceCapture(t, "live", 1, depth)
 			for j := range depth {
-				equivalenceCompare(t, "V8", assistant[j], live[j])
+				d.compare(t, "V8", assistant[j], live[j])
 			}
 		}
-		t.Logf("terminal equivalence depth %d: compared %d live, resumed and singleton records per lane", depth, depth)
+		t.Logf("terminal equivalence on the %s set, depth %d: compared %d live, resumed and singleton records per lane", fixture.set, depth, depth)
 	}
 }
 
@@ -95,20 +127,21 @@ func equivalenceRecorder(t *testing.T, root, dir string, probe probeSpec) *recor
 	return &recorder{root: root, workDir: dir, args: args}
 }
 
-func equivalencePlan(t *testing.T, rec *recorder, depth int, digest string) threadPlan {
+func equivalencePlan(t *testing.T, rec *recorder, dir string, fixture workloadFixture) threadPlan {
 	t.Helper()
+	depth := fixture.depth
 	stage, err := os.MkdirTemp(rec.workDir, "depth-")
 	if err != nil {
-		t.Fatal("cannot create private staging directory")
+		t.Fatal("cannot create staging directory")
 	}
-	path := filepath.Join(os.Getenv("DALGONA_DEPTH_FIXTURES"), fmt.Sprintf("in-%d.jsonl", depth))
+	path := filepath.Join(dir, fixture.name)
 	paths, err := validatePaths(rec.root, path, filepath.Join(stage, "out"))
 	if err != nil {
 		t.Fatalf("depth %d: invalid input path or permissions", depth)
 	}
 	raw, err := readInputOnce(paths.source)
-	if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != digest {
-		t.Fatalf("depth %d: approved input digest mismatch", depth)
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != fixture.digest {
+		t.Fatalf("depth %d: %s input digest mismatch", depth, fixture.set)
 	}
 	inputs, refs, err := parseTranscripts(raw)
 	if err != nil || len(inputs) != 1 || len(inputs[0].Turns) != 2*depth || len(refs) != depth {
@@ -163,6 +196,7 @@ func equivalenceOriginal(t *testing.T, legacy *recorder, p threadPlan) []outputR
 type equivalenceDepth struct {
 	rec  *recorder
 	plan threadPlan
+	set  string
 }
 
 func (d equivalenceDepth) equivalenceMeasure(t *testing.T, s shard) [2]map[int]int {
@@ -210,13 +244,44 @@ func (d equivalenceDepth) equivalenceCapture(t *testing.T, lane string, first, l
 	return records
 }
 
-func equivalenceCompare(t *testing.T, control string, want, got outputRecord) {
+func (d equivalenceDepth) compare(t *testing.T, control string, want, got outputRecord) {
 	t.Helper()
 	for _, field := range differentFields("terminal", want, got) {
 		if control == "V8" {
-			t.Logf("V8 observed index %d field %s", want.Index, field)
+			t.Logf("V8 observed on the %s set: index %d field %s", d.set, want.Index, field)
 		} else {
-			t.Errorf("%s index %d field %s", control, want.Index, field)
+			t.Errorf("%s on the %s set: index %d field %s", control, d.set, want.Index, field)
+		}
+	}
+}
+
+func (d equivalenceDepth) legacyCompare(t *testing.T, legacy, current outputRecord, source string) {
+	t.Helper()
+	for _, field := range legacyDifferences(legacy, current, source) {
+		t.Errorf("V1 on the %s set: index %d field %s", d.set, legacy.Index, field)
+	}
+}
+
+func legacyDifferences(legacy, current outputRecord, source string) []string {
+	if at := slices.Index(current.Notes, noIncrement); source == "" && at >= 0 && !slices.Contains(legacy.Notes, noIncrement) {
+		current.Notes = slices.Delete(slices.Clone(current.Notes), at, at+1)
+	}
+	return differentFields("terminal", legacy, current)
+}
+
+func TestLegacyNoteAllowance(t *testing.T) {
+	legacy := outputRecord{Notes: []string{noCopy}}
+	for name, c := range map[string]struct {
+		source string
+		notes  []string
+		want   []string
+	}{
+		"empty answer gains the note":    {"", []string{noCopy, noIncrement}, nil},
+		"empty answer other note":        {"", []string{noCopy, noIncrement, noTail}, []string{"notes"}},
+		"nonempty answer gains the note": {"a", []string{noCopy, noIncrement}, []string{"notes"}},
+	} {
+		if got := legacyDifferences(legacy, outputRecord{Notes: c.notes}, c.source); !slices.Equal(got, c.want) {
+			t.Errorf("%s: differences %v, want %v", name, got, c.want)
 		}
 	}
 }

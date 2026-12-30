@@ -108,6 +108,7 @@ func arrivalIndex(c *wireClient, match func(message) bool) int {
 }
 
 func TestServeQuestionRoundTrip(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	thread := startQuestionThread(t, r, c)
@@ -129,6 +130,7 @@ func TestServeQuestionRoundTrip(t *testing.T) {
 }
 
 func TestServeQuestionFirstWindowWins(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	first := r.connect()
 	thread := startQuestionThread(t, r, first)
@@ -157,6 +159,7 @@ func startAskTool(ctx context.Context, thread *agent.Thread, args jsontext.Value
 }
 
 func TestServeQuestionCancelByEmptyAnswers(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	thread := startQuestionThread(t, r, c)
@@ -184,6 +187,7 @@ func TestServeQuestionCancelByEmptyAnswers(t *testing.T) {
 }
 
 func TestServeQuestionOtherErrorWaitsForOtherWindow(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	first := r.connect()
 	thread := startQuestionThread(t, r, first)
@@ -201,6 +205,7 @@ func TestServeQuestionOtherErrorWaitsForOtherWindow(t *testing.T) {
 }
 
 func TestServeQuestionErrorWithOneWindowDeclines(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	thread := startQuestionThread(t, r, c)
@@ -213,6 +218,7 @@ func TestServeQuestionErrorWithOneWindowDeclines(t *testing.T) {
 }
 
 func TestServeQuestionDeclinedWhenWindowLeaves(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	thread := startQuestionThread(t, r, c)
@@ -225,6 +231,7 @@ func TestServeQuestionDeclinedWhenWindowLeaves(t *testing.T) {
 }
 
 func TestServeQuestionReplayedToLateWindow(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	first := r.connect()
 	thread := startQuestionThread(t, r, first)
@@ -244,6 +251,7 @@ func TestServeQuestionReplayedToLateWindow(t *testing.T) {
 }
 
 func TestServeQuestionInterruptedResolution(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	thread := startQuestionThread(t, r, c)
@@ -261,6 +269,7 @@ func TestServeQuestionInterruptedResolution(t *testing.T) {
 }
 
 func TestServeQuestionUnreadableAnswer(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	thread := startQuestionThread(t, r, c)
@@ -274,6 +283,7 @@ func TestServeQuestionUnreadableAnswer(t *testing.T) {
 }
 
 func TestServeAskToolEndToEnd(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	args := `{"questions":[{"header":"Database","question":"Which database?","options":[{"label":"SQLite","description":"One file."},{"label":"Postgres","description":"A server."}]}]}`

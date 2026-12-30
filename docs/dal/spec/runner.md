@@ -69,7 +69,7 @@ The shim MUST start the command in a new session and process group on Unix. It M
 
 On Windows, when `wxc-exec.exe` passes its strict `--probe`, the shim MUST invoke `wxc-exec.exe --policy <path> -- argv...` for `workspace-write` and `read-only` commands as [sandbox.md](sandbox.md) describes. When `wxc-exec.exe` is unavailable, the shim MUST NOT mutate NTFS ACLs and MUST keep Job Object hygiene (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and `JOBOBJECT_BASIC_UI_RESTRICTIONS`). The shim MUST NOT wrap a command in mode `off`.
 
-On Linux the shim MUST enable `PR_SET_CHILD_SUBREAPER` and reap exited descendants on cleanup. On every exit path the shim MUST stop remaining command descendants. It MUST send `SIGTERM`, wait up to two seconds, and then send `SIGKILL` unless `cancel` already requests `KILL`. On Windows the shim MUST set the kill-on-close limit on the job object. Closing the job handle MUST let the system stop the remaining children in the job.
+On Linux the shim MUST enable `PR_SET_CHILD_SUBREAPER` and reap exited descendants on cleanup. When the kernel accepts the call, the shim MUST write `subreaper` in the call directory before `pid`. When the kernel refuses the call, the shim MUST still start the command. While a shim with `subreaper` lives, the runner MUST find descendants through the shim's process tree. Every process in that tree that the user can signal is a command descendant, whatever its environment, session, or group. A process that the user cannot signal MUST match by group, session, or run ID. Without `subreaper` or without a living shim, the runner MUST scan all of `/proc`. It MUST also scan all of `/proc` when a `children` file is missing or unreadable. A scan MUST match a descendant by the command's group, session, or run ID. Without the tree, a stop report MUST also find no live member of the command's group. After a failed start the shim has exited, so the runner MUST scan all of `/proc`. When a group signal returns `EPERM`, the runner MUST scan all of `/proc` for live group members. A walk MUST NOT report a stop while the shim has a child that the walk did not check. One walk pass MUST discover at most a fixed number of processes. At that bound, the walk MUST report no stop and MUST signal what it found. On every exit path the shim MUST stop remaining command descendants. It MUST send `SIGTERM`, wait up to two seconds, and then send `SIGKILL` unless `cancel` already requests `KILL`. On Windows the shim MUST set the kill-on-close limit on the job object. Closing the job handle MUST let the system stop the remaining children in the job.
 
 The shim MUST bound output draining at one second after the command exits. A drain timeout MUST NOT replace the command's own exit code or signal.
 
@@ -79,7 +79,7 @@ The shim MUST bound output draining at one second after the command exits. A dra
 
 On Windows the runner MUST retry a call-directory file open that fails with a sharing violation. It MUST retry for up to one second and then fail. The rename that publishes the file can fail a concurrent open with a sharing violation. A sharing violation MUST NOT count as a missing file.
 
-`Signal` MUST accept `TERM` and `KILL`. The caller MUST send `TERM` before `KILL`. On timeout the caller MUST wait 5 s after `TERM`, then send `KILL`. On cancellation the caller MAY shorten the grace window before `KILL`. On Unix `Signal` MUST target the command process group. It MUST NOT signal the shim. On Linux `Signal` and shim exit cleanup MUST also target live descendants sharing the command session or `DALGONA_RUN_ID`. On Windows `Signal` MUST kill the process tree through the job object. The shim MUST survive the signal and write the command exit record.
+`Signal` MUST accept `TERM` and `KILL`. The caller MUST send `TERM` before `KILL`. On timeout the caller MUST wait 5 s after `TERM`, then send `KILL`. On cancellation the caller MAY shorten the grace window before `KILL`. Each exit wait MUST start after its `Signal` call returns. The caller MUST wait 3 s after `TERM` on cancellation and 1 s after `KILL`. The caller's deadline ends the wait for the command and never shortens the stop. A failed `Read` MUST NOT end an exit wait. Before it reports an unconfirmed exit, the caller MUST read once more with a fresh deadline. On Unix `Signal` MUST target the command process group. It MUST NOT signal the shim. On Linux `Signal` and shim exit cleanup MUST also target live descendants sharing the command session or `DALGONA_RUN_ID`. On Windows `Signal` MUST kill the process tree through the job object. The shim MUST survive the signal and write the command exit record.
 
 `Signal` MUST return success when `exit` exists. Otherwise it MUST write the file `cancel` before it reads `pid` or `pgid`. `cancel` MUST hold `TERM` or `KILL`. The write MUST use a temporary file and rename, then sync the call directory. A missing call directory MUST make `Signal` return `ErrProcessNotFound`. When `pid` or `pgid` does not exist yet, `Signal` MUST return success and leave the request to the shim. When `pid` names a gone process and `exit` does not exist, `Signal` MUST return `ErrProcessNotFound`. A process group that no longer exists MUST count as success. On macOS a group whose members have all exited but are not yet reaped MUST report EPERM instead of ESRCH. The runner MUST treat that EPERM as success when the group holds no live member. The shim also signals the group when it reads `cancel`. A member can therefore be exiting when `Signal` sends its own signal. The runner MUST repeat the signal for up to two seconds while EPERM continues and a live member remains. It MUST return EPERM when a live member remains after that time.
 
@@ -105,6 +105,8 @@ A tool that signals a run MUST poll `Read` until `Exit` exists before the tool r
 The poll MUST end when the caller's context ends, and it MUST return that context's cause. A tool's own timeout MUST NOT end the poll. On caller cancellation `exec` MUST bound its `TERM` grace and `KILL` exit wait before returning the caller context cause.
 
 After `KILL`, the tool MUST poll `Read` until `Exit` exists or the deadline passes. It MUST then return the error `exec: process did not report an exit after SIGKILL`.
+
+A foreground tool MUST observe each new page once during `TERM` and `KILL` waits. It MUST advance the byte offset after each page without extending either deadline. On I/O error or missing exit, it MUST retain the latest bounded output and total. It MUST preserve the original cause through all such failures.
 
 The shim MUST pause only when `DALGONA_SHIM_TEST_PAUSE` is set to `<phase>:<socket>`. At that phase it MUST connect to the Unix socket at `<socket>` and wait until the peer closes the connection. A failed connect or read MUST end the pause. Phase `pid` pauses before the shim writes `pid`. Phase `start` pauses after the first `cancel` check and before the command starts. Phase `group` pauses after the shim writes `pgid` and assigns the job object, and before the second `cancel` check. Only tests MAY set this variable.
 
@@ -138,7 +140,9 @@ The runner MUST stamp each spawned run with a fresh `DALGONA_RUN_ID` in `runid` 
 Each host shares one login-shell snapshot across session runners and host commands.
 `NewLocal` inherits the daemon environment without capture.
 `NewLocalWithShellEnv` uses the shared snapshot only when capture is enabled. Local process starts, terminal launches, and host commands MUST read the current `shell_env` mode before resolving the environment. In `inherit` mode they MUST bypass both capture and the cached delta.
-The snapshot runs `$SHELL -lic env` with a five-second timeout and a 1 MiB output limit.
+The snapshot runs `$SHELL -lic 'env && echo __DALGONA_ENV_END__'` with a five-second timeout and a 1 MiB output limit.
+The marker line proves that `env` wrote the complete environment. The runner MUST NOT read the marker line or later bytes as environment records.
+A process that the shell started can still hold standard output after the shell exits with status 0. The runner MUST wait one second for that output. It MUST then use the environment when the output holds the marker line. The output limit applies to every byte. Overflow discards the capture even when the marker line is present. Without the marker line the capture is incomplete.
 An empty shell uses `/bin/sh` on Unix.
 Windows without a configured POSIX shell inherits the daemon environment.
 The cache holds only changed variables, excluding secret names and shell bookkeeping variables.
@@ -153,10 +157,12 @@ Bash checks `.bash_profile`, `.bash_login`, `.profile`, and `.bashrc`.
 Other shells check `.profile`.
 Refreshes run serially.
 Capture failures remain cached until the fingerprint changes.
-Failure, malformed records, overflow, or timeout discards the captured delta.
+Failure, an incomplete capture, malformed records, overflow, or timeout discards the captured delta.
 The runner then returns a daemon-environment copy.
 Timeout cleanup sends TERM and allows two seconds before KILL.
+A process group that holds only zombies counts as stopped. The runner MUST NOT wait out these limits for it.
 Warnings contain only a sanitized error class and optional exit status.
+Each discarded capture MUST write one log warning and send one `warning` notification to each loaded thread. A thread started after a discarded capture MUST receive the latest notice when it first subscribes. A caller-cancelled capture MUST NOT warn or cache its result. The next resolution retries it. A cached failure MUST NOT warn again.
 `EnvResolved` prevents a second snapshot overlay after host overrides.
 Remote starts MUST reject this marker when true.
 Remote hosts capture their own environment.

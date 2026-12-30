@@ -10,6 +10,7 @@ import (
 )
 
 func TestRecoveryPreservesAnotherProcessMirror(t *testing.T) {
+	t.Parallel()
 	const variable = "JOURNAL_BUSY_RECOVERY_HOME"
 	if home := os.Getenv(variable); home != "" {
 		_, err := Open(home)

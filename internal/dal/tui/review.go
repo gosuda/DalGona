@@ -156,7 +156,7 @@ func (m *model) liveToolEntry(live *liveItem) entry {
 	key := itemKey(m.thread.id, live.turnID, live.ID)
 	item := live.snapshot()
 	if isAskItem(item) {
-		return newEntry(key, m.renderRow(m.askRow(key, item)))
+		return newEntry(key, m.renderRow(m.askRow(item)))
 	}
 	return newEntry(key, m.withAttachments(item, m.renderSettled(item, live.children, verbosityFull)))
 }

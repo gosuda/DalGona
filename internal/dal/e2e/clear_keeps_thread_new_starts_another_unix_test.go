@@ -64,15 +64,32 @@ func threadStep(t *testing.T, s *ptySession, input, want string) {
 	s.waitUntil(t, want, ptyWaitTimeout, func(history, screen, _ string) bool {
 		return strings.Count(history+screen, want) > count
 	})
+	s.waitUntil(t, "turn settled", ptyWaitTimeout, func(_, screen, _ string) bool { return !strings.Contains(screen, "Working") })
 	s.waitSettled(t, ptySettleQuiet)
 }
 
 func threadJournal(t *testing.T, home, id string, want ...string) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(home, "sessions", id, "journal.jsonl"))
-	if err != nil {
-		t.Fatal(err)
+	path := filepath.Join(home, "sessions", id, "journal.jsonl")
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompts, completed := journalTurnCounts(t, data)
+		if slices.Equal(prompts, want) && completed == len(want) {
+			return data
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("thread %s: got prompts %q and %d completions, want completed turns %q", id, prompts, completed, want)
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
+}
+
+func journalTurnCounts(t *testing.T, data []byte) ([]string, int) {
+	t.Helper()
 	var prompts []string
 	var completed int
 	for line := range bytes.Lines(data) {
@@ -92,10 +109,7 @@ func threadJournal(t *testing.T, home, id string, want ...string) []byte {
 			completed++
 		}
 	}
-	if !slices.Equal(prompts, want) || completed != len(want) {
-		t.Fatalf("thread %s: got prompts %q and %d completions, want completed turns %q", id, prompts, completed, want)
-	}
-	return data
+	return prompts, completed
 }
 
 func assertClearedRequest(t *testing.T, path string) {

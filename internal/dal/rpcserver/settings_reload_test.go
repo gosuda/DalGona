@@ -25,6 +25,7 @@ func TestSettingsRejectEffortAfterPeerChangesModel(t *testing.T) {
 }
 
 func TestSettingsAcceptCurrentVersionFromPeer(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	reader := r.connect()
 	r.openHost()
@@ -35,6 +36,7 @@ func TestSettingsAcceptCurrentVersionFromPeer(t *testing.T) {
 }
 
 func TestSettingsConcurrentBlindWritesMerge(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	first := r.host
 	r.openHost()
@@ -50,6 +52,7 @@ func TestSettingsConcurrentBlindWritesMerge(t *testing.T) {
 }
 
 func TestSettingsKeepStartupProviderSetAndEndpoint(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	path := filepath.Join(r.home, "settings.toml")
 	const old = "https://old.example/v1"

@@ -3,6 +3,7 @@
 package panel
 
 import (
+	"cmp"
 	"strings"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
@@ -145,7 +146,11 @@ func (u *undoFilesPanel) body(s *scene) []layout.Widget {
 	}
 	out = append(out, s.legend(heading))
 	for _, f := range u.data.Files {
-		out = append(out, s.code(messages.PanelUndoFileLine(f.Path, shortSHA(f.RestoredSHA), f.DefaultMode)))
+		mode := cmp.Or(f.Mode, f.RestoredMode)
+		if mode == "" && f.DefaultMode {
+			mode = "unknown"
+		}
+		out = append(out, s.code(messages.PanelUndoFileLine(f.Path, shortSHA(f.RestoredSHA), mode, f.ModeFallback || f.DefaultMode)))
 	}
 	return out
 }

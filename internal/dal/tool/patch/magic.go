@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gosuda/dalgona/internal/dal/fsutil"
 	"github.com/gosuda/dalgona/internal/dal/tool"
 	model "github.com/gosuda/dalgona/llm"
 )
@@ -169,7 +170,7 @@ func readMagicTarget(ctx context.Context, env tool.Env, group fileGroup) (magicT
 	if err != nil {
 		return magicTarget{}, err
 	}
-	return magicTarget{before: before, doc: doc, exists: true, mode: info.Mode.Perm()}, nil
+	return magicTarget{before: before, doc: doc, exists: true, mode: info.Mode & fsutil.ModeBits}, nil
 }
 
 func joinMagicEdits(edits []edit) string {

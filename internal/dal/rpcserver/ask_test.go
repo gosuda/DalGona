@@ -83,6 +83,7 @@ func checkCountdown(t *testing.T, offer rpc.ToolRequestUserInputParams, before t
 }
 
 func TestDecisionValidation(t *testing.T) {
+	t.Parallel()
 	qs := testQuestionList()
 	qs[0].MultiSelect = true
 	for _, v := range []string{`{"q1":{"text":5}}`, `{"q1":{"picks":null}}`, `{"q1":false}`, `{"q2":{}}`, `{"q1":{"picks":["o1","o1"]}}`, `{"q1":{"picks":["o3"]}}`, `{"q1":{"text":"bad"}}`, `{"q1":{"note":"` + strings.Repeat("界", 2001) + `"}}`} {
@@ -100,6 +101,7 @@ func TestDecisionValidation(t *testing.T) {
 }
 
 func TestStructuredAskForbiddenOtherCorrection(t *testing.T) {
+	t.Parallel()
 	for _, args := range []string{
 		`{"questions":[{"header":"Name","question":"Which name?","input":"text"}]}`,
 		`{"questions":[{"header":"Keep","question":"Keep drafts?","input":"boolean","options":[{"label":"Yes","description":"Keep"},{"label":"No","description":"Discard"}]}]}`,
@@ -116,6 +118,7 @@ func TestStructuredAskForbiddenOtherCorrection(t *testing.T) {
 }
 
 func TestStructuredAskReset(t *testing.T) {
+	parallelRig(t)
 	s := server{host: newDalgonaRig(t).host}
 	for _, params := range []jsontext.Value{nil, []byte(`{}`)} {
 		if _, err := s.negotiate(t.Context(), []byte(`{"capabilities":{"structuredAsk":true}}`)); err != nil || !s.structuredAsk.Load() {
@@ -128,6 +131,7 @@ func TestStructuredAskReset(t *testing.T) {
 }
 
 func TestStructuredAskSizeCorrection(t *testing.T) {
+	t.Parallel()
 	questions := make([]asktool.Question, asktool.MaxQuestions)
 	batch := make(map[string]asktool.Decision)
 	full := strings.Repeat("界", asktool.MaxAnswer)

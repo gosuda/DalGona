@@ -25,12 +25,20 @@ const (
 	confirmCompact = "compact"
 )
 
+type confirmFile struct {
+	path    string
+	tail    string
+	warning string
+}
+
 type confirmation struct {
 	kind         string
 	id           string
+	threadID     string
 	title        string
 	preview      string
 	lines        []string
+	files        []confirmFile
 	action       string
 	scroll       int
 	armedAt      time.Time
@@ -54,7 +62,14 @@ func (m *model) openRewind(turnID string) {
 func (m *model) confirmReviewLines(c *confirmation) []string {
 	lines := []string{c.title}
 	if c.kind != confirmRevert && c.kind != confirmRewind {
-		return append(lines, c.lines...)
+		lines = append(lines, c.lines...)
+		for _, file := range c.files {
+			lines = append(lines, file.path+file.tail)
+			if file.warning != "" {
+				lines = append(lines, file.warning)
+			}
+		}
+		return lines
 	}
 	if c.kind == confirmRevert {
 		flat := strings.Join(strings.Fields(c.preview), " ")
@@ -111,9 +126,15 @@ func (m *model) confirmPanel() panelView {
 func (m *model) confirmBody(c *confirmation) []string {
 	width := panelBodyWidth(&m.screen)
 	if c.kind != confirmRevert && c.kind != confirmRewind {
-		body := make([]string, 0, len(c.lines))
+		body := make([]string, 0, len(c.lines)+len(c.files))
 		for _, line := range c.lines {
 			body = append(body, m.screen.fit(line, width))
+		}
+		for _, file := range c.files {
+			body = append(body, m.screen.fitPath(file.path, width-m.screen.cells(file.tail))+file.tail)
+			if file.warning != "" {
+				body = append(body, m.screen.wrap(file.warning, width)...)
+			}
 		}
 		return body
 	}
@@ -167,7 +188,7 @@ func (m *model) confirmed(c confirmation) tea.Cmd {
 		params := rpc.ThreadCompactStartParams{ThreadID: m.thread.id}
 		return m.call("compact", "thread/compact/start", params, nil, "")
 	case confirmUndoFiles:
-		return m.executeUndoFiles(c.id)
+		return m.executeUndoFiles(c.threadID, c.id)
 	}
 	return nil
 }

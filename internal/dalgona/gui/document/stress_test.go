@@ -3,8 +3,11 @@ package document
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/gosuda/marksani"
 )
 
 const (
@@ -139,7 +142,7 @@ func checkStressFixture(t *testing.T, f stressFixture) {
 
 func TestStressHundredThousandLineCodeBlock(t *testing.T) {
 	checkStressFixture(t, stressFixture{
-		doc:    workerParsed(t, "code", codeLines(100_000)),
+		doc:    stressCodeBlock(t, 100_000),
 		rows:   100_000,
 		cached: 65_536,
 		texts:  map[int]string{0: "line 0\n", 50_002: "line 50002\n", 99_999: "line 99999\n"},
@@ -147,18 +150,55 @@ func TestStressHundredThousandLineCodeBlock(t *testing.T) {
 	})
 }
 
-func stressTable(rows int) string {
-	var b strings.Builder
-	b.WriteString("| n | v |\n|---|---|\n")
-	for i := range rows {
-		fmt.Fprintf(&b, "| %d | v%d |\n", i, i)
+func stressReplica(t *testing.T, item, source string, top marksani.Block) *Document {
+	t.Helper()
+	rep := Replica{Generation: item, DialectRevision: marksani.DialectRevision, Revision: 1, Through: len(source), Final: true, Sealed: []marksani.Block{top}}
+	d, _, err := NewReplica(Header{Identity: committed(t, item), Format: FormatReplica}, nil, rep)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return b.String()
+	d.source = source
+	return d
+}
+
+func stressCodeBlock(t *testing.T, count int) *Document {
+	t.Helper()
+	source := codeLines(count)
+	content := marksani.Span{Start: len("```go\n"), End: len(source) - len("```\n")}
+	top := marksani.Block{ID: "code#0", Kind: marksani.CodeBlock, Span: marksani.Span{Start: 0, End: len(source)}, Language: "go", Runs: []marksani.Run{{Kind: marksani.Text, Span: content, Text: source[content.Start:content.End]}}}
+	return stressReplica(t, "code", source, top)
+}
+
+func stressTableDoc(t *testing.T, rows int) *Document {
+	t.Helper()
+	var b strings.Builder
+	cell := func(text string) marksani.Block {
+		start := b.Len()
+		b.WriteString(text)
+		span := marksani.Span{Start: start, End: b.Len()}
+		return marksani.Block{Kind: marksani.TableCell, Span: span, Runs: []marksani.Run{{Kind: marksani.Text, Span: span, Text: text}}}
+	}
+	rowOf := func(kind marksani.BlockKind, first, second string) marksani.Block {
+		start := b.Len()
+		b.WriteString("| ")
+		c1 := cell(first)
+		b.WriteString(" | ")
+		c2 := cell(second)
+		b.WriteString(" |\n")
+		return marksani.Block{Kind: kind, Span: marksani.Span{Start: start, End: b.Len()}, Children: []marksani.Block{c1, c2}}
+	}
+	children := []marksani.Block{rowOf(marksani.TableHeader, "n", "v")}
+	b.WriteString("|---|---|\n")
+	for i := range rows {
+		children = append(children, rowOf(marksani.TableRow, strconv.Itoa(i), "v"+strconv.Itoa(i)))
+	}
+	top := marksani.Block{ID: "table#0", Kind: marksani.Table, Span: marksani.Span{Start: 0, End: b.Len()}, Children: children}
+	return stressReplica(t, "table", b.String(), top)
 }
 
 func TestStressTwentyThousandRowTable(t *testing.T) {
 	checkStressFixture(t, stressFixture{
-		doc:    workerParsed(t, "table", stressTable(20_000)),
+		doc:    stressTableDoc(t, 20_000),
 		rows:   20_001,
 		cached: 20_001,
 		texts:  map[int]string{0: "n\tv\n", 1: "0\tv0\n", 10_001: "10000\tv10000\n", 20_000: "19999\tv19999"},
@@ -256,7 +296,7 @@ func TestStressTenThousandMessages(t *testing.T) {
 
 	older := make([]Ref, 100)
 	for i := range older {
-		older[i] = Ref{Header: Header{Identity: committed(t, fmt.Sprintf("older-%03d", i)), Format: FormatMarkdown}, Revision: 1, Length: stressMessageBytes}
+		older[i] = Ref{Header: Header{Identity: committed(t, fmt.Sprintf("older-%03d", i)), Format: FormatReplica}, Revision: 1, Length: stressMessageBytes}
 	}
 	if err := scope.Prepend(older...); err != nil {
 		t.Fatal(err)
@@ -289,18 +329,11 @@ func stressScope(t *testing.T) *Scope {
 func checkStressPageIn(t *testing.T, scope *Scope, pinned map[Identity]bool) {
 	t.Helper()
 	entry := 100
-	pager := &pages{sources: map[Identity]string{committed(t, stressItem(0)): stressMessage(0)}, size: PageBytes}
-	doc, err := scope.Load(t.Context(), entry, pager)
-	if err != nil {
+	identity := committed(t, stressItem(0))
+	if _, err := scope.Put(markdown(t, stressItem(0), stressMessage(0))); err != nil {
 		t.Fatal(err)
 	}
-	if doc.Source() != stressMessage(0) || pager.reads != 1 {
-		t.Fatalf("paged message has %d bytes after %d reads, want the original %d bytes after one read", len(doc.Source()), pager.reads, stressMessageBytes)
-	}
-	if _, err := scope.Put(doc); err != nil {
-		t.Fatal(err)
-	}
-	scope.Evict(ResidentSourceBudget, func(id Identity) bool { return pinned[id] || id == doc.Identity() })
+	scope.Evict(ResidentSourceBudget, func(id Identity) bool { return pinned[id] || id == identity })
 	checkStressResident(t, scope, stressLoaded)
 	if _, ok := scope.Loaded(entry); !ok {
 		t.Fatal("the paged message was evicted while pinned")

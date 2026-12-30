@@ -14,6 +14,8 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 )
 
+var digitKeys = []key.Name{"1", "2", "3", "4", "5", "6", "7", "8", "9"}
+
 type askControl struct {
 	tag    event.Tag
 	row    int
@@ -201,6 +203,9 @@ func (d *Dock) askKeys(gtx layout.Context, env shell.Env, f frame) bool {
 		key.Filter{Focus: tag, Name: key.NameTab, Optional: key.ModShift},
 		key.Filter{Focus: tag, Name: key.NameEscape},
 	}
+	for _, name := range digitKeys {
+		filters = append(filters, key.Filter{Focus: tag, Name: name})
+	}
 	for _, name := range scrollKeys {
 		filters = append(filters, key.Filter{Focus: tag, Name: name})
 	}
@@ -233,25 +238,44 @@ func (d *Dock) askKey(env shell.Env, f frame, k key.Event, gtx layout.Context) {
 		c.advance(env)
 		return
 	}
-	if !c.arrowOption(gtx, k.Name) {
+	if !c.arrowOption(gtx, k.Name) && !c.digitOption(gtx, k.Name) {
 		d.scroll(gtx, k.Name)
 	}
 }
 
-func (c *card) arrowOption(gtx layout.Context, name key.Name) bool {
+func (c *card) choosing() *answer {
 	s := c.ask
 	if s.confirming || s.page == len(c.answers) || c.locked != "" {
-		return false
+		return nil
 	}
+	return &c.answers[s.page]
+}
+
+func (c *card) arrowOption(gtx layout.Context, name key.Name) bool {
 	if name != key.NameDownArrow && name != key.NameUpArrow {
 		return false
 	}
-	a := &c.answers[s.page]
-	if len(a.picks) == 0 {
+	a := c.choosing()
+	if a == nil || len(a.picks) == 0 {
 		return false
 	}
-	s.target = a.movePreview(gtx, name)
-	s.preview.Position = layout.Position{}
+	c.ask.target = a.movePreview(gtx, name)
+	c.ask.preview.Position = layout.Position{}
+	return true
+}
+
+func (c *card) digitOption(gtx layout.Context, name key.Name) bool {
+	at := slices.Index(digitKeys, name)
+	if at < 0 {
+		return false
+	}
+	a := c.choosing()
+	if a == nil || at >= len(a.picks) || gtx.Focused(a.picks[at].Tag()) {
+		return true
+	}
+	a.previewIndex = at
+	c.ask.target = a.picks[at].Tag()
+	c.ask.preview.Position = layout.Position{}
 	return true
 }
 

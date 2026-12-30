@@ -1,4 +1,9 @@
-import { type ShellRun, shellOutput, shellText } from "../attachments";
+import {
+	type Attachments,
+	type ShellRun,
+	shellOutput,
+	shellText,
+} from "../attachments";
 import { threadTitle } from "../labels";
 import {
 	type AttentionKind,
@@ -17,6 +22,7 @@ import type {
 	ThreadSummary,
 	TranscriptItem,
 	TranscriptState,
+	TurnStatus,
 } from "../types";
 import { parseCommandExecResponse } from "../validation";
 import { errorMessage, type RpcPort } from "./connection.svelte";
@@ -24,6 +30,139 @@ import { errorMessage, type RpcPort } from "./connection.svelte";
 const MAX_NOTICES = 5;
 const SHELL_TIMEOUT_MS = 120000;
 const SHELL_OUTPUT_BYTES = 65536;
+
+export interface SendDraft {
+	readonly threadId: string;
+	readonly text: string;
+	readonly attachments: Attachments;
+	readonly model: string;
+}
+
+export interface SteerDraft {
+	readonly threadId: string;
+	readonly turnId: string;
+	readonly text: string;
+	readonly attachments: Attachments;
+}
+
+export interface SeenTurn {
+	readonly id: string;
+	readonly status: TurnStatus;
+}
+
+export type SeenTurns = Readonly<Record<string, SeenTurn>>;
+
+export type OutboxState = "waiting" | "sending" | "refused" | "unknown";
+
+export type OutboxKind = "turn" | "steer";
+
+export interface OutboxEntry {
+	readonly operationId: string;
+	readonly operationIdSent?: boolean;
+	readonly threadId: string;
+	readonly kind: OutboxKind;
+	readonly expectedTurnId: string | null;
+	readonly text: string;
+	readonly attachments: Attachments;
+	readonly model: string;
+	readonly frozenModel?: string;
+	readonly state: OutboxState;
+	readonly released: boolean;
+	readonly held: boolean;
+}
+
+export const FOLLOWUP_LIMIT = 32;
+
+export function terminalTurnKey(threadId: string, turnId: string): string {
+	return `${threadId}:${turnId}`;
+}
+
+export function heldEntries(
+	outbox: readonly OutboxEntry[],
+	threadId: string,
+): readonly OutboxEntry[] {
+	return outbox.filter(
+		(entry) =>
+			entry.threadId === threadId &&
+			entry.state === "waiting" &&
+			!entry.released,
+	);
+}
+
+export function nextReadyEntry(
+	outbox: readonly OutboxEntry[],
+): OutboxEntry | undefined {
+	return outbox.find((entry) => entry.state === "waiting" && entry.released);
+}
+
+export function withEntryPatch(
+	outbox: readonly OutboxEntry[],
+	operationId: string,
+	patch: Partial<OutboxEntry>,
+): readonly OutboxEntry[] {
+	return outbox.map((entry) =>
+		entry.operationId === operationId ? { ...entry, ...patch } : entry,
+	);
+}
+
+export function withoutEntry(
+	outbox: readonly OutboxEntry[],
+	operationId: string,
+): readonly OutboxEntry[] {
+	return outbox.filter((entry) => entry.operationId !== operationId);
+}
+
+export function insertSteerEntry(
+	outbox: readonly OutboxEntry[],
+	entry: OutboxEntry,
+): readonly OutboxEntry[] {
+	const index = outbox.findIndex(
+		(existing) =>
+			existing.threadId === entry.threadId && existing.state === "waiting",
+	);
+	if (index === -1) return [...outbox, entry];
+	return [...outbox.slice(0, index), entry, ...outbox.slice(index)];
+}
+
+export function releaseOldestHeld(
+	outbox: readonly OutboxEntry[],
+	threadId: string,
+): readonly OutboxEntry[] {
+	const first = heldEntries(outbox, threadId)[0];
+	return first === undefined
+		? outbox
+		: withEntryPatch(outbox, first.operationId, { released: true });
+}
+
+export function runOnce(run: () => void): () => void {
+	let consumed = false;
+	return () => {
+		if (consumed) return;
+		consumed = true;
+		run();
+	};
+}
+
+export function recordSeenTurn(
+	seenTurns: SeenTurns,
+	threadId: string,
+	turn: SeenTurn,
+): SeenTurns {
+	const known = seenTurns[threadId];
+	if (known?.id === turn.id && known.status !== "inProgress") return seenTurns;
+	return { ...seenTurns, [threadId]: { id: turn.id, status: turn.status } };
+}
+
+export function recordRepliedTurn(
+	seenTurns: SeenTurns,
+	threadId: string,
+	seenAtRequest: SeenTurn | undefined,
+	turn: SeenTurn | undefined,
+): SeenTurns {
+	return turn === undefined || seenTurns[threadId] !== seenAtRequest
+		? seenTurns
+		: recordSeenTurn(seenTurns, threadId, turn);
+}
 
 export type Effect<K extends AppNotification["type"]> = (
 	notification: Extract<AppNotification, { readonly type: K }>,
@@ -62,8 +201,16 @@ export const reducerKinds = [
 
 export type ReducerKind = (typeof reducerKinds)[number];
 
+export const documentKinds = [
+	"documentPatch",
+	"documentSnapshot",
+	"documentFragment",
+] as const;
+
+export type DocumentKind = (typeof documentKinds)[number];
+
 export const _everyNotificationListed: [
-	Exclude<AppNotification["type"], EffectKind | ReducerKind>,
+	Exclude<AppNotification["type"], EffectKind | ReducerKind | DocumentKind>,
 ] extends [never]
 	? true
 	: never = true;

@@ -105,6 +105,7 @@ func runExec(t *testing.T, command string) execRun {
 }
 
 func TestServeExecStreamsOutputDeltaBeforeCompletion(t *testing.T) {
+	parallelRig(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("the gate command needs a POSIX shell")
 	}

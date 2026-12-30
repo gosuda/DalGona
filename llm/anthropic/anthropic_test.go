@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/jsontext"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,12 +22,15 @@ import (
 )
 
 type streamSummary struct {
-	text      string
-	reasoning string
-	calls     []model.ToolCall
-	usage     model.Usage
-	stop      string
-	failure   *model.Error
+	text        string
+	reasoning   string
+	calls       []model.ToolCall
+	usage       model.Usage
+	usageAtDone model.Usage
+	callsAtDone int
+	doneCount   int
+	stop        string
+	failure     *model.Error
 }
 
 func TestStreamFixture(t *testing.T) {
@@ -203,6 +207,361 @@ func TestInvalidToolArgumentsFailTheStream(t *testing.T) {
 	}
 }
 
+const (
+	terminatorText = `data: {"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":1}}}
+
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}
+
+data: {"type":"content_block_stop","index":0}
+
+`
+	terminatorDelta = `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}` + "\n\n"
+	terminatorStop  = "event: message_stop\n" + `data: {"type":"message_stop"}` + "\n\n"
+)
+
+func TestAnthropicTerminatorReleasesOpenResponse(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	defer close(release)
+	cancelled := make(chan struct{})
+	server := newStreamServer(t, heldAnthropicResponse(t, release, cancelled))
+	provider := New(Config{BaseURL: server.URL, APIKey: testKey, Retry: fastRetry()})
+	ctx := t.Context()
+	finished := make(chan struct{})
+	var summary streamSummary
+	var err error
+	go func() {
+		defer close(finished)
+		summary, err = readAnthropicStream(ctx, provider, model.Request{Model: "claude-test"})
+	}()
+
+	timeout := time.After(3 * time.Second)
+	select {
+	case <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertAnthropicCompletion(t, summary)
+	case <-timeout:
+		t.Fatal("stream did not close after message_stop with the response held open")
+	}
+	select {
+	case <-cancelled:
+	case <-timeout:
+		t.Fatal("stream finished without cancelling the held request")
+	}
+}
+
+func heldAnthropicResponse(t *testing.T, release <-chan struct{}, cancelled chan<- struct{}) http.HandlerFunc {
+	t.Helper()
+	var requests atomic.Int32
+	return func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) != 1 {
+			t.Error("retried a completed Anthropic stream")
+			http.Error(w, "unexpected retry", http.StatusBadRequest)
+			return
+		}
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error(err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		if _, err := io.WriteString(w, terminatorText+terminatorDelta+terminatorStop); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Error(err)
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			close(cancelled)
+		case <-release:
+		}
+	}
+}
+
+func assertAnthropicCompletion(t *testing.T, summary streamSummary) {
+	t.Helper()
+	want := model.Usage{Input: 5, Output: 7}
+	if summary.failure != nil || summary.text != "ok" || summary.doneCount != 1 || summary.stop != "stop" {
+		t.Fatalf("expected text and one successful completion, got %+v", summary)
+	}
+	if summary.usageAtDone != want || summary.usage != want {
+		t.Fatalf("usage at Done = %+v, final = %+v, want %+v", summary.usageAtDone, summary.usage, want)
+	}
+}
+
+func TestAnthropicTerminatorIgnoresTrailingJunk(t *testing.T) {
+	t.Parallel()
+	server := newStreamServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, terminatorText+terminatorDelta+terminatorStop+"data: not-json\n\n")
+	})
+	provider := New(Config{BaseURL: server.URL, APIKey: testKey, Retry: fastRetry()})
+	assertAnthropicCompletion(t, collectStream(t, provider, model.Request{Model: "claude-test"}))
+}
+
+func TestAnthropicTerminatorRejectsIncompleteStreamsWithoutDone(t *testing.T) {
+	t.Parallel()
+	const unfinished = `data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"read","input":{}}}` + "\n\n" +
+		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":7}}` + "\n\n"
+	for _, tc := range []struct {
+		name string
+		tail string
+	}{
+		{"missing stop delta", terminatorStop},
+		{"unfinished tool", unfinished + terminatorStop},
+		{"EOF without message_stop", terminatorDelta},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := newStreamServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, terminatorText+tc.tail)
+			})
+			provider := New(Config{BaseURL: server.URL, APIKey: testKey, Retry: fastRetry()})
+			summary := collectStream(t, provider, model.Request{Model: "claude-test"})
+			if summary.text != "ok" || summary.failure == nil || summary.failure.Err == nil {
+				t.Fatalf("expected a stream error after text, got %+v", summary)
+			}
+			if summary.doneCount != 0 || len(summary.calls) != 0 {
+				t.Fatalf("incomplete stream emitted a completion or tool call: %+v", summary)
+			}
+		})
+	}
+}
+
+func TestAnthropicOpenBlockSequences(t *testing.T) {
+	t.Parallel()
+	const start = `event: message_start
+data: {"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":1}}}
+
+`
+	const toolStart = `event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-1","name":"read","input":{}}}
+
+`
+	const toolDelta = `event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"a\"}"}}
+
+`
+	const toolStartAtNewIndex = `event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call-2","name":"read","input":{}}}
+
+`
+	const toolStop = `event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+`
+	const unstartedStop = `event: content_block_stop
+data: {"type":"content_block_stop","index":4}
+
+`
+	const thinkingStart = `event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+`
+	const thinkingDelta = `event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"step"}}
+
+`
+	const thinkingStartAtNewIndex = `event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"thinking","thinking":"","signature":""}}
+
+`
+	const toolUseDelta = `event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}
+
+`
+	const endTurnDelta = `event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":3}}
+
+`
+	cases := []struct {
+		name    string
+		body    string
+		wantErr string
+	}{
+		{"same index started twice", start + toolStart + toolDelta + toolStart + toolStop + toolUseDelta + terminatorStop, "open tool_use block at index 0"},
+		{"new index while tool open", start + toolStart + toolDelta + toolStartAtNewIndex + toolUseDelta + terminatorStop, "unfinished tool call"},
+		{"stop for unstarted index", start + unstartedStop + endTurnDelta + terminatorStop, ""},
+		{"message end with open tool", start + toolStart + toolDelta + toolUseDelta + terminatorStop, "unfinished tool call"},
+		{"open thinking replaced", start + thinkingStart + thinkingDelta + thinkingStartAtNewIndex + endTurnDelta + terminatorStop, "open thinking block"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			assertOpenBlockSequence(t, collectAnthropicBody(t, tc.body), tc.wantErr)
+		})
+	}
+}
+
+type anthropicBlock struct{ kind, body string }
+
+func TestAnthropicBlockStartRejectsOpenIndex(t *testing.T) {
+	t.Parallel()
+	blocks := []anthropicBlock{
+		{"text", `{"type":"text","text":""}`},
+		{"thinking", `{"type":"thinking","thinking":"","signature":""}`},
+		{"redacted_thinking", `{"type":"redacted_thinking","data":"enc"}`},
+		{"tool_use", `{"type":"tool_use","id":"call-1","name":"read","input":{}}`},
+		{"fallback", `{"type":"fallback","from":{"model":"a"},"to":{"model":"b"}}`},
+	}
+	for _, first := range blocks {
+		for _, second := range blocks {
+			t.Run(first.kind+" then "+second.kind, func(t *testing.T) {
+				t.Parallel()
+				assertBlockIndexReuse(t, first, second)
+			})
+		}
+	}
+}
+
+func assertBlockIndexReuse(t *testing.T, first, second anthropicBlock) {
+	t.Helper()
+	const text = `data: {"type":"content_block_delta","index":9,"delta":{"type":"text_delta","text":"index reuse"}}` + "\n\n"
+	open := text + blockStartFrame(0, first.body)
+	tail := blockStartFrame(0, second.body) + blockStopFrame(0) + terminatorDelta + terminatorStop
+	rejected := collectAnthropicBody(t, open+tail)
+	assertOpenBlockError(t, rejected, "open "+first.kind+" block at index 0")
+	if rejected.text != "index reuse" {
+		t.Fatalf("text = %q, want one attempt", rejected.text)
+	}
+	accepted := collectAnthropicBody(t, open+blockStopFrame(0)+tail)
+	wantCalls := strings.Count(first.body+second.body, `"tool_use"`)
+	if accepted.failure != nil || accepted.doneCount != 1 || len(accepted.calls) != wantCalls {
+		t.Fatalf("closed index reuse = %+v, want one completion and %d calls", accepted, wantCalls)
+	}
+}
+
+func blockStartFrame(index int, block string) string {
+	return fmt.Sprintf(`data: {"type":"content_block_start","index":%d,"content_block":%s}`, index, block) + "\n\n"
+}
+
+func blockStopFrame(index int) string {
+	return fmt.Sprintf(`data: {"type":"content_block_stop","index":%d}`, index) + "\n\n"
+}
+
+func TestAnthropicTerminatorSettlesCompletedCalls(t *testing.T) {
+	t.Parallel()
+	completed := terminatorText + blockStartFrame(1, `{"type":"tool_use","id":"call-1","name":"read","input":{}}`) + blockStopFrame(1)
+	opened := completed + blockStartFrame(2, `{"type":"tool_use","id":"call-2","name":"read","input":{}}`)
+	t.Run("accepted", func(t *testing.T) {
+		got := collectAnthropicBody(t, opened+blockStopFrame(2)+terminatorDelta+terminatorStop)
+		assertAnthropicCompletion(t, got)
+		if got.callsAtDone != 2 || got.calls[0].ID != "call-1" || got.calls[1].ID != "call-2" {
+			t.Fatalf("calls before Done = %d in %+v, want call-1 then call-2", got.callsAtDone, got.calls)
+		}
+	})
+	for _, tc := range []struct{ name, body string }{
+		{"EOF before terminator", completed + terminatorDelta},
+		{"later tool left open", opened + terminatorDelta + terminatorStop},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := collectAnthropicBody(t, tc.body)
+			if got.failure == nil || got.doneCount != 0 || got.text != "ok" {
+				t.Fatalf("got %+v; want one attempt that fails without completion", got)
+			}
+		})
+	}
+}
+
+func collectAnthropicBody(t *testing.T, body string) streamSummary {
+	t.Helper()
+	server := newStreamServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, body)
+	})
+	provider := New(Config{BaseURL: server.URL, APIKey: testKey, Retry: fastRetry()})
+	return collectStream(t, provider, model.Request{Model: "claude-test"})
+}
+
+func assertOpenBlockSequence(t *testing.T, summary streamSummary, wantErr string) {
+	t.Helper()
+	if len(summary.calls) != 0 {
+		t.Fatalf("open block sequence emitted a tool call: %+v", summary)
+	}
+	if wantErr != "" {
+		assertOpenBlockError(t, summary, wantErr)
+		return
+	}
+	assertQuietBlockStop(t, summary)
+}
+
+func assertQuietBlockStop(t *testing.T, summary streamSummary) {
+	t.Helper()
+	if summary.failure != nil || summary.doneCount != 1 || summary.stop != "stop" || len(summary.calls) != 0 {
+		t.Fatalf("expected a quiet block stop with one stop completion, got %+v", summary)
+	}
+}
+
+func assertOpenBlockError(t *testing.T, summary streamSummary, wantErr string) {
+	t.Helper()
+	if summary.failure == nil || summary.failure.Err == nil || !strings.Contains(summary.failure.Err.Error(), wantErr) {
+		t.Fatalf("expected an error containing %q, got %+v", wantErr, summary.failure)
+	}
+	if summary.doneCount != 0 || len(summary.calls) != 0 {
+		t.Fatalf("open block emitted a completion or tool call: %+v", summary)
+	}
+}
+
+func TestAnthropicTerminatorToolInputRequiresStart(t *testing.T) {
+	t.Parallel()
+	const start = `event: message_start
+data: {"type":"message_start","message":{"usage":{"input_tokens":1,"output_tokens":1}}}
+
+`
+	const tool = `event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"call-1","name":"read","input":{}}}
+
+`
+	const delta = `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{}"}}`
+	const tail = "event: content_block_delta\ndata: " + delta + "\n\n" + `event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":3}}
+
+` + terminatorStop
+	collect := func(t *testing.T, body string) streamSummary {
+		t.Helper()
+		server := newStreamServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, body)
+		})
+		provider := New(Config{BaseURL: server.URL, APIKey: testKey, Retry: fastRetry()})
+		return collectStream(t, provider, model.Request{Model: "claude-test"})
+	}
+
+	t.Run("orphan input delta", func(t *testing.T) {
+		got := collect(t, start+tail)
+		if got.failure == nil || got.failure.Err == nil || string(got.failure.Body) != delta {
+			t.Fatalf("expected a block error carrying the orphan delta, got %+v", got.failure)
+		}
+		if len(got.calls) != 0 || got.doneCount != 0 {
+			t.Fatalf("orphan input emitted a tool call or Done: %+v", got)
+		}
+	})
+	t.Run("started tool", func(t *testing.T) {
+		assertStartedToolCompletion(t, collect(t, start+tool+tail))
+	})
+}
+
+func assertStartedToolCompletion(t *testing.T, got streamSummary) {
+	t.Helper()
+	if got.failure != nil || got.doneCount != 1 || got.stop != "toolUse" || len(got.calls) != 1 {
+		t.Fatalf("expected one tool call and one toolUse completion, got %+v", got)
+	}
+	call := got.calls[0]
+	if call.ID != "call-1" || call.Name != "read" {
+		t.Fatalf("unexpected tool identity: %+v", call)
+	}
+	sameJSON(t, call.Args, `{}`)
+}
+
 type retryScenario struct {
 	name         string
 	handler      func() http.HandlerFunc
@@ -318,9 +677,17 @@ func successFixture() []byte {
 
 func collectStream(t *testing.T, provider *Provider, request model.Request) streamSummary {
 	t.Helper()
-	stream, err := provider.Stream(t.Context(), request)
+	summary, err := readAnthropicStream(t.Context(), provider, request)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return summary
+}
+
+func readAnthropicStream(ctx context.Context, provider *Provider, request model.Request) (streamSummary, error) {
+	stream, err := provider.Stream(ctx, request)
+	if err != nil {
+		return streamSummary{}, err
 	}
 	var summary streamSummary
 	for event := range stream.Events() {
@@ -334,12 +701,15 @@ func collectStream(t *testing.T, provider *Provider, request model.Request) stre
 		case model.Usage:
 			summary.usage = value
 		case model.Done:
+			summary.doneCount++
+			summary.usageAtDone = summary.usage
+			summary.callsAtDone = len(summary.calls)
 			summary.stop = value.StopReason
 		case model.Error:
 			summary.failure = &value
 		}
 	}
-	return summary
+	return summary, nil
 }
 
 type requestContent struct {

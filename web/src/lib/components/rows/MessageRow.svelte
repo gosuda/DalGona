@@ -1,14 +1,55 @@
 <script lang="ts">
 import { onDestroy } from "svelte";
+import DocumentView from "#lib/components/DocumentView.svelte";
 import KeywordText from "#lib/components/KeywordText.svelte";
-import Markdown from "#lib/components/Markdown.svelte";
 import type { RowProps } from "#lib/components/rows/types.ts";
+import type { DocSpan } from "#lib/types.ts";
 
-let { item, running, onFork, onRewind }: RowProps = $props();
+let {
+	item,
+	running,
+	threadId,
+	document,
+	onReadFigure,
+	onCopySpanSource,
+	onFork,
+	onRewind,
+}: RowProps = $props();
 let copied = $state(false);
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
 onDestroy(() => clearTimeout(copyTimer));
+
+function copySpan(span: DocSpan): Promise<string> {
+	if (onCopySpanSource === undefined || !threadId) {
+		return Promise.reject(new Error("document source unavailable"));
+	}
+	return onCopySpanSource(threadId, item.id, span);
+}
+
+async function copyAgentMessage(): Promise<void> {
+	if (
+		document !== undefined &&
+		document !== null &&
+		onCopySpanSource !== undefined &&
+		threadId
+	) {
+		const through = Number(document.through);
+		if (Number.isSafeInteger(through)) {
+			try {
+				const text = await onCopySpanSource(threadId, item.id, {
+					start: 0,
+					end: through,
+				});
+				await copyMessage(text);
+			} catch {
+				copied = false;
+			}
+			return;
+		}
+	}
+	await copyMessage(item.kind === "agentMessage" ? item.text : "");
+}
 
 async function copyMessage(text: string): Promise<void> {
 	const write = navigator.clipboard?.writeText;
@@ -69,7 +110,7 @@ async function copyMessage(text: string): Promise<void> {
 				<button
 					type="button"
 					class="quiet"
-					onclick={() => void copyMessage(item.text)}
+					onclick={() => void copyAgentMessage()}
 				>{copied ? "Copied" : "Copy"}</button>
 				{#if onFork !== undefined && item.turnId !== undefined}
 					{@const turnId = item.turnId}
@@ -82,7 +123,14 @@ async function copyMessage(text: string): Promise<void> {
 			</div>
 		</header>
 		<div class="prose">
-			<Markdown text={item.text} streaming={!item.complete && running} />
+			<DocumentView
+				threadId={threadId ?? ""}
+				itemId={item.id}
+				document={document ?? null}
+				fallbackText={item.text}
+				{onReadFigure}
+				onCopySpan={onCopySpanSource === undefined ? undefined : copySpan}
+			/>
 		</div>
 	</article>
 {/if}

@@ -41,6 +41,7 @@ func openApprovalInTwoWindows(t *testing.T, r *rig) (first, second *wireClient, 
 }
 
 func TestApprovalResolutionReachesOtherWindow(t *testing.T) {
+	parallelRig(t)
 	cases := []struct {
 		name, answer, resolution string
 	}{
@@ -69,6 +70,7 @@ func TestApprovalResolutionReachesOtherWindow(t *testing.T) {
 }
 
 func TestApprovalInterruptResolutionReachesOtherWindow(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	r.llm.push(llmReply{body: sseCall("call-exec", "exec", `{"command":"echo hi"}`)})
 	first, second, threadID := openApprovalInTwoWindows(t, r)

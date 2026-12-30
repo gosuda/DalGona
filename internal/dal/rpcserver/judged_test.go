@@ -100,6 +100,7 @@ func newJudgedTracker(sink *judgedSink) *tracker {
 }
 
 func TestTrackerNotifiesToolJudged(t *testing.T) {
+	t.Parallel()
 	sink := &judgedSink{}
 	tr := newJudgedTracker(sink)
 	tr.apply(1, event.ToolJudged{
@@ -137,6 +138,7 @@ func TestTrackerNotifiesToolJudged(t *testing.T) {
 }
 
 func TestTrackerNotifiesCleanVerdict(t *testing.T) {
+	t.Parallel()
 	sink := &judgedSink{}
 	tr := newJudgedTracker(sink)
 	tr.apply(1, event.ToolJudged{
@@ -150,6 +152,7 @@ func TestTrackerNotifiesCleanVerdict(t *testing.T) {
 }
 
 func TestTrackerNotifiesTurnJudged(t *testing.T) {
+	t.Parallel()
 	sink := &judgedSink{}
 	tr := newJudgedTracker(sink)
 	tr.apply(1, event.TurnJudged{
@@ -178,6 +181,7 @@ func judgedMembers(t *testing.T, sink *judgedSink) map[string]any {
 }
 
 func TestTrackerNotifiesFallbackAttribution(t *testing.T) {
+	t.Parallel()
 	const cause = "judge-primary: decisions: http 429: rate limited"
 	t.Run("tool judgment with partitioned attribution", func(t *testing.T) {
 		sink := &judgedSink{}
@@ -228,6 +232,7 @@ func TestTrackerNotifiesFallbackAttribution(t *testing.T) {
 }
 
 func TestJournalReplayCarriesAttributionToTheWire(t *testing.T) {
+	t.Parallel()
 	const cause = "judge-primary: decisions: http 402: payment required"
 	original := event.ToolJudged{
 		CallID: "call_7", TurnID: "turn-3", By: "judge:mixed", Fallback: cause, Verdict: "clean",

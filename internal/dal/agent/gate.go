@@ -321,13 +321,14 @@ func awaitReply(ctx context.Context, replies <-chan Reply) verdict {
 	}
 }
 
-func (a *actor) offerApproval(prompt ApprovalPrompt, replies chan Reply) bool {
-	if a.closing {
+func (a *actor) offerApproval(prompt ApprovalPrompt, replies chan Reply, journaled bool) bool {
+	if a.closing || len(a.subs) == 0 {
 		return false
 	}
-	a.approvals[prompt.RequestID] = newPendingApproval(replies)
+	a.requestSeq++
+	a.approvals[prompt.RequestID] = newPendingApproval(prompt, a.t.id, a.requestSeq, replies, journaled)
 	a.publish(Update{Kind: UpdateApproval, Thread: a.t.id, Approval: prompt})
-	return len(a.subs) > 0
+	return true
 }
 
 func (t *Thread) forwardApproval(prompt ApprovalPrompt, replies chan Reply) (reached, linked bool) {
@@ -337,12 +338,15 @@ func (t *Thread) forwardApproval(prompt ApprovalPrompt, replies chan Reply) (rea
 	}
 	reached, err := ask(context.Background(), parent, func(a *actor) bool {
 		if prompt.Resolved {
-			delete(a.approvals, prompt.RequestID)
-			a.publish(Update{Kind: UpdateApproval, Thread: t.id, Approval: prompt})
+			if _, present := a.approvals[prompt.RequestID]; present {
+				delete(a.approvals, prompt.RequestID)
+				a.publish(Update{Kind: UpdateApproval, Thread: t.id, Approval: prompt})
+			}
 			return false
 		}
 		if len(a.subs) > 0 {
-			a.approvals[prompt.RequestID] = newPendingApproval(replies)
+			a.requestSeq++
+			a.approvals[prompt.RequestID] = newPendingApproval(prompt, t.id, a.requestSeq, replies, false)
 		}
 		a.publish(Update{Kind: UpdateApproval, Thread: t.id, Approval: prompt})
 		kept := len(a.subs) > 0

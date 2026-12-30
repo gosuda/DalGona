@@ -167,13 +167,20 @@ func (m *model) approvalConsequences(lines []string, facts approvalFacts) []stri
 }
 
 func questionTimeout(questions []rpc.ToolRequestUserInputQuestion) string {
+	recommended := 0
 	for _, question := range questions {
 		d := question.Default
 		if d != nil && (len(d.Picks) > 0 || d.Text != "") {
-			return "Recommendations apply at timeout. Others get no answer."
+			recommended++
 		}
 	}
-	return "No answer at timeout."
+	switch recommended {
+	case 0:
+		return "No choice is made at timeout"
+	case len(questions):
+		return "Recommendations apply at timeout"
+	}
+	return "Only recommendations apply at timeout"
 }
 
 func (m *model) questionReviewLines(current approval) []string {

@@ -1,11 +1,32 @@
 package tui
 
 import (
+	"encoding/json/jsontext"
 	"strings"
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 )
+
+func agentStarted() notificationMsg {
+	return newNotification("item/started", []byte(`{"threadId":"t1","turnId":"turn-1","startedAtMs":1,"item":{"type":"agentMessage","id":"a1","text":""}}`))
+}
+
+func agentDelta(delta string) notificationMsg {
+	quoted, err := jsontext.AppendQuote(nil, delta)
+	if err != nil {
+		panic(err)
+	}
+	return newNotification("item/agentMessage/delta", []byte(`{"threadId":"t1","turnId":"turn-1","itemId":"a1","delta":`+string(quoted)+`}`))
+}
+
+func agentCompleted(id, text string) notificationMsg {
+	quoted, err := jsontext.AppendQuote(nil, text)
+	if err != nil {
+		panic(err)
+	}
+	return newNotification("item/completed", []byte(`{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"agentMessage","id":"`+id+`","text":`+string(quoted)+`}}`))
+}
 
 func TestRecoveredAnswerNeverPrintsOnlyTheObservedSuffix(t *testing.T) {
 	t.Parallel()
@@ -20,6 +41,7 @@ func TestRecoveredAnswerNeverPrintsOnlyTheObservedSuffix(t *testing.T) {
 		m, _ = drive(t, m, agentStarted())
 		m, _ = drive(t, m, agentDelta(answer[cut:]))
 		m, _ = drive(t, m, agentCompleted("a1", answer))
+		m, _ = drive(t, m, docSnapshotNotification(t, "t1", "a1", answer))
 		var rows []string
 		for _, row := range m.out.entries {
 			if strings.HasPrefix(row.key, "block:") {

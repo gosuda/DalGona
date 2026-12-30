@@ -100,7 +100,7 @@ func (r *reviewer) hasPendingReads() bool {
 
 func (t *Transcript) ReviewBusy() bool {
 	r := t.review
-	if t.pendingCopy != nil || r.busy() || (r != nil && r.spill != nil) {
+	if t.pendingCopy != nil || t.pendingSelectionCopy != nil || r.busy() || (r != nil && r.spill != nil) {
 		return true
 	}
 	return r.active() && (r.mount != nil || r.find.Composing() || r.hasPendingReads())
@@ -259,6 +259,9 @@ func (r *reviewer) shut(gtx layout.Context) {
 	r.cancelJobs()
 	if pending := r.t.pendingCopy; pending != nil && (pending.pane == r.pane || pending.pane == r.spill) {
 		r.t.pendingCopy = nil
+	}
+	if pending := r.t.pendingSelectionCopy; pending != nil && (pending.pane == r.pane || pending.pane == r.spill) {
+		r.t.cancelSelectionCopy()
 	}
 	r.spill = nil
 	r.opened, r.refocus, r.awaitFocus, r.lastFocus, r.focusTries = false, true, false, nil, 0
@@ -612,7 +615,7 @@ func (r *reviewer) fieldRow(f *viewField) *row {
 		text, err := f.displayText(r.t.loader)
 		rw.sheet = sheet{format: f.format, source: text, projectionErr: err}
 	}
-	if f.format == document.FormatMarkdown && rw.sheet.source == "" {
+	if f.format == document.FormatReplica && rw.sheet.source == "" {
 		rw.sheet.format = document.FormatNotice
 	}
 	return rw
@@ -939,7 +942,7 @@ func (r *reviewer) copyKeys(gtx layout.Context) {
 }
 
 func (r *reviewer) running(name string) bool {
-	if name == "copy" && r.t.pendingCopy != nil {
+	if name == "copy" && (r.t.pendingCopy != nil || r.t.pendingSelectionCopy != nil) {
 		return true
 	}
 	r.mu.Lock()

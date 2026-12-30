@@ -32,38 +32,6 @@ type Diagnostic struct {
 	Message string
 }
 
-func markdownSizeDiagnostic(size int) Diagnostic {
-	return Diagnostic{
-		Span:    Span{Start: 0, End: size},
-		Limit:   LimitMarkdownBytes,
-		Message: messages.DocumentMarkdownSize(size, MaxMarkdownBytes),
-	}
-}
-
-func markdownLineDiagnostic(line Span) Diagnostic {
-	return Diagnostic{
-		Span:    line,
-		Limit:   LimitMarkdownLine,
-		Message: messages.DocumentMarkdownLine(line.Start, line.End-line.Start, MaxMarkdownLineBytes),
-	}
-}
-
-func nestingDiagnostic(at Span) Diagnostic {
-	return Diagnostic{
-		Span:    at,
-		Limit:   LimitNesting,
-		Message: messages.DocumentNesting(at.Start, MaxNesting),
-	}
-}
-
-func inlineNestingDiagnostic(at Span) Diagnostic {
-	return Diagnostic{
-		Span:    at,
-		Limit:   LimitNesting,
-		Message: messages.DocumentInlineNesting(at.Start, MaxNesting),
-	}
-}
-
 func rowDiagnostic(at Span) Diagnostic {
 	return Diagnostic{
 		Span:    at,

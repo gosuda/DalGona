@@ -39,6 +39,8 @@ type appMenu struct {
 	window image.Point
 	at     image.Point
 	open   bool
+
+	paletteFolded bool
 }
 
 func appLabel(entry int) string {
@@ -68,7 +70,7 @@ func (s *Shell) updateAppMenu(gtx layout.Context) {
 		s.menu.open = false
 		if s.apps.open {
 			s.apps.list.Position = layout.Position{}
-			s.focus.request(&s.apps.items[0])
+			s.focus.request(s.appMenuFirst())
 		}
 	}
 	for i := range s.apps.items {
@@ -83,6 +85,13 @@ func (s *Shell) updateAppMenu(gtx layout.Context) {
 			s.runApp(entry, originEntry(&s.apps.items[i], gtx.Now))
 		}
 	}
+}
+
+func (s *Shell) appMenuFirst() *widget.Clickable {
+	if s.apps.paletteFolded {
+		return &s.palette.trigger
+	}
+	return &s.apps.items[0]
 }
 
 func (s *Shell) runApp(entry int, activation overlayEntry) {
@@ -167,7 +176,10 @@ func (s *Shell) appMenuButton(gtx layout.Context, f frame) layout.Dimensions {
 	if !s.apps.open {
 		return s.dropdown(gtx, f, toggle, menu{})
 	}
-	items := make([]button, 0, len(s.apps.items))
+	items := make([]button, 0, len(s.apps.items)+1)
+	if s.apps.paletteFolded {
+		items = append(items, button{click: &s.palette.trigger, label: paletteButtonLabel, role: platform.RoleMenuItem})
+	}
 	for i := range s.apps.items {
 		entry := i
 		if entry == len(Commands)-1 {

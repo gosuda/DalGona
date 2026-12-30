@@ -13,8 +13,8 @@ func TestTurnReviewShowsOnlyAfterTheLastRowOfTheOpenTurn(t *testing.T) {
 		return []rpc.HistoryTurn{
 			frozenTurn("u1", rpc.StatusCompleted, d.header("a1", rpc.KindAgent, nil, fieldData{name: "text", data: "older reply"})),
 			frozenTurn("u2", rpc.StatusCompleted,
-				d.header("a1", rpc.KindAgent, nil, fieldData{name: "text", data: "latest first reply"}),
-				d.header("a2", rpc.KindAgent, nil, fieldData{name: "text", data: "latest last reply"})),
+				d.header("a2", rpc.KindAgent, nil, fieldData{name: "text", data: "latest first reply"}),
+				d.header("a3", rpc.KindAgent, nil, fieldData{name: "text", data: "latest last reply"})),
 		}
 	}
 	withTranscript(t, turns, func(t *testing.T, h *harness) {
@@ -31,7 +31,7 @@ func TestTurnReviewShowsOnlyAfterTheLastRowOfTheOpenTurn(t *testing.T) {
 		if shown := labelCount(h, "Latest turn verdict"); shown != 1 {
 			t.Fatalf("the open turn shows its review %d times, want 1", shown)
 		}
-		assertPaneOrder(t, h, []string{"u1/a1", "u2/a1", "u2/a2", "u2/" + itemReview})
+		assertPaneOrder(t, h, []string{"u1/a1", "u2/a2", "u2/a3", "u2/" + itemReview})
 	})
 }
 

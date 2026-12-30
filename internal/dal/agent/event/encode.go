@@ -77,6 +77,16 @@ func effortMembers(value TurnEffort) []member {
 	return optionalString(fields, "model", value.Model)
 }
 
+func endingMembers(value TurnEnding) []member {
+	fields := effortMembers(value.Pick)
+	if value.Unpicked {
+		fields = slices.DeleteFunc(fields, func(item member) bool { return item.name == "effort" })
+	}
+	fields = append(fields, field("ending_status", stringValue(value.Status)))
+	fields = optionalString(fields, "ending_error", value.Error)
+	return optionalString(fields, "ending_operation", value.Operation)
+}
+
 func turnEventMembers(e Event) ([]member, error) {
 	switch value := e.(type) {
 	case TurnStarted:
@@ -85,6 +95,8 @@ func turnEventMembers(e Event) ([]member, error) {
 		return optionalUint8Field(fields, "mail_hop", value.MailHop), nil
 	case TurnEffort:
 		return effortMembers(value), nil
+	case TurnEnding:
+		return endingMembers(value), nil
 	case TurnCompleted:
 		fields := []member{field("turn_id", stringValue(value.TurnID)), field("status", stringValue(value.Status))}
 		fields = timeField(optionalString(fields, "error", value.Error), "completed_at", value.CompletedAt)
@@ -301,7 +313,7 @@ func toolMembers(e Event) ([]member, error) {
 	case AssistantMessage:
 		return assistantMessageMembers(value), nil
 	case ToolStarted:
-		return toolStartedMembers(value), nil
+		return toolStartedMembers(value)
 	case ToolProcessBound:
 		return []member{
 			field("call_id", stringValue(value.CallID)),
@@ -375,7 +387,12 @@ func usageValue(e Usage) jsontext.Value {
 	)
 }
 
-func toolStartedMembers(e ToolStarted) []member {
+func toolStartedMembers(e ToolStarted) ([]member, error) {
+	for i, file := range e.Files {
+		if err := validateModePreImage(file); err != nil {
+			return nil, fmt.Errorf("files[%d]: %w", i, err)
+		}
+	}
 	fields := []member{
 		field("call_id", stringValue(e.CallID)), field("turn_id", stringValue(e.TurnID)),
 		field("tool", stringValue(e.Tool)), field("class", stringValue(e.Class)),
@@ -389,7 +406,10 @@ func toolStartedMembers(e ToolStarted) []member {
 	}
 	fields = optionalString(fields, "command", e.Command)
 	fields = optionalString(fields, "cwd", e.Cwd)
-	return timeField(fields, "started_at", e.StartedAt)
+	if e.Questions > 0 {
+		fields = append(fields, field("questions", intValue(e.Questions)))
+	}
+	return timeField(fields, "started_at", e.StartedAt), nil
 }
 
 func fileChangeValue(e FileChange) jsontext.Value {
@@ -415,6 +435,7 @@ func toolCompletedMembers(e ToolCompleted) []member {
 		field("output", stringValue(e.Output)), field("recovered", stringValue(e.Recovered)),
 	}
 	fields = optionalString(fields, "failure", e.Failure)
+	fields = optionalString(fields, "resolution", e.Resolution)
 	if e.Spill != nil {
 		fields = append(fields, field("spill", spillValue(*e.Spill)))
 	}

@@ -73,7 +73,7 @@ func (m *model) syncSubagentItem(item rpc.Item, completed bool) tea.Cmd {
 			id:      item.ID,
 			label:   cmp.Or(toolSubject(item), sanitizeText(item.ID)),
 			state:   uilanguage.Failed.Label().Word,
-			summary: sanitizeText(firstLine(item.Output)),
+			summary: sanitizeText(item.Diagnostic),
 			failed:  true,
 		})
 	}
@@ -692,7 +692,7 @@ func (m *model) envValue(key string) string {
 
 func (m *model) renderTopologyDiagram(key, source string, laneLines, sourceLines []string) tea.Cmd {
 	renderer := m.diagramRenderer()
-	req := m.diagramRequest(block{diagram: "d2", text: source})
+	req := m.diagramRequest("d2", source)
 	return m.conn.link.scope(func() tea.Msg {
 		res, err := renderer.Render(context.Background(), req)
 		if err != nil {

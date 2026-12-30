@@ -1,6 +1,11 @@
 package rpc
 
-import "encoding/json/jsontext"
+import (
+	"encoding/base64"
+	"encoding/json/jsontext"
+)
+
+const MethodFigureRead = "dalgona.figure.read"
 
 type (
 	ThreadCompactStartParams struct {
@@ -91,6 +96,10 @@ type (
 		Spill      *OutputSpill
 		Keywords   []KeywordMatch
 		Images     []ItemImage
+		Target     string
+		Diagnostic string
+		Questions  int
+		Resolution string
 	}
 	OutputSpill struct {
 		Path   string `json:"path"`
@@ -107,6 +116,133 @@ type (
 		Offset int64  `json:"offset"`
 		Next   int64  `json:"next"`
 		Total  int64  `json:"total"`
+	}
+	FigureRenderingInputs struct {
+		Dark    bool    `json:"dark"`
+		Palette string  `json:"palette"`
+		Scale   float32 `json:"scale"`
+		MaxCols int     `json:"maxCols"`
+		MaxRows int     `json:"maxRows"`
+		Display bool    `json:"display"`
+	}
+	FigureReadParams struct {
+		ThreadID        string                `json:"threadId"`
+		ItemID          string                `json:"itemId"`
+		Generation      string                `json:"generation"`
+		DialectRevision int                   `json:"dialectRevision"`
+		Block           string                `json:"block"`
+		RunStart        *int                  `json:"runStart,omitempty"`
+		Kind            string                `json:"kind"`
+		Inputs          FigureRenderingInputs `json:"inputs"`
+	}
+	FigureReadResult struct {
+		Kind           string `json:"kind"`
+		PNG            []byte `json:"png"`
+		Width          int    `json:"width"`
+		Height         int    `json:"height"`
+		Baseline       int    `json:"baseline"`
+		Nodes          int    `json:"nodes"`
+		Edges          int    `json:"edges"`
+		AccessibleText string `json:"accessibleText"`
+		Source         []byte `json:"source"`
+		Reason         string `json:"reason"`
+		Detail         string `json:"detail"`
+	}
+	DocumentSpan struct {
+		Start int `json:"start"`
+		End   int `json:"end"`
+	}
+	DocumentDiagnostic struct {
+		Span   DocumentSpan `json:"span"`
+		Reason string       `json:"reason"`
+	}
+	DocumentRun struct {
+		Kind      string         `json:"kind"`
+		Span      DocumentSpan   `json:"span"`
+		Text      string         `json:"text"`
+		Style     int            `json:"style,omitempty"`
+		Link      string         `json:"link,omitempty"`
+		Title     string         `json:"title,omitempty"`
+		ImageURL  string         `json:"imageUrl,omitempty"`
+		LinkStart int            `json:"linkStart,omitempty"`
+		Display   bool           `json:"display,omitempty"`
+		Body      []DocumentSpan `json:"body,omitempty"`
+		Grade     string         `json:"grade,omitempty"`
+		Reason    string         `json:"reason,omitempty"`
+	}
+	DocumentBlock struct {
+		ID          string               `json:"id,omitempty"`
+		Kind        string               `json:"kind"`
+		Span        DocumentSpan         `json:"span"`
+		Children    []DocumentBlock      `json:"children,omitempty"`
+		Runs        []DocumentRun        `json:"runs,omitempty"`
+		Level       int                  `json:"level,omitempty"`
+		StartNumber int                  `json:"startNumber,omitempty"`
+		Tight       bool                 `json:"tight,omitempty"`
+		Task        string               `json:"task,omitempty"`
+		Language    string               `json:"language,omitempty"`
+		Fence       string               `json:"fence,omitempty"`
+		Align       string               `json:"align,omitempty"`
+		Diagnostics []DocumentDiagnostic `json:"diagnostics,omitempty"`
+	}
+	DocumentPatch struct {
+		SchemaVersion   int             `json:"schemaVersion"`
+		ThreadID        string          `json:"threadId"`
+		ItemID          string          `json:"itemId"`
+		Generation      string          `json:"generation"`
+		DialectRevision int             `json:"dialectRevision"`
+		Base            uint64          `json:"base"`
+		Revision        uint64          `json:"revision"`
+		Through         int             `json:"through"`
+		Final           bool            `json:"final"`
+		Sealed          []DocumentBlock `json:"sealed"`
+		Tail            []DocumentBlock `json:"tail"`
+	}
+	DocumentSnapshot struct {
+		SchemaVersion   int             `json:"schemaVersion"`
+		ThreadID        string          `json:"threadId"`
+		ItemID          string          `json:"itemId"`
+		Generation      string          `json:"generation"`
+		DialectRevision int             `json:"dialectRevision"`
+		Revision        uint64          `json:"revision"`
+		Through         int             `json:"through"`
+		Final           bool            `json:"final"`
+		Sealed          []DocumentBlock `json:"sealed"`
+		Tail            []DocumentBlock `json:"tail"`
+	}
+	DocumentSnapshotParams struct {
+		ThreadID    string `json:"threadId"`
+		ItemID      string `json:"itemId"`
+		Transaction string `json:"transaction,omitempty"`
+		Index       int    `json:"index,omitempty"`
+	}
+	DocumentSourceParams struct {
+		ThreadID        string       `json:"threadId"`
+		ItemID          string       `json:"itemId"`
+		Generation      string       `json:"generation"`
+		DialectRevision int          `json:"dialectRevision"`
+		Span            DocumentSpan `json:"span"`
+	}
+	DocumentSourceResult struct {
+		ThreadID        string       `json:"threadId"`
+		ItemID          string       `json:"itemId"`
+		Generation      string       `json:"generation"`
+		DialectRevision int          `json:"dialectRevision"`
+		Span            DocumentSpan `json:"span"`
+		Source          []byte       `json:"source"`
+	}
+	DocumentFragment struct {
+		SchemaVersion   int    `json:"schemaVersion"`
+		ThreadID        string `json:"threadId"`
+		ItemID          string `json:"itemId"`
+		Generation      string `json:"generation"`
+		DialectRevision int    `json:"dialectRevision"`
+		Transaction     string `json:"transaction"`
+		Method          string `json:"method"`
+		Index           int    `json:"index"`
+		Count           int    `json:"count"`
+		Total           int    `json:"total"`
+		Payload         []byte `json:"payload"`
 	}
 	FileChange struct {
 		Path        string          `json:"path"`
@@ -513,3 +649,19 @@ type (
 )
 
 func (e *RPCError) Error() string { return e.Message }
+
+func (r FigureReadResult) Encode(o *Writer) {
+	o.Open()
+	o.Str("kind", r.Kind)
+	o.Str("png", base64.StdEncoding.EncodeToString(r.PNG))
+	o.Int("width", int64(r.Width))
+	o.Int("height", int64(r.Height))
+	o.Int("baseline", int64(r.Baseline))
+	o.Int("nodes", int64(r.Nodes))
+	o.Int("edges", int64(r.Edges))
+	o.Str("accessibleText", r.AccessibleText)
+	o.Str("source", base64.StdEncoding.EncodeToString(r.Source))
+	o.Str("reason", r.Reason)
+	o.Str("detail", r.Detail)
+	o.Close()
+}

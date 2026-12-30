@@ -7,6 +7,7 @@ import (
 )
 
 func TestRoleSetContradictoryResetCannotEraseThreadAutoOrShadowGlobalEffort(t *testing.T) {
+	parallelRig(t)
 	_, c, id := newPresetTestRig(t)
 	for _, role := range []string{"default", "slow", "smol", "advisor"} {
 		t.Run(role, func(t *testing.T) {

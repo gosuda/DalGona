@@ -103,7 +103,7 @@ func serveResolvedApproval(conn net.Conn, opened <-chan struct{}) error {
 	if err := serveThreadStart(conn, reader); err != nil {
 		return err
 	}
-	go func() { _, _ = io.Copy(io.Discard, reader) }()
+	go func() { _ = answerDocumentSnapshots(conn, reader, map[string]string{"a1": "after the approval"}) }()
 	<-opened
 	return writeMessages(conn, []string{
 		`{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"t1","turn":{"id":"turn1","items":[],"status":"inProgress"}}}`,
@@ -143,6 +143,7 @@ func TestAnswerStreamedAcrossACatchUpPrintsItsFinalText(t *testing.T) {
 	for _, note := range caughtUpNotes {
 		m, _ = drive(t, m, decodeNote(t, note))
 	}
+	m, _ = drive(t, m, docSnapshotNotification(t, "t1", "a1", "para one\n\npara two continued\n\npara three"))
 	assertAnswerRows(t, m)
 }
 
@@ -205,6 +206,7 @@ func TestResizeAcrossAReconnectKeepsTheFrameAndCatchesUp(t *testing.T) {
 	for _, note := range caughtUpNotes {
 		m.Update(machineMsg{link: second, body: decodeNote(t, note)})
 	}
+	m.Update(machineMsg{link: second, body: docSnapshotNotification(t, "t1", "a1", "para one\n\npara two continued\n\npara three")})
 	view := settleFrames(m.active.model)
 	if view.thread.state != stateIdle || view.conn.link != second {
 		t.Fatalf("state %q on link %+v, want idle on %+v", view.thread.state, view.conn.link, second)
@@ -426,7 +428,6 @@ func servePacedAnswer(conn net.Conn, opened <-chan struct{}, deltas int, gap tim
 	if err := serveThreadStart(conn, reader); err != nil {
 		return err
 	}
-	go func() { _, _ = io.Copy(io.Discard, reader) }()
 	<-opened
 	if err := writeMessages(conn, []string{
 		`{"jsonrpc":"2.0","method":"turn/started","params":{"threadId":"t1","turn":{"id":"turn1","items":[],"status":"inProgress"}}}`,
@@ -443,8 +444,15 @@ func servePacedAnswer(conn net.Conn, opened <-chan struct{}, deltas int, gap tim
 		}
 		time.Sleep(gap)
 	}
-	answer.WriteString("final marker")
-	return writeServerLine(conn, fmt.Sprintf(`{"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"t1","turnId":"turn1","completedAtMs":4,"item":{"type":"agentMessage","id":"a1","text":%q}}}`, answer.String()))
+	answer.WriteString("\n\nfinal marker")
+	if err := writeServerLine(conn, fmt.Sprintf(`{"jsonrpc":"2.0","method":"item/completed","params":{"threadId":"t1","turnId":"turn1","completedAtMs":4,"item":{"type":"agentMessage","id":"a1","text":%q}}}`, answer.String())); err != nil {
+		return err
+	}
+	if err := answerOneDocumentSnapshot(conn, reader, map[string]string{"a1": answer.String()}); err != nil {
+		return err
+	}
+	time.Sleep(50 * time.Millisecond)
+	return nil
 }
 
 func TestShutdownWithRequestsInFlightLeavesNoGoroutine(t *testing.T) {

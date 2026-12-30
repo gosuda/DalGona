@@ -160,6 +160,7 @@ func checkRunnerOutputPages(t *testing.T, r *rig, threadID, want string) {
 }
 
 func TestOversizedEventParamsSpillAsMetadataAndNestedReferences(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	diff := strings.Repeat("d", 300<<10)
 	var threadID string
@@ -209,6 +210,7 @@ func checkNestedDiffRef(t *testing.T, c *nativeClient, body spilledParamsBody, d
 }
 
 func TestLiveReferencesBindTheirEventOrdinal(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	s, c := manualNativeServer(t, r)
 	threadID := c.startThread(r)

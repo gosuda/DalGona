@@ -155,6 +155,7 @@ func checkMaskedArgumentField(t *testing.T, c *nativeClient, header rpc.ItemHead
 }
 
 func TestToolArgumentsOmitUnboundedBlobsBeforeReading(t *testing.T) {
+	parallelRig(t)
 	s := pagingServer(t)
 	blob := &event.BlobRef{Blob: strings.Repeat("a", 64), Bytes: 8 << 20}
 	started := event.ToolStarted{CallID: "c1", TurnID: "turn-1", Tool: "read", Class: "read", ArgsBlob: blob}
@@ -178,6 +179,7 @@ func TestToolArgumentsOmitUnboundedBlobsBeforeReading(t *testing.T) {
 }
 
 func TestToolArgumentsDoNotCertifyChangedSourceBytes(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	s := &server{host: r.host, log: r.cfg.Logger}
 	raw := []byte(`{"text":"original"}`)

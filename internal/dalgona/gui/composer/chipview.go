@@ -35,6 +35,9 @@ func byteSize(n int) string {
 }
 
 func chipLabel(c state.Attachment) string {
+	if c.Missing() {
+		return messages.ComposerImageMissing(c.Name)
+	}
 	if c.Kind == state.AttachmentImage {
 		media, _, _ := strings.Cut(strings.TrimPrefix(c.URL, "data:image/"), ";")
 		return messages.ComposerImageLabel(c.Name, strings.ToUpper(media), byteSize(imageSize(c)))

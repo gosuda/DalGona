@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	askConsequence = "Recommendations apply at timeout"
-	askWaitStatus  = "Waiting for the host"
+	askWaitStatus   = "Waiting for the host"
+	askReviewIndent = 2
 )
 
 type askView struct {
@@ -25,7 +25,7 @@ type askView struct {
 	width, height, hue       int
 	armed, steering, waiting bool
 	body, footer             []string
-	focus, top, limit        int
+	focus, end, top, limit   int
 	options                  map[int]int
 }
 
@@ -48,7 +48,7 @@ func (m *model) askLiveStatus() string {
 		return ""
 	}
 	if !card.sent && rows < 4 && m.notice == "" && m.hint.text == "" {
-		return askConsequence
+		return questionTimeout(card.params.Questions)
 	}
 	return ""
 }
@@ -111,7 +111,7 @@ func (m *model) askLayout(width, rows int, now time.Time) askView {
 	v.limit = max(len(v.body)-avail, 0)
 	v.top = v.card.ask.scroll
 	if v.top < 0 {
-		v.top = max(0, v.focus-avail+1)
+		v.top = max(0, min(v.focus, v.end-avail))
 	}
 	v.top = min(v.top, v.limit)
 	return v
@@ -178,6 +178,22 @@ func (v *askView) appendText(text string, focus bool) {
 		v.body = append(v.body, v.s.fit(prefix+line, v.width))
 		prefix = v.rail
 	}
+	if focus {
+		v.end = len(v.body)
+	}
+}
+
+func (v *askView) appendIndented(text string, indent int, dim bool) {
+	if text == "" {
+		return
+	}
+	prefix := v.rail + strings.Repeat(" ", indent)
+	for _, line := range v.s.wrap(text, max(1, v.width-v.s.cells(prefix))) {
+		if dim {
+			line = v.s.dockTheme().paint(roleDim, line)
+		}
+		v.body = append(v.body, v.s.fit(prefix+line, v.width))
+	}
 }
 
 func (v *askView) askBody() {
@@ -208,7 +224,7 @@ func (v *askView) question() {
 		for j := range c.rows(i) {
 			v.option(j)
 		}
-		v.focusedDetails()
+		v.focusedPreview()
 	}
 	if note := c.ask.details[i].note; note != "" {
 		v.appendText("Note: "+askDisplay(note), false)
@@ -281,36 +297,50 @@ func (v *askView) option(row int) {
 		label += ": " + askDisplay(c.typed[i])
 	}
 	mark := optionMark(q.MultiSelect, picked && !c.ask.details[i].skipped)
+	lead := fmt.Sprintf("%d %s ", row+1, mark)
 	start := len(v.body)
-	v.appendText(fmt.Sprintf("%d %s %s", row+1, mark, label), c.cursor[i] == row)
-	if v.s.hits != nil {
-		if v.options == nil {
-			v.options = make(map[int]int)
-		}
-		for line := start; line < len(v.body); line++ {
-			v.options[line] = row
-		}
+	v.appendText(lead+label, c.cursor[i] == row)
+	v.claimOptionLines(start, row)
+	if c.cursor[i] == row && row < len(q.Options) {
+		v.optionDetails(row, v.s.cells(lead))
+		v.end = len(v.body)
 	}
 }
 
-func (v *askView) focusedDetails() {
-	c := v.card
-	i := c.index
-	row := c.cursor[i]
-	shown := c.text[i]
-	if row >= len(shown.labels) {
+func (v *askView) claimOptionLines(start, row int) {
+	if v.s.hits == nil {
 		return
 	}
-	v.appendText(shown.descriptions[row], false)
+	if v.options == nil {
+		v.options = make(map[int]int)
+	}
+	for line := start; line < len(v.body); line++ {
+		v.options[line] = row
+	}
+}
+
+func (v *askView) optionDetails(row, indent int) {
+	c := v.card
+	i := c.index
+	shown := c.text[i]
+	v.appendIndented(shown.descriptions[row], indent, true)
 	if note := c.ask.details[i].optionNotes[row]; note != "" && c.picked[i][row] {
-		v.appendText("Option note: "+askDisplay(note), false)
+		v.appendIndented("Option note: "+askDisplay(note), indent, false)
 	}
-	if preview := shown.previews[row]; preview != "" {
-		v.appendText("Preview · "+shown.labels[row], false)
-		v.appendText(preview, false)
-	} else if slices.ContainsFunc(shown.previews, func(p string) bool { return p != "" }) {
-		v.appendText("No preview", false)
+	if shown.previews[row] == "" && slices.ContainsFunc(shown.previews, func(p string) bool { return p != "" }) {
+		v.appendIndented("No preview", indent, false)
 	}
+}
+
+func (v *askView) focusedPreview() {
+	c := v.card
+	shown := c.text[c.index]
+	row := c.cursor[c.index]
+	if row >= len(shown.previews) || shown.previews[row] == "" {
+		return
+	}
+	v.appendText("Preview · "+shown.labels[row], false)
+	v.appendText(shown.previews[row], false)
 }
 
 func (v *askView) preview() {
@@ -321,18 +351,22 @@ func (v *askView) preview() {
 		return
 	}
 	v.option(c.cursor[i])
-	v.focusedDetails()
+	v.focusedPreview()
 }
 
 func (v *askView) review() {
 	c := v.card
+	th := v.s.dockTheme()
 	for i, shown := range c.text {
-		v.appendText(shown.header+" · "+c.askStatus(i), c.ask.review == i)
+		v.appendText(th.paintBold(roleText, shown.header)+" · "+c.askStatus(i), c.ask.review == i)
 		if !c.ask.details[i].skipped {
 			v.reviewAnswer(i)
 		}
 		if note := c.ask.details[i].note; note != "" {
-			v.appendText("Note: "+askDisplay(note), false)
+			v.appendIndented("Note: "+askDisplay(note), askReviewIndent, false)
+		}
+		if c.ask.review == i {
+			v.end = len(v.body)
 		}
 	}
 	if !v.waiting {
@@ -364,14 +398,14 @@ func (v *askView) reviewAnswer(i int) {
 		if note := c.ask.details[i].optionNotes[j]; note != "" {
 			label += " · Note: " + askDisplay(note)
 		}
-		v.appendText(label, false)
+		v.appendIndented(label, askReviewIndent, false)
 	}
 	if value := c.typed[i]; value != "" {
 		prefix := ""
 		if len(c.picked[i]) > 0 {
 			prefix = "Other: "
 		}
-		v.appendText(prefix+askDisplay(value), false)
+		v.appendIndented(prefix+askDisplay(value), askReviewIndent, false)
 	}
 }
 
@@ -416,15 +450,23 @@ func (v *askView) footerStatus() {
 		}
 		v.footer = append(v.footer, panelFooterLine(v.s, panelBottomRail, status, v.width))
 	} else if v.height >= 4 || v.card.sent {
-		v.footer = append(v.footer, panelFooterLine(v.s, panelSideRail, askConsequence, v.width))
+		v.footer = append(v.footer, panelFooterLine(v.s, panelSideRail, questionTimeout(v.card.params.Questions), v.width))
 	}
+}
+
+func (v *askView) clipProblem(problem string, room int) string {
+	c := v.card
+	if strings.HasPrefix(problem, "Answer not sent") || c.freeText() && problem == c.askProblem(c.index) {
+		return v.s.fitSuffix(problem, room)
+	}
+	return v.s.fit(problem, room)
 }
 
 func (v *askView) footerProblem(problem string) {
 	room := max(v.width-v.s.cells(panelSideRail), 1)
 	limit := min(max(v.height-4, 1), 3)
 	if limit == 1 {
-		problem = v.s.fitSuffix(problem, room)
+		problem = v.clipProblem(problem, room)
 	}
 	for _, part := range v.s.wrap(problem, room) {
 		line := v.s.dockTheme().paintBold(roleFailedText, part)
@@ -442,11 +484,7 @@ func (v *askView) problemHint(primary, problem string) string {
 	}
 	room := v.width - v.s.cells(panelBottomRail+primary+questionHintJoin)
 	if room > 3 {
-		if v.card.freeText() || strings.Contains(problem, ": ") {
-			problem = v.s.fitSuffix(problem, room)
-		} else {
-			problem = v.s.fit(problem, room)
-		}
+		problem = v.clipProblem(problem, room)
 		primary += th.paint(roleDim, questionHintJoin) + th.paintBold(roleFailedText, problem)
 	}
 	return panelFooterLine(v.s, panelBottomRail, primary, v.width)

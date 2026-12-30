@@ -5,28 +5,31 @@ package auth
 import (
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 
 	"golang.org/x/sys/unix"
 )
 
-func LockHome(dir string) (func() error, error) {
-	return lockHome(dir, unix.LOCK_EX)
+func lockHome(file *os.File) (func() error, error) {
+	release, err := holdLock(file, unix.LOCK_EX)
+	return release, err
 }
 
-func tryLockHome(dir string) (func() error, error) {
-	return lockHome(dir, unix.LOCK_EX|unix.LOCK_NB)
-}
-
-func lockHome(dir string, flags int) (func() error, error) {
-	file, err := openAuthLock(dir)
-	if err != nil {
-		return nil, err
+func tryLock(file *os.File) (func() error, bool, error) {
+	release, err := holdLock(file, unix.LOCK_EX|unix.LOCK_NB)
+	switch {
+	case err == nil:
+		return release, true, nil
+	case errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN):
+		return nil, false, nil
 	}
-	if err := unix.Flock(int(file.Fd()), flags); err != nil {
-		if flags&unix.LOCK_NB != 0 && errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, file.Close()
-		}
-		return nil, errors.Join(fmt.Errorf("lock auth.lock: %w", err), file.Close())
+	return nil, false, err
+}
+
+func holdLock(file *os.File, how int) (func() error, error) {
+	if err := unix.Flock(int(file.Fd()), how); err != nil {
+		return nil, errors.Join(fmt.Errorf("lock %s: %w", filepath.Base(file.Name()), err), file.Close())
 	}
 	return func() error {
 		return errors.Join(unix.Flock(int(file.Fd()), unix.LOCK_UN), file.Close())

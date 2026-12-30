@@ -114,7 +114,7 @@ var rendererRecord = regexp.MustCompile(
 		`linux\namd64\ngo` + rendererVersion + `\n` +
 		`gioui\.org` + rendererModule +
 		`github\.com/go-text/typesetting` + rendererModule +
-		rendererHash + `internal/dalgona/gui/platform/fontfaces/SHA256SUMS\n` +
+		rendererHash + `internal/fontfaces/fontfaces/SHA256SUMS\n` +
 		rendererLibrary + `libEGL_mesa\.so\.0\n` +
 		rendererLibrary + `dri/swrast_dri\.so\n` +
 		`(` + rendererLibrary + `libgallium-[^/\s]+\.so\n)+$`)

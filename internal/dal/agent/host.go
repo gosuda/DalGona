@@ -15,6 +15,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/agent/prompt"
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/document"
 	"github.com/gosuda/dalgona/internal/dal/journal"
 	"github.com/gosuda/dalgona/internal/dal/keywords"
 	"github.com/gosuda/dalgona/internal/dal/runner"
@@ -52,15 +53,21 @@ type Host struct {
 	refreshes     refreshLedger
 	memoryTimeout time.Duration
 
-	slots        childSlots
-	failures     *failureLog
-	spend        *SpendCache
-	provenanceMu sync.Mutex
+	slots          childSlots
+	failures       *failureLog
+	spend          *SpendCache
+	documents      *document.Service
+	shellNoticeMu  sync.Mutex
+	shellNotice    string
+	shellNoticeGen uint64
+	provenanceMu   sync.Mutex
 }
 
 func (h *Host) SandboxCapabilities() runner.Capabilities {
 	return h.cfg.SandboxCapabilities()
 }
+
+func (h *Host) Documents() *document.Service { return h.documents }
 
 func (cfg *HostConfig) prepare() error {
 	if cfg.Journal == nil || cfg.Providers == nil || cfg.Tools == nil || cfg.Runner == nil {
@@ -77,9 +84,11 @@ func NewHost(cfg HostConfig) (*Host, error) {
 	if err := cfg.prepare(); err != nil {
 		return nil, err
 	}
+	documents := document.New(document.ServerOptions)
 	h := &Host{
 		cfg: cfg, live: cfg.Config, journal: cfg.Journal, log: cmp.Or(cfg.Logger, slog.Default()), clock: cfg.Clock,
-		closing: make(chan struct{}), closedDone: make(chan struct{}),
+		documents: documents,
+		closing:   make(chan struct{}), closedDone: make(chan struct{}),
 		threads: make(map[string]*Thread), sessions: make(map[string]ThreadInfo),
 		logged: make(map[string]bool), models: make(map[string]modelCache),
 		reviewTimeout: reviewTimeout, reviewSlots: make(chan struct{}, reviewHostRequests),
@@ -90,6 +99,9 @@ func NewHost(cfg HostConfig) (*Host, error) {
 		h.clock = time.Now
 	}
 	h.failures = newFailureLog(cfg, h.log)
+	if cfg.ShellEnv != nil {
+		cfg.ShellEnv.OnDiscarded(h.warnThreads)
+	}
 	table, err := customKeywords(cfg.Config)
 	if err != nil {
 		return nil, err
@@ -524,6 +536,23 @@ func (h *Host) snapshotThreads() []*Thread {
 	return threads
 }
 
+func (h *Host) warnThreads(notice string) {
+	h.shellNoticeMu.Lock()
+	h.shellNoticeGen++
+	generation := h.shellNoticeGen
+	h.shellNotice = notice
+	h.shellNoticeMu.Unlock()
+	for _, thread := range h.snapshotThreads() {
+		thread.offerShellNotice(generation, notice)
+	}
+}
+
+func (h *Host) retainedShellNotice() (uint64, string) {
+	h.shellNoticeMu.Lock()
+	defer h.shellNoticeMu.Unlock()
+	return h.shellNoticeGen, h.shellNotice
+}
+
 func (h *Host) Close() error {
 	if !h.beginDispose() {
 		<-h.closedDone
@@ -537,6 +566,9 @@ func (h *Host) Close() error {
 	var errs []error
 	for _, thread := range threads {
 		errs = append(errs, thread.Close())
+	}
+	if h.documents != nil {
+		errs = append(errs, h.documents.Close())
 	}
 	h.slots.join()
 	h.closeErr = errors.Join(errs...)

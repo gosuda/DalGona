@@ -20,7 +20,7 @@ func loginShellCounter(t *testing.T) string {
 	t.Helper()
 	counter := filepath.Join(t.TempDir(), "captures")
 	shell := filepath.Join(t.TempDir(), "zsh")
-	body := "#!/bin/sh\n[ \"$1\" = -lic ] && [ \"$2\" = env ] || exit 3\nprintf x >> '" + counter + "'\nprintf '%s\\n' 'RC_VAR=from_shell' 'MY_API_KEY=private_capture'\n"
+	body := "#!/bin/sh\n[ \"$1\" = -lic ] || exit 3\nprintf x >> '" + counter + "'\nprintf '%s\\n' 'RC_VAR=from_shell' 'MY_API_KEY=private_capture' '__DALGONA_ENV_END__'\n"
 	if err := os.WriteFile(shell, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -213,5 +213,123 @@ func assertSnapshotProcess(t *testing.T, run runner.Runner, id, cwd, want string
 			t.Fatal(ctx.Err())
 		case <-poll.C:
 		}
+	}
+}
+
+func TestHostWarnsOnceWhenLoginShellFails(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("DALGONA_HOME", home)
+	t.Setenv("HOME", t.TempDir())
+	shell := filepath.Join(t.TempDir(), "zsh")
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\nprintf '%s\\n' 'RC_VAR=from_shell' '__DALGONA_ENV_END__'\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	host, closeHost, err := NewHost(t.Context(), Options{Product: config.ProductDalgona, Cwd: cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closeHost() })
+	thread, err := host.Start(t.Context(), agent.ThreadSpec{Cwd: cwd, Model: "openai/test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates := thread.Subscribe()
+	for range 2 {
+		spec := agent.ExecSpec{Argv: []string{"/bin/sh", "-c", "true"}, Dir: cwd, Sandbox: config.SandboxOff}
+		if _, err := host.Exec(t.Context(), thread.ID(), spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	warnings := pendingWarningsWithin(updates, 5*time.Second)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "(exit status 1)") {
+		t.Fatalf("thread warnings = %q, want one for the failed capture", warnings)
+	}
+}
+
+func pendingWarnings(updates <-chan agent.Update) []string {
+	var warnings []string
+	for {
+		select {
+		case update := <-updates:
+			if update.Kind == agent.UpdateWarning && strings.Contains(update.Warning, "login shell") {
+				warnings = append(warnings, update.Warning)
+			}
+		default:
+			return warnings
+		}
+	}
+}
+
+func pendingWarningsWithin(updates <-chan agent.Update, limit time.Duration) []string {
+	var warnings []string
+	for deadline := time.Now().Add(limit); len(warnings) == 0 && time.Now().Before(deadline); {
+		warnings = pendingWarnings(updates)
+		if len(warnings) == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	return warnings
+}
+
+func TestHostWarnsThreadStartedAfterLoginShellFailure(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("DALGONA_HOME", home)
+	t.Setenv("HOME", t.TempDir())
+	shell := filepath.Join(t.TempDir(), "zsh")
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\nprintf '%s\\n' 'RC_VAR=from_shell' '__DALGONA_ENV_END__'\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	host, closeHost, err := NewHost(t.Context(), Options{Product: config.ProductDalgona, Cwd: cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closeHost() })
+	spec := agent.ExecSpec{Argv: []string{"/bin/sh", "-c", "true"}, Dir: cwd, Sandbox: config.SandboxOff}
+	if _, execErr := host.Exec(t.Context(), "capture-before-thread", spec); execErr != nil {
+		t.Fatal(execErr)
+	}
+	thread, err := host.Start(t.Context(), agent.ThreadSpec{Cwd: cwd, Model: "openai/test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates := thread.Subscribe()
+	warnings := pendingWarningsWithin(updates, 5*time.Second)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "(exit status 1)") {
+		t.Fatalf("thread warnings = %q, want one for the earlier failed capture", warnings)
+	}
+}
+
+func TestHostWarnsSeededThreadStartedAfterLoginShellFailure(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("DALGONA_HOME", home)
+	t.Setenv("HOME", t.TempDir())
+	shell := filepath.Join(t.TempDir(), "zsh")
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\nprintf '%s\\n' 'RC_VAR=from_shell' '__DALGONA_ENV_END__'\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	host, closeHost, err := NewHost(t.Context(), Options{Product: config.ProductDalgona, Cwd: cwd})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closeHost() })
+	spec := agent.ExecSpec{Argv: []string{"/bin/sh", "-c", "true"}, Dir: cwd, Sandbox: config.SandboxOff}
+	if _, execErr := host.Exec(t.Context(), "capture-before-thread", spec); execErr != nil {
+		t.Fatal(execErr)
+	}
+	thread, err := host.Start(t.Context(), agent.ThreadSpec{Cwd: cwd, Model: "openai/test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := thread.SubscribeSeeded(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Release()
+	warnings := pendingWarningsWithin(sub.Updates, 3*time.Second)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "(exit status 1)") {
+		t.Fatalf("seeded thread warnings = %q, want one for the earlier failed capture", warnings)
 	}
 }

@@ -187,10 +187,14 @@ func (m *model) undoFilesCommand() tea.Cmd {
 		return nil
 	}
 	params := rpc.UndoFilesParams{ThreadID: m.thread.id, DryRun: true}
-	return m.call("undoFilesDryRun", rpc.MethodUndoFiles, params, new(rpc.UndoFilesResult), "")
+	return m.call("undoFilesDryRun", rpc.MethodUndoFiles, params, new(rpc.UndoFilesResult), params.ThreadID)
 }
 
 func (m *model) applyUndoFilesDryRun(msg resultMsg) {
+	if msg.text != m.thread.id {
+		m.noticef("thread changed; run /undo-files again")
+		return
+	}
 	result, ok := msg.value.(*rpc.UndoFilesResult)
 	if !ok {
 		m.unexpectedResult("undo-files")
@@ -200,33 +204,54 @@ func (m *model) applyUndoFilesDryRun(msg resultMsg) {
 		m.noticef("no file changes from the last turn to undo")
 		return
 	}
-	lines := make([]string, 0, len(result.Files)+1)
-	if result.TurnID != "" {
-		lines = append(lines, "Turn "+sanitizeText(result.TurnID))
+	if strings.TrimSpace(result.TurnID) == "" {
+		m.errorf("File restore preview returned no turn ID. Run /undo-files again.")
+		return
 	}
+	files := make([]confirmFile, 0, len(result.Files))
 	separator := m.iconSet().separator
 	for _, f := range result.Files {
-		sha := sanitizeText(f.RestoredSHA)
-		if len(sha) > 8 {
-			sha = sha[:8]
-		}
-		line := sanitizeText(f.Path) + separator + sha
-		if f.DefaultMode {
-			line += separator + "mode 0644 (default)"
-		}
-		lines = append(lines, line)
+		files = append(files, undoConfirmFile(f, separator))
 	}
 	m.openConfirm(confirmation{
-		kind:   confirmUndoFiles,
-		id:     result.TurnID,
-		title:  fmt.Sprintf("Restore %s from last turn?", pluralText(len(result.Files), "file")),
-		lines:  lines,
-		action: "Enter restore · Esc keep",
+		kind:     confirmUndoFiles,
+		id:       result.TurnID,
+		threadID: msg.text,
+		title:    fmt.Sprintf("Restore %s from last turn?", pluralText(len(result.Files), "file")),
+		lines:    []string{"Turn " + sanitizeText(result.TurnID)},
+		files:    files,
+		action:   "Enter restore · Esc keep",
 	})
 }
 
-func (m *model) executeUndoFiles(expectedTurnID string) tea.Cmd {
-	params := rpc.UndoFilesParams{ThreadID: m.thread.id, ExpectedTurnID: expectedTurnID, DryRun: false}
+func undoConfirmFile(f rpc.UndoFileEntry, separator string) confirmFile {
+	sha := sanitizeText(f.RestoredSHA)
+	if len(sha) > 8 {
+		sha = sha[:8]
+	}
+	file := confirmFile{path: sanitizeText(f.Path), tail: separator + sha}
+	mode := cmp.Or(f.Mode, f.RestoredMode)
+	if mode == "" && f.DefaultMode {
+		mode = "unknown"
+	}
+	if mode != "" {
+		file.tail += separator + "mode " + sanitizeText(mode)
+	}
+	if f.ModeFallback || f.DefaultMode {
+		file.warning = "Warning: original permissions not recorded."
+	}
+	return file
+}
+
+func (m *model) executeUndoFiles(threadID, turnID string) tea.Cmd {
+	if threadID != m.thread.id {
+		m.noticef("thread changed; run /undo-files again")
+		return nil
+	}
+	if !m.threadReady() {
+		return nil
+	}
+	params := rpc.UndoFilesParams{ThreadID: threadID, ExpectedTurnID: turnID, TurnID: turnID}
 	return m.call("undoFilesApply", rpc.MethodUndoFiles, params, new(rpc.UndoFilesResult), "")
 }
 
@@ -239,97 +264,12 @@ func (m *model) applyUndoFilesDone(msg resultMsg) {
 	m.noticef("Restored %s from turn %s", pluralText(len(result.Files), "file"), cmp.Or(sanitizeText(result.TurnID), "last"))
 }
 
-func (m *model) bugCommand(argument string) tea.Cmd {
-	note := strings.TrimSpace(argument)
-	seq := m.nextInfoSeq()
-	m.openInfo(&infoPanel{
-		kind:    infoBug,
-		title:   "Bug report preview",
-		actions: []string{"Esc close"},
-		cursor:  -1,
-		loading: true,
-		seq:     seq,
-		bugNote: note,
-	})
-	params := rpc.BugBundleParams{ThreadID: m.thread.id, Submit: false, Note: note}
-	return m.callSeq(seq, "bugPreview", rpc.MethodBugBundle, params, new(rpc.BugBundleResult))
-}
-
-func (m *model) applyBugResult(msg resultMsg) {
-	result, ok := decodeInfoReply[rpc.BugBundleResult](m, infoBug, msg, "Bug bundle failed", "Bug bundle")
-	if !ok {
+func (m *model) undoFilesFailed(err error) {
+	if strings.Contains(failureCause(err), "preview turn no longer matches") {
+		m.errorf("The undo preview is out of date. Run /undo-files to show a new one.")
 		return
 	}
-	m.info.bugResult = *result
-	m.info.bugSubmitted = msg.op == "bugSubmit"
-	m.info.armedAt = m.now()
-	m.info.body = m.renderBugBody(*result, m.info.bugSubmitted)
-	m.info.scroll = 0
-	if m.info.bugSubmitted {
-		m.info.actions = []string{"c copy issue URL · Esc close"}
-		m.info.status = "GitHub issue submitted"
-		return
-	}
-	m.info.actions = []string{"Enter submit GitHub issue · c copy bundle path · Esc close"}
-}
-
-func (m *model) renderBugBody(r rpc.BugBundleResult, submitted bool) []string {
-	th := m.screen.dockTheme()
-	icons := m.iconSet()
-	lines := []string{
-		th.paintBold(roleAddedText, icons.hint("Tier 1 · Redacted local bundle ready")),
-		"  Bundle: " + sanitizeText(r.BundlePath),
-		fmt.Sprintf("  Redacted: %s", pluralText(r.RedactedCount, "secret")),
-		"",
-	}
-	if submitted {
-		lines = append(lines, th.paintBold(roleAddedText, icons.hint("Tier 2 · GitHub issue submitted")))
-		if r.IssueURL != "" {
-			lines = append(lines, "  Issue: "+sanitizeText(r.IssueURL))
-		}
-		return lines
-	}
-	lines = append(lines,
-		th.paintBold(roleWarningText, icons.hint("Tier 2 · GitHub issue (opt-in)")),
-		th.paint(roleDim, "  Review the local bundle before submitting."),
-	)
-	if r.IssueURL != "" {
-		lines = append(lines, "  Preview URL: "+sanitizeText(r.IssueURL))
-	}
-	return lines
-}
-
-func (m *model) bugKey(key string) tea.Cmd {
-	p := m.info
-	switch key {
-	case "c":
-		target := p.bugResult.BundlePath
-		label := "bundle path"
-		if p.bugSubmitted && p.bugResult.IssueURL != "" {
-			target, label = p.bugResult.IssueURL, "issue URL"
-		}
-		if target == "" {
-			return nil
-		}
-		p.status = fmt.Sprintf("Copied %s to clipboard", label)
-		return tea.SetClipboard(target)
-	case "enter":
-		if p.bugSubmitted || p.loading || !m.decisionArmed(p.armedAt) {
-			return nil
-		}
-		seq := m.nextInfoSeq()
-		p.seq, p.loading, p.err = seq, true, ""
-		p.status = "Submitting GitHub issue" + m.iconSet().ellipsis
-		params := rpc.BugBundleParams{
-			ThreadID:   m.thread.id,
-			Submit:     true,
-			Note:       p.bugNote,
-			BundlePath: p.bugResult.BundlePath,
-			Digest:     p.bugResult.Digest,
-		}
-		return m.callSeq(seq, "bugSubmit", rpc.MethodBugBundle, params, new(rpc.BugBundleResult))
-	}
-	return nil
+	m.errorf("File restore failed: %s. Check your files before retrying /undo-files.", failureCause(err))
 }
 
 func (m *model) handoffCommand(argument string) tea.Cmd {
@@ -692,7 +632,7 @@ func (m *model) applyHumaneThreadResult(msg resultMsg) (tea.Cmd, bool) {
 		return nil, true
 	case "undoFilesApply":
 		if msg.err != nil {
-			m.errorf("File restore failed: %s. Check your files before retrying /undo-files.", failureCause(msg.err))
+			m.undoFilesFailed(msg.err)
 			return nil, true
 		}
 		m.applyUndoFilesDone(msg)

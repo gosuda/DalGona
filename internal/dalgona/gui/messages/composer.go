@@ -18,6 +18,10 @@ func ComposerImageError(cause string) string {
 	return strings.Replace("This image cannot be shown: {cause}", "{cause}", cause, 1)
 }
 
+func ComposerImageMissing(name string) string {
+	return strings.Replace("Image · {name} · missing", "{name}", name, 1)
+}
+
 func ComposerImageLabel(name, format, size string) string {
 	return strings.NewReplacer("{name}", name, "{format}", format, "{size}", size).Replace("Image · {name} · {format} · {size}")
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/auth/oauth"
 	"github.com/gosuda/dalgona/internal/dal/config"
+	"github.com/gosuda/dalgona/internal/dal/figure"
 )
 
 type method func(s *server, ctx context.Context, params jsontext.Value) (jsontext.Value, error)
@@ -77,6 +78,8 @@ func init() {
 	maps.Copy(methods, deciderMethods())
 	maps.Copy(methods, flowASTMethods())
 	maps.Copy(methods, ledgerTopologyMethods())
+	maps.Copy(methods, figureMethods())
+	maps.Copy(methods, documentMethods())
 	maps.Copy(methods, blameMethods())
 	coverMutations(methods)
 }
@@ -107,6 +110,7 @@ type server struct {
 	terminalMu    sync.Mutex
 	quotasOnce    sync.Once
 	quotas        *auth.QuotaFetcher
+	docPins       documentSnapshotPinStore
 }
 
 type watch struct {
@@ -121,6 +125,9 @@ type watch struct {
 	stopped    bool
 	apply      sync.Mutex
 	live       liveProjection
+	docs       map[string]func()
+	docSeen    map[string]bool
+	docInitial map[string]*documentPatchCoalescer
 }
 
 type Extension func(ctx context.Context, params jsontext.Value) (jsontext.Value, error)
@@ -131,6 +138,7 @@ type ServeOptions struct {
 	BeforeArchive       func(ctx context.Context, threadID string) error
 	Logger              *slog.Logger
 	Advisors            *advisor.Registry
+	Figures             *figure.Service
 	ProviderLookup      func(id string) (oauth.Provider, bool)
 	Terminals           *TerminalHost
 	Auth                *AuthService
@@ -139,6 +147,7 @@ type ServeOptions struct {
 	RecipeRunHook       func(context.Context, rpc.RecipeRunParams) (rpc.RecipeRunResult, error)
 	TopologySubscribe   func(threadID string, fn func(rpc.TopologyUpdatedNotification)) func()
 	BugSubmit           func(ctx context.Context, req BugSubmitRequest) (string, error)
+	BugLookup           func(ctx context.Context, req BugLookupRequest) (string, error)
 	LSPQuery            func(ctx context.Context, params rpc.LSPQueryParams) (rpc.LSPQueryResult, error)
 	OnThreadStarted     func(ctx context.Context, thread *agent.Thread)
 }
@@ -192,6 +201,7 @@ func (s *server) shutdown() {
 		host.releaseOwnedWorkspaces(s)
 	}
 	s.workspace.closeAll()
+	s.docPins.clear()
 }
 
 func (s *server) handle(ctx context.Context, name string, params jsontext.Value) (jsontext.Value, error) {
@@ -433,6 +443,7 @@ func (s *server) initializeWatch(ctx context.Context, w *watch, replay replayer)
 		return snapshot{}, err
 	}
 	w.tracker.deferred = s.native.Load() != nil
+	s.attachLiveDocuments(w)
 	if !s.startWatcher(w) {
 		return snapshot{}, io.ErrClosedPipe
 	}
@@ -526,6 +537,7 @@ func (s *server) run(ctx context.Context, w *watch) {
 	defer w.closeProjection()
 	sink := liveSink{s: s, thread: w.thread.ID(), w: w}
 	w.tracker.sink = sink
+	w.tracker.onAgentDelta = sink.attachDocument
 	if unsub := s.subscribeTopology(ctx, w.thread.ID(), sink); unsub != nil {
 		defer unsub()
 	}
@@ -555,6 +567,8 @@ func (w *watch) closeProjection() {
 	w.apply.Lock()
 	defer w.apply.Unlock()
 	w.live.close()
+	w.releaseDocuments()
+	clear(w.docSeen)
 }
 
 func (s *server) catchUp(w *watch) error {
@@ -686,6 +700,9 @@ type liveSink struct {
 func (l liveSink) turn(method string, turn rpc.Turn) {
 	if method == methodTurnCompleted && l.s.native.Load() != nil {
 		l.w.live.endTurn(turn.ID)
+	}
+	if method == methodTurnCompleted {
+		l.w.releaseDocuments()
 	}
 	l.s.send(method, rpc.TurnStartedNotification{ThreadID: l.thread, Turn: turn})
 }

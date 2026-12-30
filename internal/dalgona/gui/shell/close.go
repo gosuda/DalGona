@@ -4,6 +4,8 @@ package shell
 
 import (
 	"cmp"
+	"maps"
+	"slices"
 	"strings"
 
 	"gioui.org/io/event"
@@ -182,13 +184,13 @@ func unsentItem(v *state.View, key state.DraftKey, final bool) string {
 }
 
 func endpointLines(v *state.View, byEndpoint map[string][]string) []string {
-	var lines []string
+	labels := map[string]string{}
 	for _, ep := range v.Endpoints() {
-		items := byEndpoint[string(ep.ID)]
-		if len(items) == 0 {
-			continue
-		}
-		lines = append(lines, messages.WindowEndpoint(cmp.Or(ep.Label, string(ep.ID)), items))
+		labels[string(ep.ID)] = ep.Label
+	}
+	var lines []string
+	for _, id := range slices.Sorted(maps.Keys(byEndpoint)) {
+		lines = append(lines, messages.WindowEndpoint(cmp.Or(labels[id], id, messages.WindowNoEndpoint), byEndpoint[id]))
 	}
 	return lines
 }

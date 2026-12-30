@@ -3,6 +3,7 @@
 package transcript
 
 import (
+	"context"
 	"image"
 	"image/color"
 	"io"
@@ -121,10 +122,17 @@ func syncTurnActionReveal(gtx layout.Context, r *row) bool {
 	return revealed
 }
 
+func assistantMarkdownRow(r *row) bool {
+	if r.entry.Kind != KindAssistant {
+		return false
+	}
+	return r.replica == nil || (r.doc != nil && r.doc.Format() == document.FormatReplica)
+}
+
 func (t *Transcript) turnActionButtons(env shell.Env, r *row, hidden bool) []layout.FlexChild {
 	act := &r.turnAct
 	out := []layout.FlexChild{t.turnCopyAction(r, hidden)}
-	if r.entry.Kind == KindAssistant && r.doc.Format() == document.FormatMarkdown {
+	if assistantMarkdownRow(r) {
 		out = append(out, t.turnSaveAction(r, hidden))
 	}
 	if r.entry.Turn != "" {
@@ -165,7 +173,7 @@ type turnRouteSpec struct {
 func (t *Transcript) turnCopyAction(r *row, hidden bool) layout.FlexChild {
 	act := &r.turnAct
 	semName, tooltip := "Copy message", "Copy message"
-	if r.entry.Kind == KindAssistant && r.doc.Format() == document.FormatMarkdown {
+	if assistantMarkdownRow(r) {
 		semName, tooltip = "Copy Markdown", "Copy Markdown"
 	}
 	return layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -234,7 +242,7 @@ func (t *Transcript) turnRouteAction(env shell.Env, r *row, spec turnRouteSpec) 
 }
 
 func (t *Transcript) copyMessageRow(gtx layout.Context, r *row) bool {
-	if r.entry.Kind == KindAssistant && r.doc.Format() == document.FormatMarkdown {
+	if assistantMarkdownRow(r) {
 		return t.exportMarkdown(gtx, r, nil)
 	}
 	text := userCopySource(r)
@@ -261,12 +269,14 @@ func userCopySource(r *row) string {
 }
 
 func (t *Transcript) saveMarkdownRow(gtx layout.Context, r *row) {
-	t.exportMarkdown(gtx, r, func(write func(io.Writer) error) {
+	t.exportMarkdown(gtx, r, func(write func(context.Context, io.Writer) error) {
 		release, ok := t.leaseExportSource(r.doc)
 		if !ok {
 			t.notice = "Export failed: the complete Markdown source could not be held."
 			return
 		}
-		t.beginSave(saveRequest{title: "Markdown", filename: "document.md", write: plain(write), release: release})
+		t.beginSave(saveRequest{title: "Markdown", filename: "document.md", write: func(ctx context.Context, w io.Writer, _ int) error {
+			return write(ctx, w)
+		}, release: release})
 	})
 }

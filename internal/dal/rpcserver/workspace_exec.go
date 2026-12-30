@@ -16,12 +16,14 @@ import (
 
 const (
 	methodWorkspaceExec   = "dalgona/workspace/exec"
-	workspaceExecDeadline = 125 * time.Second
-	workspaceExecTimeout  = 120 * time.Second
+	workspaceExecTimeout  = rpc.ExecTimeout
+	workspaceExecDeadline = rpc.WorkspaceExecDeadline
 	workspaceExecOutput   = 64 << 10
 	workspaceExecLimit    = 4
 	workspaceExecText     = 64 << 10
 )
+
+const _ = uint(rpc.ExecStopBudget - agent.ExecLongestStop)
 
 var workspaceExecPolicy = textinput.Policy{Lines: textinput.MultiLine, Limit: textinput.Limit{Unit: textinput.Bytes, Max: workspaceExecText}}
 

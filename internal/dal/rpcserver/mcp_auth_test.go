@@ -18,6 +18,7 @@ func fixtureMCPAuthStatus(context.Context, string) []agent.MCPServerStatus {
 }
 
 func TestMCPServerStatusReportsAuth(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	r.cfg.MCPStatus = fixtureMCPAuthStatus
 	r.openHost()

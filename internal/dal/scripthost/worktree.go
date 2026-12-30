@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -64,13 +65,11 @@ func gitRun(ctx context.Context, dir string, extraEnv []string, args ...string) 
 	return gitRunInput(ctx, dir, extraEnv, nil, args...)
 }
 
-func gitRunInput(ctx context.Context, dir string, extraEnv []string, input []byte, args ...string) ([]byte, error) {
+func gitRunInput(ctx context.Context, dir string, extraEnv []string, input io.Reader, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = HardenedGitEnv(os.Environ(), extraEnv)
-	if input != nil {
-		cmd.Stdin = bytes.NewReader(input)
-	}
+	cmd.Stdin = input
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -94,15 +93,51 @@ func snapshotEnv(indexPath string) []string {
 	}
 }
 
+func seedSnapshotIndex(ctx context.Context, repoDir string, env []string) error {
+	index, err := gitRun(ctx, repoDir, nil, "rev-parse", "--git-path", "index")
+	if err != nil {
+		return err
+	}
+	path := strings.TrimSuffix(string(index), "\n")
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(repoDir, path)
+	}
+	_, err = os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		_, err = gitRun(ctx, repoDir, env, "read-tree", "HEAD")
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("scripthost: stat git index: %w", err)
+	}
+	entries, err := gitRun(ctx, repoDir, nil, "ls-files", "--stage", "-z")
+	if err != nil {
+		return err
+	}
+	if _, err = gitRun(ctx, repoDir, env, "read-tree", "--empty"); err != nil {
+		return err
+	}
+	_, err = gitRunInput(ctx, repoDir, env, bytes.NewReader(entries), "update-index", "-z", "--index-info")
+	return err
+}
+
 func SnapshotTreeCommit(ctx context.Context, repoDir, tmpDir string) (string, error) {
 	headRaw, err := gitRun(ctx, repoDir, nil, "rev-parse", "--verify", "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrNotGitRepo, err)
 	}
 	headSHA := strings.TrimSpace(string(headRaw))
-	snapshotIndex := filepath.Join(tmpDir, "snapshot.index")
+	root, err := gitRun(ctx, repoDir, nil, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	repoDir = strings.TrimSuffix(string(root), "\n")
+	snapshotIndex, err := filepath.Abs(filepath.Join(tmpDir, "snapshot.index"))
+	if err != nil {
+		return "", fmt.Errorf("scripthost: resolve snapshot index: %w", err)
+	}
 	env := snapshotEnv(snapshotIndex)
-	if err = seedSnapshotIndex(ctx, repoDir, snapshotIndex, env); err != nil {
+	if err = seedSnapshotIndex(ctx, repoDir, env); err != nil {
 		return "", err
 	}
 	if _, err = gitRun(ctx, repoDir, env, "add", "-A"); err != nil {
@@ -117,126 +152,6 @@ func SnapshotTreeCommit(ctx context.Context, repoDir, tmpDir string) (string, er
 		return "", err
 	}
 	return strings.TrimSpace(string(commitRaw)), nil
-}
-
-func seedSnapshotIndex(ctx context.Context, repoDir, snapshotIndex string, env []string) error {
-	indexRaw, err := gitRun(ctx, repoDir, nil, "rev-parse", "--git-path", "index")
-	if err != nil {
-		return err
-	}
-	realIndex := strings.TrimSpace(string(indexRaw))
-	if !filepath.IsAbs(realIndex) {
-		realIndex = filepath.Join(repoDir, realIndex)
-	}
-	data, err := os.ReadFile(realIndex)
-	if errors.Is(err, fs.ErrNotExist) {
-		_, err = gitRun(ctx, repoDir, env, "read-tree", "HEAD")
-		return err
-	}
-	if err != nil {
-		return fmt.Errorf("scripthost: read git index: %w", err)
-	}
-	if writeErr := os.WriteFile(snapshotIndex, data, 0o600); writeErr != nil {
-		return fmt.Errorf("scripthost: write snapshot index: %w", writeErr)
-	}
-	if err = makeSnapshotIndexEntriesStatless(ctx, repoDir, env); err != nil {
-		return err
-	}
-	return prepareSnapshotIndexEntries(ctx, repoDir, env)
-}
-
-func makeSnapshotIndexEntriesStatless(ctx context.Context, repoDir string, env []string) error {
-	entries, err := gitRun(ctx, repoDir, env, "ls-files", "--stage", "-z")
-	if err != nil {
-		return err
-	}
-	if _, err = gitRun(ctx, repoDir, env, "read-tree", "--empty"); err != nil {
-		return err
-	}
-	if len(entries) == 0 {
-		return nil
-	}
-	_, err = gitRunInput(ctx, repoDir, env, entries, "update-index", "-z", "--index-info")
-	return err
-}
-
-func prepareSnapshotIndexEntries(ctx context.Context, repoDir string, env []string) error {
-	entries, err := gitRun(ctx, repoDir, env, "ls-files", "--stage", "-z")
-	if err != nil {
-		return err
-	}
-	stageZero, unmerged := splitSnapshotIndexEntries(entries)
-	if len(unmerged) > 0 {
-		if _, removeErr := gitRunInput(ctx, repoDir, env, joinGitZ(unmerged), "update-index", "--force-remove", "-z", "--stdin"); removeErr != nil {
-			return removeErr
-		}
-		if readdErr := readdPresentUnmergedPaths(ctx, repoDir, env, unmerged); readdErr != nil {
-			return readdErr
-		}
-	}
-	if len(stageZero) == 0 {
-		return nil
-	}
-	paths := joinGitZ(stageZero)
-	if _, err = gitRunInput(ctx, repoDir, env, paths, "update-index", "--no-assume-unchanged", "-z", "--stdin"); err != nil {
-		return err
-	}
-	_, err = gitRunInput(ctx, repoDir, env, paths, "update-index", "--no-skip-worktree", "-z", "--stdin")
-	return err
-}
-
-func readdPresentUnmergedPaths(ctx context.Context, repoDir string, env []string, unmerged [][]byte) error {
-	var present [][]byte
-	for _, path := range unmerged {
-		if _, err := os.Lstat(filepath.Join(repoDir, string(path))); err == nil {
-			present = append(present, path)
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("scripthost: stat unmerged path: %w", err)
-		}
-	}
-	if len(present) == 0 {
-		return nil
-	}
-	_, err := gitRunInput(ctx, repoDir, env, joinGitZ(present), "update-index", "--add", "-z", "--stdin")
-	return err
-}
-
-func splitSnapshotIndexEntries(entries []byte) (stageZero, unmerged [][]byte) {
-	seenUnmerged := make(map[string]bool)
-	for _, entry := range bytes.Split(entries, []byte{0}) {
-		if len(entry) == 0 {
-			continue
-		}
-		tab := bytes.IndexByte(entry, '\t')
-		if tab < 0 {
-			continue
-		}
-		fields := strings.Fields(string(entry[:tab]))
-		if len(fields) < 3 {
-			continue
-		}
-		path := bytes.Clone(entry[tab+1:])
-		switch fields[2] {
-		case "0":
-			stageZero = append(stageZero, path)
-		default:
-			key := string(path)
-			if !seenUnmerged[key] {
-				seenUnmerged[key] = true
-				unmerged = append(unmerged, path)
-			}
-		}
-	}
-	return stageZero, unmerged
-}
-
-func joinGitZ(paths [][]byte) []byte {
-	var out []byte
-	for _, path := range paths {
-		out = append(out, path...)
-		out = append(out, 0)
-	}
-	return out
 }
 
 func CreateWorktree(ctx context.Context, repoDir, wtDir, commitSHA string) error {
@@ -441,7 +356,7 @@ func applyCombinedPatch(ctx context.Context, repoDir, tmpDir string, combined []
 	if err := os.WriteFile(finalFile, combined, 0o600); err != nil {
 		return fmt.Errorf("scripthost: write combined patch: %w", err)
 	}
-	if _, err := gitRun(ctx, repoDir, nil, "apply", "--check", "--whitespace=nowarn", finalFile); err != nil {
+	if _, err := gitRun(ctx, repoDir, nil, "apply", "--whitespace=nowarn", "--check", finalFile); err != nil {
 		return fmt.Errorf("%w: %w", ErrMergeConflict, err)
 	}
 	if _, err := gitRun(ctx, repoDir, nil, "apply", "--whitespace=nowarn", finalFile); err != nil {
@@ -471,7 +386,7 @@ func stageApplyPatches(ctx context.Context, repoDir, tmpDir, stageCommit string,
 		if err := os.WriteFile(patchFile, patch, 0o600); err != nil {
 			return nil, fmt.Errorf("scripthost: write patch: %w", err)
 		}
-		if _, err := gitRun(ctx, stageWT, nil, "apply", "--3way", "--whitespace=nowarn", patchFile); err != nil {
+		if _, err := gitRun(ctx, stageWT, nil, "apply", "--whitespace=nowarn", "--3way", patchFile); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrMergeConflict, err)
 		}
 	}

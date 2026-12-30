@@ -194,9 +194,10 @@ function saveReader(): ReaderReturn {
 		async restore() {
 			sidebarOpen = rail;
 			drawerOpen = drawer && narrowViewport.current;
-			await tick();
-			if (thread !== session.activeThreadId || reviewRequest !== null) return;
 			restoreFocus(opener instanceof HTMLElement ? opener : null);
+			await tick();
+			restoreFocus(opener instanceof HTMLElement ? opener : null);
+			if (thread !== session.activeThreadId || reviewRequest !== null) return;
 			if (selection?.field.isConnected)
 				selection.field.setSelectionRange(
 					selection.start,
@@ -246,7 +247,7 @@ function backToReader(): void {
 	returnTo = null;
 	session.pinReview(null);
 	reviewRequest = null;
-	if (saved?.thread !== session.activeThreadId) return;
+	if (saved === null) return;
 	returning = true;
 	void saved.restore().finally(() => {
 		returning = false;
@@ -343,7 +344,6 @@ function closeFileSurface(): void {
 	fileReturn = null;
 	closeFilesDrawer(true);
 }
-let sidebarTrigger = $state<HTMLButtonElement>();
 let filesTrigger = $state<HTMLButtonElement>();
 let moreTrigger = $state<HTMLButtonElement>();
 let transcriptView = $state<{ openSearch: () => void }>();
@@ -394,9 +394,8 @@ $effect(() => {
 	if (session.activeThreadId === readerThread) return;
 	readerThread = session.activeThreadId;
 	resetFiles();
-	returnTo = null;
-	session.pinReview(null);
-	reviewRequest = null;
+	if (reviewRequest !== null) backToReader();
+	else session.pinReview(null);
 });
 const waitingAttention = $derived(
 	effectiveWaitingThreadIds(
@@ -676,7 +675,6 @@ function toggleSidebar(): void {
 
 function closeDrawer(): void {
 	drawerOpen = false;
-	void tick().then(() => sidebarTrigger?.focus());
 }
 
 function leaveDrawer(): void {
@@ -1023,7 +1021,6 @@ function onWindowKeydown(event: KeyboardEvent): void {
 			{/snippet}
 			{#if stackedHeader.current}{@render heading()}{/if}
 			<button
-				bind:this={sidebarTrigger}
 				type="button"
 				class="quiet sidebar-toggle"
 				aria-controls="sidebar-nav"
@@ -1133,6 +1130,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				onStart={() => void session.createThread()}
 				loading={session.loadingTranscript}
 				awaitingApproval={session.awaitingApproval}
+				replyPending={session.replyPending}
 				questionFacts={session.questionFacts}
 				verbosity={session.verbosity}
 				readOutput={(itemId, offset) => session.readItemOutput(itemId, offset)}
@@ -1144,12 +1142,17 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				panelOpen={session.panel !== null || paletteOpen}
 				onInspectFlow={(symbol, path) => session.openFlow(symbol, path)}
 				onInspectBlame={(path) => session.openBlame(path)}
+				documentFor={(threadId, itemId) => session.documentFor(threadId, itemId)}
+				onReadFigure={(params) => session.readFigure(params)}
+				onCopySpanSource={(threadId, itemId, span) =>
+					session.copyDocumentSource(threadId, itemId, span)}
 			/>
 			<ChangedFilesDrawer
 				open={filesDrawerOpen}
 				threadId={session.activeThreadId}
 				files={changedFiles}
 				onClose={closeFileSurface}
+				trigger={() => filesTrigger}
 				onOpenSource={openFileSource}
 				onInspectFlow={(symbol, path) => session.openFlow(symbol, path)}
 				onInspectBlame={(path) => session.openBlame(path)}
@@ -1219,6 +1222,7 @@ function onWindowKeydown(event: KeyboardEvent): void {
 				onEditFollowup={(index) => session.editFollowup(index)}
 				onRemoveFollowup={(index) => session.removeFollowup(index)}
 				onSteerFollowup={(index) => void session.steerFollowup(index)}
+				onSendNextHeld={() => session.sendNextHeld()}
 				onMatch={(text) => session.matchKeywords(text)}
 				fileSearchRoot={session.fileSearchRoot}
 				onFileSearch={(query) => session.searchFiles(query)}

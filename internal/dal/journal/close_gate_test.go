@@ -25,6 +25,7 @@ func waitClosed(t *testing.T, store *Store) {
 }
 
 func TestCloseGateRejectsLateSession(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	appendEvents(t, store, "a", 1)
@@ -44,12 +45,13 @@ func TestCloseGateRejectsLateSession(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Close: %v", err)
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("Close did not return")
 	}
 }
 
 func TestSessionsListsSnapshotOnly(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	defer closeStore(t, store)

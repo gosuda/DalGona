@@ -23,16 +23,24 @@ type approvalAsk struct {
 	watch     *watch
 }
 
-func (s *server) ask(ctx context.Context, w *watch, ch <-chan agent.Update, update agent.Update) {
+func (s *server) approvalSettled(w *watch, ch <-chan agent.Update, update agent.Update) bool {
 	prompt := update.Approval
 	if prompt.Resolved {
 		s.resolved(update.Thread, prompt.RequestID, prompt.Resolution)
-		return
+		return true
 	}
 	if s.requestRefused(prompt.RequestID) {
 		s.refuseReplayedApproval(w, ch, prompt.RequestID)
+		return true
+	}
+	return update.Thread == w.thread.ID() && w.tracker.sawApprovalResolved(prompt.RequestID)
+}
+
+func (s *server) ask(ctx context.Context, w *watch, ch <-chan agent.Update, update agent.Update) {
+	if s.approvalSettled(w, ch, update) {
 		return
 	}
+	prompt := update.Approval
 	turnID := w.tracker.currentTurn()
 	threadID := update.Thread
 	if threadID != w.thread.ID() {

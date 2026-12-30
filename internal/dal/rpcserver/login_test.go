@@ -99,6 +99,7 @@ func assertAuthCompleted(t *testing.T, c *wireClient, want rpc.AuthCompletedNoti
 }
 
 func TestAPIKeyLoginVerifiesBeforeSaving(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	before := readAuthFile(t, r.home)
@@ -132,6 +133,7 @@ func TestAPIKeyLoginVerifiesBeforeSaving(t *testing.T) {
 }
 
 func TestAPIKeyLoginRefusesProviderWithoutAdapter(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	tx := startAPIKeyLogin(t, c, "anthropic")
@@ -152,6 +154,7 @@ func TestAPIKeyLoginRefusesProviderWithoutAdapter(t *testing.T) {
 }
 
 func TestRunnerServiceKeyIsStoredUnchecked(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.ProvidersWithKey = func(provider, _ string) (*model.Registry, error) {
 		registry := model.NewRegistry()
@@ -185,6 +188,7 @@ func (refusingProvider) Models(context.Context) ([]model.Model, error) {
 }
 
 func TestAPIKeyLoginRejectsMalformedInput(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	c.fails(rpc.MethodAuthStart, rpc.AuthStartParams{
@@ -215,6 +219,7 @@ func TestAPIKeyLoginRejectsMalformedInput(t *testing.T) {
 }
 
 func TestAPIKeyNeverReachesLogsJournalOrModel(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	var logs syncBuffer
 	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -285,6 +290,7 @@ func assertKeyAbsentFromHome(t *testing.T, r *rig) {
 }
 
 func TestAuthProvidersListFlowsAndSignedIn(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connectWith(ServeOptions{Auth: NewAuthService(AuthServiceOptions{Loopback: true})})
 	tx := startAPIKeyLogin(t, c, "openai")
@@ -334,6 +340,7 @@ func TestAuthProvidersListFlowsAndSignedIn(t *testing.T) {
 }
 
 func TestAuthProvidersOmitsBrowserCallbackWithoutLoopback(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connectWith(ServeOptions{Auth: NewAuthService(AuthServiceOptions{Loopback: false})})
 	var list rpc.AuthProvidersResponse
@@ -357,6 +364,7 @@ func newTestAuthTx(flow string) *authTransaction {
 }
 
 func TestAuthChallengeRejectsUnsafeURLs(t *testing.T) {
+	parallelRig(t)
 	tx := newTestAuthTx(rpc.AuthFlowManualCode)
 	for _, bad := range []string{"javascript:alert(1)", "data:text/html,xss", "http://evil.example/cb"} {
 		if err := tx.open(bad); err == nil {
@@ -408,6 +416,7 @@ func assertDeviceFlowRejectsJavascriptURI(t *testing.T) {
 }
 
 func TestAuthProvidersGroupedOrderAliasesAndKeyHints(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connectWith(ServeOptions{Auth: NewAuthService(AuthServiceOptions{Loopback: true})})
 	tx := startAPIKeyLogin(t, c, "openai")
@@ -498,6 +507,7 @@ func assertAnthropicAndChatGPTMetadata(t *testing.T, ant, cg rpc.AuthDescriptor)
 }
 
 func TestAuthMultiSlotAddAndSlotTargetedLogout(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	addOpenAISlot(t, c, "sk-live-slot-a")

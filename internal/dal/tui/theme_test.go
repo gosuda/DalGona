@@ -3,15 +3,12 @@ package tui
 import (
 	"cmp"
 	"image/color"
-	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/glamour/v2/ansi"
-	"charm.land/glamour/v2/styles"
 	"github.com/charmbracelet/colorprofile"
 )
 
@@ -74,7 +71,7 @@ func TestNoColorFrameHasNoColourSequences(t *testing.T) {
 	if view := m.dockView().Content; colourSGR(t, view) {
 		t.Fatalf("NO_COLOR frame holds a colour sequence:\n%q", view)
 	}
-	rendered := m.renderMarkdown("# Title\n\nSee *this* and [docs](https://example.test).\n")
+	rendered := strings.Join(m.documentTailRows(docBlocksForText(t, "a1", "# Title\n\nSee *this* and [docs](https://example.test).\n")), "\n")
 	if colourSGR(t, rendered) || strings.Contains(rendered, "\x1b[3m") || strings.Contains(rendered, "\x1b[4m") {
 		t.Fatalf("NO_COLOR markdown keeps colour, italic or underline: %q", rendered)
 	}
@@ -178,7 +175,7 @@ func TestRowsBeforeThemeUseOnlyDefaultAndBold(t *testing.T) {
 	m := newModel(nil, Options{}, nil)
 	before := m.screen.theme
 	m.commit("row:before", []string{before.paint(roleFailedText, "Failed") + " " + before.paint(roleAccentText, "ultrathink") + " " + before.paint(roleAddedText, "+added line")})
-	m.commit("row:markdown", []string{m.renderMarkdown("# Title\n\n*emph*, `code`, and [link](https://example.test).\n")})
+	m.commit("row:markdown", []string{strings.Join(m.documentTailRows(docBlocksForText(t, "a1", "# Title\n\n*emph*, "+"`code`"+", and [link](https://example.test).\n")), "\n")})
 	for _, entry := range m.out.entries {
 		if colourSGR(t, entry.text) {
 			t.Fatalf("row before the theme holds a colour: %q", entry.text)
@@ -196,42 +193,6 @@ func TestRowsBeforeThemeUseOnlyDefaultAndBold(t *testing.T) {
 	}
 	if !strings.HasSuffix(text, " +added line") {
 		t.Fatalf("added line is not plain: %q", text)
-	}
-}
-
-func TestMarkdownNoColourUsesNoTTYStyle(t *testing.T) {
-	t.Parallel()
-	want := styles.NoTTYStyleConfig
-	want.Strong, want.Emph = styles.DarkStyleConfig.Strong, styles.DarkStyleConfig.Strong
-	for _, th := range []theme{newTheme(themeNight, false), newTheme(themeDay, false), {}} {
-		if !reflect.DeepEqual(markdownStyle(th), want) {
-			t.Fatalf("markdownStyle(%+v) is not the no-colour style", th)
-		}
-	}
-}
-
-func TestMarkdownHeadingsUsePaletteOnly(t *testing.T) {
-	t.Parallel()
-	th := newTheme(themeNight, true)
-	cfg := markdownStyle(th)
-	want := paletteHex(th, roleText)
-	headings := []struct {
-		name  string
-		block ansi.StyleBlock
-	}{
-		{"H1", cfg.H1}, {"H2", cfg.H2}, {"H3", cfg.H3}, {"H4", cfg.H4}, {"H5", cfg.H5}, {"H6", cfg.H6},
-	}
-	for _, h := range headings {
-		if h.block.Color == nil || *h.block.Color != want {
-			got := "none"
-			if h.block.Color != nil {
-				got = *h.block.Color
-			}
-			t.Fatalf("%s colour = %s, want %s", h.name, got, want)
-		}
-		if h.block.BackgroundColor != nil {
-			t.Fatalf("%s background = %s, want none", h.name, *h.block.BackgroundColor)
-		}
 	}
 }
 

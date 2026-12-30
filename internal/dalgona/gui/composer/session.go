@@ -21,12 +21,6 @@ type interruptGuard struct {
 	turn  string
 }
 
-func (g *interruptGuard) sync(turn string) {
-	if turn == "" || g.turn != turn {
-		*g = interruptGuard{}
-	}
-}
-
 func (g *interruptGuard) escape(now time.Time, turn string, rateLimited bool) bool {
 	if turn == "" {
 		*g = interruptGuard{}
@@ -40,7 +34,7 @@ func (g *interruptGuard) escape(now time.Time, turn string, rateLimited bool) bo
 	return false
 }
 
-func (g interruptGuard) armed(now time.Time) bool { return g.turn != "" && now.Before(g.until) }
+func (g interruptGuard) armed(now time.Time) bool { return now.Before(g.until) }
 
 type recall struct {
 	browsing int

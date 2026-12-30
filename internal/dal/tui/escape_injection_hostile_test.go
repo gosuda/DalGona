@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/gosuda/marksani"
 )
 
 var (
@@ -30,7 +31,7 @@ func (c *hostileCapture) untrustedControls(parts ...string) []string {
 		if found := hostileIntroducers(clean); len(found) > 0 {
 			return found
 		}
-		for _, link := range renderedLink.FindAllString(c.m.renderMarkdown(clean), -1) {
+		for _, link := range renderedLink.FindAllString(strings.Join(c.m.documentBlockRows(marksani.Block{Kind: marksani.Paragraph, Runs: []marksani.Run{{Kind: marksani.Text, Text: clean}}}), "\n"), -1) {
 			rest = strings.ReplaceAll(rest, link, "")
 		}
 	}
@@ -209,8 +210,18 @@ func checkHostileStream(t *testing.T, method, item string, split []string) {
 
 func TestEscapeTailAfterTerminatorShows(t *testing.T) {
 	t.Parallel()
-	s := hostileSession(t)
+	s := &viewSession{}
+	s.m = newTestModel(&fakeCaller{}, Options{})
 	c := &hostileCapture{t: t, m: &s.m}
+	c.feed(tea.WindowSizeMsg{Width: 80, Height: 24})
+	c.drain()
+	for _, note := range []notificationMsg{
+		fuzzNote("thread/started", invThreadStarted),
+		fuzzNote("turn/started", invTurnStarted),
+		fuzzNote("item/started", fuzzAgentStarted),
+	} {
+		c.feed(note)
+	}
 	c.feed(hostileDelta("item/agentMessage/delta", "a1", "before \x1b]0;PWNTITLE\x07AFTERMARK done\n\n"))
 	c.feed(hostileDelta("item/agentMessage/delta", "a1", "x\x1b[3"))
 	c.feed(hostileDelta("item/agentMessage/delta", "a1", "1mSECONDMARK\n\n"))

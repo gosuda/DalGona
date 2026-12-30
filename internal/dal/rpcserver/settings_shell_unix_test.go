@@ -13,7 +13,7 @@ import (
 
 func checkLiveShell(t *testing.T, open settingsHost) {
 	shell := filepath.Join(t.TempDir(), "zsh")
-	if err := os.WriteFile(shell, []byte("#!/bin/sh\nprintf 'RC_VAR=login\\n'\n"), 0o700); err != nil {
+	if err := os.WriteFile(shell, []byte("#!/bin/sh\nRC_VAR=login exec /bin/sh -c \"$2\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SHELL", shell)

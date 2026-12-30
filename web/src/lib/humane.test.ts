@@ -47,6 +47,91 @@ import {
 	parseUsageReadResponse,
 } from "./validation";
 
+const location = {
+	hash: "#token=abc",
+	host: "localhost:7437",
+	pathname: "/",
+	protocol: "http:",
+	search: "",
+};
+
+async function connectUndoSession(turnId = "turn-0"): Promise<{
+	readonly session: Session;
+	readonly sent: readonly JsonValue[];
+}> {
+	const sent: JsonValue[] = [];
+	const thread = {
+		id: "t1",
+		updatedAt: 1,
+		status: { type: "idle" },
+		turns: [],
+		cwd: "/repo",
+	};
+	const replies = new Map<string, unknown>([
+		[
+			"initialize",
+			{
+				userAgent: "dalgona/0.1",
+				codexHome: "/home",
+				platformFamily: "unix",
+				platformOs: "linux",
+			},
+		],
+		["thread/list", { data: [thread], nextCursor: null }],
+		[
+			"thread/resume",
+			{
+				thread,
+				model: "gpt-5",
+				approvalsReviewer: "user",
+				modelProvider: "openai",
+				approvalPolicy: "on-request",
+				sandbox: "workspace-write",
+				cwd: "/repo",
+			},
+		],
+		["thread/read", { thread }],
+		["model/list", { data: [] }],
+		["config/read", { config: {}, origins: {} }],
+		["dalgona/keywords/list", []],
+		["dalgona/settings/read", { version: "a".repeat(64), settings: [] }],
+		["dalgona/advisor/status", []],
+		[
+			"dalgona/thread/undoFiles",
+			{
+				turnId,
+				files: [{ path: "src/app.ts", restoredSha: "abc123" }],
+			},
+		],
+	]);
+	const dial = (_url: string, handlers: RpcHandlers): RpcPort => ({
+		open(): Promise<void> {
+			handlers.onStateChange("connected");
+			return Promise.resolve();
+		},
+		notify() {},
+		call<T>(
+			method: string,
+			params: JsonValue,
+			parse: (value: unknown) => T,
+		): Promise<T> {
+			if (method === "dalgona/thread/undoFiles") sent.push(params);
+			return Promise.resolve(parse(replies.get(method) ?? {}));
+		},
+		respond() {
+			return true;
+		},
+		close() {},
+	});
+	const session = new Session(dial, () => {});
+	session.start(location);
+	await vi.waitFor(() => {
+		expect(session.connection).toBe("connected");
+	});
+	await session.selectThread("t1");
+	return { session, sent };
+}
+
 describe("AST structural diff helpers", () => {
 	const largeSummary: ASTDiffSummary = {
 		path: "internal/dal/diff.go",
@@ -647,14 +732,6 @@ describe("Humane Harness JSON-RPC payload parsers", () => {
 });
 
 describe("Session humane-harness RPC integration", () => {
-	const location = {
-		hash: "#token=abc",
-		host: "localhost:7437",
-		pathname: "/",
-		protocol: "http:",
-		search: "",
-	};
-
 	beforeEach(() => {
 		vi.stubGlobal("history", { replaceState: vi.fn() });
 	});
@@ -1008,6 +1085,8 @@ describe("Session humane-harness RPC integration", () => {
 								parse({
 									bundlePath: "/tmp/bug.zip",
 									digest: "a".repeat(64),
+									title: "[dalgona test] bug report: help",
+									body: "# [dalgona test] bug report: help",
 									redactedCount: 2,
 									issueUrl: "https://github.com/gosuda/dalgona/issues/9",
 								}),
@@ -1118,12 +1197,12 @@ describe("Session humane-harness RPC integration", () => {
 		]);
 		expect((await session.searchSymbols("Build", 8))[0]?.name).toBe("Build");
 
-		const dryRun = await session.undoFiles(true);
+		const dryRun = await session.previewUndoFiles();
 		expect(dryRun.files[0]?.restoredSha).toBe("abc123");
 		const resumeBeforeApply = called.filter(
 			(entry) => entry.method === "thread/resume",
 		).length;
-		await session.undoFiles(false, dryRun.turnId);
+		await session.restoreUndoFiles(dryRun.turnId);
 		expect(
 			called.filter((entry) => entry.method === "thread/resume").length,
 		).toBe(resumeBeforeApply + 1);
@@ -1133,7 +1212,7 @@ describe("Session humane-harness RPC integration", () => {
 		).toEqual({ threadId: "t1", expectedTurnId: "turn-0", turnId: "turn-0" });
 
 		failUndo = true;
-		await expect(session.undoFiles(true)).rejects.toThrow("undo failed");
+		await expect(session.previewUndoFiles()).rejects.toThrow("undo failed");
 
 		expect((await session.readTopology()).recipe).toBe("fanout");
 		expect((await session.exportThread("json")).filename).toBe("t1.md");
@@ -1186,6 +1265,32 @@ describe("Session humane-harness RPC integration", () => {
 			called.find((entry) => entry.method === "dalgona/thread/handoff")?.params,
 		).toEqual({ threadId: "t1", goal: "finish tests" });
 
+		session.stop();
+	});
+
+	test("previewUndoFiles sends exactly the thread and dryRun: true", async () => {
+		const { session, sent } = await connectUndoSession();
+		const preview = await session.previewUndoFiles();
+		expect(preview.turnId).toBe("turn-0");
+		expect(sent).toStrictEqual([{ threadId: "t1", dryRun: true }]);
+		session.stop();
+	});
+
+	test("restoreUndoFiles rejects blank IDs locally and sends the exact previewed turn", async () => {
+		const turnId = " turn-0 ";
+		const { session, sent } = await connectUndoSession(turnId);
+		const preview = await session.previewUndoFiles();
+		for (const blank of ["", " \t\n"]) {
+			await expect(session.restoreUndoFiles(blank)).rejects.toThrow(
+				"missing a turn ID",
+			);
+		}
+		expect(sent).toStrictEqual([{ threadId: "t1", dryRun: true }]);
+		await session.restoreUndoFiles(preview.turnId);
+		expect(sent).toStrictEqual([
+			{ threadId: "t1", dryRun: true },
+			{ threadId: "t1", turnId },
+		]);
 		session.stop();
 	});
 });

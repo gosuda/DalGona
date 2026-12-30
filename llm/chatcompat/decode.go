@@ -2,6 +2,7 @@ package chatcompat
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json/jsontext"
 	"errors"
@@ -14,20 +15,19 @@ import (
 var errTerminalEvent = errors.New("chatcompat: terminal response event")
 
 type responseState struct {
-	stream          *model.EventStream
-	calls           map[int]*model.ToolCall
-	order           []int
-	idIndexes       map[string]int
-	nextIndex       int
-	freeform        map[string]bool
-	pendingUsage    model.Usage
-	hasPendingUsage bool
-	usageCommitted  bool
-	sawTool         bool
-	sawContent      bool
-	done            bool
-	stopReason      string
-	errorBody       []byte
+	stream         *model.EventStream
+	usage          usage
+	usagePending   bool
+	usageCommitted bool
+	calls          map[int]*model.ToolCall
+	order          []int
+	idIndexes      map[string]int
+	nextIndex      int
+	freeform       map[string]bool
+	sawTool        bool
+	sawContent     bool
+	stopReason     string
+	errorBody      []byte
 }
 
 type responseEvent struct {
@@ -72,19 +72,23 @@ type customFunction struct {
 }
 
 type usage struct {
-	Prompt          int
-	Completion      int
-	CacheRead       int
-	CacheWrite      int
+	Prompt          count
+	Completion      count
+	CacheRead       count
+	CacheWrite      count
 	cacheReadSource cacheSource
+}
+
+type count struct {
+	value    int
+	reported bool
 }
 
 func (s *responseState) consume(ctx context.Context, gate *model.StartGate, body io.ReadCloser, options model.RetryOptions) model.AttemptResult {
 	err := gate.ConsumeSSE(ctx, body, s.stream.Timers(), options.IdleTimeout, s.handle)
 	if errors.Is(err, errTerminalEvent) {
 		err = nil
-	}
-	if err == nil {
+	} else if err == nil {
 		err = s.finish()
 	}
 	return model.AttemptResult{Status: 200, SawTool: s.sawTool, SawContent: s.sawContent, Body: s.errorBody, Err: err}
@@ -92,7 +96,7 @@ func (s *responseState) consume(ctx context.Context, gate *model.StartGate, body
 
 func (s *responseState) handle(_, data []byte) error {
 	if bytes.Equal(data, []byte("[DONE]")) {
-		if err := s.validateComplete(); err != nil {
+		if err := s.finish(); err != nil {
 			return s.fail(data, err)
 		}
 		return errTerminalEvent
@@ -112,35 +116,54 @@ func (s *responseState) dispatch(value responseEvent) error {
 		return errors.New("chatcompat: " + value.Error.Code + ": " + value.Error.Message)
 	}
 	if value.HasUsage {
-		s.recordUsage(value.Usage.normalized())
+		s.recordUsage(value.Usage)
 	} else if len(value.Choices) != 0 && value.Choices[0].HasUsage {
-		s.recordUsage(value.Choices[0].Usage.normalized())
+		s.recordUsage(value.Choices[0].Usage)
 	}
 	if len(value.Choices) == 0 {
 		return nil
 	}
+	if s.stopReason != "" {
+		return value.Choices[0].validateTrailer(s.stopReason)
+	}
 	return s.handleChoice(value.Choices[0])
 }
 
-func (s *responseState) recordUsage(u model.Usage) {
+func (s *responseState) recordUsage(next usage) {
+	s.usage.merge(next)
 	if s.usageCommitted {
-		s.stream.Emit(u)
+		s.stream.Emit(s.usage.normalized())
 		return
 	}
-	s.pendingUsage = u
-	s.hasPendingUsage = true
-}
-
-func (s *responseState) flushPendingUsage() {
-	if s.hasPendingUsage {
-		s.hasPendingUsage = false
-		s.stream.Emit(s.pendingUsage)
-	}
+	s.usagePending = true
 }
 
 func (s *responseState) commitUsage() {
 	s.usageCommitted = true
-	s.flushPendingUsage()
+	if s.usagePending {
+		s.usagePending = false
+		s.stream.Emit(s.usage.normalized())
+	}
+}
+
+func (c choice) validateTrailer(stopReason string) error {
+	if len(c.Delta.ToolCalls) != 0 {
+		return errors.New("chatcompat: stream completed with unfinished tool calls")
+	}
+	if c.Delta.Content != "" || c.Delta.reasoning() != "" {
+		return errors.New("chatcompat: unexpected content after finish_reason")
+	}
+	if c.Finish == "" {
+		return nil
+	}
+	repeated, err := chatcompatStopReason(c.Finish)
+	if err != nil {
+		return err
+	}
+	if repeated != stopReason {
+		return fmt.Errorf("chatcompat: finish_reason changed from %s to %s", stopReason, repeated)
+	}
+	return nil
 }
 
 func (s *responseState) handleChoice(choice choice) error {
@@ -169,7 +192,6 @@ func (s *responseState) handleChoice(choice choice) error {
 	if err := s.emitCalls(); err != nil {
 		return err
 	}
-	s.done = true
 	s.stopReason = reason
 	return nil
 }
@@ -197,105 +219,80 @@ func chatcompatStopReason(reason string) (string, error) {
 	}
 }
 
-func deltaToolName(value toolDelta) (string, error) {
-	if !sameOrEmpty(value.Function.Name, value.Custom.Name) {
-		return "", fmt.Errorf("chatcompat: conflicting tool names %q and %q", value.Function.Name, value.Custom.Name)
-	}
-	if value.Function.Name != "" {
-		return value.Function.Name, nil
-	}
-	return value.Custom.Name, nil
-}
-
-func sameOrEmpty(existing, next string) bool {
-	return existing == "" || next == "" || existing == next
-}
-
-func (s *responseState) checkToolSlot(index int, id, name string) error {
-	if index < 0 {
-		return fmt.Errorf("chatcompat: invalid tool call index %d", index)
-	}
-	if id != "" {
-		if bound, ok := s.idIndexes[id]; ok && bound != index {
-			return fmt.Errorf("chatcompat: tool call id %q moved from index %d to %d", id, bound, index)
-		}
-	}
-	return checkSlotMatch(index, s.calls[index], id, name)
-}
-
-func checkSlotMatch(index int, call *model.ToolCall, id, name string) error {
-	if call == nil {
-		return nil
-	}
-	if !sameOrEmpty(call.ID, id) {
-		return fmt.Errorf("chatcompat: tool call index %d conflicting ids %q and %q", index, call.ID, id)
-	}
-	if !sameOrEmpty(call.Name, name) {
-		return fmt.Errorf("chatcompat: tool call index %d conflicting names %q and %q", index, call.Name, name)
-	}
-	return nil
-}
-
-func (s *responseState) bindToolSlot(index int, id, name string) *model.ToolCall {
-	if s.calls == nil {
-		s.calls = make(map[int]*model.ToolCall)
-	}
-	call := s.calls[index]
-	if call == nil {
-		call = &model.ToolCall{}
-		s.calls[index] = call
-		s.order = append(s.order, index)
-	}
-	if id != "" {
-		if s.idIndexes == nil {
-			s.idIndexes = make(map[string]int)
-		}
-		s.idIndexes[id] = index
-		call.ID = id
-	}
-	if name != "" {
-		call.Name = name
-	}
-	return call
-}
-
 func (s *responseState) applyToolDelta(value toolDelta) error {
-	name, err := deltaToolName(value)
+	s.sawTool = true
+	index, err := s.toolIndex(value)
 	if err != nil {
 		return err
 	}
-	index := s.toolIndex(value)
-	if err := s.checkToolSlot(index, value.ID, name); err != nil {
-		return err
+	if conflictingToolField(value.Function.Name, value.Custom.Name) {
+		return fmt.Errorf("chatcompat: conflicting function and custom names at tool index %d", index)
 	}
-	call := s.bindToolSlot(index, value.ID, name)
+	call := s.tool(index)
+	if conflictingToolField(call.ID, value.ID) {
+		return fmt.Errorf("chatcompat: conflicting IDs at tool index %d", index)
+	}
+	name := cmp.Or(value.Function.Name, value.Custom.Name)
+	if conflictingToolField(call.Name, name) {
+		return fmt.Errorf("chatcompat: conflicting names at tool index %d", index)
+	}
+	if call.ID == "" && value.ID != "" {
+		if s.idIndexes == nil {
+			s.idIndexes = make(map[string]int)
+		}
+		call.ID = value.ID
+		s.idIndexes[value.ID] = index
+	}
+	call.Name = cmp.Or(call.Name, name)
 	call.Args = append(call.Args, value.Function.Arguments...)
 	if value.Custom.Input != "" {
 		call.Freeform = true
 		call.Args = append(call.Args, value.Custom.Input...)
 	}
-	s.sawTool = true
 	return nil
 }
 
-func (s *responseState) toolIndex(value toolDelta) int {
-	if value.HasIndex {
-		if value.Index >= 0 {
-			s.nextIndex = max(s.nextIndex, value.Index+1)
-		}
-		return value.Index
+func conflictingToolField(bound, incoming string) bool {
+	return bound != "" && incoming != "" && bound != incoming
+}
+
+func (s *responseState) tool(index int) *model.ToolCall {
+	if s.calls == nil {
+		s.calls = make(map[int]*model.ToolCall)
+	}
+	if s.calls[index] == nil {
+		s.calls[index] = &model.ToolCall{}
+		s.order = append(s.order, index)
+	}
+	return s.calls[index]
+}
+
+func (s *responseState) toolIndex(value toolDelta) (int, error) {
+	if value.Index < 0 {
+		return 0, fmt.Errorf("chatcompat: invalid tool call index %d", value.Index)
 	}
 	if index, ok := s.idIndexes[value.ID]; ok {
-		return index
+		if value.HasIndex && value.Index != index {
+			return 0, fmt.Errorf("chatcompat: same tool ID at indices %d and %d", index, value.Index)
+		}
+		return index, nil
+	}
+	if value.HasIndex {
+		s.nextIndex = max(s.nextIndex, value.Index+1)
+		return value.Index, nil
 	}
 	index := s.nextIndex
 	s.nextIndex++
-	return index
+	return index, nil
 }
 
 func (s *responseState) emitCalls() error {
 	for _, index := range s.order {
-		if err := s.finishCall(s.calls[index]); err != nil {
+		call := s.calls[index]
+		if call.Name == "" {
+			return fmt.Errorf("chatcompat: missing name at tool index %d", index)
+		}
+		if err := s.finishCall(call); err != nil {
 			return err
 		}
 	}
@@ -308,14 +305,10 @@ func (s *responseState) emitCalls() error {
 	s.calls = nil
 	s.order = nil
 	s.idIndexes = nil
-	s.nextIndex = 0
 	return nil
 }
 
 func (s *responseState) finishCall(call *model.ToolCall) error {
-	if call.Name == "" {
-		return errors.New("chatcompat: tool call missing name")
-	}
 	if s.freeform[call.Name] || call.Freeform {
 		input, err := model.DecodeFreeformInput(call.Args)
 		if err != nil && !call.Freeform {
@@ -341,31 +334,34 @@ func (s *responseState) fail(data []byte, err error) error {
 	return err
 }
 
-func (s *responseState) validateComplete() error {
-	if !s.done {
+func (s *responseState) finish() error {
+	if s.stopReason == "" {
 		return errors.New("chatcompat: stream ended without a finish reason")
 	}
-	if len(s.calls) != 0 {
-		return errors.New("chatcompat: stream completed with unfinished tool calls")
-	}
-	return nil
-}
-
-func (s *responseState) finish() error {
-	if err := s.validateComplete(); err != nil {
-		return err
-	}
-	s.flushPendingUsage()
+	s.commitUsage()
 	s.stream.Emit(model.Done{StopReason: s.stopReason})
 	return nil
 }
 
+func (u *usage) merge(next usage) {
+	u.Prompt.merge(next.Prompt)
+	u.Completion.merge(next.Completion)
+	u.CacheRead.merge(next.CacheRead)
+	u.CacheWrite.merge(next.CacheWrite)
+}
+
+func (c *count) merge(next count) {
+	if next.reported {
+		*c = next
+	}
+}
+
 func (u usage) normalized() model.Usage {
 	return model.Usage{
-		Input:      max(u.Prompt-u.CacheRead-u.CacheWrite, 0),
-		Output:     u.Completion,
-		CacheRead:  u.CacheRead,
-		CacheWrite: u.CacheWrite,
+		Input:      max(u.Prompt.value-u.CacheRead.value-u.CacheWrite.value, 0),
+		Output:     u.Completion.value,
+		CacheRead:  u.CacheRead.value,
+		CacheWrite: u.CacheWrite.value,
 	}
 }
 
@@ -378,7 +374,7 @@ func decodeResponseEvent(data []byte) (responseEvent, error) {
 		case "choices":
 			err = readChoices(decoder, &value.Choices)
 		case "usage":
-			err = readOptionalUsage(decoder, &value.Usage, &value.HasUsage)
+			value.HasUsage, err = readOptionalUsage(decoder, &value.Usage)
 		case "error":
 			value.Error, err = model.ReadProviderError(decoder)
 		default:
@@ -393,17 +389,6 @@ func decodeResponseEvent(data []byte) (responseEvent, error) {
 		return value, err
 	}
 	return value, nil
-}
-
-func readOptionalUsage(decoder *jsontext.Decoder, target *usage, present *bool) error {
-	if decoder.PeekKind() == 'n' {
-		return decoder.SkipValue()
-	}
-	err := readUsage(decoder, target)
-	if err == nil {
-		*present = true
-	}
-	return err
 }
 
 func readChoices(decoder *jsontext.Decoder, choices *[]choice) error {
@@ -431,7 +416,7 @@ func readChoice(decoder *jsontext.Decoder, choice *choice) error {
 		case "finish_reason":
 			err = model.ReadNullableString(decoder, &choice.Finish)
 		case "usage":
-			err = readOptionalUsage(decoder, &choice.Usage, &choice.HasUsage)
+			choice.HasUsage, err = readOptionalUsage(decoder, &choice.Usage)
 		default:
 			err = decoder.SkipValue()
 		}
@@ -539,14 +524,21 @@ func readCustomFunction(decoder *jsontext.Decoder, function *customFunction) err
 	})
 }
 
+func readOptionalUsage(decoder *jsontext.Decoder, usage *usage) (bool, error) {
+	if decoder.PeekKind() == 'n' {
+		return false, decoder.SkipValue()
+	}
+	return true, readUsage(decoder, usage)
+}
+
 func readUsage(decoder *jsontext.Decoder, usage *usage) error {
 	return model.ReadObjectFields(decoder, func(key string) error {
 		var err error
 		switch key {
 		case "prompt_tokens":
-			usage.Prompt, err = model.ReadInt(decoder)
+			err = readCount(decoder, &usage.Prompt)
 		case "completion_tokens":
-			usage.Completion, err = model.ReadInt(decoder)
+			err = readCount(decoder, &usage.Completion)
 		case "prompt_cache_hit_tokens":
 			err = readCacheRead(decoder, usage, cacheFromPromptHit)
 		case "cached_tokens":
@@ -567,7 +559,7 @@ func readPromptUsage(decoder *jsontext.Decoder, usage *usage) error {
 		case "cached_tokens":
 			err = readCacheRead(decoder, usage, cacheFromDetails)
 		case "cache_write_tokens":
-			usage.CacheWrite, err = model.ReadInt(decoder)
+			err = readCount(decoder, &usage.CacheWrite)
 		default:
 			err = decoder.SkipValue()
 		}
@@ -584,10 +576,20 @@ const (
 )
 
 func readCacheRead(decoder *jsontext.Decoder, usage *usage, source cacheSource) error {
-	value, err := model.ReadInt(decoder)
-	if err == nil && source >= usage.cacheReadSource {
-		usage.CacheRead = value
+	var next count
+	err := readCount(decoder, &next)
+	if next.reported && source >= usage.cacheReadSource {
+		usage.CacheRead = next
 		usage.cacheReadSource = source
 	}
+	return err
+}
+
+func readCount(decoder *jsontext.Decoder, target *count) error {
+	if decoder.PeekKind() == 'n' {
+		return decoder.SkipValue()
+	}
+	value, err := model.ReadInt(decoder)
+	*target = count{value: value, reported: true}
 	return err
 }

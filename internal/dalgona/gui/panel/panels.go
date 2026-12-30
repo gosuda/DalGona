@@ -160,5 +160,6 @@ func (p *Panels) Settle(env shell.Env) {
 	s := &scene{env: env, frame: &p.frame, out: &p.out}
 	s.close = func() { p.close(s) }
 	p.login.settle(s)
+	p.bug.settleSend(s)
 	p.flush(env)
 }

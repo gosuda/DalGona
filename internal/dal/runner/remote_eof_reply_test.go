@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"io/fs"
@@ -116,8 +115,8 @@ func mustNewEOFRemote(t *testing.T, name string, tr *holdWriteUntilEOFTransport)
 
 func TestRemoteSettlesUnansweredIDsOnEOFAndCoversIdleShutdown(t *testing.T) {
 	t.Parallel()
-	t.Run("answered ID gets reply while unanswered ID gets close error", testRemoteAnsweredVersusUnansweredEOF)
-	t.Run("empty pending map and caller cancellation during shutdown", testRemoteIdleShutdownAndCancel)
+	t.Run("EOF settles unanswered IDs before later cancellation", testRemoteAnsweredVersusUnansweredEOF)
+	t.Run("caller cancellation leaves idle shutdown unblocked", testRemoteIdleShutdownAndCancel)
 }
 
 func testRemoteAnsweredVersusUnansweredEOF(t *testing.T) {
@@ -139,6 +138,7 @@ func testRemoteAnsweredVersusUnansweredEOF(t *testing.T) {
 
 	idAnswered, chAnswered := mustBeginID(t, remote, 2)
 	idUnanswered, chUnanswered := mustBeginID(t, remote, 3)
+	idCanceled, chCanceled := mustBeginID(t, remote, 4)
 	close(unansweredReady)
 
 	mustSendRemovePayload(t, remote, idAnswered, "/workspace/a")
@@ -148,6 +148,11 @@ func testRemoteAnsweredVersusUnansweredEOF(t *testing.T) {
 	}
 	if _, closedErr := remote.wait(t.Context(), idUnanswered, chUnanswered); !errors.Is(closedErr, errRemoteClosed) {
 		t.Fatalf("unanswered wait err = %v, want errRemoteClosed", closedErr)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, waitErr := remote.wait(ctx, idCanceled, chCanceled); !errors.Is(waitErr, errRemoteClosed) {
+		t.Fatalf("wait canceled after EOF = %v, want errRemoteClosed", waitErr)
 	}
 }
 
@@ -186,18 +191,17 @@ func testRemoteIdleShutdownAndCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRemote: %v", err)
 	}
+	id, ch := mustBeginID(t, remote, 2)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, waitErr := remote.wait(ctx, id, ch); !errors.Is(waitErr, context.Canceled) {
+		t.Fatalf("canceled wait before idle shutdown = %v, want context.Canceled", waitErr)
+	}
 	_ = tr.writer.Close()
 	select {
 	case <-remote.readerDone:
 	case <-time.After(2 * time.Second):
 		t.Fatal("readerDone blocked on empty pending EOF")
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	ch := make(chan rpcResult, 1)
-	if _, waitErr := remote.wait(ctx, 99, ch); !errors.Is(waitErr, context.Canceled) && !errors.Is(waitErr, errRemoteClosed) {
-		t.Fatalf("canceled wait during shutdown err = %v, want Canceled or errRemoteClosed", waitErr)
-	}
-	_ = jsontext.Value(nil)
 	_ = remote.Close()
 }

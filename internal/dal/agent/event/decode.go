@@ -30,7 +30,12 @@ func decodeTurnEvent(kind string, r *objectReader) (Event, error) {
 	case TypeTurnStarted:
 		return TurnStarted{TurnID: r.str("turn_id"), StartedAt: r.timestamp("started_at"), MailHop: r.u8("mail_hop")}, nil
 	case TypeTurnEffort:
-		return TurnEffort{TurnID: r.str("turn_id"), Effort: r.str("effort"), Model: r.str("model"), Auto: r.boolean("auto"), CacheWarning: r.boolean("cache_warning")}, nil
+		pick := TurnEffort{TurnID: r.str("turn_id"), Effort: r.str("effort"), Model: r.str("model"), Auto: r.boolean("auto"), CacheWarning: r.boolean("cache_warning")}
+		if status := r.str("ending_status"); status != "" {
+			_, picked := r.fields["effort"]
+			return TurnEnding{Pick: pick, Unpicked: !picked, Status: status, Error: r.str("ending_error"), Operation: r.str("ending_operation")}, nil
+		}
+		return pick, nil
 	case TypeTurnCompleted:
 		return TurnCompleted{
 			TurnID: r.str("turn_id"), Status: r.str("status"), Error: r.str("error"), CompletedAt: r.timestamp("completed_at"),
@@ -277,7 +282,7 @@ func decodeToolStarted(r *objectReader) ToolStarted {
 	args, argsBlob := r.rawPayload("args")
 	return ToolStarted{
 		CallID: r.str("call_id"), TurnID: r.str("turn_id"), Tool: r.str("tool"), Args: args, ArgsBlob: argsBlob, ArgsSHA: r.str("args_sha"),
-		Class: r.str("class"), Repairs: r.number("repairs"), Files: files,
+		Class: r.str("class"), Repairs: r.number("repairs"), Questions: r.number("questions"), Files: files,
 		Command: r.str("command"), Cwd: r.str("cwd"), StartedAt: r.timestamp("started_at"),
 	}
 }
@@ -304,7 +309,7 @@ func decodeToolCompleted(r *objectReader) ToolCompleted {
 	}
 	return ToolCompleted{
 		CallID: r.str("call_id"), OK: r.boolean("ok"), Output: r.str("output"), Spill: r.spill(),
-		ExitCode: exitCode, Recovered: r.str("recovered"), Failure: r.str("failure"), Meta: r.raw("meta"),
+		ExitCode: exitCode, Recovered: r.str("recovered"), Failure: r.str("failure"), Resolution: r.str("resolution"), Meta: r.raw("meta"),
 		CompletedAt: r.timestamp("completed_at"),
 	}
 }

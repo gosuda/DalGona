@@ -10,6 +10,8 @@ import (
 
 func SocketPath(home string) string { return filepath.Join(home, "dalgona.sock") }
 
+func TryLockHome(dir string) (func() error, bool, error) { return auth.TryLockHome(dir) }
+
 func TightenHome(home string) error {
 	return protectAndChmod(home, auth.ProtectHomeTree)
 }

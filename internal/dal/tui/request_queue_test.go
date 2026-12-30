@@ -225,3 +225,21 @@ func TestClosedQuestionLeavesTheAPIKeyFieldEmpty(t *testing.T) {
 		t.Fatalf("API key field shows the text of the closed question:\n%s", view)
 	}
 }
+
+func TestApprovalForUnopenedThreadStaysQueuedAndAnswerable(t *testing.T) {
+	t.Parallel()
+	answer := make(chan requestAnswer, 1)
+	m := newTestModel(nil, Options{})
+	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	m, _ = drive(t, m, newNotification("thread/started", []byte(`{"thread":{"id":"t1","name":"demo","preview":"","status":{"type":"active","activeFlags":[]},"turns":[]}}`)))
+	m, _ = drive(t, m, serverRequestMsg{method: "item/commandExecution/requestApproval", requestID: "req-1", params: []byte(`{"threadId":"t2","turnId":"turn-1","itemId":"cmd-2","startedAtMs":1,"command":"go test ./other/..."}`), answer: answer})
+	if len(m.approvals) != 1 || m.approvals[0].threadID != "t2" {
+		t.Fatalf("approval for unopened thread is not queued: %#v", m.approvals)
+	}
+	assertContains(t, m.View().Content, "go test ./other/...")
+	m = armModel(m)
+	_, _ = drive(t, m, press('y', 0, "y"))
+	if got := answerJSON(t, answer); !strings.Contains(got, `"accept"`) {
+		t.Fatalf("answer = %s, want accept", got)
+	}
+}

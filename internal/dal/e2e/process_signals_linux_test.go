@@ -18,6 +18,13 @@ import (
 	"github.com/gosuda/dalgona/llmstub"
 )
 
+const (
+	documentedTermGrace         = 5 * time.Second
+	documentedShimCleanup       = 2 * time.Second
+	documentedOutputDrain       = time.Second
+	documentedSignalToExitLimit = documentedTermGrace + documentedShimCleanup + documentedOutputDrain
+)
+
 func TestDalSignalPreservesExport(t *testing.T) {
 	bin := buildPTYBinaries(t)
 	stub := httptest.NewServer(llmstub.NewHandler(loadFixture(t), llmstub.Options{Key: ptyStubKey}))
@@ -25,6 +32,9 @@ func TestDalSignalPreservesExport(t *testing.T) {
 	t.Run("interrupt/before-first-turn", func(t *testing.T) {
 		s := startSignalTerminal(t, bin, stub.URL)
 		requireTerminalExit(t, s, syscall.SIGINT)
+	})
+	t.Run("interrupt/capture", func(t *testing.T) {
+		checkSignalDuringLoginShellCapture(t, bin.dal)
 	})
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
 		t.Run(sig.String()+"/idle", func(t *testing.T) {
@@ -125,9 +135,8 @@ func checkCommandSignal(t *testing.T, bin string, sig syscall.Signal) {
 	stub := newStub(t, fixture, new(bytes.Buffer))
 	home := filepath.Join(t.TempDir(), "달 home")
 	writePTYConfig(t, home, stub.URL+"/v1")
-	ctx, cancel := commandSignalContext(t)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bin, "--approval", "yolo", "--sandbox", "off", "-p", "start writer", "--json")
+	inheritShellEnvironmentToIsolateSignalPhases(t, home)
+	cmd := exec.CommandContext(t.Context(), bin, "--approval", "yolo", "--sandbox", "off", "-p", "start writer", "--json")
 	cmd.Dir = newPTYWorkspace(t)
 	cmd.Env = cleanProcessEnv([]string{"HOME=" + t.TempDir(), "DAL_HOME=" + home, "LOCAL_LLM_KEY=" + stubKey})
 	var output bytes.Buffer
@@ -155,14 +164,15 @@ func checkCommandSignal(t *testing.T, bin string, sig syscall.Signal) {
 		}
 	}()
 	marker := filepath.Join(cmd.Dir, "marker")
-	pid := waitForWriter(t, marker, exited)
-	requireSessionRefusal(t, ctx, cmd, home)
-	if err := cmd.Process.Signal(sig); err != nil {
-		t.Fatal(err)
-	}
-	<-exited
+	started, cancelStart := commandSignalContext(t)
+	defer cancelStart()
+	pid := waitForWriter(t, started, marker, exited)
+	refusal, cancelRefusal := commandSignalContext(t)
+	defer cancelRefusal()
+	requireSessionRefusal(t, refusal, cmd, home)
+	requireSignalStops(t, cmd.Process, sig, exited)
 	if cmd.ProcessState.ExitCode() != 1 {
-		t.Fatalf("%s: want interrupted exit 1: %v: %s", sig, waitErr, &output)
+		t.Fatalf("stop: %s: want interrupted exit 1: %v: %s", sig, waitErr, &output)
 	}
 	checkWriterStopped(t, pid, marker)
 	if _, err := gate.WriteString("resume\n"); err != nil {
@@ -170,6 +180,121 @@ func checkCommandSignal(t *testing.T, bin string, sig syscall.Signal) {
 	}
 	requireSignalExport(t, exportMarkerThread(t, &ptySession{cmd: cmd}), "start writer", "interrupted")
 	checkWriterStopped(t, pid, marker)
+}
+
+func requireSignalStops(t *testing.T, dal *os.Process, sig syscall.Signal, exited <-chan struct{}) {
+	t.Helper()
+	if err := dal.Signal(sig); err != nil {
+		t.Fatalf("stop: send %s: %v", sig, err)
+	}
+	select {
+	case <-exited:
+	case <-time.After(documentedSignalToExitLimit):
+		t.Fatalf("stop: dal still runs %s after %s", documentedSignalToExitLimit, sig)
+	}
+}
+
+func inheritShellEnvironmentToIsolateSignalPhases(t *testing.T, home string) {
+	t.Helper()
+	path := filepath.Join(home, "config.toml")
+	settings, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append([]byte("shell_env = \"inherit\"\n"), settings...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkSignalDuringLoginShellCapture(t *testing.T, bin string) {
+	t.Helper()
+	const script = `{"models":[{"id":"qwen-test","context_length":32000}],"turns":[
+		{"id":"writer","when":{"user_exact":"start writer"},"steps":[{"tool_call":{"id":"write","name":"exec","arguments":{"command":"echo $$ > marker; read -r line < release; echo leaked >> marker"}}},{"finish":"tool_calls"}]}]}`
+	fixture, err := llmstub.Parse("writer.json", []byte(script))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := newStub(t, fixture, new(bytes.Buffer))
+	home := filepath.Join(t.TempDir(), "달 home")
+	writePTYConfig(t, home, stub.URL+"/v1")
+	cmd := exec.CommandContext(t.Context(), bin, "--approval", "yolo", "--sandbox", "off", "-p", "start writer", "--json")
+	cmd.Dir = newPTYWorkspace(t)
+	started := filepath.Join(cmd.Dir, "capture-started")
+	shellPID := filepath.Join(cmd.Dir, "capture-shell.pid")
+	shell := writeSlowLoginShell(t, filepath.Join(cmd.Dir, "slow-shell"), started, shellPID)
+	t.Cleanup(func() { killLoginShellCaptureGroup(shellPID) })
+	cmd.Env = cleanProcessEnv([]string{"HOME=" + t.TempDir(), "DAL_HOME=" + home, "LOCAL_LLM_KEY=" + stubKey, "SHELL=" + shell})
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	exited := make(chan struct{})
+	var waitErr error
+	go func() {
+		waitErr = cmd.Wait()
+		close(exited)
+	}()
+	defer func() {
+		select {
+		case <-exited:
+		default:
+			_ = cmd.Process.Kill()
+			<-exited
+		}
+		if t.Failed() {
+			t.Logf("capture output: %s", &output)
+		}
+	}()
+	captureCtx, cancelCapture := commandSignalContext(t)
+	defer cancelCapture()
+	waitForPath(t, captureCtx, started, exited)
+	requireSignalStops(t, cmd.Process, syscall.SIGINT, exited)
+	if cmd.ProcessState.ExitCode() != 1 {
+		t.Fatalf("capture: want interrupted exit 1: %v: %s", waitErr, &output)
+	}
+}
+
+func killLoginShellCaptureGroup(pidFile string) {
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		return
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err == nil && pid > 1 {
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
+	}
+}
+
+func writeSlowLoginShell(t *testing.T, path, started, pidFile string) string {
+	t.Helper()
+	body := "#!/bin/sh\n" +
+		"echo $$ > '" + pidFile + "'\n" +
+		": > '" + started + "'\n" +
+		"printf '%s\\n' 'RC_VAR=from_capture' '__DALGONA_ENV_END__'\n" +
+		"sleep 30 &\n"
+	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func waitForPath(t *testing.T, ctx context.Context, path string, exited <-chan struct{}) {
+	t.Helper()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+		select {
+		case <-exited:
+			t.Fatalf("capture: dal exited before the login shell capture started")
+		case <-ctx.Done():
+			t.Fatalf("capture: login shell capture did not start: %v", ctx.Err())
+		case <-tick.C:
+		}
+	}
 }
 
 func writerGate(t *testing.T, dir string) *os.File {
@@ -195,30 +320,40 @@ func requireSessionRefusal(t *testing.T, ctx context.Context, owner *exec.Cmd, h
 	other := exec.CommandContext(ctx, owner.Path, "--resume", id, "-p", "overwrite writer")
 	other.Dir, other.Env = owner.Dir, owner.Env
 	out, err := other.CombinedOutput()
+	if ctx.Err() != nil {
+		t.Fatalf("refusal: the second dal did not end: %v: %s", ctx.Err(), out)
+	}
 	if err == nil || !bytes.Contains(out, []byte("another dal process owns session "+id)) {
-		t.Fatalf("want named session refusal: %v: %s", err, out)
+		t.Fatalf("refusal: want named session refusal: %v: %s", err, out)
 	}
 }
 
-func waitForWriter(t *testing.T, marker string, exited <-chan struct{}) int {
+func waitForWriter(t *testing.T, ctx context.Context, marker string, exited <-chan struct{}) int {
 	t.Helper()
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		data, err := os.ReadFile(marker)
 		if err == nil && bytes.HasSuffix(data, []byte("\n")) {
-			pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
-			if parseErr != nil || pid <= 1 || syscall.Kill(pid, 0) != nil {
-				t.Fatalf("expected live writer, marker %q", data)
-			}
-			return pid
+			return liveWriterPID(t, data)
 		}
 		select {
 		case <-exited:
-			t.Fatalf("writer command exited before publishing its marker: %v", err)
+			t.Fatalf("start: writer command exited before publishing its marker: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("start: no writer marker: %v: %v", ctx.Err(), err)
 		case <-tick.C:
 		}
 	}
+}
+
+func liveWriterPID(t *testing.T, marker []byte) int {
+	t.Helper()
+	pid, err := strconv.Atoi(strings.TrimSpace(string(marker)))
+	if err != nil || pid <= 1 || syscall.Kill(pid, 0) != nil {
+		t.Fatalf("start: expected live writer, marker %q", marker)
+	}
+	return pid
 }
 
 func checkWriterStopped(t *testing.T, pid int, marker string) {

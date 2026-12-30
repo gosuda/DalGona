@@ -34,14 +34,15 @@ import (
 )
 
 const (
-	palettePageStep    = 8
-	paletteMaxRecent   = 12
-	paletteQueryLimit  = 256
-	paletteTitleLabel  = "Command palette"
-	palettePlaceholder = "Search commands and threads…"
-	paletteEmptyText   = "No matching commands or threads"
-	paletteMovedText   = "The command list changed. Choose a command or thread again."
-	paletteButtonLabel = "Command palette"
+	palettePageStep          = 8
+	paletteMaxRecent         = 12
+	paletteQueryLimit        = 256
+	paletteTitleLabel        = "Command palette"
+	palettePlaceholder       = "Search commands and threads…"
+	paletteEmptyText         = "No matching commands or threads"
+	paletteMovedText         = "The command list changed. Choose a command or thread again."
+	paletteButtonLabel       = "Command palette"
+	paletteShortcutFloorText = "Ctrl+K"
 )
 
 type paletteItem struct {
@@ -233,7 +234,7 @@ func (s *Shell) togglePalette(opener event.Tag) {
 
 func (s *Shell) updatePalette(gtx layout.Context, f frame) {
 	if s.palette.trigger.Clicked(gtx) {
-		s.togglePalette(&s.palette.trigger)
+		s.togglePalette(s.paletteOpener())
 		gtx.Execute(op.InvalidateCmd{})
 	}
 	if !s.palette.open {
@@ -965,11 +966,21 @@ func (s *Shell) paletteTriggerButton(gtx layout.Context, p theme.Palette) layout
 		Shaper: s.shaper, Palette: p, Text: messages.CommandPaletteShortcut(hint), Hovered: s.palette.trigger.Hovered(),
 		Focused: gtx.Focused(&s.palette.trigger),
 	}, func(gtx layout.Context) layout.Dimensions {
-		return s.control(gtx, p, button{
-			click:   &s.palette.trigger,
-			label:   paletteButtonLabel,
-			display: hint,
-			variant: quiet,
-		})
+		return s.control(gtx, p, s.paletteButton(gtx, p))
 	})
+}
+
+func (s *Shell) paletteButton(gtx layout.Context, p theme.Palette) button {
+	b := button{click: &s.palette.trigger, label: paletteButtonLabel, display: shortcutText("Mod+K"), variant: quiet}
+	floor := b
+	floor.display = paletteShortcutFloorText
+	b.wide = s.buttonWidth(gtx, p, floor)
+	return b
+}
+
+func (s *Shell) paletteOpener() event.Tag {
+	if s.apps.paletteFolded {
+		return &s.apps.toggle
+	}
+	return &s.palette.trigger
 }

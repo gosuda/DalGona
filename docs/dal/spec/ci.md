@@ -107,6 +107,9 @@ The macOS and Windows Go jobs MUST run only on scheduled, manual, and tag runs.
 The Linux, macOS, and Windows desktop jobs MUST run on pull requests, merge queue groups, scheduled, manual, and tag runs.
 Routine pull requests and merge queue groups MUST also run all four Linux verification lanes.
 The weekly native Go runs supply macOS and Windows host checks that routine pull request and merge-queue runs omit.
+On every pull request and merge queue group, the macOS desktop job MUST run the selected Herdr descendant process and FIFO tests.
+The Windows desktop job MUST run the selected background job, path, provider state, draft recovery and color-off terminal tests on those events.
+The full `verify-native-test` sweep on both systems MUST remain in the weekly, manual and tag runs.
 Windows desktop static checks, GUI tests, packaging validation, and the binary build MUST share one job and one dependency setup.
 The `web` job uploads its `dist` artifact for the native jobs to download before Go verification.
 Each native Go host MUST run vet, build, and tests.

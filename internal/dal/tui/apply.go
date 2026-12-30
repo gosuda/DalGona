@@ -85,6 +85,12 @@ func (m *model) applyDecodedNotification(msg notificationMsg) (tea.Cmd, error) {
 		return nil, m.applyThreadNotification(msg)
 	case "turn/started", "turn/completed", "turn/plan/updated", "dalgona/retry/wait":
 		return m.applyTurnNotification(msg)
+	case rpc.MethodDocumentPatch:
+		return m.applyDocumentPatchNotification(msg.params)
+	case rpc.MethodDocumentSnapshot:
+		return m.applyDocumentSnapshotNotification(msg.params)
+	case rpc.MethodDocumentFragment:
+		return m.applyDocumentFragmentNotification(msg.params)
 	case "item/started", "item/completed", "item/agentMessage/delta", "item/reasoning/textDelta", "item/commandExecution/outputDelta", "item/fileChange/patchUpdated":
 		return m.applyItemNotification(msg)
 	default:
@@ -163,7 +169,7 @@ func (m *model) applyItemNotification(msg notificationMsg) (tea.Cmd, error) {
 	case "item/started":
 		return m.applyItemStarted(msg.params)
 	case "item/completed":
-		return nil, m.applyItemCompleted(msg.completed)
+		return m.applyItemCompleted(msg.completed)
 	default:
 		return nil, m.applyDelta(msg.method, msg.params)
 	}
@@ -454,6 +460,7 @@ func (m *model) otherTurn(turnID string) bool {
 }
 
 func (m *model) expireOtherInterrupt(threadID, turnID string) {
+	m.expireSentInterrupt(threadID, turnID)
 	if turnID != "" && m.thread.interruptOthers[threadID].turnID == turnID {
 		delete(m.thread.interruptOthers, threadID)
 	}
@@ -489,7 +496,6 @@ func (m *model) applyTurnCompleted(params jsontext.Value) (tea.Cmd, error) {
 }
 
 func (m *model) endLiveItems(threadID string) {
-	m.live.asks = nil
 	m.finishAnswers(threadID)
 	m.live.retryBoundary = nil
 	m.live.items = slices.DeleteFunc(m.live.items, func(item liveItem) bool { return !isAdvisorItem(item.Item) })
@@ -498,8 +504,12 @@ func (m *model) endLiveItems(threadID string) {
 
 func (m *model) finishAnswers(threadID string) {
 	for i := range m.live.items {
-		if item := &m.live.items[i]; item.Type == "agentMessage" {
-			m.finishAnswer(threadID, item, string(item.text))
+		item := &m.live.items[i]
+		if item.Type != "agentMessage" {
+			continue
+		}
+		if cmd := m.finishDocumentItem(threadID, item); cmd != nil {
+			m.out.launch = append(m.out.launch, cmd)
 		}
 	}
 }
@@ -572,33 +582,31 @@ func (m *model) applyItemStarted(params jsontext.Value) (tea.Cmd, error) {
 	}
 	live.start(event.Item)
 	if m.hasRetryBoundary(event.ThreadID, live) {
-		live.retryReplay = true
+		m.docFor(event.ThreadID, live.ID).retryReset = true
 	}
 	m.refreshToolReview(live)
 	return m.syncSubagentItem(live.Item, false), nil
 }
 
-func (m *model) applyItemCompleted(completed *itemCompletion) error {
+func (m *model) applyItemCompleted(completed *itemCompletion) (tea.Cmd, error) {
 	if completed.err != nil {
-		return completed.err
+		return nil, completed.err
 	}
 	event := completed.event
 	m.forgetPatch(patchKey{event.ThreadID, event.Item.ID})
 	if !m.acceptTurnEvent(event.ThreadID, event.TurnID) {
-		return nil
+		return nil, nil
 	}
 	live := m.liveItem(event.ThreadID, event.TurnID, event.Item.ID)
 	if live == nil {
-		return nil
+		return nil, nil
 	}
 	final := completed.final
 	if final.Type == "userMessage" {
 		m.input.history.add(event.Item.Text, m.thread.turnID)
 	}
 	answer := cmp.Or(final.Type, live.Type) == "agentMessage"
-	if answer {
-		m.finishAnswer(event.ThreadID, live, final.Text)
-	}
+	cmd := m.finishAnswerDocument(event.ThreadID, live, final, answer)
 	if live.Type == "reasoning" {
 		live.flushReasoning()
 	}
@@ -614,7 +622,20 @@ func (m *model) applyItemCompleted(completed *itemCompletion) error {
 	}
 	m.out.printed[key] = struct{}{}
 	delete(m.live.retryBoundary, key)
-	return nil
+	return tea.Batch(cmd), nil
+}
+
+func (m *model) finishAnswerDocument(threadID string, live *liveItem, final rpc.Item, answer bool) tea.Cmd {
+	if !answer {
+		return nil
+	}
+	cmd := m.finishDocumentItem(threadID, live)
+	if strings.TrimSpace(final.Text) != "" {
+		doc := m.docFor(threadID, live.ID)
+		doc.source = final.Text
+		doc.fallback = final.Text
+	}
+	return cmd
 }
 
 func (m *model) settleCompletedItem(key string, item rpc.Item, children []string) {
@@ -685,7 +706,8 @@ func (m *model) applyDelta(method string, params jsontext.Value) error {
 	}
 	item.Type = kind
 	if item.Type == "agentMessage" {
-		m.streamAnswer(delta.threadID, item, delta.text)
+		item.accumulateAgentDelta(delta.text)
+		m.appendDocumentSource(cmp.Or(delta.threadID, m.thread.id), item.ID, string(delta.text))
 		return nil
 	}
 	if item.Type == rpc.KindCommand {
@@ -820,15 +842,26 @@ func (m *model) applyError(params jsontext.Value) error {
 	} else {
 		m.errorf("error: %s; retry the turn, %s, or /new", event.Error.Message, m.resumeHint())
 	}
-	if len(m.queue) > 0 {
-		turnID := cmp.Or(event.TurnID, m.thread.turnID)
-		key := fmt.Sprintf("note:failure:%q:%q:%x", m.thread.id, turnID, sha256.Sum256([]byte(event.Error.Message)))
-		if !m.hasPrintedKey(key) {
-			m.commitNotice(key, m.notice, m.noticeError)
-		}
+	m.noteQueuedFailure(event)
+	return nil
+}
+
+func (m *model) noteQueuedFailure(event rpc.ErrorNotification) {
+	if len(m.queue) == 0 {
+		return
+	}
+	turnID := cmp.Or(event.TurnID, m.thread.turnID)
+	key := fmt.Sprintf("note:failure:%q:%q:%x", m.thread.id, turnID, sha256.Sum256([]byte(event.Error.Message)))
+	switch {
+	case m.hasPrintedKey(key):
+		m.noticePrinted = true
+	case m.hasWaitingHeld():
+		m.deferredNote = deferredFailureNote{key, m.notice, m.noticeError}
+		m.noticePrinted = false
+	default:
+		m.commitNotice(key, m.notice, m.noticeError)
 		m.noticePrinted = true
 	}
-	return nil
 }
 
 func (m *model) acceptThread(id string) bool {
@@ -846,6 +879,12 @@ func (m *model) setThread(id string) {
 	if id == m.thread.id {
 		return
 	}
+	if sent := m.thread.interruptSent; sent.TurnID != "" {
+		if m.thread.interruptOthers == nil {
+			m.thread.interruptOthers = make(map[string]interruptReceipt)
+		}
+		m.thread.interruptOthers[sent.ThreadID] = interruptReceipt{turnID: sent.TurnID, acked: m.thread.interruptAcked}
+	}
 	m.thread.id = id
 	m.thread.parentID = ""
 	m.thread.parentTitle = ""
@@ -855,17 +894,19 @@ func (m *model) setThread(id string) {
 	m.thread.seq = 0
 	m.thread.completedTurns = nil
 	m.thread.lastTurnStatus = ""
-	if _, pending := m.thread.interruptOthers[id]; !pending {
-		m.clearOtherInterrupt()
-	}
 	m.clearActiveTimers()
 	m.live.plan = nil
 	m.live.resolved = nil
-	m.live.asks = nil
 	m.live.retry = retryState{}
 	m.live.retryBoundary = nil
 	m.live.caughtUp = ""
 	m.live.topology = nil
+	m.live.docs = make(map[string]*docState)
+	m.live.frag = nil
+	m.live.docJobs = nil
+	m.live.docActive = false
+	m.live.copyWait = nil
+	m.live.copyFetch = nil
 	m.live.agentsTab = agentsTabCards
 	m.clearSubagentDock()
 	m.forgetUnshownPatches()

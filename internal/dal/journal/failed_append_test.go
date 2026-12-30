@@ -30,6 +30,7 @@ func (w failedWriter) Write(data []byte) (int, error) {
 func (w failedWriter) Sync() error { return io.ErrClosedPipe }
 
 func TestFailedAppendTracksCompleteDiskRecords(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"zero", "boundary", "partial", "sync"} {
 		t.Run(failure, func(t *testing.T) {
 			checkFailedAppend(t, failure)

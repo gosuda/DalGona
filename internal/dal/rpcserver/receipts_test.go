@@ -25,6 +25,7 @@ func operationPrompt(threadID, text, operationID string) map[string]any {
 }
 
 func TestReceiptAnswersRepeatAfterReconnectWithoutSecondEffect(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	first := r.connectNative(ServeOptions{})
 	threadID := first.startThread(r)
@@ -56,6 +57,7 @@ func requireOperationError(t *testing.T, failure *rpc.RPCError, operationID stri
 }
 
 func TestUnknownOutcomeIsNeverDispatchedAgain(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	seed := r.connectNative(ServeOptions{})
 	threadID := seed.startThread(r)
@@ -85,19 +87,49 @@ func TestUnknownOutcomeIsNeverDispatchedAgain(t *testing.T) {
 }
 
 func TestOperationIDNeedsNativeNegotiationAndFreshTimestamp(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
+	gate := make(chan struct{})
+	r.llm.push(llmReply{body: sseText("slow"), gate: gate})
 	legacy := r.connect()
 	threadID := startThread(t, r, legacy, nil)
-	legacy.fails("turn/start", operationPrompt(threadID, "x", rpc.NewOperationID()), rpc.CodeInvalidParams, rpc.OperationMember+" requires the dalgonaNative capability")
+	operationID := rpc.NewOperationID()
+	var started rpc.TurnStartResponse
+	legacy.ok("turn/start", operationPrompt(threadID, "x", operationID), &started)
+	var record rpc.OperationRecord
+	legacy.ok("dalgona/operation/read", map[string]string{"operationId": operationID}, &record)
+	var recorded rpc.TurnStartResponse
+	if err := json.Unmarshal(record.Result, &recorded); err != nil || record.State != "succeeded" || record.Method != "turn/start" || recorded.Turn.ID != started.Turn.ID {
+		t.Fatalf("legacy operation record = %+v (%v)", record, err)
+	}
+	steerOperationID := rpc.NewOperationID()
+	steerParams := map[string]any{"threadId": threadID, "expectedTurnId": started.Turn.ID, "input": []textInput{{Type: "text", Text: "also"}}, rpc.OperationMember: steerOperationID}
+	var steered rpc.TurnSteerResponse
+	legacy.ok("turn/steer", steerParams, &steered)
+	if steered.TurnID != started.Turn.ID {
+		t.Fatalf("legacy turn/steer turn = %s, want %s", steered.TurnID, started.Turn.ID)
+	}
+	var steerRecord rpc.OperationRecord
+	legacy.ok("dalgona/operation/read", map[string]string{"operationId": steerOperationID}, &steerRecord)
+	if steerRecord.State != "succeeded" || steerRecord.Method != "turn/steer" {
+		t.Fatalf("legacy steer operation record = %+v", steerRecord)
+	}
+	legacy.fails("thread/start", map[string]any{"cwd": r.cwd, rpc.OperationMember: rpc.NewOperationID()}, rpc.CodeInvalidParams, rpc.OperationMember+" requires the dalgonaNative capability")
+	legacy.fails("turn/interrupt", map[string]any{"threadId": threadID, "turnId": started.Turn.ID, rpc.OperationMember: rpc.NewOperationID()}, rpc.CodeInvalidParams, rpc.OperationMember+" requires the dalgonaNative capability")
+	legacy.fails("thread/revert", map[string]any{"threadId": threadID, "turnId": started.Turn.ID, rpc.OperationMember: rpc.NewOperationID()}, rpc.CodeInvalidParams, rpc.OperationMember+" requires the dalgonaNative capability")
+	close(gate)
+	_ = legacy.collect()
+	before := r.llm.requests()
 	native := r.connectNative(ServeOptions{})
 	stale := "01800000-0000-7000-8000-000000000000"
 	requireOperationError(t, native.failsWith("turn/start", operationPrompt(threadID, "x", stale), rpc.ErrorInvalidParams), stale)
-	if r.llm.requests() != 0 {
-		t.Fatalf("rejected operations reached the model %d times", r.llm.requests())
+	if r.llm.requests() != before {
+		t.Fatalf("rejected operations reached the model %d times, want %d", r.llm.requests(), before)
 	}
 }
 
 func TestDamagedReceiptGuardsItsOperationWithoutBlockingOthers(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	damaged := rpc.NewOperationID()
 	dir := filepath.Join(home, receiptDirName)

@@ -45,6 +45,7 @@ func TestThreadClearKeepsHistoryAndResetsContextUsage(t *testing.T) {
 }
 
 func TestThreadClearReplayKeepsPostClearMessages(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	bodies := recordBodies(t, r)
 	c := r.connectNative(ServeOptions{})

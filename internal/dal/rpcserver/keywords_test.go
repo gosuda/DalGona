@@ -18,6 +18,7 @@ type wireKeywordMatch struct {
 }
 
 func TestKeywordMatchReportsRangeAndEffect(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 
@@ -45,6 +46,7 @@ func TestKeywordMatchReportsRangeAndEffect(t *testing.T) {
 }
 
 func TestKeywordsMatchRefusesTextOver64KiB(t *testing.T) {
+	parallelRig(t)
 	cases := []struct {
 		name    string
 		text    string

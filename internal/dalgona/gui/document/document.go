@@ -12,7 +12,7 @@ import (
 type Format uint8
 
 const (
-	FormatMarkdown Format = iota + 1
+	FormatReplica Format = iota + 1
 	FormatCode
 	FormatNotice
 	FormatPatch
@@ -27,18 +27,25 @@ type Header struct {
 }
 
 type Document struct {
-	header      Header
-	revision    Revision
-	source      string
-	sourceBytes int
-	log         *sourceLog
-	literal     bool
-	blocks      []Block
-	regions     []region
-	definitions []definition
+	header       Header
+	revision     Revision
+	source       string
+	sourceBytes  int
+	log          *sourceLog
+	literal      bool
+	blocks       []Block
+	regions      []region
+	diagnostics  []Diagnostic
+	patch        patchScan
+	placeholder  bool
+	replica      *Replica
+	sealedLeaves int
+}
+
+type region struct {
+	start       int
+	first       int
 	diagnostics []Diagnostic
-	patch       patchScan
-	placeholder bool
 }
 
 type sourceLog struct {
@@ -78,7 +85,7 @@ func newDocument(header Header, source string) (*Document, error) {
 	if !header.Identity.valid() {
 		return nil, fmt.Errorf("%w: %+v", ErrIdentity, header.Identity)
 	}
-	if header.Format < FormatMarkdown || header.Format > FormatPatch {
+	if header.Format < FormatReplica || header.Format > FormatPatch {
 		return nil, fmt.Errorf("document format %d is not Markdown, code, notice, or patch", header.Format)
 	}
 	if header.PatchProjection && header.Format != FormatPatch {
@@ -110,6 +117,21 @@ func (d *Document) Format() Format     { return d.header.Format }
 func (d *Document) Language() string   { return d.header.Language }
 func (d *Document) Revision() Revision { return d.revision }
 func (d *Document) Source() string     { return d.source }
+
+func (d *Document) sourceLen() int {
+	if d.replica != nil {
+		return d.replica.Through
+	}
+	return len(d.source)
+}
+
+func (d *Document) Typed() (Replica, bool) {
+	if d.replica == nil {
+		return Replica{}, false
+	}
+	return *d.replica, true
+}
+
 func (d *Document) ResidentBytes() int { return d.sourceBytes }
 func (d *Document) Open() bool         { return d.header.Open }
 func (d *Document) Len() int           { return len(d.blocks) }
@@ -125,42 +147,21 @@ func (d *Document) Diagnostics() []Diagnostic {
 }
 
 func (d *Document) build() {
-	d.blocks, d.regions, d.definitions, d.diagnostics = nil, nil, nil, nil
+	d.blocks, d.regions, d.diagnostics = nil, nil, nil
 	d.literal, d.placeholder = false, false
-	if d.header.Format == FormatMarkdown {
-		if diagnostic, over := markdownOverLimit(d.source, 0); over {
-			d.literal = true
-			d.diagnostics = []Diagnostic{diagnostic}
-		}
+	d.replica = nil
+	if d.header.Format == FormatReplica {
+		d.literal = true
 	}
-	if d.header.Format != FormatMarkdown || d.literal {
-		d.blocks = d.literalBlocks(nil, nil, patchScan{})
-		d.finish(0)
-		return
-	}
-	p := parseMarkdown(d.source, 0, len(d.source), nil)
-	d.blocks, d.regions, d.definitions = p.blocks, p.regions, p.definitions
+	d.blocks = d.literalBlocks(nil, nil, patchScan{})
 	d.finish(0)
 }
 
-func markdownOverLimit(source string, from int) (Diagnostic, bool) {
-	if len(source) > MaxMarkdownBytes {
-		return markdownSizeDiagnostic(len(source)), true
-	}
-	for start := strings.LastIndexByte(source[:from], '\n') + 1; start < len(source); {
-		end := strings.IndexByte(source[start:], '\n')
-		if end < 0 {
-			end = len(source) - start
-		}
-		if end > MaxMarkdownLineBytes {
-			return markdownLineDiagnostic(Span{Start: start, End: start + end}), true
-		}
-		start += end + 1
-	}
-	return Diagnostic{}, false
-}
-
 func (d *Document) finish(from int) {
+	if d.replica != nil {
+		d.finishReplica(from)
+		return
+	}
 	for i := from; i < len(d.blocks); i++ {
 		d.blocks[i].Span.End = d.blockLimit(i)
 	}
@@ -177,24 +178,14 @@ func (d *Document) blockLimit(i int) int {
 	if i+1 < len(d.blocks) {
 		limit = d.blocks[i+1].Span.Start
 	}
-	if d.literal || d.header.Format != FormatMarkdown {
-		return limit
-	}
-	r := sort.Search(len(d.regions), func(r int) bool { return d.regions[r].first > i })
-	if r < len(d.regions) {
-		limit = min(limit, d.regions[r].start)
-	}
 	return limit
 }
 
 func (d *Document) tailBlock() int {
-	if d.literal || d.header.Format != FormatMarkdown {
-		return len(d.blocks) - 1
+	if d.replica != nil {
+		return d.sealedLeaves
 	}
-	if len(d.regions) == 0 {
-		return len(d.blocks)
-	}
-	return d.regions[len(d.regions)-1].first
+	return len(d.blocks) - 1
 }
 
 func (d *Document) key(b Block, provisional bool) Key {
@@ -214,6 +205,9 @@ func (d *Document) successor() *Document {
 func (d *Document) Append(text string) (*Document, Change, error) {
 	if !d.header.Open {
 		return d, Change{}, fmt.Errorf("%w: %+v accepts no more output", ErrClosed, d.header.Identity)
+	}
+	if d.replica != nil {
+		return d, Change{}, fmt.Errorf("%w: %+v changes only by server patches", ErrTyped, d.header.Identity)
 	}
 	if err := checkEncoding(text, len(d.source)); err != nil {
 		return d, Change{}, err
@@ -248,17 +242,6 @@ func (d *Document) changeTo(next *Document, edits []Edit, old []Block) Change {
 }
 
 func (d *Document) appendBlocks(previous *Document) int {
-	if d.header.Format == FormatMarkdown && !d.literal {
-		if diagnostic, over := markdownOverLimit(d.source, len(previous.source)); over {
-			d.literal = true
-			d.diagnostics = []Diagnostic{diagnostic}
-			d.regions, d.definitions = nil, nil
-			d.blocks = d.literalBlocks(nil, nil, patchScan{})
-			d.finish(0)
-			return 0
-		}
-		return d.appendMarkdown(previous)
-	}
 	last := len(previous.blocks) - 1
 	d.blocks = d.literalBlocks(previous.blocks[:last], &previous.blocks[last], previous.patch)
 	d.finish(last)
@@ -269,6 +252,9 @@ func (d *Document) Close() (*Document, Change, error) {
 	if !d.header.Open {
 		return d, Change{}, fmt.Errorf("%w: %+v is already complete", ErrClosed, d.header.Identity)
 	}
+	if d.replica != nil {
+		return d.closeReplica()
+	}
 	next := d.successor()
 	next.header.Open = false
 	next.blocks = append([]Block(nil), d.blocks...)
@@ -278,6 +264,9 @@ func (d *Document) Close() (*Document, Change, error) {
 }
 
 func (d *Document) Replace(source string) (*Document, Change, error) {
+	if d.replica != nil {
+		return d, Change{}, fmt.Errorf("%w: %+v is replaced only by a server snapshot", ErrTyped, d.header.Identity)
+	}
 	return d.replace(source, (*Document).build)
 }
 

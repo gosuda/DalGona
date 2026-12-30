@@ -8,6 +8,7 @@ import (
 )
 
 func TestSettingsReadRespectsProductBoundary(t *testing.T) {
+	parallelRig(t)
 	for _, test := range []struct {
 		product config.Product
 		keys    []string

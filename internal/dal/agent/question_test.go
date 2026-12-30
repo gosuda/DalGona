@@ -115,6 +115,35 @@ func TestAskStaysOpenWhileAnotherSubscriberRemains(t *testing.T) {
 	nextQuestionUpdate(t, second, false)
 }
 
+func TestAskResolvesNoClientWhenLastSubscriberDroppedAsSlow(t *testing.T) {
+	t.Parallel()
+	thread := newHarness(t).start()
+	first := thread.Subscribe()
+	second := thread.Subscribe()
+	results := askAsync(t.Context(), thread, testQuestions())
+	prompt := nextQuestionUpdate(t, first, false)
+	if other := nextQuestionUpdate(t, second, false); other.RequestID != prompt.RequestID {
+		t.Fatalf("second prompt request %q, want %q", other.RequestID, prompt.RequestID)
+	}
+	flood(thread, second)
+	requireClosed(t, first)
+	if _, err := thread.Status(); err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	select {
+	case result := <-results:
+		t.Fatalf("question closed while the last subscriber remained: %+v", result.reply)
+	default:
+	}
+	for range subscriberBuffer + 1 {
+		thread.publish(Update{Kind: UpdateExecOutput, CallID: "flood"})
+		_, _ = thread.Status()
+	}
+	if reply := waitQuestionResult(t, results); reply.Outcome != asktool.OutcomeNoClient {
+		t.Fatalf("outcome = %v, want no client", reply.Outcome)
+	}
+}
+
 func TestAskReplaysOpenQuestionsOldestFirst(t *testing.T) {
 	t.Parallel()
 	thread := newHarness(t).start()

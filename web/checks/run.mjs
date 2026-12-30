@@ -6,6 +6,7 @@ import { join } from "node:path";
 import process from "node:process";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { askLayout } from "./ask-layout.mjs";
 import { evaluate, findBrowser, launch, openTab } from "./browser.mjs";
 import { quietButtons } from "./quiet-buttons.js";
 import { replayWorkbench } from "./workbench.js";
@@ -180,10 +181,32 @@ async function emulate(tab, view, forced) {
 	});
 }
 
+async function navigate(tab, url) {
+	try {
+		return await tab.send("Page.navigate", { url });
+	} catch (error) {
+		const message = error?.message ?? String(error);
+		if (!String(message).includes("no reply within")) {
+			throw error;
+		}
+		await tab.activate().catch(() => {});
+		try {
+			return await tab.send("Page.navigate", { url });
+		} catch (retryError) {
+			const retryMessage = retryError?.message ?? String(retryError);
+			throw new Error(
+				`navigate ${url} for target ${tab.targetId} ` +
+					`(dialogSeen: ${tab.dialogSeen}) ${message}; ` +
+					`retry: ${retryMessage}`,
+			);
+		}
+	}
+}
+
 async function load(tab, url) {
-	await tab.send("Page.navigate", { url: "about:blank" });
+	await navigate(tab, "about:blank");
 	tab.sockets.clear();
-	const { errorText } = await tab.send("Page.navigate", { url });
+	const { errorText } = await navigate(tab, url);
 	if (errorText !== undefined) {
 		throw new Error(`navigate: ${errorText}`);
 	}
@@ -928,7 +951,7 @@ async function run(browser, url) {
 	if (tab.errors.length > 0) {
 		throw new Error(`page errors while seeding: ${tab.errors.join("; ")}`);
 	}
-	let failed = 0;
+	let failed = await askLayout(tab, url, { act, evaluate, prepare, settle });
 	for (const plan of scenarios) {
 		for (const [name, failures] of await scenario(tab, url, plan)) {
 			const status = failures.length === 0 ? "ok" : "FAIL";
@@ -943,6 +966,7 @@ async function run(browser, url) {
 		"mounts/CommandPalette.mjs",
 		"mounts/Composer.mjs",
 		"mounts/DecisionHost.mjs",
+		"mounts/Focus.mjs",
 		"mounts/Panel.mjs",
 		"mounts/ThreadHeader.mjs",
 		"mounts/ThreadIdentity.mjs",

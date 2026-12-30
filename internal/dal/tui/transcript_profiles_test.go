@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -44,13 +43,13 @@ func TestTranscriptProfilesPairStates(t *testing.T) {
 			if !strings.HasPrefix(rows[0], tc.mark+" "+tc.word+" ") || !strings.Contains(rows[0], "Called docs/check") || leadingSpaces(rows[1]) != 11 {
 				t.Errorf("%s %q: lost state pair, target or body column: %q", profile.setting, tc.status, rows)
 			}
-			item.Type, item.Command = "commandExecution", "show"
-			shell := plainLines(m.renderItem(item, verbosityMedium))[0]
+			item.Type, item.Command, item.Target = "commandExecution", "show", "show"
 			target := "Shell show"
 			switch tc.status {
 			case "failed", "declined":
-				target += profile.separator + "trace"
+				item.Diagnostic, target = "trace", target+profile.separator+"trace"
 			}
+			shell := plainLines(m.renderItem(item, verbosityMedium))[0]
 			if !strings.HasPrefix(shell, "$ "+tc.word+" ") || !strings.HasSuffix(shell, target) {
 				t.Errorf("%s %q: command gutter displaced the word or target: %q", profile.setting, tc.status, shell)
 			}
@@ -74,7 +73,9 @@ func TestTranscriptProfileChangesLeaveHistoryIntact(t *testing.T) {
 			t.Fatalf("changing %s to ASCII replaced or reprinted a completed row: %q", setting, after)
 		}
 		m.settleItem("new", prompt, nil)
-		m.settleItem("answer", rpc.Item{Type: "agentMessage", Text: "`" + source + "`"}, nil)
+		answerItem := rpc.Item{ID: "a1", Type: "agentMessage", Text: "`" + source + "`"}
+		seedDocTail(t, &m, answerItem.ID, answerItem.Text)
+		m.settleItem("answer", answerItem, nil)
 		assertContains(t, entryText(t, m, "old"), "› "+source)
 		assertContains(t, entryText(t, m, "new"), "> "+source)
 		assertContains(t, entryText(t, m, "answer"), source)
@@ -90,7 +91,7 @@ func TestTranscriptASCIIPreviewPreservesEvidence(t *testing.T) {
 	summary := &rpc.ASTDiffSummary{Language: source, ChangedLines: 2, CollapseBody: true}
 	change := rpc.FileChange{Path: source, Kind: "update", Diff: "-old " + source + "\n+new " + source, Additions: 12345, Deletions: 3000, ASTSummary: summary}
 	item := rpc.Item{
-		Type: "fileChange", Status: "completed", Changes: []rpc.FileChange{change},
+		Type: "fileChange", Status: "completed", Target: source, Changes: []rpc.FileChange{change},
 		Images: []rpc.ItemImage{{Name: source, Mime: "image/png", Bytes: 2}}, Spill: &rpc.OutputSpill{Path: source, Bytes: 3, SHA256: "abcd"},
 	}
 	m.settleItem("change", item, nil)
@@ -110,12 +111,12 @@ func TestTranscriptASCIICommandKeepsSourceInReview(t *testing.T) {
 	const source = "Failed · ↑/↓ … 文"
 	m := rowModel(t, 120)
 	m.screen.iconsSetting = "ascii"
-	m = notifyItem(t, m, "item/started", `{"type":"commandExecution","id":"c1","command":"show `+source+`","status":"inProgress"}`)
+	m = notifyItem(t, m, "item/started", `{"type":"commandExecution","id":"c1","command":"show `+source+`","target":"show `+source+`","status":"inProgress"}`)
 	m = rawUpdate(t, m, newNotification("item/commandExecution/outputDelta", []byte(`{"threadId":"t1","turnId":"turn-1","itemId":"c1","delta":"`+source+`"}`)))
 	live := stripANSI(m.liveRow())
 	assertContains(t, live, "Running show "+source, "Esc Esc stops")
 	output := numberedLines(11) + source
-	completed := newNotification("item/completed", []byte(`{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"commandExecution","id":"c1","status":"failed","exitCode":2,"aggregatedOutput":`+viewQuote(t, output)+`}}`))
+	completed := newNotification("item/completed", []byte(`{"threadId":"t1","turnId":"turn-1","completedAtMs":2,"item":{"type":"commandExecution","id":"c1","status":"failed","target":"show `+source+`","diagnostic":"line 1","exitCode":2,"aggregatedOutput":`+viewQuote(t, output)+`}}`))
 	m, cmd := updateWithCommand(t, m, completed)
 	chunks := printedChunks(cmd)
 	if m.out.settling {
@@ -149,7 +150,7 @@ func TestTranscriptASCIICopyKeepsCommandBytes(t *testing.T) {
 	m = runCommand(t, m, cmd, "copy picker did not read the thread")
 	assertContains(t, dockText(m), "Command : printf 'Ready · ↑/↓ … 文'")
 	m, cmd = drive(t, m, press(tea.KeyEnter, 0, ""))
-	if got := clipboardText(t, cmd); got != command {
+	if got := clipboardText(t, flatten(cmd)); got != command {
 		t.Fatalf("ASCII picker changed command bytes: %q", got)
 	}
 	assertContains(t, m.notice, "clipboard : 2 lines")
@@ -182,7 +183,7 @@ func TestTranscriptASCIIPanelsKeepNamesAndErrors(t *testing.T) {
 	caller := &humaneCaller{
 		flow:      rpc.FlowQueryResult{Updated: []rpc.FlowCaller{{Path: "x.go", Line: 4, Symbol: "F", Snippet: source}}},
 		mcpHealth: mcpHealthResult{Servers: []mcpHealthRow{{Name: source, RuntimeStatus: "error", Error: source}}},
-		undoDry:   rpc.UndoFilesResult{Files: []rpc.UndoFileEntry{{Path: source, RestoredSHA: "abcdef01"}}},
+		undoDry:   rpc.UndoFilesResult{TurnID: "turn-7", Files: []rpc.UndoFileEntry{{Path: source, RestoredSHA: "abcdef01"}}},
 		bugPre:    rpc.BugBundleResult{BundlePath: source},
 	}
 	for _, tc := range []struct{ line, body, hint string }{
@@ -199,23 +200,4 @@ func TestTranscriptASCIIPanelsKeepNamesAndErrors(t *testing.T) {
 		assertContains(t, view, tc.body, tc.hint)
 		requireTranscriptASCII(t, view, source)
 	}
-}
-
-func TestTranscriptASCIIDiagramCapturesProfile(t *testing.T) {
-	t.Parallel()
-	const source = "文 · ↑ -> …"
-	m := rowModel(t, 80)
-	m.screen.iconsSetting = "ascii"
-	m.out.draw = func(context.Context, string, string) (string, error) { return "art · ↑", nil }
-	m.commitDiagram("diagram", block{text: source, diagram: "d2"})
-	assertContains(t, entryText(t, m, "diagram"), "diagram d2 : drawing", source)
-	cmd := m.takeRenderCommands()
-	m.applySetting(settingValue{Key: "icons", Value: "unicode"})
-	msg, ok := cmd().(renderedMsg)
-	if !ok || msg.diagram == nil {
-		t.Fatal("diagram did not return a rendered entry")
-	}
-	m.applyRendered(msg)
-	assertContains(t, entryText(t, m, "diagram"), "diagram d2 : 1 rows", "art · ↑")
-	assertContains(t, strings.Join(msg.diagram.sourceLines, "\n"), "diagram d2 : source", source)
 }

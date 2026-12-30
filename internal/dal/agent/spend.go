@@ -96,7 +96,7 @@ func (c *SpendCache) GetOrLoad(id string, headSeq uint64, load func() ([]event.S
 	}
 	records, damaged, err := load()
 	if err != nil {
-		return nil, err
+		return spendLoadError(records, headSeq, err)
 	}
 	entry := SummarizeSessionEvents(records, headSeq)
 	entry.damaged = damaged
@@ -104,6 +104,13 @@ func (c *SpendCache) GetOrLoad(id string, headSeq uint64, load func() ([]event.S
 		c.publish(id, entry)
 	}
 	return entry, nil
+}
+
+func spendLoadError(records []event.Seqd, headSeq uint64, err error) (*CachedSessionSpend, error) {
+	if damage, ok := errors.AsType[*journal.DamageError](err); ok && damage.LineTooLong {
+		return SummarizeSessionEvents(records, headSeq), err
+	}
+	return nil, err
 }
 
 func (c *SpendCache) publish(id string, entry *CachedSessionSpend) {

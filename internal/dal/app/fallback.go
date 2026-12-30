@@ -153,6 +153,9 @@ func (p *fallbackProvider) WebSearch(ctx context.Context, id, query string) ([]m
 }
 
 func (p *fallbackProvider) Stream(ctx context.Context, req model.Request) (model.Stream, error) {
+	if p.creds != nil {
+		ctx = p.creds.pool.Asked(ctx)
+	}
 	cfg := p.currentConfig()
 	if cfg.UsageReservePct > 0 && p.creds != nil {
 		p.creds.triggerQuotaRefresh(cfg)

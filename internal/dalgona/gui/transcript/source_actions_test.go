@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"gioui.org/io/key"
 
@@ -40,6 +41,87 @@ func TestTranscriptSavesExactFenceSource(t *testing.T) {
 	}
 }
 
+func settleTypedAssistant(t *testing.T, h *harness) {
+	t.Helper()
+	p := h.tr.panes[h.key]
+	for range 12 {
+		row := p.rows[identity(h.key, "u1", "a1")]
+		if row != nil && row.doc != nil {
+			if _, typed := row.doc.Typed(); typed {
+				return
+			}
+		}
+		h.frame()
+	}
+	t.Fatal("assistant row did not become typed")
+}
+
+func holdDocumentSource(t *testing.T, h *harness, item string) func() {
+	t.Helper()
+	gate := make(chan struct{})
+	var closeOnce sync.Once
+	contentID := h.d.textContentID(item)
+	h.d.mu.Lock()
+	h.d.readGate = map[readCall]<-chan struct{}{{content: contentID, offset: 0}: gate}
+	h.d.mu.Unlock()
+	return func() { closeOnce.Do(func() { close(gate) }) }
+}
+
+func TestCopyMarkdownDoesNotBlockTheFrameOnDocumentSource(t *testing.T) {
+	const source = "# Typed\r\n\r\nexact **markdown**\r\n"
+	withTranscriptLive(t, Deps{}, assistantTurn(source), func(t *testing.T, h *harness) {
+		settleTypedAssistant(t, h)
+		release := holdDocumentSource(t, h, "a1")
+		defer release()
+		done := make(chan struct{})
+		go func() {
+			h.click("Copy Markdown")
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+			release()
+			<-done
+			t.Fatal("Copy Markdown blocked the frame on a document source response")
+		}
+		if h.tr.pendingSourceCopy == nil {
+			t.Fatal("Copy Markdown did not continue asynchronously")
+		}
+		release()
+		h.settleUntil("Copied the Markdown source.")
+		assertActionClipboard(t, h, source)
+	})
+}
+
+func TestSaveMarkdownDoesNotBlockTheFrameOnDocumentSource(t *testing.T) {
+	const source = "# Typed\r\n\r\nexact **markdown**\r\n"
+	dest := filepath.Join(t.TempDir(), "source.md")
+	withTranscriptLive(t, savingDeps(Deps{}, dest), assistantTurn(source), func(t *testing.T, h *harness) {
+		settleTypedAssistant(t, h)
+		release := holdDocumentSource(t, h, "a1")
+		defer release()
+		done := make(chan struct{})
+		go func() {
+			h.click("Save Markdown")
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(500 * time.Millisecond):
+			release()
+			<-done
+			t.Fatal("Save Markdown blocked the frame on a document source response")
+		}
+		release()
+		h.settleUntil("Saved the Markdown to " + dest)
+		got, err := os.ReadFile(dest)
+		if err != nil || string(got) != source {
+			t.Fatalf("saved Markdown %q, err %v; want source %q", got, err, source)
+		}
+	})
+}
+
 func TestTranscriptDocumentActionsCopyAndSaveOriginalMarkdown(t *testing.T) {
 	const source = "# Heading\r\n\r\n[plot](dalgona-blob:figure)\r\n\r\n```text\r\n  exact \t\r\n```\r\n"
 	dest := filepath.Join(t.TempDir(), "source.md")
@@ -65,6 +147,7 @@ func TestTranscriptDocumentActionsCopyAndSaveOriginalMarkdown(t *testing.T) {
 
 func assertActionClipboard(t *testing.T, h *harness, want string) {
 	t.Helper()
+	finishSelectionCopy(t, h)
 	mime, got, ok := h.router.WriteClipboard()
 	if !ok || mime != "application/text" || string(got) != want {
 		t.Fatalf("clipboard wrote (%q, %q, %t), want exact bytes %q; notice %q", mime, got, ok, want, h.tr.notice)

@@ -12,6 +12,7 @@ import (
 )
 
 func TestThreadExportContextFormat(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	r.llm.push(llmReply{body: sseText("held response")})

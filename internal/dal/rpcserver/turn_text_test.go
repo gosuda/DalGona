@@ -10,6 +10,7 @@ import (
 )
 
 func TestTurnInputRefusesOneInvalidItemBeforeAnyEffect(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -45,6 +46,7 @@ func TestTurnInputRefusesOneInvalidItemBeforeAnyEffect(t *testing.T) {
 }
 
 func TestTurnInputKeepsExactText(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -59,6 +61,7 @@ func TestTurnInputKeepsExactText(t *testing.T) {
 }
 
 func TestTurnInputJoinsItemsWithLineFeedsAndPathMentions(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)
@@ -78,6 +81,7 @@ func TestTurnInputJoinsItemsWithLineFeedsAndPathMentions(t *testing.T) {
 }
 
 func TestThreadNameRefusesNULAndKeepsExactText(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)

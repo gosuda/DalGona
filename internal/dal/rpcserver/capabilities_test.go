@@ -11,6 +11,7 @@ import (
 )
 
 func TestNativeCapabilitiesAdvertiseOnlyRegisteredFeatures(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	first := r.connectNative(ServeOptions{})
 	second := r.connectNative(ServeOptions{Extensions: map[string]Extension{"dalgona/diagnostics/run": nil}})
@@ -31,6 +32,7 @@ func TestNativeCapabilitiesAdvertiseOnlyRegisteredFeatures(t *testing.T) {
 }
 
 func TestCapabilitiesSandboxReflectsInjectedHostCapabilities(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.SandboxCapabilities = func() runner.Capabilities {
 		return runner.Capabilities{
@@ -62,7 +64,7 @@ func TestCapabilitiesSandboxReflectsInjectedHostCapabilities(t *testing.T) {
 
 func checkCoreFeatures(t *testing.T, caps rpc.Capabilities, second *nativeClient) {
 	t.Helper()
-	for _, name := range []string{"orderedEvents", "requestCancellation", "history", "mutationReceipts", "threadUnsubscribe", "diagnostics"} {
+	for _, name := range []string{"orderedEvents", "requestCancellation", "history", "mutationReceipts", "threadUnsubscribe", "diagnostics", "nonNativeOperationIds"} {
 		if caps.Features[name] != 1 {
 			t.Fatalf("feature %s = %d, want 1 in %v", name, caps.Features[name], caps.Features)
 		}
@@ -95,6 +97,7 @@ func (c *nativeClient) registeredAll(feature string) bool {
 }
 
 func TestInitializeRefusesIncompatibleNativeContract(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connectNative(ServeOptions{})
 	for _, params := range []map[string]any{nativeInitialize(2, rpc.NativeDelivery), nativeInitialize(1, "ordered-v2")} {

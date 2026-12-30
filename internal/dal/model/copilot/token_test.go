@@ -37,7 +37,7 @@ func (e *exchangeTransport) RoundTrip(req *http.Request) (*http.Response, error)
 func fixedGitHub(context.Context) (string, error) { return "gh-1", nil }
 
 func newSource(github func(context.Context) (string, error), transport http.RoundTripper) *tokenSource {
-	return newTokenSource(github, &http.Client{Transport: transport}, "https://token.test/exchange")
+	return newTokenSource(github, &http.Client{Transport: transport}, "https://token.test/exchange", NewSessions())
 }
 
 func bearerIs(t *testing.T, source *tokenSource, want string) {

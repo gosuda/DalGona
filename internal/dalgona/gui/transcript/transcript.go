@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"image"
+	"maps"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 
 	"gioui.org/f32"
@@ -21,12 +23,13 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/access"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/chrome"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
-	gmath "github.com/gosuda/dalgona/internal/dalgona/gui/figure/math"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/form"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
+	gmath "github.com/gosuda/marksani/math"
 )
 
 const factCacheLimit = 4096
@@ -41,35 +44,41 @@ type factKey struct {
 }
 
 type Transcript struct {
-	deps             Deps
-	loader           *loader
-	panes            map[state.ThreadKey]*pane
-	bound            state.ThreadKey
-	restoreReader    state.ThreadKey
-	facts            map[factKey]facts
-	geometry         *document.Cache[*document.RowLayout]
-	level            Level
-	focus            struct{ _ byte }
-	jump             form.Control
-	review           *reviewer
-	notice           string
-	feedback         noticeViewport
-	env              shell.Env
-	palette          theme.Palette
-	ctrl             control
-	waiting          map[document.Identity]bool
-	observed         map[document.Identity]callFact
-	figures          map[document.Key]*figureState
-	formulas         map[formulaKey]*gmath.Layout
-	exports          exporter
-	linkMu           sync.Mutex
-	linkGen          uint64
-	pendingImageCopy *pendingImageCopy
-	linkPending      *linkResult
-	figureClock      uint64
-	pendingCopy      *pendingCopy
-	find             finder
-	eligiblePrepares int
+	deps                 Deps
+	loader               *loader
+	panes                map[state.ThreadKey]*pane
+	bound                state.ThreadKey
+	restoreReader        state.ThreadKey
+	facts                map[factKey]facts
+	geometry             *document.Cache[*document.RowLayout]
+	level                Level
+	focus                struct{ _ byte }
+	jump                 form.Control
+	review               *reviewer
+	notice               string
+	feedback             noticeViewport
+	env                  shell.Env
+	palette              theme.Palette
+	ctrl                 control
+	waiting              map[document.Identity]bool
+	observed             map[document.Identity]callFact
+	figures              map[document.Key]*figureState
+	formulas             map[formulaKey]*gmath.Layout
+	figureFetches        map[string]*figureFetch
+	figurePixels         *figure.PixelLedger
+	figureRecency        uint64
+	figureResults        map[string]figureReply
+	exports              exporter
+	linkMu               sync.Mutex
+	linkGen              uint64
+	pendingImageCopy     *pendingImageCopy
+	pendingSourceCopy    *pendingSourceCopy
+	pendingSelectionCopy *pendingSelectionCopy
+	linkPending          *linkResult
+	figureClock          uint64
+	pendingCopy          *pendingCopy
+	find                 finder
+	eligiblePrepares     int
 }
 
 func New(deps Deps) *Transcript {
@@ -85,6 +94,10 @@ func New(deps Deps) *Transcript {
 }
 
 func (t *Transcript) Close() {
+	t.cancelImageCopy()
+	t.releaseFigures()
+	t.cancelSourceCopy()
+	t.cancelSelectionCopy()
 	t.exports.cancel()
 	for _, p := range t.panes {
 		for _, r := range p.rows {
@@ -113,6 +126,11 @@ func (t *Transcript) FocusTag() event.Tag {
 		return t.find.field.Tag()
 	}
 	return &t.focus
+}
+
+type rowPart struct {
+	row  int
+	span document.Span
 }
 
 type pane struct {
@@ -145,6 +163,7 @@ type pane struct {
 	pxPerDp          float32
 	heightPx         int
 	scrolled         float64
+	show             *rowPart
 	pinTop           bool
 	scrollbar        chrome.Scrollbar
 	rail             turnRail
@@ -204,6 +223,9 @@ func (t *Transcript) RestoreReader(key state.ThreadKey) {
 func (t *Transcript) leaveReaderThread() {
 	t.find.open, t.find.status = false, ""
 	t.cancelImageCopy()
+	t.releaseFigures()
+	t.cancelSourceCopy()
+	t.cancelSelectionCopy()
 	if previous := t.panes[t.env.Thread]; previous != nil {
 		if t.copyNeedsCachedRows(previous) {
 			t.pendingCopy = nil
@@ -281,6 +303,9 @@ func (t *Transcript) layoutLoading(gtx layout.Context, env shell.Env, tv *state.
 	defer t.drawFocusRing(gtx)
 	event.Op(gtx.Ops, &t.focus)
 	t.cancelImageCopy()
+	t.releaseFigures()
+	t.cancelSourceCopy()
+	t.cancelSelectionCopy()
 	if p != nil {
 		if t.restoreReader != p.key {
 			t.restoreReader = state.ThreadKey{}
@@ -349,6 +374,8 @@ func (t *Transcript) layoutTranscript(gtx layout.Context, env shell.Env, tv *sta
 	}
 	keepMatch := !covered && p.scrolled == 0
 	p.prepareRows(rows)
+	t.finishSourceCopy(gtx, p)
+	t.finishSelectionCopy(gtx)
 	viewport, jump := t.layoutJump(gtx, p)
 	room, noticeCall := t.layoutNotice(gtx, viewport)
 	gtx.Constraints = layout.Exact(room)
@@ -476,12 +503,61 @@ func (p *pane) carrySelection(next *document.State) {
 	}
 }
 
-func (p *pane) estimate(ref document.RowRef, _ *document.Scope) float32 {
-	h := float32(theme.SizeBody) * theme.LeadingBody
+func (p *pane) estimate(ref document.RowRef, scope *document.Scope) float32 {
+	perLine := float32(theme.SizeBody) * theme.LeadingBody
+	lines := float32(1)
+	spacing := float32(0)
+	if b, ok := estimateBlock(ref, scope); ok {
+		if b.Kind == document.KindTable {
+			perLine += 2 * float32(theme.TableCellPadY)
+		}
+		lines = estimateLines(ref, b)
+		spacing = estimateSpacing(ref, b)
+	}
+	h := perLine*lines + spacing
 	if ref.Block <= 0 && ref.Row == 0 {
 		h += float32(theme.Space6 + theme.MetaHeight)
 	}
 	return h
+}
+
+func estimateBlock(ref document.RowRef, scope *document.Scope) (document.Block, bool) {
+	if scope == nil || ref.Entry < 0 || ref.Entry >= scope.Len() || ref.Block < 0 {
+		return document.Block{}, false
+	}
+	doc, ok := scope.Loaded(ref.Entry)
+	if !ok || ref.Block >= doc.Len() {
+		return document.Block{}, false
+	}
+	return doc.Block(ref.Block), true
+}
+
+func estimateLines(ref document.RowRef, b document.Block) float32 {
+	if ref.Row < 0 || ref.Row >= len(b.Rows) {
+		return 1
+	}
+	span := b.Rows[ref.Row]
+	if span.Start < 0 || span.End < span.Start || span.End > len(b.Projection.Text) {
+		return 1
+	}
+	if n := strings.Count(b.Projection.Text[span.Start:span.End], "\n"); n > 0 {
+		return float32(n)
+	}
+	return 1
+}
+
+func estimateSpacing(ref document.RowRef, b document.Block) float32 {
+	if ref.Row != 0 || ref.Block <= 0 {
+		return 0
+	}
+	switch {
+	case b.Kind == document.KindHeading && b.Level <= 2:
+		return float32(theme.Space4)
+	case b.Kind == document.KindHeading, b.Kind == document.KindCode, b.Kind == document.KindTable:
+		return float32(theme.Space3)
+	default:
+		return float32(theme.Space2)
+	}
 }
 
 func zeroTop(int, document.Position) float32 { return 0 }
@@ -593,8 +669,9 @@ type placed struct {
 	text      image.Point
 	layout    *document.RowLayout
 	split     *splitLayout
-	code      *codeButtons
+	scroll    *hscroll
 	scrollX   int
+	clipLeft  int
 	clipWidth int
 	block     int
 	focusTags []event.Tag
@@ -624,16 +701,29 @@ func (pl placed) flow() *document.Flow {
 	return &pl.layout.Flow
 }
 
+func (pl placed) content(local f32.Point) f32.Point {
+	if pl.clipWidth > 0 {
+		local.X = min(max(local.X, float32(pl.clipLeft)), float32(pl.clipWidth)) + float32(pl.scrollX)
+	}
+	return local
+}
+
+func (pl placed) visible(r image.Rectangle) image.Rectangle {
+	if pl.clipWidth > 0 {
+		r = r.Sub(image.Pt(pl.scrollX, 0))
+		r.Min.X = min(max(r.Min.X, pl.clipLeft), pl.clipWidth)
+		r.Max.X = min(max(r.Max.X, pl.clipLeft), pl.clipWidth)
+	}
+	return r
+}
+
 func (pl placed) hit(local f32.Point) (document.Position, bool) {
 	var offset int
 	var affinity document.Affinity
 	if pl.split != nil {
 		offset, affinity = pl.split.hit(local)
 	} else {
-		if pl.clipWidth > 0 {
-			local.X = min(max(local.X, 0), float32(pl.clipWidth)) + float32(pl.scrollX)
-		}
-		offset, affinity = pl.layout.Hit(local)
+		offset, affinity = pl.layout.Hit(pl.content(local))
 	}
 	pos, err := pl.row.doc.At(pl.block, offset, affinity)
 	return pos, err == nil
@@ -667,6 +757,10 @@ func (t *Transcript) layoutRows(gtx layout.Context, env shell.Env, p *pane) {
 		return
 	}
 	done := t.measure(gtx, env, p, target)
+	if p.show != nil {
+		t.showPart(gtx, env, p, done, *p.show)
+		p.show = nil
+	}
 	t.paint(gtx, p, done)
 	t.selectDragEdge(gtx, p)
 	p.revealCaret = false
@@ -684,7 +778,9 @@ func (t *Transcript) measure(gtx layout.Context, env shell.Env, p *pane, target 
 			exact = true
 		}
 		if p.revealCaret {
-			t.scrollCaret(gtx, env, p, done)
+			if s := t.scrollCaret(gtx, env, p, done); s != nil && t.recordScrolled(gtx, env, p, done, s) {
+				remeasured = true
+			}
 		}
 		if !remeasured && top == p.vp.Offset() {
 			break
@@ -700,16 +796,49 @@ func (t *Transcript) measureWindow(gtx layout.Context, env shell.Env, p *pane, d
 		if _, ok := done[i]; ok {
 			continue
 		}
-		macro := op.Record(gtx.Ops)
-		info := t.layoutRow(gtx, env, p, i)
-		done[i] = laid{call: macro.Stop(), info: info}
-		height := float32(info.height) / p.pxPerDp
-		if height != p.vp.Height(i) {
-			p.vp.Measure(i, height)
+		if t.recordRow(gtx, env, p, done, i) {
 			remeasured = true
 		}
 	}
 	return remeasured
+}
+
+func (t *Transcript) recordRow(gtx layout.Context, env shell.Env, p *pane, done map[int]laid, i int) bool {
+	macro := op.Record(gtx.Ops)
+	info := t.layoutRow(gtx, env, p, i)
+	done[i] = laid{call: macro.Stop(), info: info}
+	height := float32(info.height) / p.pxPerDp
+	if height == p.vp.Height(i) {
+		return false
+	}
+	p.vp.Measure(i, height)
+	return true
+}
+
+func (t *Transcript) recordScrolled(gtx layout.Context, env shell.Env, p *pane, done map[int]laid, s *hscroll) bool {
+	remeasured := false
+	for _, i := range slices.Sorted(maps.Keys(done)) {
+		if done[i].info.scroll == s && t.recordRow(gtx, env, p, done, i) {
+			remeasured = true
+		}
+	}
+	return remeasured
+}
+
+func (t *Transcript) showPart(gtx layout.Context, env shell.Env, p *pane, done map[int]laid, part rowPart) {
+	l, ok := done[part.row]
+	if !ok || l.info.scroll == nil || l.info.flow() == nil {
+		return
+	}
+	flow, s := l.info.flow(), l.info.scroll
+	before := s.scrollX
+	end, _, _ := flow.Caret(part.span.End, document.Before)
+	p.revealX(part.row, end+flow.Inset, flow)
+	start, _, _ := flow.Caret(part.span.Start, document.After)
+	p.revealX(part.row, start+flow.Inset, flow)
+	if s.scrollX != before {
+		t.recordScrolled(gtx, env, p, done, s)
+	}
 }
 
 func (p *pane) restore(target int, tops func(int, document.Position) float32) {
@@ -859,11 +988,13 @@ func (t *Transcript) copySelection(gtx layout.Context, p *pane) {
 	if t.review.active() && t.review.running("copy") {
 		return
 	}
+	t.cancelSourceCopy()
+	t.cancelSelectionCopy()
 	if t.copySpilledSelection(gtx, p) {
 		return
 	}
 	if t.copyComplete(p, p.sel.Selection) {
-		t.writeCopy(gtx, p, p.sel.Selection)
+		t.writeCopy(p, p.sel.Selection)
 		return
 	}
 	if !t.armCopy(p, p.sel.Selection) {
@@ -1004,7 +1135,7 @@ func (t *Transcript) settleCopy(gtx layout.Context) {
 		return
 	}
 	t.pendingCopy = nil
-	t.writeCopy(gtx, p, sel)
+	t.writeCopy(p, sel)
 }
 
 func (t *Transcript) sheetWaiting(p *pane, sel document.Selection) bool {
@@ -1041,14 +1172,6 @@ func (t *Transcript) parkedSelection(p *pane, pc *pendingCopy) (document.Selecti
 		return document.Selection{}, false
 	}
 	return p.sel.Selection, true
-}
-
-func (t *Transcript) writeCopy(gtx layout.Context, p *pane, sel document.Selection) {
-	if err := p.scope.CopyText(context.Background(), gtx.Source, sel, residentPager{}); err != nil {
-		t.notice = messages.ReaderCopyFailed(err.Error())
-		return
-	}
-	t.notice = "Copied the selection."
 }
 
 type residentPager struct{}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/marksani"
 )
 
 func wcagLuminance(rgb uint32) float64 {
@@ -36,7 +37,7 @@ func TestTranscriptTextMeetsWCAGContrast(t *testing.T) {
 			m.diffRowText(diffRow{kind: diffContext, old: 1, new: 1}, 1),
 			m.diffRowText(diffRow{kind: diffNote, text: `\ No newline at end of file`}, 0),
 			m.rowMeta(row{meta: "2 lines"}),
-			strings.TrimPrefix(m.renderBlock(block{code: true, fence: fenceClose, text: "```"})[0], rowGutter),
+			strings.TrimPrefix(m.documentBlockRows(marksani.Block{Kind: marksani.CodeBlock, Fence: marksani.ClosedFence})[0], rowGutter),
 		}
 		for _, sample := range samples {
 			var r, g, b uint32
@@ -72,7 +73,7 @@ func TestDeclinedChangeKeepsProposedPath(t *testing.T) {
 	m := newModel(nil, Options{}, nil)
 	m.screen.width = 60
 	live := liveItem{Type: "fileChange", Changes: []rpc.FileChange{{Path: "src/a.go", Kind: "update", Diff: "+unapplied"}}}
-	item := live.settle(rpc.Item{Type: "fileChange", Status: "declined", Arguments: jsontext.Value(`{"paths":["src/[masked].go"]}`), Output: "outside scope"})
+	item := live.settle(rpc.Item{Type: "fileChange", Status: "declined", Arguments: jsontext.Value(`{"paths":["src/[masked].go"]}`), Output: "outside scope", Target: "src/[masked].go", Diagnostic: "outside scope"})
 	text := stripANSI(settledText(&m, item))
 	if len(item.Changes) != 0 || strings.Contains(text, "+unapplied") {
 		t.Errorf("decline restored preview: changes=%d text=%q", len(item.Changes), text)

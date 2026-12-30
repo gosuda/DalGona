@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -9,10 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -192,6 +196,178 @@ func TestOpenRejectsLineOverLimit(t *testing.T) {
 			quarantined := filepath.Join(dir, "quarantine", fmt.Sprintf("s-%d.bin", len(first)))
 			requireFileSize(t, quarantined, int64(tc.lineBytes))
 		})
+	}
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func TestReadJournalLineSkipsOversizedLineInBoundedMemory(t *testing.T) {
+	const lineBytes = 16 * specLineLimit
+	after, _ := specLine(1, strings.Repeat("0", 64), event(0))
+	source := io.MultiReader(io.LimitReader(zeroReader{}, lineBytes), strings.NewReader("\n"), bytes.NewReader(after))
+	reader := bufio.NewReaderSize(source, 64*1024)
+	var scratch []byte
+	var before, done runtime.MemStats
+	runtime.ReadMemStats(&before)
+	line, err := readJournalLineCounted(reader, &scratch)
+	runtime.ReadMemStats(&done)
+	if !errors.Is(err, errLineTooLong) || !line.hadNL {
+		t.Fatalf("oversized line: ended = %v, error = %v", line.hadNL, err)
+	}
+	if line.count != lineBytes+1 {
+		t.Fatalf("oversized line accounts for %d bytes, want %d", line.count, lineBytes+1)
+	}
+	if used := done.TotalAlloc - before.TotalAlloc; used >= lineBytes {
+		t.Fatalf("skipping a %d byte line allocated %d bytes", lineBytes, used)
+	}
+	next, ended, err := readJournalLine(reader, &scratch)
+	if err != nil || !ended || !bytes.Equal(next, after[:len(after)-1]) {
+		t.Fatalf("line after the oversized line = %q, %v", next, err)
+	}
+}
+
+func TestQuarantineDoesNotPublishShortCopy(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	const name = "incomplete.bin"
+	path := filepath.Join(dir, name)
+	suffix := []byte("damaged line\n")
+	short := io.NewSectionReader(bytes.NewReader(suffix), 0, int64(len(suffix)+1))
+	if err := writeQuarantine(dir, name, short); !errors.Is(err, io.EOF) {
+		t.Fatalf("copy beyond EOF: got %v, want EOF", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("incomplete copy still occupies the quarantine name: %v", err)
+	}
+	if err := writeQuarantine(dir, name, memorySection(suffix)); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeQuarantine(dir, name, memorySection([]byte("other"))); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("copy over existing evidence: got %v, want file exists", err)
+	}
+	if !bytes.Equal(readFile(t, path), suffix) {
+		t.Fatal("a later write replaced the original quarantine evidence")
+	}
+}
+
+func TestOpenQuarantinesUnterminatedOversizedTail(t *testing.T) {
+	t.Parallel()
+	first, _ := specLine(1, strings.Repeat("0", 64), event(0))
+	tail := bytes.Repeat([]byte{'x'}, specLineLimit+1)
+	for name, open := range map[string]shiftOpener{"exclusive": mustOpen, "shared": mustOpenShared} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := writeUnmirroredJournal(t, append(bytes.Clone(first), tail...))
+			store := open(t, dir)
+			requireHead(t, store, 1)
+			requireEvents(t, replayEvents(t, store, "s"), [][]byte{event(0)})
+			if !bytes.Equal(readFile(t, journalFile(dir)), first) {
+				t.Fatal("repair changed the verified prefix")
+			}
+			quarantined := filepath.Join(dir, "quarantine", fmt.Sprintf("s-%d.bin", len(first)))
+			if !bytes.Equal(readFile(t, quarantined), tail) {
+				t.Fatal("quarantined tail differs from the removed bytes")
+			}
+		})
+	}
+}
+
+func TestJournalLoadReturnsReadError(t *testing.T) {
+	t.Parallel()
+	first, _ := specLine(1, strings.Repeat("0", 64), event(0))
+	errDisk := errors.New("disk read failed")
+	for name, prefix := range map[string][]byte{
+		"between lines":         first,
+		"inside a line":         first[:len(first)/2],
+		"inside oversized line": append(bytes.Clone(first), bytes.Repeat([]byte{'x'}, specLineLimit+1)...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := io.MultiReader(bytes.NewReader(prefix), iotest.ErrReader(errDisk))
+			_, _, err := scanJournalReader(source, 0)
+			if !errors.Is(err, errDisk) {
+				t.Fatalf("load error = %v; want only the disk error", err)
+			}
+		})
+	}
+}
+
+func TestReplayReturnsReadErrorInsteadOfDamage(t *testing.T) {
+	t.Parallel()
+	path := journalFile(buildTruncFixture(t, 3))
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	cursor := replayCursor{session: "s", seq: 1, prevHash: genesisPrev}
+	replayErr := replayFile(file, specLineLimit, &cursor)
+	if _, damaged := errors.AsType[*DamageError](replayErr); replayErr == nil || damaged {
+		t.Fatalf("replay of an unreadable file = %v, want its read error", replayErr)
+	}
+}
+
+func TestOpenReportsReadErrorWithoutRepair(t *testing.T) {
+	t.Parallel()
+	for name, open := range map[string]func(string) (*Store, error){"exclusive": Open, "shared": OpenShared} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			dir := buildTruncFixture(t, 3)
+			path := journalFile(dir)
+			original := readFile(t, path)
+			restore := makeJournalUnreadable(t, dir)
+			requireOpenReadError(t, dir, open)
+			restore()
+			store, err := open(dir)
+			if err != nil {
+				t.Fatalf("open after the read error cleared: %v", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			requireHead(t, store, 3)
+			requireEvents(t, replayEvents(t, store, "s"), [][]byte{event(0), event(1), event(2)})
+			if !bytes.Equal(readFile(t, path), original) {
+				t.Fatal("read error changed the journal bytes")
+			}
+		})
+	}
+}
+
+func makeJournalUnreadable(t *testing.T, dir string) func() {
+	t.Helper()
+	path := journalFile(dir)
+	moved := filepath.Join(dir, "moved.jsonl")
+	if err := errors.Join(os.Rename(path, moved), os.Mkdir(path, 0o700)); err != nil {
+		t.Fatalf("replace the journal with a directory: %v", err)
+	}
+	return func() {
+		t.Helper()
+		if err := errors.Join(os.Remove(path), os.Rename(moved, path)); err != nil {
+			t.Fatalf("restore the journal: %v", err)
+		}
+	}
+}
+
+func requireOpenReadError(t *testing.T, dir string, open func(string) (*Store, error)) {
+	t.Helper()
+	store, err := open(dir)
+	if err == nil {
+		_ = store.Close()
+		t.Fatal("open hid a journal read error")
+	}
+	if _, damaged := errors.AsType[*DamageError](err); damaged || !strings.Contains(err.Error(), "journal: read s: ") {
+		t.Fatalf("open = %v, want the read error of thread s", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(filepath.Dir(journalFile(dir)), "damaged")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("read error left a damage marker: %v", statErr)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "quarantine"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("quarantine after a read error = %v, %v; want empty", entries, err)
 	}
 }
 

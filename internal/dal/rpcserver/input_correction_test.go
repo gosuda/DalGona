@@ -60,6 +60,7 @@ func TestServeQuestionAcceptsACorrectionUnderTheSameRequest(t *testing.T) {
 }
 
 func TestServeQuestionCorrectionWarningReachesOnlyTheAnsweringWindow(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	first := r.connect()
 	thread := startQuestionThread(t, r, first)

@@ -105,6 +105,18 @@ func TestServeChildApprovalResolvedReachesParentConnection(t *testing.T) {
 	expect(t, fieldOf(t, resolved.Params, "resolution") == "answered", "child approval resolution", string(resolved.Params))
 	log := readTurn(t, c.collect())
 	expect(t, log.status == rpc.StatusCompleted, "parent turn status", log.status)
+	resolvedCount := eventually(t, "child approval serverRequest/resolved", func() (int, bool) {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		count := 0
+		for _, m := range c.arrivals {
+			if m.Method == "serverRequest/resolved" && fieldOf(t, m.Params, "requestId") == requestID {
+				count++
+			}
+		}
+		return count, count >= 1
+	})
+	expect(t, resolvedCount == 1, "child approval serverRequest/resolved count", resolvedCount)
 	got := childResolution(t, r, childID)
 	expect(t, got.RequestID == requestID && got.Decision == "accept", "child resolution", got)
 }

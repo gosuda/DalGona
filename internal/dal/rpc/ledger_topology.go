@@ -1,6 +1,10 @@
 package rpc
 
-import "encoding/json/jsontext"
+import (
+	"encoding/json/jsontext"
+	"strings"
+	"unicode/utf8"
+)
 
 const (
 	MethodBtwAsk          = "dalgona/btw/ask"
@@ -13,6 +17,22 @@ const (
 	MethodBugBundle       = "dalgona/bug/bundle"
 	MethodLSPQuery        = "dalgona/lsp/query"
 )
+
+const (
+	BugBundleMaxBytes      = 32768
+	BugBundleMaxTitleBytes = 240
+)
+
+func ClipBugBundleTitle(title string) string {
+	if len(title) <= BugBundleMaxTitleBytes {
+		return title
+	}
+	end := BugBundleMaxTitleBytes
+	for end > 0 && !utf8.RuneStart(title[end]) {
+		end--
+	}
+	return strings.TrimSpace(title[:end])
+}
 
 const (
 	RecipeRunStatusStarted   = "started"
@@ -37,9 +57,12 @@ type (
 		DryRun         bool   `json:"dryRun,omitzero"`
 	}
 	UndoFileEntry struct {
-		Path        string `json:"path"`
-		RestoredSHA string `json:"restoredSha"`
-		DefaultMode bool   `json:"defaultMode,omitzero"`
+		Path         string `json:"path"`
+		RestoredSHA  string `json:"restoredSha"`
+		DefaultMode  bool   `json:"defaultMode,omitzero"`
+		Mode         string `json:"mode,omitzero"`
+		RestoredMode string `json:"restoredMode,omitzero"`
+		ModeFallback bool   `json:"modeFallback,omitzero"`
 	}
 	UndoFilesResult struct {
 		TurnID string          `json:"turnId"`
@@ -120,6 +143,8 @@ type (
 		IssueURL      string `json:"issueUrl,omitzero"`
 		RedactedCount int    `json:"redactedCount"`
 		Digest        string `json:"digest,omitzero"`
+		Title         string `json:"title,omitzero"`
+		Body          string `json:"body,omitzero"`
 	}
 	LSPQueryParams struct {
 		Cwd  string `json:"cwd,omitzero"`
@@ -178,6 +203,9 @@ func (e UndoFileEntry) Encode(o *Writer) {
 	o.Str("path", e.Path)
 	o.Str("restoredSha", e.RestoredSHA)
 	encodeOptBool(o, "defaultMode", e.DefaultMode)
+	o.OptStr("mode", e.Mode)
+	o.OptStr("restoredMode", e.RestoredMode)
+	encodeOptBool(o, "modeFallback", e.ModeFallback)
 	o.Close()
 }
 
@@ -321,6 +349,8 @@ func (r BugBundleResult) MarshalJSONTo(enc *jsontext.Encoder) error { return mar
 
 func (r BugBundleResult) Encode(o *Writer) {
 	o.Open()
+	o.OptStr("title", r.Title)
+	o.OptStr("body", r.Body)
 	o.Str("bundlePath", r.BundlePath)
 	o.OptStr("issueUrl", r.IssueURL)
 	o.Int("redactedCount", int64(r.RedactedCount))

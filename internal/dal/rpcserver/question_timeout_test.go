@@ -183,12 +183,14 @@ func serveBubbleWindow(t *testing.T, ctx context.Context, r *rig, thread *agent.
 func (w *bubbleWindow) pump(ctx context.Context, updates <-chan agent.Update) {
 	go func() {
 		for update := range updates {
-			if update.Kind == agent.UpdateQuestion {
+			switch update.Kind {
+			case agent.UpdateEvent:
+				w.server.applyUpdate(w.watch, update)
+			case agent.UpdateQuestion:
 				w.server.question(ctx, w.watch, updates, update)
-				continue
-			}
-			if update.Kind == agent.UpdateApproval {
+			case agent.UpdateApproval:
 				w.server.ask(ctx, w.watch, updates, update)
+			case agent.UpdateTextDelta, agent.UpdateReasoningDelta, agent.UpdateExecOutput, agent.UpdateRetryWait, agent.UpdateWarning:
 			}
 		}
 	}()
@@ -219,6 +221,7 @@ func postgresAnswer() map[string]any {
 }
 
 func TestServeQuestionTimedOutResolution(t *testing.T) {
+	t.Parallel()
 	t.Run("both windows receive timedOut at the timeout", func(t *testing.T) {
 		r := prepareDalgonaRig(t, exec.New())
 		synctest.Test(t, func(t *testing.T) {
@@ -316,6 +319,7 @@ func openQuestions(t *testing.T, thread *agent.Thread) int {
 }
 
 func TestServeQuestionRefusalAfterResubscribeDeclines(t *testing.T) {
+	t.Parallel()
 	t.Run("an error reply after the window resubscribed declines", func(t *testing.T) {
 		r := prepareDalgonaRig(t, exec.New())
 		synctest.Test(t, func(t *testing.T) {
@@ -353,6 +357,7 @@ func TestServeQuestionRefusalAfterResubscribeDeclines(t *testing.T) {
 }
 
 func TestServeQuestionRefusalBeforeResubscribeSurvives(t *testing.T) {
+	t.Parallel()
 	t.Run("a refusal given before the resubscribe still counts", func(t *testing.T) {
 		r := prepareDalgonaRig(t, exec.New())
 		synctest.Test(t, func(t *testing.T) {
@@ -399,6 +404,7 @@ func TestServeQuestionRefusalBeforeResubscribeSurvives(t *testing.T) {
 }
 
 func TestApprovalRefusalAfterResubscribeDeclines(t *testing.T) {
+	parallelRig(t)
 	t.Run("an error reply after the window resubscribed declines the command", func(t *testing.T) {
 		thread, window := approvalWindowUnderPrompt(t)
 		window.resubscribe(t.Context(), t)

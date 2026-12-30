@@ -46,6 +46,8 @@ func WindowUnsent(draft bool, queued int, thread string) string {
 	return strings.Replace(text, "{thread}", thread, 1)
 }
 
+const WindowNoEndpoint = "no endpoint"
+
 func WindowEndpoint(endpoint string, items []string) string {
 	return strings.NewReplacer("{endpoint}", endpoint, "{items}", strings.Join(items, "; ")).Replace("On {endpoint}: {items}")
 }

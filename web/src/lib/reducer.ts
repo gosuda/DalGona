@@ -584,7 +584,10 @@ const UUID_V7_RE =
 	/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const NUMBERED_TURN_RE = /^(.*?)(\d+)$/;
 
-function isOlderUnseenTurnId(candidate: string, active: string): boolean {
+export function isOlderUnseenTurnId(
+	candidate: string,
+	active: string,
+): boolean {
 	if (UUID_V7_RE.test(candidate) && UUID_V7_RE.test(active)) {
 		return (
 			candidate.slice(0, 13).toLowerCase() < active.slice(0, 13).toLowerCase()
@@ -905,6 +908,10 @@ export function reduceNotification(
 				settled,
 			);
 		}
+		case "documentPatch":
+		case "documentSnapshot":
+		case "documentFragment":
+			return state;
 		default:
 			return state;
 	}
@@ -956,13 +963,19 @@ function unseenDeltaSuffix(
 	snapshotText: string,
 	deltas: readonly string[],
 ): string {
-	for (let count = deltas.length; count > 0; count -= 1) {
-		const prefix = deltas.slice(0, count).join("");
-		if (prefix !== "" && snapshotText.endsWith(prefix)) {
-			return deltas.slice(count).join("");
+	const text = deltas.join("");
+	if (text.startsWith(snapshotText)) return text.slice(snapshotText.length);
+	let end = text.length;
+	for (let index = deltas.length - 1; index >= 0; index -= 1) {
+		if (
+			end <= snapshotText.length &&
+			snapshotText.endsWith(text.slice(0, end))
+		) {
+			return text.slice(end);
 		}
+		end -= deltas[index]?.length ?? 0;
 	}
-	return deltas.join("");
+	return text;
 }
 
 function reconcileStreamingItem(
@@ -1072,7 +1085,7 @@ export function mergeTranscriptSnapshot(
 					},
 					settledTurnIds(snapshot),
 				);
-	let sawNewCompletion = false;
+	let completedTurnId: string | null = null;
 	for (const notification of notifications) {
 		if (
 			notification.type === "itemStarted" ||
@@ -1085,6 +1098,12 @@ export function mergeTranscriptSnapshot(
 			if (reconciledKeys.has(key)) continue;
 		}
 		const beforeSettled = settledTurnIds(current);
+		if (
+			notification.type === "error" &&
+			beforeSettled.has(notification.turnId)
+		) {
+			continue;
+		}
 		const next = reduceNotification(current, notification);
 		if (
 			notification.type === "turnCompleted" &&
@@ -1094,7 +1113,7 @@ export function mergeTranscriptSnapshot(
 			!beforeSettled.has(notification.turn.id) &&
 			!alreadySettled.has(notification.turn.id)
 		) {
-			sawNewCompletion = true;
+			completedTurnId = notification.turn.id;
 		}
 		current = next;
 	}
@@ -1107,7 +1126,10 @@ export function mergeTranscriptSnapshot(
 	}
 	return {
 		transcript: current,
-		sendFollowup: sawNewCompletion && current.turnStatus !== "inProgress",
+		sendFollowup:
+			completedTurnId !== null &&
+			current.turnId === completedTurnId &&
+			current.turnStatus === "completed",
 	};
 }
 

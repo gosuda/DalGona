@@ -95,6 +95,9 @@ func (m *machine) admit(ep *endpointState, mu *mutation) bool {
 	}
 	mu.id = rpc.NewOperationID()
 	m.mutations = append(m.mutations, mu)
+	if _, ts := m.thread(mu.key.thread()); ts != nil {
+		m.touch(ts)
+	}
 	m.use(ep)
 	m.dispatchWaiting(ep)
 	return true
@@ -204,7 +207,7 @@ func (m *machine) succeed(mu *mutation, raw jsontext.Value) {
 		m.startedTurn(ts, raw)
 	}
 	m.touch(ts)
-	m.progress(ep, ts)
+	m.progressRecorded(ep, ts)
 }
 
 func (m *machine) startedTurn(ts *threadState, raw jsontext.Value) {
@@ -216,6 +219,9 @@ func (m *machine) startedTurn(ts *threadState, raw jsontext.Value) {
 		return
 	}
 	ts.starting = response.Turn.ID
+	if response.Turn.Status == turnInProgress && (!ts.turns.seen || ts.turns.active == "") {
+		ts.turns = turnLedger{seen: true, active: response.Turn.ID}
+	}
 }
 
 func (m *machine) fail(mu *mutation, err error) {

@@ -824,6 +824,7 @@ func TestAnswerEndedBeforeItsTurnIsTrackedPrintsOnce(t *testing.T) {
 	} {
 		m, _ = drive(t, m, msg)
 	}
+	m, _ = drive(t, m, docSnapshotNotification(t, "t1", "a1", "Streamed answer text"))
 	seq, revision := m.resetPendingResume(""), m.thread.turnRevision
 	snapshot := &resumedThread{
 		Thread: rpc.Thread{ID: "t1", Status: rpc.ThreadStatus{Type: "idle"}, Turns: []rpc.Turn{

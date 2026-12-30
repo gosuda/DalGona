@@ -364,22 +364,20 @@ func waitForMixedCopy(t *testing.T, h *harness) {
 func evictMixedCopyMarkdown(t *testing.T, h *harness, p *pane) string {
 	t.Helper()
 	r := p.rows[identity(h.key, "u1", "cold")]
-	if r.doc == nil || len(r.sheet.sources) != 1 || !r.sheet.sources[0].complete() {
+	if r.doc == nil {
 		t.Fatal("Markdown must be available before eviction")
 	}
-	b := r.sheet.sources[0]
-	l := h.tr.loader
-	p.discardSource(r, l)
-	l.resident -= cap(b.data)
-	delete(l.bodies, b.key)
-	b.data, b.next = nil, b.start
-	h.d.mu.Lock()
-	h.d.reads = slices.DeleteFunc(h.d.reads, func(call readCall) bool { return call.content == b.ref.ContentID })
-	h.d.mu.Unlock()
+	contentID := ""
+	for _, ref := range r.entry.Item.Header.Contents {
+		if ref.Field == "text" {
+			contentID = ref.ContentID
+		}
+	}
+	p.discardSource(r, h.tr.loader)
 	if r.doc != nil || !r.sourceEvicted {
 		t.Fatal("Markdown did not become cold")
 	}
-	return b.ref.ContentID
+	return contentID
 }
 
 func mixedCopySources() []string {

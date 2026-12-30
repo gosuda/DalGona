@@ -35,6 +35,17 @@ func requireTestBinary(t *testing.T, name, skipMessage string) string {
 func startX11Server(t *testing.T, prepare func(number int) []string) string {
 	t.Helper()
 	xvfb := requireTestBinary(t, "Xvfb", "Xvfb is not installed; install Xvfb to run the X11 wire tests")
+	lock, err := os.OpenFile("/tmp/dalgona-xvfb.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open Xvfb lock: %v", err)
+	}
+	defer func() {
+		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+		_ = lock.Close()
+	}()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatalf("lock Xvfb display allocation: %v", err)
+	}
 	first := 300 + rand.IntN(3000)
 	for number := first; number < first+40; number++ {
 		if _, err := os.Stat(fmt.Sprintf("/tmp/.X%d-lock", number)); err == nil {

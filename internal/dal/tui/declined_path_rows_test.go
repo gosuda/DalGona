@@ -26,13 +26,13 @@ func TestDeclinedEditDoesNotJoinPathSubjects(t *testing.T) {
 		}
 		checkDeclinedRows(t, &m, args, paths)
 	}
-	patch := jsontext.Value(`{"input":"*** Update File: a.go\n*** Delete File: b.go"}`)
+	patch := jsontext.Value(`{"paths":["a.go","b.go"]}`)
 	checkDeclinedRows(t, &m, patch, []string{"a.go", "b.go"})
 }
 
 func checkDeclinedRows(t *testing.T, m *model, args jsontext.Value, paths []string) {
 	t.Helper()
-	item := rpc.Item{Type: rpc.KindFileChange, Status: rpc.StatusDeclined, Arguments: args, Output: "not requested"}
+	item := rpc.Item{Type: rpc.KindFileChange, Status: rpc.StatusDeclined, Arguments: args, Output: "not requested", Target: paths[0], Diagnostic: "not requested"}
 	subject := paths[0]
 	if len(paths) > 1 {
 		subject = fmt.Sprintf("%d files · %s", len(paths), subject)
@@ -42,10 +42,7 @@ func checkDeclinedRows(t *testing.T, m *model, args jsontext.Value, paths []stri
 		t.Errorf("want one closed row %q and a blank line, got %q", closed, rows)
 	}
 
-	want := make([]string, len(paths))
-	for i, path := range paths {
-		want[i] = "- Declined " + path + ": not requested"
-	}
+	want := declinedReviewLines(closed, paths)
 	got := make([]string, 0, len(paths))
 	for _, line := range m.renderItem(item, verbosityFull) {
 		if text := strings.TrimSpace(stripANSI(line)); text != "" {
@@ -55,4 +52,15 @@ func checkDeclinedRows(t *testing.T, m *model, args jsontext.Value, paths []stri
 	if !slices.Equal(got, want) {
 		t.Errorf("want separate decline rows in proposal order %q, got %q", want, got)
 	}
+}
+
+func declinedReviewLines(closed string, paths []string) []string {
+	if len(paths) == 1 {
+		return []string{closed, "not requested"}
+	}
+	lines := []string{closed}
+	for _, path := range paths {
+		lines = append(lines, "- Declined "+path+": not requested")
+	}
+	return lines
 }

@@ -240,6 +240,7 @@ func TestWorkspaceOpenCloseCyclesLeakNothing(t *testing.T) {
 }
 
 func TestWorkspaceOpenRequiresAllowOnce(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	threadID := startWorkspaceThread(t, r, r.cwd)
 	w := openWorkspaceWindow(t, r)

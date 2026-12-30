@@ -107,6 +107,26 @@ func PanelBundleReady(masked int) string {
 	return counted(masked, "Bundle ready · 1 secret masked", "Bundle ready · {count} secrets masked")
 }
 
+func PanelBugIssueTitle(title string) string {
+	return strings.Replace("Issue title: {title}", "{title}", title, 1)
+}
+
+func PanelBugSubmitted(url string) string {
+	return strings.Replace("Diagnostic bundle submitted with consent. {url}", "{url}", url, 1)
+}
+
+func PanelBugRefused(cause string) string {
+	return strings.Replace("Report not sent: {cause}", "{cause}", cause, 1)
+}
+
+func PanelBugUnknown(detail string) string {
+	return strings.Replace("The result is unknown: the report may or may not have been sent. {detail}", "{detail}", detail, 1)
+}
+
+func PanelBugUnknownCheck(detail string) string {
+	return strings.Replace("The result is unknown: the report may or may not have been sent. {detail}. Open /bug to check again.", "{detail}", detail, 1)
+}
+
 func PanelEndpointPhase(endpoint, phase string) string {
 	return strings.NewReplacer("{endpoint}", endpoint, "{phase}", phase).Replace("Endpoint: {endpoint} · {phase}")
 }
@@ -454,12 +474,17 @@ func PanelRestoreFailed(cause string) string {
 	return strings.Replace("Could not restore files: {cause}", "{cause}", cause, 1)
 }
 
-func PanelUndoFileLine(path, sha string, defaultMode bool) string {
-	replacer := strings.NewReplacer("{path}", path, "{sha}", sha)
-	if defaultMode {
-		return replacer.Replace("{path} · {sha} · mode 0644 (default)")
+func PanelUndoFileLine(path, sha, mode string, fallback bool) string {
+	template := "{path} · {sha}"
+	switch {
+	case mode != "" && fallback:
+		template = "{path} · {sha} · mode {mode} · original permissions not recorded"
+	case mode != "":
+		template = "{path} · {sha} · mode {mode}"
+	case fallback:
+		template = "{path} · {sha} · original permissions not recorded"
 	}
-	return replacer.Replace("{path} · {sha}")
+	return strings.NewReplacer("{path}", path, "{sha}", sha, "{mode}", mode).Replace(template)
 }
 
 func PanelFilesRestored(files int) string {

@@ -1,4 +1,5 @@
 <script lang="ts">
+import { untrack } from "svelte";
 import {
 	clampDiagramToBounds,
 	computeDiagramPanBounds,
@@ -21,26 +22,38 @@ import {
 	stepSpring,
 	type VelocitySample,
 } from "#lib/fluid.ts";
-import { messageOrTranscript } from "#lib/focus.ts";
+import { openLayer } from "#lib/focus.ts";
 import { isImeKey } from "#lib/ime.ts";
 
 interface Props {
 	readonly open: boolean;
-	readonly svg: string;
+	readonly svg?: string;
+	readonly png?: string;
+	readonly width?: number;
+	readonly height?: number;
+	readonly alt?: string;
 	readonly label?: string;
 	readonly origin?: string;
 	readonly onClose: () => void;
 }
 
-let { open, svg, label = "", origin = "center", onClose }: Props = $props();
+let {
+	open,
+	svg = "",
+	png = "",
+	width,
+	height,
+	alt = "",
+	label = "",
+	origin = "center",
+	onClose,
+}: Props = $props();
 
 const titleId = $props.id();
 let dialogEl = $state<HTMLDialogElement>();
 let stageEl = $state<HTMLDivElement>();
 let canvasEl = $state<HTMLDivElement>();
 let zoomPercent = $state(100);
-let opener: HTMLElement | null = null;
-let focusRestored = false;
 let composing = false;
 let heldEscape = false;
 
@@ -104,7 +117,7 @@ function refreshStageRect(): void {
 
 function measureBounds(): DiagramBounds {
 	refreshStageRect();
-	const svgNode = canvasEl?.querySelector("svg") ?? canvasEl;
+	const svgNode = canvasEl?.querySelector("svg,img") ?? canvasEl;
 	const rect = svgNode?.getBoundingClientRect();
 	const currentScale = transform.scale > 0 ? transform.scale : 1;
 	const contentWidth = rect !== undefined ? rect.width / currentScale : 0;
@@ -130,23 +143,6 @@ function centerAnchor(clientX: number, clientY: number): DiagramPoint {
 		x: clientX - stageRect.left - stageRect.width / 2,
 		y: clientY - stageRect.top - stageRect.height / 2,
 	};
-}
-
-function restoreFocus(): void {
-	if (focusRestored) return;
-	focusRestored = true;
-	if (
-		opener !== null &&
-		opener !== document.body &&
-		opener.isConnected &&
-		!opener.matches(":disabled")
-	) {
-		opener.focus();
-	} else {
-		const fallback = messageOrTranscript();
-		fallback?.focus({ preventScroll: fallback.id === "transcript" });
-	}
-	opener = null;
 }
 
 function resetView(): void {
@@ -375,43 +371,35 @@ function onBackdropPointerdown(event: PointerEvent): void {
 	}
 }
 
-$effect(() => {
-	const node = dialogEl;
-	if (!node) return;
-	if (open && !node.open) {
-		opener =
-			document.activeElement instanceof HTMLElement
-				? document.activeElement
-				: null;
-		focusRestored = false;
-		composing = false;
-		heldEscape = false;
-		node.showModal();
-		resetView();
-		stageEl?.focus();
-	} else if (!open && node.open) {
-		cancelSpring();
-		if (rafId !== 0) {
-			cancelAnimationFrame(rafId);
-			rafId = 0;
-		}
-		pointers.clear();
-		velocitySamples = [];
-		node.close();
-		restoreFocus();
-	}
-});
+const shown = $derived(open);
 
-$effect(() => () => {
+function stopMotion(): void {
 	cancelSpring();
 	if (rafId !== 0) {
 		cancelAnimationFrame(rafId);
 		rafId = 0;
 	}
-	if (dialogEl?.open) {
-		dialogEl.close();
-		restoreFocus();
-	}
+}
+
+function show(node: HTMLDialogElement): () => void {
+	composing = false;
+	heldEscape = false;
+	const release = openLayer(() => node);
+	node.showModal();
+	resetView();
+	stageEl?.focus();
+	return () => {
+		stopMotion();
+		pointers.clear();
+		velocitySamples = [];
+		release(() => node.close());
+	};
+}
+
+$effect(() => {
+	const node = dialogEl;
+	if (!node || !shown) return;
+	return untrack(() => show(node));
 });
 </script>
 
@@ -466,7 +454,11 @@ $effect(() => () => {
 	>
 		<div bind:this={canvasEl} class="diagram-canvas">
 			{#if open}
-				{@html svg}
+				{#if png !== ""}
+					<img src={`data:image/png;base64,${png}`} {width} {height} {alt} draggable="false" />
+				{:else}
+					{@html svg}
+				{/if}
 			{/if}
 		</div>
 	</div>
@@ -545,6 +537,12 @@ $effect(() => () => {
 
 	.diagram-stage:active {
 		cursor: grabbing;
+	}
+
+	.diagram-canvas img {
+		display: block;
+		max-width: none;
+		user-select: none;
 	}
 
 	.diagram-canvas {

@@ -78,6 +78,9 @@ type Block struct {
 	Rows        []Span
 	Fingerprint uint64
 	Math        Span
+	Content     Span
+	topEnd      int
+	blankBefore bool
 }
 
 var ErrLink = errors.New("link cannot open")

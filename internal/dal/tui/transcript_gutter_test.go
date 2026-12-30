@@ -50,7 +50,7 @@ func TestMarkdownRowsEndInText(t *testing.T) {
 	m := rowModel(t, 80)
 	for _, th := range []theme{newTheme(themeNight, true), newTheme(themeDay, true), newTheme(themeNight, false)} {
 		m.screen.theme = th
-		for _, row := range textLines(m.renderMarkdown("one\n\n- two\n- three\n\n| a | b |\n|---|---|\n| 1 | 2 |")) {
+		for _, row := range textLines(strings.Join(m.documentTailRows(docBlocksForText(t, "a1", "one\n\n- two\n- three\n\n| a | b |\n|---|---|\n| 1 | 2 |")), "\n")) {
 			if plain := ansi.Strip(row); strings.TrimRight(plain, " ") != plain {
 				t.Fatalf("theme %+v: markdown row %q ends with padding", th, plain)
 			}
@@ -73,7 +73,7 @@ func TestMarkdownPaintsPaletteColoursOnly(t *testing.T) {
 	for name := range palettes {
 		m.screen.theme = newTheme(name, true)
 		allowed := paletteTriples(name)
-		for _, match := range sgrPattern.FindAllStringSubmatch(m.renderMarkdown(text), -1) {
+		for _, match := range sgrPattern.FindAllStringSubmatch(strings.Join(m.documentTailRows(docBlocksForText(t, "a1", text)), "\n"), -1) {
 			if !paletteSGR(strings.Split(match[1], ";"), allowed) {
 				t.Fatalf("%s: markdown paints %q, outside the palette", name, match[0])
 			}
@@ -251,7 +251,7 @@ func requireToolGutters(t *testing.T, m *model) {
 	}{
 		{"command", "$ Done ", 1, rpc.Item{Type: "commandExecution", Command: "check", Status: "completed", Output: "result"}},
 		{"eval", "x Failed ", 1, rpc.Item{Type: "dynamicToolCall", Tool: "eval", Status: "failed", Arguments: []byte(`{"code":"x"}`), Output: "boom"}},
-		{"files", "+ Done ", 2, rpc.Item{Type: "fileChange", Status: "completed", Changes: []rpc.FileChange{{Path: "a", Kind: "add"}, {Path: "b", Kind: "add"}}}},
+		{"files", "+ Done ", 3, rpc.Item{Type: "fileChange", Status: "completed", Changes: []rpc.FileChange{{Path: "a", Kind: "add"}, {Path: "b", Kind: "add"}}}},
 	} {
 		key := m.screen.iconsSetting + ":" + m.screen.verbosity + ":" + tc.name
 		start := len(m.out.pending)

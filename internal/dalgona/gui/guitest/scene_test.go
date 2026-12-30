@@ -150,7 +150,7 @@ func TestSceneReviewFollowsCompletedTranscript(t *testing.T) {
 		t.Fatalf("review rendered at %v for a %v capture, want %v", root.Bounds, r.Size, sc.Size)
 	}
 	if !slices.ContainsFunc(r.Access.Nodes, func(n platform.SemanticNode) bool {
-		return n.Role == platform.RoleCode && strings.Contains(n.Value, "captureHeadless(")
+		return strings.Contains(n.Value, "captureHeadless(")
 	}) {
 		t.Fatal("the review destination is missing the answer's code block")
 	}

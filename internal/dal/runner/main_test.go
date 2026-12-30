@@ -12,8 +12,13 @@ import (
 	"time"
 )
 
+const refuseSubreaperEnvironment = "DALGONA_TEST_REFUSE_SUBREAPER"
+
 func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == "__shim" {
+		if os.Getenv(refuseSubreaperEnvironment) == "1" {
+			claimSubreaper = func() bool { return false }
+		}
 		os.Exit(ShimMain(os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "__self-test" {

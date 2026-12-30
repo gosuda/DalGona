@@ -571,7 +571,7 @@ func (p *pane) discardSource(r *row, l *loader) {
 		return
 	}
 	n := r.sourceBytes(l)
-	if n == 0 {
+	if n == 0 && r.doc == nil {
 		return
 	}
 	l.presented -= n

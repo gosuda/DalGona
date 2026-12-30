@@ -56,6 +56,7 @@ func checkWorkspaceTrustParams(t *testing.T, raw jsontext.Value, threadID string
 }
 
 func TestWorkspaceTrustPromptReusesCommandApprovalOnTheWire(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	c := r.connect()
 	threadID := startThread(t, r, c, nil)

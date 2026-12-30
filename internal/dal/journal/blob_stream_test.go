@@ -33,6 +33,7 @@ func requireOnlyBlockRemains(t *testing.T, store *Store, digest string) {
 }
 
 func TestBlobStreamFailedPublishRemovesStaging(t *testing.T) {
+	t.Parallel()
 	store := mustOpen(t, t.TempDir())
 	const text = "a finished masked stream"
 	sum := sha256.Sum256([]byte(text))

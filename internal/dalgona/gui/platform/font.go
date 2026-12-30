@@ -3,7 +3,6 @@
 package platform
 
 import (
-	_ "embed"
 	"fmt"
 	"sync"
 
@@ -12,6 +11,7 @@ import (
 	"gioui.org/text"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/theme"
+	"github.com/gosuda/dalgona/internal/fontfaces"
 )
 
 const (
@@ -23,33 +23,6 @@ const (
 	FigureCodeFace giofont.Typeface = `"Source Code Pro", Pretendard`
 )
 
-var (
-	//go:embed fontfaces/BricolageGrotesque-600.ttf
-	bricolage600 []byte
-	//go:embed fontfaces/BricolageGrotesque-650.ttf
-	bricolage650 []byte
-	//go:embed fontfaces/BricolageGrotesque-700.ttf
-	bricolage700 []byte
-	//go:embed fontfaces/HankenGrotesk-600.ttf
-	hanken600 []byte
-	//go:embed fontfaces/HankenGrotesk-700.ttf
-	hanken700 []byte
-	//go:embed fontfaces/HankenGrotesk-Italic-600.ttf
-	hankenItalic600 []byte
-	//go:embed fontfaces/HankenGrotesk-Italic-700.ttf
-	hankenItalic700 []byte
-	//go:embed fontfaces/Pretendard-600.otf
-	pretendard600 []byte
-	//go:embed fontfaces/Pretendard-700.otf
-	pretendard700 []byte
-	//go:embed fontfaces/SourceCodePro-400.ttf
-	sourceCode400 []byte
-	//go:embed fontfaces/SourceCodePro-700.ttf
-	sourceCode700 []byte
-	//go:embed fontfaces/SymbolsNerdSubset.ttf
-	symbolsNerd []byte
-)
-
 type bundledFace struct {
 	family giofont.Typeface
 	weight theme.Weight
@@ -58,20 +31,28 @@ type bundledFace struct {
 }
 
 var fontCatalog = [...]bundledFace{
-	{"Bricolage Grotesque", theme.WeightTitle, giofont.Regular, bricolage600},
-	{"Bricolage Grotesque", theme.WeightControl, giofont.Regular, bricolage650},
-	{"Bricolage Grotesque", theme.WeightStrong, giofont.Regular, bricolage700},
-	{"Hanken Grotesk", theme.WeightText, giofont.Regular, hanken400},
-	{"Hanken Grotesk", theme.WeightTitle, giofont.Regular, hanken600},
-	{"Hanken Grotesk", theme.WeightStrong, giofont.Regular, hanken700},
-	{"Hanken Grotesk", theme.WeightTitle, giofont.Italic, hankenItalic600},
-	{"Hanken Grotesk", theme.WeightStrong, giofont.Italic, hankenItalic700},
-	{"Pretendard", theme.WeightText, giofont.Regular, pretendard400},
-	{"Pretendard", theme.WeightTitle, giofont.Regular, pretendard600},
-	{"Pretendard", theme.WeightStrong, giofont.Regular, pretendard700},
-	{"Source Code Pro", theme.WeightText, giofont.Regular, sourceCode400},
-	{"Source Code Pro", theme.WeightStrong, giofont.Regular, sourceCode700},
-	{"Symbols Nerd Font Mono", theme.WeightText, giofont.Regular, symbolsNerd},
+	{"Bricolage Grotesque", theme.WeightTitle, giofont.Regular, face("BricolageGrotesque-600.ttf")},
+	{"Bricolage Grotesque", theme.WeightControl, giofont.Regular, face("BricolageGrotesque-650.ttf")},
+	{"Bricolage Grotesque", theme.WeightStrong, giofont.Regular, face("BricolageGrotesque-700.ttf")},
+	{"Hanken Grotesk", theme.WeightText, giofont.Regular, face("HankenGrotesk-400.ttf")},
+	{"Hanken Grotesk", theme.WeightTitle, giofont.Regular, face("HankenGrotesk-600.ttf")},
+	{"Hanken Grotesk", theme.WeightStrong, giofont.Regular, face("HankenGrotesk-700.ttf")},
+	{"Hanken Grotesk", theme.WeightTitle, giofont.Italic, face("HankenGrotesk-Italic-600.ttf")},
+	{"Hanken Grotesk", theme.WeightStrong, giofont.Italic, face("HankenGrotesk-Italic-700.ttf")},
+	{"Pretendard", theme.WeightText, giofont.Regular, face("Pretendard-400.otf")},
+	{"Pretendard", theme.WeightTitle, giofont.Regular, face("Pretendard-600.otf")},
+	{"Pretendard", theme.WeightStrong, giofont.Regular, face("Pretendard-700.otf")},
+	{"Source Code Pro", theme.WeightText, giofont.Regular, face("SourceCodePro-400.ttf")},
+	{"Source Code Pro", theme.WeightStrong, giofont.Regular, face("SourceCodePro-700.ttf")},
+	{"Symbols Nerd Font Mono", theme.WeightText, giofont.Regular, face("SymbolsNerdSubset.ttf")},
+}
+
+func face(name string) []byte {
+	data, err := fontfaces.Face(name)
+	if err != nil {
+		panic(err)
+	}
+	return data
 }
 
 var FontCollection = sync.OnceValues(parseFontCatalog)

@@ -105,6 +105,7 @@ func (a *actor) offerSeededSubscription(ctx context.Context, reply chan<- Seeded
 	overflowed := &atomic.Bool{}
 	a.seededSubs[ch] = overflowed
 	a.subscribe(ch)
+	a.deliverShellNotice()
 	prefixes := make([]deltaPrefix, 0, len(a.activeDeltas.items))
 	for _, body := range a.activeDeltas.items {
 		prefixes = append(prefixes, body.freeze())

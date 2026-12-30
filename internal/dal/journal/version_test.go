@@ -51,6 +51,7 @@ func setMirrorVersion(t *testing.T, dir, version string) {
 }
 
 func TestMirrorMigratesLegacyVersion(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	appendEvents(t, store, "s", 2)
@@ -71,6 +72,7 @@ func TestMirrorMigratesLegacyVersion(t *testing.T) {
 }
 
 func TestMirrorRejectsFutureVersion(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	events := appendEvents(t, store, "s", 2)

@@ -23,6 +23,7 @@ func blockingMethod(started chan<- struct{}) method {
 }
 
 func TestDeadlineExpiryReturnsExactCancelledError(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{}, 1)
 	_, err := deadline(20*time.Millisecond, blockingMethod(started))(nil, t.Context(), nil)
 	data, ok := rpc.ErrorDataOf(err)
@@ -43,6 +44,7 @@ func TestDeadlineExpiryReturnsExactCancelledError(t *testing.T) {
 }
 
 func TestCancelRequestStopsRunningHandlerWithCancelledReply(t *testing.T) {
+	t.Parallel()
 	started := make(chan struct{}, 1)
 	slow := deadline(time.Minute, blockingMethod(started))
 	left, right := net.Pipe()

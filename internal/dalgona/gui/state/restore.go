@@ -9,13 +9,14 @@ import (
 	json "encoding/json/v2"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gosuda/dalgona/internal/dalgona/client"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
@@ -25,15 +26,18 @@ const (
 	restoreVersion   = 1
 	manifestName     = "restore.json"
 	draftSuffix      = ".draft"
-	blobSuffix       = ".blob"
+	draftNameBytes   = 16
 	manifestLimit    = 1 << 20
 	endpointRefLimit = 32
 	threadRefLimit   = 32
 	draftRefLimit    = 64
 	draftFileLimit   = 1 << 20
 	draftBudget      = 16 << 20
-	attachmentBudget = 64 << 20
 	frameExtent      = 1 << 15
+	tempFileGrace    = 10 * time.Minute
+	setAsideDir      = "unrecovered"
+	scanEntryLimit   = 1 << 12
+	scanSizeLimit    = manifestLimit + draftBudget + blobBudget
 )
 
 type (
@@ -51,6 +55,8 @@ type (
 	savedMsg struct {
 		manifestCommitted bool
 		committed         map[DraftKey]uint64
+		committedDrafts   map[DraftKey]Draft
+		omitted           []DraftKey
 		saveErr           error
 		cleanupErr        error
 	}
@@ -59,6 +65,7 @@ type (
 		Endpoints []string         `json:"endpoints"`
 		Windows   []manifestWindow `json:"windows"`
 		Drafts    []manifestDraft  `json:"drafts"`
+		Retired   bool             `json:"retired,omitzero"`
 	}
 	manifestWindow struct {
 		ID      string         `json:"id"`
@@ -86,14 +93,95 @@ type (
 		ID    string `json:"id"`
 		Kind  uint8  `json:"kind"`
 		Name  string `json:"name"`
-		Media string `json:"media,omitzero"`
-		Blob  string `json:"blob,omitzero"`
 		Text  string `json:"text,omitzero"`
 		URL   string `json:"url,omitzero"`
+		Blob  string `json:"blob,omitzero"`
+		Size  int64  `json:"size,omitzero"`
+		Media string `json:"media,omitzero"`
+	}
+	stagedDraft struct {
+		key      DraftKey
+		draft    Draft
+		revision uint64
+		data     []byte
+		sum      draftDigest
+		cost     draftCost
+		images   []stagedImage
+	}
+	draftStore struct {
+		known      map[string]draftDigest
+		held       map[DraftKey]draftCost
+		unread     bool
+		keepImages bool
+	}
+	savePlan struct {
+		dir             string
+		store           *draftStore
+		ledger          *saveLedger
+		held            map[DraftKey]draftCost
+		windows         []manifestWindow
+		writes          []stagedDraft
+		images          map[string]stagedImage
+		omitted         []DraftKey
+		listed          map[DraftKey]bool
+		committed       map[DraftKey]uint64
+		committedDrafts map[DraftKey]Draft
+		cleanup         error
+	}
+	asideFile struct {
+		name string
+		text []byte
+	}
+	strayDraft struct {
+		view manifestView
+		at   time.Time
+	}
+	tempTarget struct {
+		name  string
+		limit int64
+	}
+	tempFile struct {
+		name   string
+		target tempTarget
+		data   []byte
+		at     time.Time
+	}
+	stateScan struct {
+		dir      string
+		store    *draftStore
+		files    map[string]bool
+		blobs    map[string]bool
+		temps    []tempFile
+		manifest manifest
+		saveErr  error
+		savedAt  time.Time
+		unread   bool
+		saved    map[DraftKey]savedDraft
+		drafts   map[DraftKey]Draft
+		stray    map[WindowID]strayDraft
+		urls     map[blobURLKey]string
+		raws     map[blobURLKey][]byte
+		windows  []manifestWindow
+		unneeded []string
+		broken   []asideFile
+		junk     map[string]bool
+		lines    []string
+		opened   int64
+		limited  bool
+	}
+	blobURLKey struct {
+		blob  string
+		media string
 	}
 )
 
-var errRestoreFormat = errors.New("the saved windows use an unknown format")
+var (
+	errRestoreFormat = errors.New("the saved windows use an unknown format")
+	errReadLimit     = errors.New("size limit")
+	errNotAFile      = errors.New("is not a regular file")
+	errNotAFolder    = errors.New("is not a folder")
+	errScanLimit     = errors.New("the state folder holds more than one start reads")
+)
 
 func (msg restoredMsg) apply(m *machine) {
 	for _, w := range msg.windows {
@@ -107,6 +195,7 @@ func (msg restoredMsg) apply(m *machine) {
 	for key, d := range msg.drafts {
 		m.drafts[key] = d
 		m.committed[key] = d.Revision
+		m.committedDrafts[key] = d
 	}
 	for _, problem := range msg.problems {
 		m.notify(Notice{Text: problem})
@@ -119,6 +208,10 @@ func (msg savedMsg) apply(m *machine) {
 		if m.committed == nil {
 			m.committed = map[DraftKey]uint64{}
 		}
+		m.committedDrafts = maps.Clone(msg.committedDrafts)
+		if m.committedDrafts == nil {
+			m.committedDrafts = map[DraftKey]Draft{}
+		}
 	}
 	if msg.saveErr != nil {
 		m.notify(Notice{Text: messages.EndpointWindowsSaveFailed(msg.saveErr)})
@@ -130,149 +223,218 @@ func (msg savedMsg) apply(m *machine) {
 
 func (m *machine) restoreImage() restoreImage {
 	windows := make(map[WindowID][]ThreadKey, len(m.windows))
-	for id, keys := range m.windows {
-		windows[id] = slices.Clone(keys)
+	for _, id := range m.windowIDs() {
+		windows[id] = slices.Clone(m.windows[id])
 	}
-	drafts := maps.Clone(m.drafts)
-	maps.DeleteFunc(drafts, func(_ DraftKey, d Draft) bool { return d.empty() })
+	drafts := make(map[DraftKey]Draft, len(m.drafts))
+	for key, d := range m.drafts {
+		if !d.empty() {
+			drafts[key] = d
+		}
+	}
 	return restoreImage{windows: windows, frames: maps.Clone(m.frames), drafts: drafts}
 }
 
 func draftFile(key DraftKey) string {
 	sum := sha256.Sum256([]byte(string(key.Endpoint) + "\x00" + string(key.Window) + "\x00" + key.Thread))
-	return hex.EncodeToString(sum[:16]) + draftSuffix
+	return hex.EncodeToString(sum[:draftNameBytes]) + draftSuffix
 }
 
-func blobFile(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:]) + blobSuffix
-}
-
-func validBlobName(name string) bool {
-	hexPart, ok := strings.CutSuffix(name, blobSuffix)
-	if !ok || len(hexPart) != sha256.Size*2 {
+func validDraftFile(name string) bool {
+	stem := hex.EncodedLen(draftNameBytes)
+	if len(name) != stem+len(draftSuffix) || !strings.HasSuffix(name, draftSuffix) {
 		return false
 	}
-	for i := range len(hexPart) {
-		c := hexPart[i]
-		if !isLowerHex(c) {
-			return false
-		}
+	_, err := hex.DecodeString(name[:stem])
+	return err == nil
+}
+
+func loadRestore(dir string) (restoredMsg, *draftStore) {
+	store := &draftStore{known: map[string]draftDigest{}, held: map[DraftKey]draftCost{}}
+	msg := restoredMsg{drafts: map[DraftKey]Draft{}}
+	if dir == "" {
+		return msg, store
 	}
-	return true
-}
-
-func isLowerHex(c byte) bool {
-	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
-}
-
-func attachmentPayload(a Attachment) (string, []byte) {
-	if a.Kind == AttachmentText {
-		return "", []byte(a.Text)
+	s := &stateScan{
+		dir: dir, store: store, files: map[string]bool{}, blobs: map[string]bool{}, saved: map[DraftKey]savedDraft{}, drafts: map[DraftKey]Draft{},
+		stray: map[WindowID]strayDraft{}, urls: map[blobURLKey]string{}, raws: map[blobURLKey][]byte{}, junk: map[string]bool{},
 	}
-	prefix, encoded, ok := strings.Cut(a.URL, ";base64,")
-	if ok && strings.HasPrefix(prefix, "data:") {
-		raw, err := base64.StdEncoding.DecodeString(encoded)
-		if err == nil && base64.StdEncoding.EncodeToString(raw) == encoded {
-			return strings.TrimPrefix(prefix, "data:"), raw
-		}
+	if err := s.scan(); err != nil {
+		store.unread = true
+		msg.problems = append(msg.problems, messages.EndpointDraftsUnreadable(err))
+		return msg, store
 	}
-	return "", []byte(a.URL)
-}
-
-type blobLoader struct {
-	seen      map[string]bool
-	remaining int64
-}
-
-type draftBlobs struct {
-	parent *blobLoader
-	added  map[string]bool
-	bytes  int64
-}
-
-func newBlobLoader() *blobLoader {
-	return &blobLoader{seen: map[string]bool{}, remaining: attachmentBudget}
-}
-
-func (b *blobLoader) begin() *draftBlobs {
-	return &draftBlobs{parent: b, added: map[string]bool{}}
-}
-
-func (d *draftBlobs) charge(size int64) error {
-	if size > d.parent.remaining-d.bytes {
-		return fmt.Errorf("the saved attachments exceed %d MiB", attachmentBudget>>20)
+	if err := s.openWindows(); err != nil {
+		msg.problems = append(msg.problems, messages.EndpointWindowsRestoreFailed(err))
 	}
-	d.bytes += size
+	msg.drafts, msg.windows = s.drafts, s.windows
+	msg.problems = append(msg.problems, s.notices()...)
+	return msg, store
+}
+
+func (s *stateScan) scan() error {
+	entries, err := os.ReadDir(s.dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	s.limited = len(entries) > scanEntryLimit
+	for _, entry := range entries[:min(len(entries), scanEntryLimit)] {
+		s.classify(entry.Name())
+	}
+	s.readSaved()
+	s.readDrafts()
+	s.readTemps()
+	s.readImages()
+	s.setAside()
+	s.store.keepImages = s.unread || s.limited
 	return nil
 }
 
-func (d *draftBlobs) read(dir, name string) ([]byte, error) {
-	data, err := readLimited(filepath.Join(dir, name), attachmentBudget)
+func (s *stateScan) readSaved() {
+	s.manifest, s.saveErr = readManifest(s.dir)
+	if info, err := os.Lstat(filepath.Join(s.dir, manifestName)); err == nil {
+		s.savedAt = info.ModTime()
+	}
+}
+
+func (s *stateScan) classify(name string) {
+	switch {
+	case validDraftFile(name):
+		s.files[name] = true
+	case storedBlob(name):
+		s.blobs[name] = true
+	default:
+		if target, temp := tempOf(name); temp {
+			s.temps = append(s.temps, tempFile{name: name, target: target})
+		}
+	}
+}
+
+func tempOf(name string) (tempTarget, bool) {
+	rest, hidden := strings.CutPrefix(name, ".")
+	core, random, _ := strings.Cut(rest, "-")
+	target := tempTarget{name: core, limit: draftFileLimit}
+	switch {
+	case !hidden || random == "":
+		return tempTarget{}, false
+	case validDraftFile(core), core == manifestName:
+	case storedBlob(core):
+		target.limit = blobBudget
+	default:
+		return tempTarget{}, false
+	}
+	return target, true
+}
+
+func (t tempTarget) holds(data []byte) bool {
+	if storedBlob(t.name) {
+		return intactBlob(t.name, data)
+	}
+	_, err := parseDraft(t.name, data)
+	return err == nil
+}
+
+func (s *stateScan) readTemps() {
+	read := []tempFile{}
+	for _, t := range s.temps {
+		data, at, err := s.read(t.name, t.target.limit)
+		if err != nil {
+			s.unread = s.unread || validDraftFile(t.target.name)
+			continue
+		}
+		t.data, t.at = data, at
+		read = append(read, t)
+	}
+	slices.SortStableFunc(read, func(a, b tempFile) int { return b.at.Compare(a.at) })
+	for _, t := range read {
+		s.settle(t)
+	}
+}
+
+func (s *stateScan) settle(t tempFile) {
+	switch {
+	case !t.target.holds(t.data):
+		if time.Since(t.at) > tempFileGrace {
+			s.store.known[t.name] = draftDigest{}
+		}
+	case s.finishes(t):
+		s.finish(t)
+	default:
+		s.move(t.name)
+	}
+}
+
+func (s *stateScan) finishes(t tempFile) bool {
+	info, err := os.Lstat(filepath.Join(s.dir, t.target.name))
+	if storedBlob(t.target.name) {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	if !t.at.After(s.savedAt) {
+		return false
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return true
+	}
+	_, parsed := s.store.known[t.target.name]
+	return err == nil && parsed && t.at.After(info.ModTime())
+}
+
+func (s *stateScan) finish(t tempFile) {
+	if err := os.Rename(filepath.Join(s.dir, t.name), filepath.Join(s.dir, t.target.name)); err != nil {
+		s.unread = true
+		s.lines = append(s.lines, messages.EndpointDraftNotFinished(t.name, err))
+		return
+	}
+	if storedBlob(t.target.name) {
+		s.blobs[t.target.name] = true
+		return
+	}
+	if saved, err := parseDraft(t.target.name, t.data); err == nil {
+		s.hold(t.target.name, t.data, saved, t.at)
+	}
+}
+
+func (s *stateScan) read(name string, limit int64) ([]byte, time.Time, error) {
+	path := filepath.Join(s.dir, name)
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	if info.Mode().IsRegular() && info.Size() <= limit {
+		if s.opened+info.Size() > scanSizeLimit {
+			s.limited = true
+			return nil, time.Time{}, errScanLimit
+		}
+		s.opened += info.Size()
+	}
+	data, err := readRegular(path, limit)
+	return data, info.ModTime(), err
+}
+
+func readRegular(path string, limit int64) ([]byte, error) {
+	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	if blobFile(data) != name {
-		return nil, fmt.Errorf("%w: damaged attachment %s", errRestoreFormat, name)
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s %w", filepath.Base(path), errNotAFile)
 	}
-	if !d.parent.seen[name] && !d.added[name] {
-		if err := d.charge(int64(len(data))); err != nil {
-			return nil, err
-		}
-		d.added[name] = true
+	if info.Size() > limit {
+		return nil, fmt.Errorf("%s exceeds %d bytes (%w)", filepath.Base(path), limit, errReadLimit)
 	}
-	return data, nil
-}
-
-func (d *draftBlobs) commit() {
-	for name := range d.added {
-		d.parent.seen[name] = true
-	}
-	d.parent.remaining -= d.bytes
-}
-
-func loadRestore(dir string) (restoredMsg, map[string]draftDigest) {
-	written := map[string]draftDigest{}
-	msg := restoredMsg{drafts: map[DraftKey]Draft{}}
-	if dir == "" {
-		return msg, written
-	}
-	saved, err := readManifest(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return msg, written
-	}
-	if err != nil {
-		msg.problems = append(msg.problems, messages.EndpointWindowsRestoreFailed(err))
-		return msg, written
-	}
-	msg.windows = saved.Windows
-	budget := draftBudget
-	blobs := newBlobLoader()
-	for _, ref := range saved.Drafts {
-		staged := blobs.begin()
-		d, data, err := readDraft(dir, ref, staged)
-		if err == nil && len(data) > budget {
-			err = fmt.Errorf("the saved drafts exceed %d MiB", draftBudget>>20)
-		}
-		if err != nil {
-			msg.problems = append(msg.problems, messages.EndpointDraftRestoreFailed(ref.Thread, ref.Endpoint, ref.File, err))
-			continue
-		}
-		budget -= len(data)
-		staged.commit()
-		msg.drafts[ref.key()] = d
-		written[ref.File] = sha256.Sum256(data)
-	}
-	return msg, written
+	return os.ReadFile(path)
 }
 
 func readManifest(dir string) (manifest, error) {
-	data, err := readLimited(filepath.Join(dir, manifestName), manifestLimit)
-	if err != nil {
-		return manifest{}, err
-	}
+	data, err := readRegular(filepath.Join(dir, manifestName), manifestLimit)
 	var saved manifest
-	if err := json.Unmarshal(data, &saved); err != nil {
+	if err == nil {
+		err = json.Unmarshal(data, &saved)
+	}
+	if err != nil {
 		return manifest{}, fmt.Errorf("%w: %w", errRestoreFormat, err)
 	}
 	views := 0
@@ -283,268 +445,468 @@ func readManifest(dir string) (manifest, error) {
 	case saved.Version != restoreVersion:
 		return manifest{}, fmt.Errorf("%w: version %d", errRestoreFormat, saved.Version)
 	case len(saved.Endpoints) > endpointRefLimit, views > threadRefLimit, len(saved.Drafts) > draftRefLimit:
-		return manifest{}, fmt.Errorf("%w: more references than the limits allow", errRestoreFormat)
+		return manifest{}, fmt.Errorf("%w: %w", errRestoreFormat, errReferenceLimit)
 	}
 	return saved, nil
 }
 
-func (ref manifestDraft) key() DraftKey {
-	return DraftKey{Endpoint: client.EndpointID(ref.Endpoint), Window: WindowID(ref.Window), Thread: ref.Thread}
-}
-
-func readDraft(dir string, ref manifestDraft, blobs *draftBlobs) (Draft, []byte, error) {
-	if ref.File != draftFile(ref.key()) {
-		return Draft{}, nil, fmt.Errorf("%w: draft file %q", errRestoreFormat, ref.File)
-	}
-	data, err := readLimited(filepath.Join(dir, ref.File), draftFileLimit)
-	if err != nil {
-		return Draft{}, nil, err
-	}
+func parseDraft(name string, data []byte) (savedDraft, error) {
 	var saved savedDraft
 	if err := json.Unmarshal(data, &saved); err != nil {
-		return Draft{}, nil, fmt.Errorf("%w: %w", errRestoreFormat, err)
+		return savedDraft{}, fmt.Errorf("%w: %w", errRestoreFormat, err)
 	}
-	if saved.Endpoint != ref.Endpoint || saved.Window != ref.Window || saved.Thread != ref.Thread {
-		return Draft{}, nil, fmt.Errorf("%w: draft %s belongs to another thread", errRestoreFormat, ref.File)
+	if draftFile(saved.key()) != name {
+		return savedDraft{}, fmt.Errorf("%w: draft file %q names another key", errRestoreFormat, name)
 	}
-	d := Draft{Text: saved.Text}
-	for _, a := range saved.Attachments {
-		restored, err := restoreAttachment(dir, a, blobs)
-		if err != nil {
-			return Draft{}, nil, err
-		}
-		d.Attachments = append(d.Attachments, restored)
-	}
-	return d, data, nil
+	return saved, nil
 }
 
-func restoreAttachment(dir string, a savedAttachment, blobs *draftBlobs) (Attachment, error) {
+func (saved savedDraft) key() DraftKey {
+	return DraftKey{Endpoint: client.EndpointID(saved.Endpoint), Window: WindowID(saved.Window), Thread: saved.Thread}
+}
+
+func (s *stateScan) readDrafts() {
+	for _, name := range slices.Sorted(maps.Keys(s.files)) {
+		data, at, err := s.read(name, draftFileLimit)
+		var saved savedDraft
+		if err == nil {
+			saved, err = parseDraft(name, data)
+		}
+		switch {
+		case errors.Is(err, errScanLimit):
+			s.unread = true
+		case err != nil:
+			s.unread = true
+			s.broken = append(s.broken, asideFile{name: name, text: data})
+		case s.dropped(name, at):
+			s.move(name)
+		default:
+			s.hold(name, data, saved, at)
+		}
+	}
+}
+
+func (s *stateScan) dropped(name string, at time.Time) bool {
+	listed := slices.ContainsFunc(s.manifest.Drafts, func(d manifestDraft) bool { return d.File == name })
+	return s.saveErr == nil && !s.manifest.Retired && !listed && at.Before(s.savedAt)
+}
+
+func (s *stateScan) hold(name string, data []byte, saved savedDraft, at time.Time) {
+	key := saved.key()
+	sum := draftDigest(sha256.Sum256(data))
+	s.store.held[key] = draftCost{text: int64(len(data))}
+	s.store.known[name] = sum
+	s.saved[key] = saved
+	if saved.Thread != "" && at.After(s.stray[WindowID(saved.Window)].at) {
+		s.stray[WindowID(saved.Window)] = strayDraft{view: manifestView{Endpoint: saved.Endpoint, Thread: saved.Thread}, at: at}
+	}
+}
+
+func (s *stateScan) readImages() {
+	refs := map[string]bool{}
+	for _, key := range slices.SortedFunc(maps.Keys(s.saved), compareDraftKeys) {
+		d := Draft{Text: s.saved[key].Text}
+		for _, a := range s.saved[key].Attachments {
+			d.Attachments = append(d.Attachments, s.attachment(key, a, refs))
+		}
+		s.drafts[key] = d
+	}
+	s.orphans(refs)
+}
+
+func (s *stateScan) attachment(key DraftKey, a savedAttachment, refs map[string]bool) Attachment {
+	c := Attachment{ID: a.ID, Kind: AttachmentKind(a.Kind), Name: a.Name, Text: a.Text, URL: a.URL}
 	if a.Blob == "" {
-		out := Attachment{ID: a.ID, Kind: AttachmentKind(a.Kind), Name: a.Name, Text: a.Text, URL: a.URL}
-		_, payload := attachmentPayload(out)
-		if len(payload) > 0 {
-			if err := blobs.charge(int64(len(payload))); err != nil {
-				return Attachment{}, err
-			}
+		return c
+	}
+	raw := s.image(key, a, refs)
+	if raw == nil {
+		if c.Kind == AttachmentImage {
+			c.URL = ""
+			c.lost = imageRef{blob: a.Blob, media: a.Media, size: a.Size}
 		}
-		return out, nil
+		return c
 	}
-	if !validBlobName(a.Blob) || a.Text != "" || a.URL != "" {
-		return Attachment{}, fmt.Errorf("%w: attachment blob %q", errRestoreFormat, a.Blob)
+	if c.Kind == AttachmentText {
+		c.Text = string(raw)
+		return c
 	}
-	raw, err := blobs.read(dir, a.Blob)
-	if err != nil {
-		return Attachment{}, err
-	}
-	return decodeAttachmentBlob(a, raw), nil
-}
-
-func decodeAttachmentBlob(a savedAttachment, raw []byte) Attachment {
-	kind := AttachmentKind(a.Kind)
-	if kind == AttachmentText {
-		return Attachment{ID: a.ID, Kind: AttachmentText, Name: a.Name, Text: string(raw)}
-	}
-	url := string(raw)
 	if a.Media != "" {
-		url = "data:" + a.Media + ";base64," + base64.StdEncoding.EncodeToString(raw)
+		key := blobURLKey{blob: a.Blob, media: a.Media}
+		if url, ok := s.urls[key]; ok {
+			c.URL = url
+		} else {
+			c.URL = dataURLPrefix + a.Media + dataURLBase64 + base64.StdEncoding.EncodeToString(raw)
+			s.urls[key] = c.URL
+		}
+	} else {
+		c.URL = string(raw)
 	}
-	return Attachment{ID: a.ID, Kind: kind, Name: a.Name, URL: url}
+	return c
 }
 
-func readLimited(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
+func (s *stateScan) image(key DraftKey, a savedAttachment, refs map[string]bool) []byte {
+	refs[a.Blob] = true
+	cacheKey := blobURLKey{blob: a.Blob, media: a.Media}
+	if raw, ok := s.raws[cacheKey]; ok {
+		held := s.store.held[key]
+		if held.blobs == nil {
+			held.blobs = map[string]int64{}
+		}
+		held.blobs[a.Blob] = int64(len(raw))
+		s.store.held[key] = held
+		return raw
+	}
+	raw := s.blob(a.Blob)
+	if raw == nil {
+		if AttachmentKind(a.Kind) == AttachmentImage {
+			s.lines = append(s.lines, messages.EndpointDraftImageMissing(key.Thread, string(key.Endpoint), a.Name))
+		}
+		return nil
+	}
+	held := s.store.held[key]
+	if held.blobs == nil {
+		held.blobs = map[string]int64{}
+	}
+	held.blobs[a.Blob] = int64(len(raw))
+	s.store.held[key], s.store.known[a.Blob] = held, draftDigest(sha256.Sum256(raw))
+	s.raws[cacheKey] = raw
+	return raw
+}
+
+func (s *stateScan) blob(name string) []byte {
+	if !s.blobs[name] {
+		return nil
+	}
+	raw, _, err := s.read(name, blobBudget)
+	if err == nil && intactBlob(name, raw) {
+		return raw
+	}
+	if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errScanLimit) {
+		s.junk[name] = true
+	}
+	return nil
+}
+
+func (s *stateScan) orphans(refs map[string]bool) {
+	for _, name := range slices.Sorted(maps.Keys(s.blobs)) {
+		if refs[name] {
+			continue
+		}
+		switch _, _, err := s.read(name, blobBudget); {
+		case err == nil:
+			s.unneeded = append(s.unneeded, name)
+		case !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errScanLimit):
+			s.junk[name] = true
+		}
+	}
+}
+
+func (s *stateScan) setAside() {
+	for _, f := range s.broken {
+		s.moveMentioned(f.text)
+		s.move(f.name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(s.junk)) {
+		s.move(name)
+	}
+	if len(s.junk) > 0 {
+		s.lines = append(s.lines, messages.EndpointBlobsSetAside(s.folder()))
+	}
+	for _, name := range s.unneeded {
+		s.store.known[name] = draftDigest{}
+	}
+}
+
+func (s *stateScan) moveMentioned(text []byte) {
+	kept := s.unneeded[:0]
+	for _, name := range s.unneeded {
+		if text == nil || bytes.Contains(text, []byte(name)) {
+			s.move(name)
+		} else {
+			kept = append(kept, name)
+		}
+	}
+	s.unneeded = kept
+}
+
+func (s *stateScan) folder() string { return filepath.Join(s.dir, setAsideDir) }
+
+func (s *stateScan) move(name string) {
+	if err := moveAside(s.dir, name); err != nil {
+		s.lines = append(s.lines, messages.EndpointFileNotMoved(name, err))
+	}
+}
+
+func moveAside(dir, name string) error {
+	folder := filepath.Join(dir, setAsideDir)
+	if err := os.Mkdir(folder, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	if err := requireFolder(folder); err != nil {
+		return err
+	}
+	for n := 0; ; n++ {
+		to := filepath.Join(folder, name)
+		if n > 0 {
+			dot := strings.LastIndexByte(name, '.')
+			to = filepath.Join(folder, name[:dot]+"."+strconv.Itoa(n)+name[dot:])
+		}
+		if _, err := os.Lstat(to); err == nil {
+			continue
+		}
+		return os.Rename(filepath.Join(dir, name), to)
+	}
+}
+
+func requireFolder(path string) error {
+	info, err := os.Lstat(path)
+	if err == nil && !info.IsDir() {
+		err = fmt.Errorf("%s %w", filepath.Base(path), errNotAFolder)
+	}
+	return err
+}
+
+func keptEntries(folder string) ([]fs.DirEntry, error) {
+	err := requireFolder(folder)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, limit+1))
-	if err == nil && int64(len(data)) > limit {
-		err = fmt.Errorf("%s exceeds %d bytes", filepath.Base(path), limit)
-	}
-	return data, err
+	return os.ReadDir(folder)
 }
 
-func writeRestore(dir string, img restoreImage, written map[string]draftDigest) savedMsg {
-	if dir == "" {
-		return savedMsg{}
+func (s *stateScan) notices() []string {
+	kept, err := keptEntries(s.folder())
+	var out []string
+	switch {
+	case err != nil:
+		s.lines = append(s.lines, messages.EndpointFolderUnreadable(err))
+	case len(kept) > 0:
+		out = append(out, messages.EndpointDraftsSetAside(len(kept), s.folder()))
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return savedMsg{saveErr: err}
+	if s.limited {
+		s.lines = append(s.lines, messages.EndpointStateFolderLimit(scanEntryLimit, scanSizeLimit>>20))
 	}
-	saved := manifest{Version: restoreVersion, Windows: manifestWindows(img.windows, img.frames)}
-	plan, err := writeDrafts(dir, img.drafts, written, &saved)
-	if err != nil {
-		return savedMsg{saveErr: err}
-	}
-	saved.Endpoints = manifestEndpoints(saved)
-	data, err := json.Marshal(saved)
-	if err != nil {
-		return savedMsg{saveErr: err}
-	}
-	if err := writeAtomic(dir, manifestName, data); err != nil {
-		return savedMsg{saveErr: err}
-	}
-	cleanupErr := removeOrphans(dir, saved, plan.keptBlobs, written)
-	return savedMsg{manifestCommitted: true, committed: plan.committed, cleanupErr: cleanupErr}
-}
-
-func manifestWindows(windows map[WindowID][]ThreadKey, frames map[WindowID]WindowFrame) []manifestWindow {
-	out := []manifestWindow{}
-	views := 0
-	for _, id := range slices.Sorted(maps.Keys(windows)) {
-		w := manifestWindow{ID: string(id), Frame: frames[id]}
-		for _, key := range windows[id] {
-			if views == threadRefLimit {
-				break
-			}
-			w.Threads = append(w.Threads, manifestView{Endpoint: string(key.Endpoint), Thread: key.Thread})
-			views++
-		}
-		out = append(out, w)
+	if lines := slices.Compact(slices.Sorted(slices.Values(s.lines))); len(lines) > 0 {
+		out = append(out, sentences(lines))
 	}
 	return out
 }
 
-func manifestEndpoints(saved manifest) []string {
-	var ids []string
-	for _, w := range saved.Windows {
-		for _, v := range w.Threads {
-			ids = append(ids, v.Endpoint)
+func sentences(lines []string) string {
+	ended := make([]string, len(lines))
+	for i, line := range lines {
+		ended[i] = strings.TrimSuffix(line, ".") + "."
+	}
+	return strings.Join(ended, " ")
+}
+
+func (s *stateScan) openWindows() error {
+	err := s.saveErr
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil
+	}
+	s.reserve()
+	s.windows = s.manifest.Windows
+	for _, id := range slices.Sorted(maps.Keys(s.stray)) {
+		if !slices.ContainsFunc(s.manifest.Windows, func(w manifestWindow) bool { return w.ID == string(id) }) {
+			w := manifestWindow{ID: string(id)}
+			if view := s.stray[id].view; view.Thread != "" {
+				w.Threads = []manifestView{view}
+			}
+			s.windows = append(s.windows, w)
 		}
 	}
-	for _, d := range saved.Drafts {
-		ids = append(ids, d.Endpoint)
+	return err
+}
+
+func (s *stateScan) reserve() {
+	for _, d := range s.manifest.Drafts {
+		if _, parsed := s.store.known[d.File]; parsed || !validDraftFile(d.File) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(s.dir, d.File)); err != nil {
+			continue
+		}
+		if _, ok := s.stray[WindowID(d.Window)]; !ok {
+			s.stray[WindowID(d.Window)] = strayDraft{view: manifestView{Endpoint: d.Endpoint, Thread: d.Thread}}
+		}
 	}
-	slices.Sort(ids)
-	return slices.Compact(ids)
+}
+
+func writeRestore(dir string, img restoreImage, store *draftStore) savedMsg {
+	if dir == "" {
+		return savedMsg{}
+	}
+	plan, err := newSavePlan(dir, img, store)
+	if err == nil {
+		err = plan.commit()
+	}
+	if err != nil {
+		return savedMsg{saveErr: err}
+	}
+	return savedMsg{manifestCommitted: true, committed: plan.committed, committedDrafts: plan.committedDrafts, omitted: plan.omitted, cleanupErr: plan.cleanup}
+}
+
+func newSavePlan(dir string, img restoreImage, store *draftStore) (*savePlan, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	p := &savePlan{dir: dir, store: store, ledger: &saveLedger{open: map[string]bool{}, costs: map[DraftKey]draftCost{}}, held: map[DraftKey]draftCost{}, images: map[string]stagedImage{}, listed: map[DraftKey]bool{}, committed: map[DraftKey]uint64{}, committedDrafts: map[DraftKey]Draft{}}
+	p.chargeSaved(img.drafts)
+	p.admitWindows(img.windows, img.frames)
+	if err := p.admitDrafts(img.drafts); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *savePlan) admitWindows(windows map[WindowID][]ThreadKey, frames map[WindowID]WindowFrame) {
+	p.windows = []manifestWindow{}
+	views := 0
+	for _, id := range slices.Sorted(maps.Keys(windows)) {
+		w := manifestWindow{ID: string(id), Frame: frames[id]}
+		for _, key := range windows[id] {
+			if views < threadRefLimit && p.ledger.watch(string(key.Endpoint)) {
+				w.Threads = append(w.Threads, manifestView{Endpoint: string(key.Endpoint), Thread: key.Thread})
+				views++
+			}
+		}
+		p.windows = append(p.windows, w)
+	}
+}
+
+func (p *savePlan) chargeSaved(drafts map[DraftKey]Draft) {
+	for key := range drafts {
+		if held, ok := p.store.held[key]; ok {
+			p.ledger.costs[key] = held
+		}
+	}
+}
+
+func (p *savePlan) admitDrafts(drafts map[DraftKey]Draft) error {
+	staged := map[DraftKey]stagedDraft{}
+	for key, d := range drafts {
+		s, err := p.store.stage(key, d)
+		if err != nil {
+			return fmt.Errorf("encode draft: %w", err)
+		}
+		s.revision = d.Revision
+		staged[key] = s
+	}
+	waiting := slices.SortedFunc(maps.Keys(drafts), compareDraftKeys)
+	var refused []DraftKey
+	for progress := true; progress; {
+		refused = nil
+		for _, key := range waiting {
+			if !p.admit(key, staged[key]) {
+				refused = append(refused, key)
+			}
+		}
+		progress, waiting = len(refused) < len(waiting), refused
+	}
+	for _, key := range refused {
+		p.omitted = append(p.omitted, key)
+		if kept, ok := p.store.held[key]; ok {
+			p.held[key] = kept
+		}
+	}
+	return nil
+}
+
+func (p *savePlan) admit(key DraftKey, d stagedDraft) bool {
+	if p.ledger.admit(key, d.cost) != nil {
+		return false
+	}
+	p.held[key] = d.cost
+	p.listed[key] = true
+	p.committed[key] = d.revision
+	p.committedDrafts[key] = d.draft
+	p.writes = append(p.writes, d)
+	for _, img := range d.images {
+		p.images[img.attachment.Blob] = img
+	}
+	return true
 }
 
 func compareDraftKeys(a, b DraftKey) int {
 	return cmp.Or(cmp.Compare(a.Endpoint, b.Endpoint), cmp.Compare(a.Window, b.Window), cmp.Compare(a.Thread, b.Thread))
 }
 
-type draftWritePlan struct {
-	dir       string
-	written   map[string]draftDigest
-	committed map[DraftKey]uint64
-	keptBlobs map[string]bool
-	draftLeft int
-	blobLeft  int64
-}
-
-type stagedBlob struct {
-	name string
-	data []byte
-}
-
-type stagedDraft struct {
-	saved     savedDraft
-	blobs     []stagedBlob
-	blobBytes int64
-}
-
-func writeDrafts(dir string, drafts map[DraftKey]Draft, written map[string]draftDigest, saved *manifest) (draftWritePlan, error) {
-	plan := draftWritePlan{
-		dir:       dir,
-		written:   written,
-		committed: map[DraftKey]uint64{},
-		keptBlobs: map[string]bool{},
-		draftLeft: draftBudget,
-		blobLeft:  attachmentBudget,
-	}
-	for _, key := range slices.SortedFunc(maps.Keys(drafts), compareDraftKeys) {
-		if len(saved.Drafts) == draftRefLimit {
-			continue
-		}
-		if err := plan.persist(key, drafts[key], saved); err != nil {
-			return plan, err
-		}
-	}
-	return plan, nil
-}
-
-func (plan *draftWritePlan) persist(key DraftKey, d Draft, saved *manifest) error {
-	staged, fits := stageSavedDraft(key, d, plan.keptBlobs, plan.blobLeft)
-	if !fits {
-		return nil
-	}
-	data, err := json.Marshal(staged.saved)
-	if err != nil {
+func (p *savePlan) commit() error {
+	retired := p.removeUnused(func(name string) bool { return !storedBlob(name) })
+	if err := storeImages(p.dir, p.images, p.store.known); err != nil {
 		return err
 	}
-	if len(data) > draftFileLimit || len(data) > plan.draftLeft {
+	if err := p.storeDrafts(); err != nil {
+		return err
+	}
+	p.cleanup = errors.Join(retired, p.removeImages())
+	data, err := json.Marshal(p.references())
+	if err != nil {
+		return fmt.Errorf("encode %s: %w", manifestName, err)
+	}
+	if err = writeAtomic(p.dir, manifestName, data); err != nil {
+		return err
+	}
+	p.store.held = p.held
+	return nil
+}
+
+func (p *savePlan) removeImages() error {
+	if p.store.keepImages {
 		return nil
 	}
-	for _, b := range staged.blobs {
-		if err := ensureBlob(plan.dir, b.name, b.data); err != nil {
+	return p.removeUnused(storedBlob)
+}
+
+func (p *savePlan) storeDrafts() error {
+	for _, d := range p.writes {
+		name := draftFile(d.key)
+		if p.store.known[name] == d.sum {
+			continue
+		}
+		if err := p.vacate(name); err != nil {
+			return fmt.Errorf("set aside %s: %w", name, err)
+		}
+		if err := writeAtomic(p.dir, name, d.data); err != nil {
 			return err
 		}
+		p.store.known[name], p.store.held[d.key] = d.sum, p.held[d.key]
 	}
-	name := draftFile(key)
-	if err := ensureDraft(plan.dir, name, data, plan.written); err != nil {
-		return err
-	}
-	for _, b := range staged.blobs {
-		plan.keptBlobs[b.name] = true
-	}
-	plan.blobLeft -= staged.blobBytes
-	plan.draftLeft -= len(data)
-	plan.committed[key] = d.Revision
-	saved.Drafts = append(saved.Drafts, manifestDraft{Endpoint: string(key.Endpoint), Window: string(key.Window), Thread: key.Thread, File: name})
 	return nil
 }
 
-func stageSavedDraft(key DraftKey, d Draft, kept map[string]bool, blobLeft int64) (stagedDraft, bool) {
-	sd := savedDraft{
-		Endpoint: string(key.Endpoint), Window: string(key.Window), Thread: key.Thread,
-		Text: d.Text, Attachments: make([]savedAttachment, 0, len(d.Attachments)),
+func (p *savePlan) vacate(name string) error {
+	if _, known := p.store.known[name]; known {
+		return nil
 	}
-	pending := map[string]bool{}
-	var blobs []stagedBlob
-	var added int64
-	for _, a := range d.Attachments {
-		media, payload := attachmentPayload(a)
-		if len(payload) == 0 {
-			sd.Attachments = append(sd.Attachments, savedAttachment{ID: a.ID, Kind: uint8(a.Kind), Name: a.Name})
-			continue
-		}
-		bname := blobFile(payload)
-		if !kept[bname] && !pending[bname] {
-			if int64(len(payload)) > blobLeft-added {
-				return stagedDraft{}, false
-			}
-			pending[bname] = true
-			added += int64(len(payload))
-			blobs = append(blobs, stagedBlob{name: bname, data: payload})
-		}
-		sd.Attachments = append(sd.Attachments, savedAttachment{ID: a.ID, Kind: uint8(a.Kind), Name: a.Name, Media: media, Blob: bname})
-	}
-	return stagedDraft{saved: sd, blobs: blobs, blobBytes: added}, true
-}
-
-func ensureBlob(dir, name string, data []byte) error {
-	path := filepath.Join(dir, name)
-	info, err := os.Stat(path)
-	if err == nil && info.Mode().IsRegular() && info.Size() == int64(len(data)) {
-		if existing, readErr := os.ReadFile(path); readErr == nil && bytes.Equal(existing, data) {
-			return nil
-		}
-	}
-	return writeAtomic(dir, name, data)
-}
-
-func ensureDraft(dir, name string, data []byte, written map[string]draftDigest) error {
-	sum := sha256.Sum256(data)
-	if written[name] == sum {
-		if info, err := os.Stat(filepath.Join(dir, name)); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(data)) {
-			return nil
-		}
-	}
-	if err := writeAtomic(dir, name, data); err != nil {
+	_, err := os.Lstat(filepath.Join(p.dir, name))
+	switch {
+	case err == nil:
+		return moveAside(p.dir, name)
+	case !errors.Is(err, fs.ErrNotExist):
 		return err
 	}
-	written[name] = sum
 	return nil
+}
+
+func (p *savePlan) references() manifest {
+	saved := manifest{Version: restoreVersion, Windows: p.windows, Retired: true}
+	for key := range p.listed {
+		saved.Endpoints = append(saved.Endpoints, string(key.Endpoint))
+	}
+	for endpoint := range p.ledger.open {
+		saved.Endpoints = append(saved.Endpoints, endpoint)
+	}
+	saved.Endpoints = slices.Compact(slices.Sorted(slices.Values(saved.Endpoints)))
+	for _, key := range slices.SortedFunc(maps.Keys(p.listed), compareDraftKeys) {
+		saved.Drafts = append(saved.Drafts, manifestDraft{Endpoint: string(key.Endpoint), Window: string(key.Window), Thread: key.Thread, File: draftFile(key)})
+	}
+	return saved
 }
 
 func writeAtomic(dir, name string, data []byte) error {
@@ -553,40 +915,62 @@ func writeAtomic(dir, name string, data []byte) error {
 		return err
 	}
 	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
+	err = errors.Join(err, f.Sync(), f.Close())
 	if err == nil {
 		err = os.Rename(f.Name(), filepath.Join(dir, name))
 	}
 	if err != nil {
-		return errors.Join(err, os.Remove(f.Name()))
+		err = errors.Join(err, os.Remove(f.Name()))
 	}
-	return nil
+	return err
 }
 
-func removeOrphans(dir string, saved manifest, keptBlobs map[string]bool, written map[string]draftDigest) error {
-	keptDrafts := map[string]bool{}
-	for _, d := range saved.Drafts {
-		keptDrafts[d.File] = true
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, entry := range entries {
-		name := entry.Name()
-		switch {
-		case strings.HasSuffix(name, draftSuffix) && !keptDrafts[name]:
-			delete(written, name)
-			errs = append(errs, os.Remove(filepath.Join(dir, name)))
-		case strings.HasSuffix(name, blobSuffix) && !keptBlobs[name]:
-			errs = append(errs, os.Remove(filepath.Join(dir, name)))
+func (p *savePlan) keptFiles() map[string]bool {
+	kept := map[string]bool{}
+	for key, h := range p.held {
+		kept[draftFile(key)] = true
+		for name := range h.blobs {
+			kept[name] = true
 		}
+	}
+	return kept
+}
+
+func (p *savePlan) removalCandidates() (map[string]bool, error) {
+	names := map[string]bool{}
+	for name := range p.store.known {
+		names[name] = true
+	}
+	entries, readErr := os.ReadDir(p.dir)
+	if readErr != nil {
+		return names, readErr
+	}
+	if !p.store.keepImages {
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.HasSuffix(name, draftSuffix) || strings.HasSuffix(name, blobSuffix) {
+				names[name] = true
+			}
+		}
+	}
+	return names, nil
+}
+
+func (p *savePlan) removeUnused(selected func(string) bool) error {
+	kept, errs := p.keptFiles(), []error{}
+	names, readErr := p.removalCandidates()
+	if readErr != nil {
+		errs = append(errs, readErr)
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		if kept[name] || !selected(name) {
+			continue
+		}
+		if err := os.Remove(filepath.Join(p.dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+			continue
+		}
+		delete(p.store.known, name)
 	}
 	return errors.Join(errs...)
 }

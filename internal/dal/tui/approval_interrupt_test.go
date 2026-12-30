@@ -183,7 +183,7 @@ func TestChildStopReceiptExpiresOnMatchingFailureBeforeRevisit(t *testing.T) {
 	assertStopping(t, m)
 }
 
-func TestChildStopReceiptExpiresOnSupersedingSwitchWithStaleReplies(t *testing.T) {
+func TestChildStopReceiptSurvivesSupersedingSwitchWithStaleReplies(t *testing.T) {
 	t.Parallel()
 	caller := new(fakeCaller)
 	m := runningModel(caller)
@@ -201,11 +201,11 @@ func TestChildStopReceiptExpiresOnSupersedingSwitchWithStaleReplies(t *testing.T
 		assertNotStopping(t, m)
 	}
 	m = visitChildTurn(t, m)
-	assertQuietRunning(t, m)
-	assertNotStopping(t, m)
-	m = freshStopOnCurrentTurn(t, m, caller)
-	assertInterruptParams(t, caller, want, want)
 	assertStopping(t, m)
+	m = pressEscWhilePending(t, m)
+	assertInterruptParams(t, caller, want)
+	m, _ = drive(t, m, turnCompletedNotification("child", "turn-9"))
+	assertNotStopping(t, m)
 }
 
 func TestChildStopReceiptSurvivesUnrelatedIdleStatus(t *testing.T) {

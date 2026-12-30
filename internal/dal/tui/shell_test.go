@@ -110,9 +110,11 @@ func TestShellCommandDeadlineOutlastsItsTimeout(t *testing.T) {
 	t.Parallel()
 	caller := &deadlineCaller{}
 	m := newTestModel(caller, Options{Cwd: "/work"})
+	began := time.Now()
 	shellSubmit(t, shellType(t, m, "!sleep 100"))
-	if remaining := time.Until(caller.deadline); remaining <= shellTimeoutMS*time.Millisecond {
-		t.Fatalf("command/exec deadline is %v from now, want more than the %d ms command timeout", remaining, shellTimeoutMS)
+	longest := shellTimeoutMS*time.Millisecond + rpc.ExecStopBudget + rpc.ExecTransitMargin
+	if limit := caller.deadline.Sub(began); limit < longest {
+		t.Fatalf("command/exec allows %v, want at least %v for a timed out command, its stop and the transit", limit, longest)
 	}
 }
 

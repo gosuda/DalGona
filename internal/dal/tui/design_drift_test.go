@@ -9,6 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/marksani"
 )
 
 func TestToolRowPaintsWorkingDim(t *testing.T) {
@@ -112,20 +113,24 @@ func TestCodeDiffAndCommandVisualRhythm(t *testing.T) {
 
 func assertCodeBlockRhythm(t *testing.T, m *model, th theme) {
 	t.Helper()
-	open := m.renderBlock(block{code: true, fence: fenceOpen, text: "```go"})[0]
-	code := m.renderBlock(block{code: true, fence: fenceNone, text: "fmt.Println(1)"})[0]
-	closeFence := m.renderBlock(block{code: true, fence: fenceClose, text: "```"})[0]
+	rows := m.documentBlockRows(marksani.Block{
+		Kind:     marksani.CodeBlock,
+		Language: "go",
+		Fence:    marksani.ClosedFence,
+		Runs:     []marksani.Run{{Text: "fmt.Println(1)"}},
+	})
+	open, code, closeFence := rows[0], rows[1], rows[2]
 	for _, line := range []string{open, code, closeFence} {
 		assertNoBackgroundSGR(t, "code block", line)
 		if !th.hasTextColour() && colourSGR(t, line) {
 			t.Fatalf("no-color code line emitted colour: %q", line)
 		}
 	}
-	wantOpen := rowGutter + th.paintSubtle("```") + th.paint(roleDim, "go")
+	wantOpen := rowGutter + th.paintSubtle("```go")
 	if open != wantOpen {
 		t.Fatalf("open fence = %q, want %q", open, wantOpen)
 	}
-	if code != rowGutter+"fmt.Println(1)" {
+	if stripANSI(code) != rowGutter+"fmt.Println(1)" {
 		t.Fatalf("code line = %q, want plain text after gutter", code)
 	}
 	if closeFence != rowGutter+th.paintSubtle("```") {
@@ -165,7 +170,7 @@ func assertDiffRhythm(t *testing.T, m *model, th theme) {
 func assertCommandAndFileRhythm(t *testing.T, m *model, th theme) {
 	t.Helper()
 	exitOne := 1
-	cmdLines := m.renderItem(rpc.Item{Type: "commandExecution", Command: "go test", Status: "failed", ExitCode: &exitOne, Output: numberedOutput(12)}, verbosityMedium)
+	cmdLines := m.renderItem(rpc.Item{Type: "commandExecution", Command: "go test", Target: "go test", Diagnostic: "out-01", Status: "failed", ExitCode: &exitOne, Output: numberedOutput(12)}, verbosityMedium)
 	joined := strings.Join(cmdLines, "\n")
 	assertNoBackgroundSGR(t, "command row", joined)
 	if !th.hasTextColour() && colourSGR(t, joined) {
@@ -180,7 +185,7 @@ func assertCommandAndFileRhythm(t *testing.T, m *model, th theme) {
 	if len(cmdLines) != 2 || !strings.Contains(cmdLines[0], "out-01") {
 		t.Fatalf("failed command lost its first diagnostic or opened its body: %q", cmdLines)
 	}
-	full := m.renderItem(rpc.Item{Type: "commandExecution", Command: "go test", Status: "failed", ExitCode: &exitOne, Output: numberedOutput(12)}, verbosityFull)
+	full := m.renderItem(rpc.Item{Type: "commandExecution", Command: "go test", Target: "go test", Status: "failed", ExitCode: &exitOne, Output: numberedOutput(12)}, verbosityFull)
 	if !strings.Contains(full[3], th.paint(roleDim, "out-03")) {
 		t.Fatalf("command review body line not dim: %q", full[3])
 	}
@@ -196,17 +201,24 @@ func TestWrappedOpenCodeFenceKeepsInfoDim(t *testing.T) {
 	m := newTestModel(nil, Options{})
 	m.screen.width = 14
 	m.screen.theme = th
-	lines := m.renderBlock(block{code: true, fence: fenceOpen, text: "```typescript-react"})
-	if len(lines) < 2 {
-		t.Fatalf("expected wrapped opening fence, got %q", lines)
+	rows := m.documentBlockRows(marksani.Block{
+		Kind:     marksani.CodeBlock,
+		Language: "typescript-react",
+		Fence:    marksani.OpenFence,
+	})
+	if len(rows) < 2 {
+		t.Fatalf("expected wrapped opening fence, got %q", rows)
 	}
-	if !strings.HasPrefix(lines[0], rowGutter+th.paintSubtle("```")) || !strings.Contains(lines[0], th.paint(roleDim, "typescri")) {
-		t.Fatalf("first fence fragment = %q, want dim delimiter and dim info", lines[0])
-	}
-	for i, line := range lines[1:] {
-		if want := rowGutter + th.paint(roleDim, stripANSI(strings.TrimPrefix(line, rowGutter))); line != want {
-			t.Fatalf("wrapped fence fragment %d = %q, want dim %q", i+1, line, want)
+	var joined strings.Builder
+	for i, row := range rows {
+		if !strings.HasPrefix(row, rowGutter) {
+			t.Fatalf("wrapped fence row %d = %q, want %q prefix", i, row, rowGutter)
 		}
+		assertNoBackgroundSGR(t, "wrapped open fence", row)
+		joined.WriteString(strings.TrimPrefix(stripANSI(row), rowGutter))
+	}
+	if got, want := joined.String(), "```typescript-react"; got != want {
+		t.Fatalf("joined wrapped fence = %q, want %q", got, want)
 	}
 }
 

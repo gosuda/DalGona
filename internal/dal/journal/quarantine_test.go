@@ -34,6 +34,7 @@ func quarantineBodies(t *testing.T, quarantine string) map[string]bool {
 }
 
 func TestQuarantineKeepsGroupStem(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	quarantine := filepath.Join(dir, "quarantine")
 	if err := os.MkdirAll(quarantine, 0o700); err != nil {
@@ -114,6 +115,7 @@ func quarantineBinBodies(t *testing.T, quarantine, pattern string) map[string]bo
 }
 
 func TestQuarantineSuffixPreservesRepeatedOffsets(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	quarantine := filepath.Join(dir, "quarantine")
 	if err := os.MkdirAll(quarantine, 0o700); err != nil {

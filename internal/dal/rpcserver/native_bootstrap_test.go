@@ -29,6 +29,7 @@ func boundedThread(t *testing.T, what string, raw jsontext.Value) string {
 }
 
 func TestNativeForkOfACompletedTurnCarriesNoTurns(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connectNative(ServeOptions{})
 	threadID := c.startThread(r)

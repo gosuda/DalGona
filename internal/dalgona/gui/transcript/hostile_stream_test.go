@@ -51,13 +51,13 @@ func TestHostileStreamReconnectReplacesPartialTextWithOrderedHistory(t *testing.
 	}, func(t *testing.T, h *harness) {
 		d := h.d
 		d.event("t1", "turn/started", map[string]any{"turn": map[string]string{"id": "during", "status": "inProgress"}})
-		d.event("t1", "item/started", map[string]any{"turnId": "during", "item": d.header("same", rpc.KindAgent, nil)})
-		d.event("t1", "item/agentMessage/delta", map[string]string{"turnId": "during", "itemId": "same", "delta": "partial"})
+		d.event("t1", "item/started", map[string]any{"turnId": "during", "item": d.header("same-live", rpc.KindAgent, nil)})
+		d.event("t1", "item/agentMessage/delta", map[string]string{"turnId": "during", "itemId": "same-live", "delta": "partial"})
 		h.settle()
 		h.expect("earlier answer", "partial")
 		d.owner.PhaseChanged(client.PhaseChange{Link: client.Link{Endpoint: "local", Generation: d.gen}, Phase: client.PhaseReconnecting})
 		h.settle()
-		d.turns = append(d.turns, frozenTurn("during", rpc.StatusCompleted, d.header("same", rpc.KindAgent, nil, fieldData{name: "text", data: "partial now complete"})))
+		d.turns = append(d.turns, frozenTurn("during", rpc.StatusCompleted, d.header("same-live", rpc.KindAgent, nil, fieldData{name: "text", data: "partial now complete"})))
 		h.submit(state.Connect{Endpoint: "local"})
 		h.settle()
 		var rows []string

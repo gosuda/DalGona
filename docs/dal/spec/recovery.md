@@ -82,6 +82,69 @@ The model, approval, and sandbox of a turn step MUST come from the last `user.me
 
 Recovery MUST start at most one worker per thread. A second resume of a thread that is already open MUST return the open thread and MUST NOT start another recovery.
 
+## Pre-image verification
+
+Before the first write or removal of a mixed edit, recovery MUST verify every file with a non-empty `pre_sha`. A file with an empty `pre_sha` is a creation and needs no pre-image.
+
+Recovery and file undo MUST check the stored bytes against the byte count and SHA-256 in each required `pre_blob` reference. They MUST then resolve every masked placeholder and verify that the reconstructed bytes have SHA-256 `pre_sha`. Recovery and undo MUST NOT write unresolved placeholders. A missing reference, failed check, or unresolved placeholder MUST stop the entire operation before any write or removal.
+
+If any file fails, recovery MUST NOT write or remove any file of the call. Recovery MUST NOT journal a successful completion for the call. The turn MUST end with status `failed` and an error that names the file.
+
+## File modes
+
+Each change of an existing file MUST record `pre_mode`, the twelve permission bits before the change.
+The [event format](events.md) preserves zero and all three special bits. Writers MUST encode a known `pre_mode` as a JSON number from 0 to 4095. Recovery MUST accept legacy four-digit octal strings and records that omit `pre_mode`. It MUST NOT rewrite those records.
+
+Undo and recovery MUST restore set-user-ID, set-group-ID, and sticky together with the other permission bits.
+A write that cannot keep one of those three bits MUST fail and MUST leave the target as it was.
+
+Recovery MUST give a present file the permission bits that it has now.
+Recovery MUST give an absent file its `pre_mode`.
+Recovery MUST use `0644` for an absent file whose record has no `pre_mode`.
+
+## End of a turn
+
+The host MUST journal the decision to end a turn before it settles a call or writes `turn.completed`. This applies to an interrupt, a cancelled approval and a thread close. It also applies to a failed turn and an abandoned turn. A turn that completes has no decision record.
+
+The decision is a `turn.effort` record with these extra fields:
+
+|Field|Value|
+|-|-|
+|`ending_status`|`interrupted` or `failed`|
+|`ending_error`|The error of the turn, when it has one|
+|`ending_operation`|The `turn/interrupt` mutation, when the turn received one|
+
+The record repeats the effort values of the turn. A turn without an effort pick gives a record without `effort`. An older build ignores the extra fields, continues the turn and does not mark the thread as damaged. It reads a missing `effort` as a resolved empty effort.
+
+When the open turn holds a decision, recovery MUST finish the turn with that status and error. It MUST check this before external turn resumption, provider setup and the [attempt limit](#crash-loop). It MUST NOT request a model, run a tool or script, resume an external plan or write a file. A started call without a completion MUST complete as `interrupted`, so its outcome stays unknown.
+
+After the host decides that a turn completes, a later interrupt MUST NOT add a decision record.
+
+A child thread whose first turn is open MUST end as `interrupted` when the parent turn that spawned it holds a decision. A later turn of the child is not covered and continues.
+
+### A decision that cannot be written
+
+When the journal rejects the decision, `Thread.InterruptTurn` MUST return the journal error. The host MUST warn every subscriber with the reason once for the turn and MUST still stop the work of the turn. While the turn cannot be closed, the host MUST refuse a new turn with the journal error. A parent that waits for such a child MUST take that error as the child result.
+
+The host MUST write the end again on a prompt, a steer, an external turn, an interrupt and a thread close. Reads MUST NOT write it, and the host has no timed retry. Other actions that need an idle thread are refused until one of these writes succeeds.
+
+The first of these actions after the journal works again succeeds without a restart. This holds when the failed write stored no bytes. A write that stored part of a record can leave the thread damaged, also after a restart.
+
+A restart before that finds no decision. Recovery then continues the turn under the [rules](#rules), as after a crash. It can run the interrupted call again and request the model.
+
+### Journals without a decision
+
+Earlier builds wrote no decision record. For an open turn without one, recovery looks for a settlement in these records:
+
+- a `tool.completed` with `recovered` of `interrupted` or `skipped`, and output `interrupted: <reason>` or `skipped: <reason>`
+- an `approval.resolved` with decision `cancel` and that reason
+
+Recovery MUST read only the records after the last `assistant.message`, `tool.started` or `turn.recovery` of the turn.
+
+The reasons `the turn was interrupted` and `cancelled by user` end the turn as `interrupted`. The reason `the turn failed` ends it as `failed` with `agent: the turn failed before the host restarted`. That error does not name a file. Recovery MUST journal this decision before it settles the remaining calls.
+
+Every other case is unclear, and recovery MUST continue the turn. One example is a `turn.recovery` after the settlement. Another is a completion with `recovered` of `none`. Recovery can then request the model again for a turn that the user had stopped.
+
 ## Crash loop
 
 - A boot is one open of a thread whose turn is open. `Host.Recover`, `Host.Resume`, `thread/resume`, and a child open each count as a boot.
@@ -122,7 +185,8 @@ Recovery MUST start at most one worker per thread. A second resume of a thread t
 - Each admitted undo reservation MUST have a unique owner token. A canceled caller MUST release only its own reservation before returning.
 - Non-dry-run `Thread.UndoFiles` MUST require `expectedTurnId` matching the latest completed turn under the reservation.
 - `Thread.UndoFiles` MUST verify a continuous `pre_sha` to `post_sha` chain across the turn and refuse gaps or uncertain edit outcomes.
-- Recreating a deleted file MUST restore `pre_mode`, or use `0644` and set `defaultMode` when `pre_mode` is absent.
+- A file that the turn deleted or renamed away MUST get the `pre_mode` of the change that first removed it.
+- Recreating a deleted file MUST restore `pre_mode`, or use `0644` and set `defaultMode` when `pre_mode` is absent. Undo previews MUST expose the restore mode through `mode` and `restoredMode`. `restoredMode` is four octal digits. `mode` is `unknown`, four octal digits, or a `before -> after` pair in that form. An absent `pre_mode` MUST use `mode: "unknown"` with `modeFallback` rather than presenting `0644` as recorded. `defaultMode` remains the legacy compatibility flag.
 - Metadata read errors MUST abort before any file mutation.
 - After a write or remove error, undo MUST inspect disk state, compensate only verified installations, and preserve unrelated edits.
 - Undo cleanup MUST treat permission-only drift as an unrelated edit.

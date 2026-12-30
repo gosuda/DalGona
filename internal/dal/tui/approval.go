@@ -348,7 +348,6 @@ func (m *model) applyRequestResolved(params jsontext.Value) error {
 	card := m.approvals[index].card
 	m.dropApproval(index)
 	if card != nil {
-		m.noteAskResolution(card, event.Resolution)
 		if card.ask != nil {
 			m.noticef("%s", askResolution(event.Resolution))
 			return nil

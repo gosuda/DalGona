@@ -706,6 +706,36 @@ func TestRetryableTrailerRetriesTurn(t *testing.T) {
 	}
 }
 
+func TestUnauthenticatedTrailerIsReauthorizedOnce(t *testing.T) {
+	reject := func(c *fakeConn) {
+		frame := connectwire.AppendFrame(nil, connectwire.EndStream, []byte(`{"error":{"code":"unauthenticated","message":"expired"}}`))
+		_, _ = c.writer.Write(frame)
+		c.flusher.Flush()
+	}
+	fake, server := newServer(t, reject, reject)
+	var refreshes atomic.Int32
+	provider := cursor.New(cursor.Config{
+		BaseURL: server.URL,
+		Token:   func(context.Context) (string, error) { return "cursor-token", nil },
+		Client:  server.Client(),
+		Retry: model.RetryOptions{
+			StartTimeout: 2 * time.Second,
+			IdleTimeout:  time.Second,
+			Authorize: func(ctx context.Context) (context.Context, func(context.Context) bool) {
+				return ctx, func(context.Context) bool { refreshes.Add(1); return true }
+			},
+		},
+	})
+	stream, err := provider.Stream(t.Context(), userRequest("hi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := drain(t, stream)
+	if out.failure == nil || out.failure.Status != http.StatusUnauthorized || refreshes.Load() != 1 || fake.runs.Load() != 2 {
+		t.Fatalf("result = %+v, refreshes = %d, runs = %d", out, refreshes.Load(), fake.runs.Load())
+	}
+}
+
 func TestModelsListsUsableModels(t *testing.T) {
 	_, server := newServer(t, func(*fakeConn) {})
 	models, err := newProvider(server, time.Second).Models(t.Context())

@@ -56,20 +56,15 @@ type entry struct {
 
 type liveItem struct {
 	rpc.Item
-	turnID      string
-	pending     []byte
-	pendingCtl  byte
-	text        []byte
-	output      []byte
-	outputCut   bool
-	split       blockSplitter
-	blocks      int
-	streamTail  string
-	children    []string
-	gapped      bool
-	retryReplay bool
-	retryOff    int
-	retrySealed int
+	turnID     string
+	pending    []byte
+	pendingCtl byte
+	text       []byte
+	output     []byte
+	outputCut  bool
+	streamTail string
+	children   []string
+	gapped     bool
 }
 
 func (l *liveItem) start(item rpc.Item) {
@@ -194,6 +189,24 @@ func (m *model) queueCommit(commit heldCommit) {
 	m.appendPending(commit)
 }
 
+func (m *model) flushHeld() {
+	ready := 0
+	for ready < len(m.out.held) && !m.out.held[ready].waiting {
+		m.appendPending(m.out.held[ready])
+		ready++
+	}
+	m.out.held = slices.Delete(m.out.held, 0, ready)
+}
+
+func (m *model) hasWaitingHeld() bool {
+	for _, commit := range m.out.held {
+		if commit.waiting {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *model) appendPending(commit heldCommit) {
 	for _, text := range commit.lines {
 		for line := range strings.SplitSeq(text, "\n") {
@@ -304,55 +317,25 @@ func silentTodo(item rpc.Item) bool {
 	return item.Type == "dynamicToolCall" && item.Tool == "todo" && item.Status == "completed"
 }
 
-type askRecord struct {
-	count      int
-	resolution string
-}
-
-func (m *model) noteAskResolution(card *questionCard, resolution string) {
-	p := card.params
-	key := itemKey(card.threadID, p.TurnID, p.ItemID)
-	if _, printed := m.out.printed[key]; printed || card.threadID != m.thread.id || m.otherTurn(p.TurnID) {
-		return
-	}
-	if m.live.asks == nil {
-		m.live.asks = make(map[string]askRecord)
-	}
-	m.live.asks[key] = askRecord{len(p.Questions), resolution}
-}
-
-func (m *model) askFact(key string) askRecord {
-	if fact, ok := m.live.asks[key]; ok {
-		return fact
-	}
-	for _, open := range m.approvals {
-		card := open.card
-		if card != nil && key == itemKey(card.threadID, card.params.TurnID, card.params.ItemID) {
-			return askRecord{count: len(card.params.Questions)}
-		}
-	}
-	return askRecord{}
-}
-
-func (m *model) askRow(key string, item rpc.Item) row {
-	fact := m.askFact(key)
+func (m *model) askRow(item rpc.Item) row {
 	r := row{label: "Ask", state: item.Status}
 	if uilanguage.Status(item.Status) == uilanguage.Unknown {
 		r.state = "Unknown"
 	}
-	if fact.count > 0 {
-		r.subject = pluralText(fact.count, "question")
-		if fact.resolution == "" && item.Status == rpc.StatusInProgress {
+	if item.Questions > 0 {
+		r.subject = pluralText(item.Questions, "question")
+		if item.Resolution == "" && item.Status == rpc.StatusInProgress {
 			r.state = uilanguage.Waiting.Label().Key
 		}
 	}
-	switch fact.resolution {
-	case "answered":
-		r.subject += m.iconSet().separator + "answered"
-	case "cancelled":
-		r.subject += m.iconSet().separator + "dismissed"
+	switch item.Resolution {
+	case "answered", "skipped", "dismissed":
+		if r.subject != "" {
+			r.subject += m.iconSet().separator
+		}
+		r.subject += item.Resolution
 	case "interrupted", "timedOut", "declined":
-		r.state = fact.resolution
+		r.state = item.Resolution
 	}
 	return r
 }
@@ -631,83 +614,12 @@ func (m *model) gutterRows(text string, paint func(string) string) []string {
 	return out
 }
 
-func (m *model) codeRows(text string, paint func(string) string) []string {
-	var out []string
-	for _, line := range textLines(text) {
-		for _, part := range m.screen.wrap(line, max(1, terminalWidth(m.screen.width)-rowLeadCells)) {
-			if paint != nil {
-				part = paint(part)
-			}
-			out = append(out, rowGutter+part)
-		}
-	}
-	return out
-}
-
 func (m *model) dimText(text string) string {
 	return m.screen.theme.paint(roleDim, text)
 }
 
 func (m *model) subtleText(text string) string {
 	return m.screen.theme.paintSubtle(text)
-}
-
-func (m *model) fenceInfoText(text string) string {
-	if !m.screen.theme.known {
-		return text
-	}
-	return m.screen.theme.paint(roleDim, text)
-}
-
-func (m *model) openFenceRows(text string) []string {
-	width := max(1, terminalWidth(m.screen.width)-rowLeadCells)
-	var out []string
-	for _, line := range textLines(text) {
-		out = append(out, m.wrapOpenFenceLine(line, width)...)
-	}
-	return out
-}
-
-func (m *model) wrapOpenFenceLine(line string, width int) []string {
-	marker, ok := fenceOpener(line)
-	if !ok {
-		return m.codeRows(line, m.subtleText)
-	}
-	need := len(marker)
-	var out []string
-	for i, part := range m.screen.wrap(line, width) {
-		styled, left := m.paintOpenFencePart(part, marker[0], need, i == 0)
-		need = left
-		out = append(out, rowGutter+styled)
-	}
-	return out
-}
-
-func fencePrefixLen(part string, ch byte, need int, leadSpaces bool) (int, int) {
-	cut := 0
-	if leadSpaces {
-		cut = len(part) - len(strings.TrimLeft(part, " "))
-	}
-	for cut < len(part) && need > 0 && part[cut] == ch {
-		cut++
-		need--
-	}
-	return cut, need
-}
-
-func (m *model) paintOpenFencePart(part string, ch byte, need int, leadSpaces bool) (string, int) {
-	if need == 0 {
-		return m.fenceInfoText(part), 0
-	}
-	cut, left := fencePrefixLen(part, ch, need, leadSpaces)
-	if cut == 0 {
-		return m.fenceInfoText(part), 0
-	}
-	head := m.subtleText(part[:cut])
-	if rest := part[cut:]; rest != "" {
-		return head + m.fenceInfoText(rest), left
-	}
-	return head, left
 }
 
 const (
@@ -736,6 +648,8 @@ type row struct {
 	detail    []string
 
 	diagnostic string
+	keep       targetKind
+	prefixLen  int
 	cuts       linkCuts
 }
 
@@ -753,18 +667,18 @@ func (m *model) rowHead(r row, cuts *linkCuts) (string, int) {
 	room := max(0, width-s.cells(lead))
 	suffix := m.rowSuffix(r, room)
 	subjectWidth := max(0, room-s.cells(suffix))
-	subject := s.rowSubject(r, subjectWidth, len(lead), cuts)
+	subject, subjectRoom := s.rowSubject(r, subjectWidth, len(lead), cuts)
 	if suffix != "" {
 		subject = s.pad(subject, subjectWidth)
 	}
 	head := lead + subject + suffix
-	return strings.TrimRight(cuts.fit(s, head, width, 0), " "), subjectWidth
+	return strings.TrimRight(cuts.fit(s, head, width, 0), " "), subjectRoom
 }
 
 func (m *model) renderRow(r row) []string {
-	head, subjectWidth := m.rowHead(r, nil)
+	head, subjectRoom := m.rowHead(r, nil)
 	out := []string{head}
-	if subjectCut(&m.screen, r, subjectWidth) {
+	if subjectCut(&m.screen, r, subjectRoom) {
 		out = append(out, m.bodyRows(r.detail, false)...)
 	}
 	return append(append(out, m.bodyRows(r.body, r.dimBody)...), "")

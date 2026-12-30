@@ -682,3 +682,64 @@ func (h *harness) tabUntil(name string) {
 	}
 	h.t.Fatalf("could not Tab to %s", name)
 }
+
+func TestAskNativeDigitsMoveFocusWithoutChoosing(t *testing.T) {
+	h := newHarness(t)
+	h.offer(clientBatch(t))
+	h.frame(h.last)
+	h.frame(h.last)
+	h.pressDigit("1")
+	memory := h.ax.Find(t, "Memory", platform.RoleRadioButton)
+	if h.ax.Tree.Snapshot().Focus() != memory.ID || memory.Checked || !h.ax.Find(t, "Disk", platform.RoleRadioButton).Checked {
+		t.Fatal("digit 1 did not only move focus to the first option")
+	}
+	h.pressDigit("9")
+	if h.ax.Tree.Snapshot().Focus() != memory.ID {
+		t.Fatal("digit without an option moved focus")
+	}
+	h.pressDigit("2")
+	disk := h.ax.Find(t, "Disk", platform.RoleRadioButton)
+	if h.ax.Tree.Snapshot().Focus() != disk.ID || !h.shows("drafts/current.txt") {
+		t.Fatal("digit 2 did not move focus and preview to the second option")
+	}
+	if !h.showsExactly("Choose where to keep this draft.") || len(h.answers()) != 0 {
+		t.Fatal("digit advanced or submitted the question")
+	}
+}
+
+func TestAskNativeDigitsStayTextInNoteAndOther(t *testing.T) {
+	h := newHarness(t)
+	h.offer(clientBatch(t))
+	h.frame(h.last)
+	h.frame(h.last)
+	h.typeDigit("Note for Disk")
+	h.action("Next")
+	h.action("Next")
+	h.typeDigit("Other answer for Copies")
+}
+
+func (h *harness) pressDigit(name key.Name) {
+	h.t.Helper()
+	h.press(name)
+	h.frame(h.last)
+	h.frame(h.last)
+}
+
+func (h *harness) typeDigit(field string) {
+	h.t.Helper()
+	h.tabUntil(field)
+	h.press("1")
+	h.ime.insert("1")
+	h.frame(h.last)
+	h.frame(h.last)
+	h.ime.composition("2")
+	h.press("2")
+	h.frame(h.last)
+	h.ime.commitHangul()
+	h.frame(h.last)
+	h.frame(h.last)
+	n := h.ax.Find(h.t, field, platform.RoleTextField)
+	if h.ax.Tree.Snapshot().Focus() != n.ID || n.Value != "1한" {
+		h.t.Fatalf("digit left %q or was not kept as text: %q", field, n.Value)
+	}
+}

@@ -19,7 +19,7 @@ Error codes:
 | `-32603` | Internal failure, and every handler error without a more specific code. The message is the cause. |
 | `-32001` | `advisor runtime is not available`. |
 
-A connection MUST run one writer. The writer queue MUST hold at most 4096 messages. Delta notifications MAY merge only while the queue holds 1024 or more messages. Delta notifications for `item/agentMessage/delta`, `item/reasoning/textDelta`, and `item/commandExecution/outputDelta` MAY merge into the newest queued delta for the same item. The merge MUST keep the order of the text of that item. A merged delta MAY reach the client before a message that was queued between the two deltas. Other messages MUST NOT be dropped or merged. Queued deltas and post-merge deltas MUST fit under the 16 MiB line limit. A streamed delta reaching or exceeding that limit MUST fail with `-32014` `limit_exceeded` before enqueueing. A merge that would reach or exceed that limit MUST queue a separate delta frame. A connection with 4096 queued messages, deltas included, MUST close and log `rpc: closing slow client <addr>`. Pushing onto a closed queue MUST return a closed-pipe error rather than triggering slow-client shutdown.
+A connection MUST run one writer. The writer queue MUST hold at most 4096 messages. Delta notifications MAY merge only while the queue holds 1024 or more messages. Delta notifications for `item/agentMessage/delta`, `item/reasoning/textDelta`, and `item/commandExecution/outputDelta` MAY merge into the newest queued delta for the same item. The merge MUST keep the order of the text of that item. A merged delta MAY reach the client before a message that was queued between the two deltas. Other messages MUST NOT be dropped or merged. Queued deltas and post-merge deltas MUST fit under the 16 MiB line limit. A streamed delta reaching or exceeding that limit MUST fail with `-32014` `limit_exceeded` before enqueueing. A merge that would reach or exceed that limit MUST queue a separate delta frame. A connection with 4096 queued messages, deltas included, MUST close and log `rpc: closing slow client <addr>`. Pushing onto a closed queue MUST return a closed-pipe error rather than triggering slow-client shutdown. Each connection MUST coalesce at most one waiting dalgona/document/patch preview per item. Previews MUST publish at most ten times per second while sealed or final patches publish immediately.
 
 The wire supports concurrent requests in both directions. A server connection MUST bound concurrent handlers at 64, queueing up to 256 additional requests under backpressure. A dialed client connection MUST answer `-32016` `too many concurrent requests` beyond 64 open server requests. Response decoding MUST run in the caller without blocking the read loop on concurrent responses or notifications. Request identifiers MUST route responses to the waiting caller. A reply whose encoded line reaches or exceeds 16 MiB MUST return `-32014` `limit_exceeded` instead of closing. The transport MUST close when its stream closes. A waiting call with a buffered response MUST receive that response. Any other call waiting at that time MUST return a closed-pipe error. Cancellation of a caller context MUST remove the pending request.
 
@@ -124,6 +124,26 @@ The strict field checks are a compatibility tightening where an older caller rel
 Implementations MUST expose those failures and preserve editable drafts for correction.
 They MUST NOT silently repair a rejected value or retry an effect with modified text.
 
+## Document wire
+
+The document wire has four methods: `dalgona/document/patch`, `dalgona/document/snapshot`, `dalgona/document/source`, and `dalgona/document/fragment`.
+Fixtures for these methods live under `internal/dal/rpc/testdata/dalgona-schema`.
+`base`, `revision`, and `through` MUST be decimal strings.
+`payload` and `source` MUST be base64 strings.
+A source span request MUST be at most 262144 bytes.
+One stream chunk MUST be at most 16384 bytes.
+A patch allows at most 16384 block nodes.
+A snapshot allows at most 524288 block nodes.
+Block depth MUST be at most 32.
+A block carries at most 256 diagnostics.
+A block carries at most 16384 runs.
+A block carries at most 16384 body spans.
+Snapshot revision is canonical.
+Live patch revision increments per emitted patch.
+Sealed or final patches publish immediately.
+A gap or mismatch requires snapshot resync.
+Journal text stays the source of truth.
+
 ## Client guarantees
 
 A client MAY validate every message against the schemas. A client MUST ignore an unknown member and an unknown notification method.
@@ -138,6 +158,7 @@ A client MAY validate every message against the schemas. A client MUST ignore an
 - `item/fileChange/patchUpdated` for an edit approval MUST precede its `item/fileChange/requestApproval`.
 - `warning` MUST precede the sandbox choice request.
 - `dalgona/sandbox/chosen` for `Accept` MUST follow the answer to the approval request of the same call.
+- When a client attaches to a thread, the server MUST send every server request that is still open for that thread. The server MUST send each such request exactly once per connection. The server MUST reuse the original request id and any original deadline. Any attached client MUST be able to answer the request, and the server MUST close it everywhere after one answers. A request that closes during the attach MAY reach the client as an open request followed by its resolution in order. The client MUST NOT be left showing it as open after the resolution.
 - A server request MUST close with `serverRequest/resolved` when another client or the server settles it.
 - Before the server sends `serverRequest/resolved`, it MUST withdraw that request and wait until no part of the request can reach a client.
 - Text, diffs, and outputs MUST be masked before they leave the server. The exception is `command/exec` output.
@@ -192,6 +213,9 @@ A client MAY validate every message against the schemas. A client MUST ignore an
 | `dalgona/mail/status {threadId}` | `{runOnMail, pending, autoTurns, heldReason}`. `pending` counts the received mail that no turn consumed. `heldReason` is empty when no hold applies. See Postbox mail events in `events.md`. |
 | `dalgona/mail/set {threadId, runOnMail}` | The status after the change, with the members of `dalgona/mail/status`. Only `dalgona` serves the two mail methods. A missing `threadId` MUST give `-32602` `threadId is required`, and a missing `runOnMail` MUST give `-32602` `runOnMail is required`. A thread with no mailbox MUST give `-32020` `post: no mailbox for thread "<id>"`. When the postbox does not run, the methods MUST give `-32010` `mail is unavailable: the postbox is not running`. |
 | `dalgona/item/output/read {threadId, itemId, offset?}` | `{text, offset, next, total}`. `next` equals `total` at the end of the output. A call without a spill MUST give `-32602` `call <id> has no spilled output`. |
+| `dalgona/figure/read {threadId, itemId, generation, dialectRevision, block, runStart?, kind, inputs}` | `{kind, png, width, height, baseline, nodes, edges, accessibleText, source, reason, detail}`. `inputs` holds `{dark, palette, scale, maxCols, maxRows, display}`. Reads a sealed figure asset through bounded workers. Reject stale or mismatched scope with `-32012` `stale_revision`. Return a limits fallback when the response exceeds the frame limit. `kind` accepts `math`, `mermaid`, `d2`, `svg`, or `nomnoml`. |
+| `dalgona/document/snapshot {threadId, itemId, transaction?, index?}` | `DocumentSnapshot` or `DocumentFragment`. Fragmented replies continue with both `transaction` and `index`. Snapshot revision is canonical. See Document wire. |
+| `dalgona/document/source {threadId, itemId, generation, dialectRevision, span}` | `{threadId, itemId, generation, dialectRevision, span, source}`. `source` is base64. A source span request MUST be at most 262144 bytes. See Document wire. |
 | `dalgona/keywords/match {threadId?, text, kind?}` | `{matches:[{word, byteRange:{start, end}, hue, effort?, summary}]}`, sorted by start. `kind` is `prompt` (the default) or `steer`. Text over 64 KiB MUST give `-32602` `invalid text: text: text_too_large`. |
 | `fuzzyFileSearch {query, roots, cancellationToken?}` | `{files: [{root, path, file_name, match_type, score, indices}]}`, at most 50 results. The server MUST rank base names first and relative paths second with the shared completion ranker before limiting results. See Fuzzy file search in `search.md`. |
 | `dalgona/retry/wait {threadId, turnId, remainingMs}` | Notification, not a method. Sent once a second during an attended rate-limit wait, and once with `remainingMs` 0 when the wait ends. Not journaled. |
@@ -212,7 +236,7 @@ A client MAY validate every message against the schemas. A client MUST ignore an
 | `dalgona/topology/read {threadId}` | `{recipe?, activeCount, doneCount, failedCount, d2Source, nodes, edges}`. Returns thread topology merged with active daemon orchestration when present. |
 | `dalgona/recipe/run {threadId?, target, prompt?, args?, cwd?, operationId?}` | `{runId, threadId, target, status}`. Starts an asynchronous built-in recipe (`boost`, `teamwork`, `swarm`) or workspace-confined `.star` file without blocking the request. `status` is `started`, `running`, `completed`, or `failed`. |
 | `dalgona/thread/export {threadId, format?}` | `{content, filename}`. Exports the active path as `markdown` (default) or `json`, or the model context as `context`. The `context` format returns the masked system text and model messages at the named journal head. It includes recorded project memory only when enabled. It MUST NOT refresh memory or resume an unloaded thread. Freeform arguments are masked strings. Structured arguments retain their JSON types. It excludes pending input and any later compaction. It MUST NOT append a journal event, start a turn or call a model provider. Another `format` MUST give `-32602`. |
-| `dalgona/bug/bundle {threadId?, submit?, note?, bundlePath?, digest?}` | `{bundlePath, issueUrl?, redactedCount, digest?}`. Writes a secret-redacted and PII-redacted local bundle. The preview MUST return its digest for submission. When `submit` is `false`, the server MUST make no network call. When `bundlePath` and `digest` are set on submit, the server verifies the digest before submission. |
+| `dalgona/bug/bundle {threadId?, submit?, note?, bundlePath?, digest?}` | `{bundlePath, issueUrl?, redactedCount, digest, title?, body?}`. A preview writes a secret-redacted and PII-redacted local bundle and returns the exact issue `title` and `body`. It returns the SHA-256 `digest` of the body bytes. When `submit` is `false`, the server MUST make no network call. A submit MUST name the `bundlePath` and `digest` of a preview and ignores `note`. The server MUST send only bytes that match `digest`, and MUST answer `-32602` otherwise. The `digest` decides, so an identical copy of the file is accepted. A submit of a `digest` already sent MUST return the recorded issue URL and MUST NOT create a second issue. A submit whose outcome is unknown MUST answer `-32017` with kind `unknown_outcome`. A repeat then looks for the report before it sends again. The server MUST send only `bug-*.md` preview files. The preview has no control characters except tabs and newlines. A text over 32768 bytes MUST be refused with the number of bytes over. A submit without a preview MUST be refused with advice to update the client. |
 | `dalgona/lsp/query {cwd?, op, path, line?, col?}` | `{available, hover?, locations?, diagnostics?}`. Runs read-only `hover`, `definition`, `references`, or `diagnostics`. Returns `{available:false}` when disabled or unavailable. |
 | `dalgona/mcp/health {threadId?, name?, probe?}` | `{version, servers}`. Reports MCP server configuration, auth status, health, tool count, and optional live probe latency. |
 | `dalgona/mcp/toggle {threadId?, name, enabled}` | `{name, enabled, version, runtimeStatus, restartRequired}`. Enables or disables a user-configured MCP server in settings. |
@@ -399,6 +423,7 @@ Turn objects carry `startedAt` and `completedAt` as Unix seconds, and `durationM
 | text delta | `item/started` once, then `item/agentMessage/delta` |
 | reasoning delta | `item/started` once, then `item/reasoning/textDelta` for item `<item>-reasoning` |
 | `assistant.message` | `item/completed` for the `agentMessage` and the `reasoning` item, `thread/tokenUsage/updated` |
+| document stream | `dalgona/document/snapshot` once per live item, then `dalgona/document/patch` or `dalgona/document/fragment` notifications. Previews coalesce to at most one waiting preview per item. Sealed or final patches publish immediately. A gap or mismatch requires a snapshot resync. |
 | `approval.requested` | `item/started` for the call when it is not started and the journal knows its tool name, `thread/status/changed` with `waitingOnApproval`. A nested call whose tool name is not journaled yet MUST get no item here. |
 | `approval.resolved` | `serverRequest/resolved` |
 | `tool.started` | `item/started` once per call. This opens a nested call whose name was unknown at approval time. |
@@ -440,6 +465,37 @@ A file change MUST set `diffOmitted` to `true` when either image is over 1 MiB. 
 When a subscription closes because the subscriber was slow, the server MUST subscribe again and replay the missed events from the journal in sequence order. An event with a sequence number at or below the last delivered one MUST NOT be sent twice. A native connection is the exception. When its subscription closes because the subscriber was slow, the server MUST close the connection and MUST NOT subscribe again. The client recovers when it connects again and opens history again. See [Native protocol](../../dalgona/spec/native-protocol.md#r04-one-ordered-delivery-stream).
 
 A `userMessage` item MUST carry `keywords` when its prompt fired notices. Each entry MUST hold the match that `dalgona/keywords/match` returns for that prompt, with its `byteRange` into the item text. The server MUST match keywords without checking required tools until the thread has resolved its tools.
+
+### Tool records
+
+The server derives the record fields of a tool item once, and a client MUST show them instead of deriving them. Each field is optional, and a client MUST accept an item without it.
+
+| Field | Items | Value |
+|---|---|---|
+| `target` | tool items except `ask` | One line that names the path, command or address of the call. |
+| `diagnostic` | `failed` or `declined` items | The first line that explains the failure. |
+| `questionCount` | `ask` items | The number of offered questions. |
+| `resolution` | `ask` items | `answered`, `skipped`, `dismissed`, `timedOut`, `interrupted` or `declined`. |
+
+The server MUST mask `target` and `diagnostic` as it masks tool output.
+
+For `commandExecution`, `target` is the first non-blank line of `command`. For `fileChange`, it is the first changed path, or the first proposed path when no change exists. For other items, the server MUST read the argument that the table below names. For a search, `pattern` comes before `path`.
+
+| Tools | Argument |
+|---|---|
+| `read`, `read_file`, `write`, `edit`, `ls`, `list`, `list_dir` | `path` |
+| `search`, `grep`, `glob`, `find` | `pattern`, then `path` |
+| `web_fetch` | `url` |
+| `websearch`, `thread_search` | `query` |
+| `task` | `prompt` |
+
+`target` is absent exactly when `command`, `changes`, `arguments.paths` and the inline arguments give these rules no value. Inline arguments are those that the journal does not store as a blob. The server MUST NOT load an argument blob to find `target`. No rule gives a `target` to an `ask` item or to an unlisted `dynamicToolCall` or `mcpToolCall` tool.
+
+The server MUST limit `target` to 1024 bytes and `diagnostic` to 200 bytes. A cut value ends with `[truncated]`.
+
+`diagnostic` is the first non-blank output line that is not a snapshot header. The server MUST remove escape sequences before it picks and cuts that line. For a failed `eval` it comes from the error message, and for `task` from the error text. A spilled `eval` or `task` whose retained output does not parse MUST NOT carry it. A spilled `commandExecution` MUST NOT carry it, because the retained tail does not start at the first line. A private `ask` output MUST NOT supply it.
+
+The server MUST send `item/started` for an `ask` item after its `tool.started` record, so that the item carries `questionCount`.
 
 ## Clients
 

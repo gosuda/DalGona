@@ -6,7 +6,7 @@ The `rewrite` tool replaces the text of one named capture in each match of a tre
 
 The `lang` argument MUST name one of the grammars that `search` lists. The `pattern` argument MUST be a tree-sitter query that compiles with that grammar.
 
-The `target` argument MUST name a capture of the query. The `replace` argument MUST be an explicit string. A missing or null `replace` argument MUST fail.
+The `target` argument MUST name a capture of the query. The caller MUST supply `replace` as a string. An empty string MUST delete only the target capture in each match. A nonempty string MUST serve as the replacement template.
 
 The `path` and `glob` arguments MUST select files as they do in `search`.
 
@@ -14,7 +14,7 @@ Selection MUST use file metadata only.
 
 Selection MUST NOT apply the content checks of `search`.
 
-The tool MUST reject any other argument before generic argument repair runs.
+The tool MUST reject unknown arguments and missing, null, or non-string `replace` values before generic argument repair, planning, or writing.
 
 ## Replacement text
 

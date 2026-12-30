@@ -9,6 +9,7 @@ import (
 )
 
 func TestEmptyBatchDestinationCannotWriteLiveSettings(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	var saved batchWriteResult

@@ -10,7 +10,7 @@ import (
 
 func TestDeclinedEditWireShowsEveryTargetAndReason(t *testing.T) {
 	t.Parallel()
-	const raw = `{"type":"fileChange","id":"p","changes":[],"status":"declined","arguments":{"paths":["notes.md","next.md"]},"aggregatedOutput":"declined by decider judge: outside scope"}`
+	const raw = `{"type":"fileChange","id":"p","changes":[],"target":"notes.md","diagnostic":"declined by decider judge: outside scope","status":"declined","arguments":{"paths":["notes.md","next.md"]},"aggregatedOutput":"declined by decider judge: outside scope"}`
 	var item rpc.Item
 	if err := json.Unmarshal([]byte(raw), &item); err != nil {
 		t.Fatal(err)

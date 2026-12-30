@@ -226,8 +226,13 @@ func (p PullRequest) HasLabel(name string) bool {
 }
 
 type ghRef struct {
-	Ref string `json:"ref"`
-	SHA string `json:"sha"`
+	Ref  string           `json:"ref"`
+	SHA  string           `json:"sha"`
+	Repo ghHeadRepository `json:"repo"`
+}
+
+type ghHeadRepository struct {
+	FullName string `json:"full_name"`
 }
 
 type PullRequestsRequest struct {

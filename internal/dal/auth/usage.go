@@ -153,6 +153,7 @@ type quotaTarget struct {
 }
 
 func (f *QuotaFetcher) FetchAll(ctx context.Context, providers []string, refresh bool) []QuotaSnapshot {
+	ctx = f.store.Asked(ctx)
 	targets := f.resolveTargets(ctx, providers)
 	results := make([]QuotaSnapshot, len(targets))
 	var wg sync.WaitGroup
@@ -178,6 +179,7 @@ func compareQuotaSnapshots(a, b QuotaSnapshot) int {
 }
 
 func (f *QuotaFetcher) FetchProvider(ctx context.Context, provider string, refresh bool) QuotaSnapshot {
+	ctx = f.store.Asked(ctx)
 	id := strings.ToLower(strings.TrimSpace(provider))
 	cred, ok := f.primaryCredential(ctx, id)
 	if !ok {
@@ -187,6 +189,7 @@ func (f *QuotaFetcher) FetchProvider(ctx context.Context, provider string, refre
 }
 
 func (f *QuotaFetcher) FetchCredential(ctx context.Context, provider string, cred Credential, refresh bool) QuotaSnapshot {
+	ctx = f.store.Asked(ctx)
 	id := strings.ToLower(strings.TrimSpace(provider))
 	return f.fetchTarget(ctx, quotaTarget{
 		provider: id,

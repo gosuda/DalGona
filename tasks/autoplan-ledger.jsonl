@@ -96,3 +96,85 @@
 {"id": "ENG-51", "description": "Add QuotaOptions.Refresh callback injection and repair all first-class and Tier-2 quota adapters (ChatGPT, xAI OAuth-only, Anthropic OAuth-only, Devin buckets, Muse subs_usage, ZAI raw Authorization, MiniMax token_plan, OpenCode Go, Command Code, Kimi) while removing broken OpenAI /v1/models probe", "phase": "engineering"}
 {"id": "ENG-52", "description": "Wire hardened first-class and Tier-2 builders symmetrically into app/providers.go, app/fallback.go, app/login.go, config/presets.go, and rpcserver/auth.go", "phase": "engineering"}
 {"id": "ENG-53", "description": "Add failing-first negative-control tests across all first-class and Tier-2 provider invariants and verify zero regressions across just verify, web-check, and desktop-check-static", "phase": "engineering"}
+{"id":"CEO-11","description":"Restore thread, file, and action ownership under the complete stabilization and shared renderer contracts","phase":"CEO"}
+{"id":"DES-18","description":"Keep delivered input local to its original selection and show honest incomplete, interrupted and unsaved states","phase":"DES"}
+{"id":"DX-19","description":"Bind operator-visible fallbacks and repeatable client acceptance to exact revisions and consumer evidence","phase":"DX"}
+{"id":"ENG-54","description":"#271: Keep committed events after repairing a missing journal line","phase":"ENG"}
+{"id":"ENG-55","description":"#277: Isolate an oversized journal record to its own thread","phase":"ENG"}
+{"id":"ENG-56","description":"#278: Keep shared journal status consistent after mirror publication fails","phase":"ENG"}
+{"id":"ENG-57","description":"#276: Release an undo reservation if its caller leaves before the reply","phase":"ENG"}
+{"id":"ENG-58","description":"#272: Bind file undo to the turn the user previewed","phase":"ENG"}
+{"id":"ENG-59","description":"#274: Refuse file undo when the edit history has gaps or uncertain outcomes","phase":"ENG"}
+{"id":"ENG-60","description":"#275: Verify every saved pre-image before restoring an interrupted edit","phase":"ENG"}
+{"id":"ENG-61","description":"#297: Preserve file modes when restoring deleted files","phase":"ENG"}
+{"id":"ENG-62","description":"#273: Reconcile the failing file when undo reports a late write error","phase":"ENG"}
+{"id":"ENG-63","description":"#283: Clear stale errors and retry timers when the web connection changes","phase":"ENG"}
+{"id":"ENG-64","description":"#312: Keep a late web thread action from discarding another thread’s queue","phase":"ENG"}
+{"id":"ENG-65","description":"#279: Keep web retries on their original thread and consume each action once","phase":"ENG"}
+{"id":"ENG-66","description":"#280: Keep live turn updates when an older web snapshot arrives","phase":"ENG"}
+{"id":"ENG-67","description":"#282: Release at most one web follow-up per completed turn","phase":"ENG"}
+{"id":"ENG-68","description":"#281: Keep pending image reads with the web draft that owns them","phase":"ENG"}
+{"id":"ENG-69","description":"#285: Send native steer and interrupt only to the displayed turn","phase":"ENG"}
+{"id":"ENG-70","description":"#284: Make native “Steer now” preserve a queued prompt until admission","phase":"ENG"}
+{"id":"ENG-71","description":"#298: Hold native follow-ups after interrupted or failed turns","phase":"ENG"}
+{"id":"ENG-72","description":"#286: Keep native drafts marked unsaved until the manifest commits","phase":"ENG"}
+{"id":"ENG-73","description":"#287: Apply the native attachment budget separately from draft text","phase":"ENG"}
+{"id":"ENG-74","description":"#288: Reject a missing rewrite replacement before planning a deletion","phase":"ENG"}
+{"id":"ENG-75","description":"#295: Reject empty recipe files before resolving built-in names","phase":"ENG"}
+{"id":"ENG-76","description":"#290: Include newly staged ignored files in worker snapshots","phase":"ENG"}
+{"id":"ENG-77","description":"#289: Preserve exact worker patch bytes under local Git whitespace settings","phase":"ENG"}
+{"id":"ENG-78","description":"#291: Deliver a decoded runner reply even when EOF follows immediately","phase":"ENG"}
+{"id":"ENG-79","description":"#292: Advance foreground output while waiting for an interrupted process to exit","phase":"ENG"}
+{"id":"ENG-80","description":"#293: Reject concurrent creation of a Daltoki fix branch at publication time","phase":"ENG"}
+{"id":"ENG-81","description":"#294: Settle Daltoki drafts after a receipt lookup fails during publication","phase":"ENG"}
+{"id":"ENG-82","description":"#296: Return a failure status when dal cannot deliver a completed recipe result","phase":"ENG"}
+{"id":"ENG-83","description":"#299: Preserve transport timeouts while the stream start context is live","phase":"ENG"}
+{"id":"ENG-84","description":"#301: Reject conflicting tool identities in Chat stream fragments","phase":"ENG"}
+{"id":"ENG-85","description":"#300: Finish Chat and Anthropic streams at their protocol terminators","phase":"ENG"}
+{"id":"ENG-86","description":"#303: Treat null Chat usage as absent and keep explicit zero counts","phase":"ENG"}
+{"id":"ENG-87","description":"#302: Keep usage from a failed provider out of the fallback reply","phase":"ENG"}
+{"id":"ENG-88","description":"#304: Define spend totals for forks that retain a reverted parent turn","phase":"ENG"}
+{"id":"ENG-89","description":"#305: Bound the Herdr descendant test and distinguish FIFO silence from EOF","phase":"ENG"}
+{"id":"ENG-90","description":"#306: Use a live cross-platform worker in the background model-switch test","phase":"ENG"}
+{"id":"ENG-91","description":"#307: Make Windows path tests verify the files the host can represent","phase":"ENG"}
+{"id":"ENG-92","description":"#308: Keep draft-clear errors and live status readable in Windows terminal tests","phase":"ENG"}
+{"id":"ENG-93","description":"#309: Keep provider persistence and fake login checks effective on Windows","phase":"ENG"}
+{"id":"ENG-94","description":"#310: Exercise high-risk native behavior on pull requests before the weekly run","phase":"ENG"}
+{"id":"ENG-95","description":"Check external evidence, without writing to sibling projects: Publish the Marksani scaffold","phase":"ENG"}
+{"id":"ENG-96","description":"Check external evidence, without writing to sibling projects: Assemble the Markdown corpus","phase":"ENG"}
+{"id":"ENG-97","description":"Check external evidence, without writing to sibling projects: Build the chunking property harness","phase":"ENG"}
+{"id":"ENG-98","description":"Check external evidence, without writing to sibling projects: Handle CJK emphasis and double tilde","phase":"ENG"}
+{"id":"ENG-99","description":"Check external evidence, without writing to sibling projects: Move the owned Go math typesetter","phase":"ENG"}
+{"id":"ENG-100","description":"Check external evidence, without writing to sibling projects: Render terminal math as images or Unicode","phase":"ENG"}
+{"id":"ENG-101","description":"Check external evidence, without writing to sibling projects: Render closed D2 and Mermaid diagrams","phase":"ENG"}
+{"id":"ENG-102","description":"Check external evidence, without writing to sibling projects: Publish the elegant-mermaid engine tag","phase":"ENG"}
+{"id":"ENG-103","description":"Check external evidence, without writing to sibling projects: Specify and freeze the v0 public surface","phase":"ENG"}
+{"id":"ENG-104","description":"Check external evidence, without writing to sibling projects: Meter parser work and allocation","phase":"ENG"}
+{"id":"ENG-105","description":"Check external evidence, without writing to sibling projects: Recognize tables and fenced bodies","phase":"ENG"}
+{"id":"ENG-106","description":"Check external evidence, without writing to sibling projects: Recognize inline and display math in the grammar","phase":"ENG"}
+{"id":"ENG-107","description":"Check external evidence, without writing to sibling projects: Certify block commit boundaries","phase":"ENG"}
+{"id":"ENG-108","description":"Check external evidence, without writing to sibling projects: Differentially check commit boundaries","phase":"ENG"}
+{"id":"ENG-109","description":"Check external evidence, without writing to sibling projects: Heal incomplete Markdown with graded evidence","phase":"ENG"}
+{"id":"ENG-110","description":"Check external evidence, without writing to sibling projects: Document the consumer dialect and v0 compatibility","phase":"ENG"}
+{"id":"ENG-111","description":"Check external evidence, without writing to sibling projects: Stream immutable document blocks","phase":"ENG"}
+{"id":"ENG-112","description":"Check external evidence, without writing to sibling projects: Measure the dialect on real transcripts","phase":"ENG"}
+{"id":"ENG-113","description":"Check external evidence, without writing to sibling projects: Prove the release candidate across consumers","phase":"ENG"}
+{"id":"ENG-114","description":"Check external evidence, without writing to sibling projects: Tag the first public Marksani release","phase":"ENG"}
+{"id":"ENG-115","description":"Require approved non-private replay: Record current rendering and copy behavior in all clients","phase":"ENG"}
+{"id":"ENG-116","description":"Await the external healing contract before local proof: Specify the visible live tail","phase":"ENG"}
+{"id":"ENG-117","description":"Capture ask and tool rows in all clients","phase":"ENG"}
+{"id":"ENG-118","description":"Establish the ask server contract","phase":"ENG"}
+{"id":"ENG-119","description":"Project tool calls into inspectable records","phase":"ENG"}
+{"id":"ENG-120","description":"Collapse terminal tool calls into inspectable rows","phase":"ENG"}
+{"id":"ENG-121","description":"Collapse Gio tool calls into inspectable rows","phase":"ENG"}
+{"id":"ENG-122","description":"Collapse web tool calls into inspectable rows","phase":"ENG"}
+{"id":"ENG-123","description":"Rebuild terminal ask pages","phase":"ENG"}
+{"id":"ENG-124","description":"Rebuild Gio ask pages","phase":"ENG"}
+{"id":"ENG-125","description":"Rebuild web ask pages","phase":"ENG"}
+{"id":"ENG-126","description":"Verify adoption condition only, no production cutover: Pin released modules and wire the shared session","phase":"ENG"}
+{"id":"ENG-127","description":"Verify adoption condition only, no production cutover: Adapt terminal scrollback and the live tail","phase":"ENG"}
+{"id":"ENG-128","description":"Verify adoption condition only, no production cutover: Adapt Gio layout and source selection","phase":"ENG"}
+{"id":"ENG-129","description":"Verify adoption condition only, no production cutover: Encode the document model on the server","phase":"ENG"}
+{"id":"ENG-130","description":"Verify adoption condition only, no production cutover: Serve figure assets from bounded workers","phase":"ENG"}
+{"id":"ENG-131","description":"Verify adoption condition only, no production cutover: Render typed documents in Svelte","phase":"ENG"}
+{"id":"ENG-132","description":"Verify adoption condition only, no production cutover: Delete retired pipelines and finish specifications","phase":"ENG"}

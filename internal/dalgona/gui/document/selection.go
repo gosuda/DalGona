@@ -1,6 +1,7 @@
 package document
 
 import (
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -120,7 +121,7 @@ func (d *Document) Text(from, to Position) (string, error) {
 	if fi > ti || (fi == ti && ft > tt) {
 		fi, ft, ti, tt = ti, tt, fi, ft
 	}
-	if d.literal || d.header.Format != FormatMarkdown {
+	if d.literal || d.header.Format != FormatReplica {
 		start := d.at(fi, ft, After).Offset
 		end := d.at(ti, tt, Before).Offset
 		return d.source[start:end], nil
@@ -164,22 +165,67 @@ func (d *Document) textWindow(i, fi, ft, ti, tt int) string {
 }
 
 func (d *Document) copyText(p Projection, start, end int) string {
+	if d.replica != nil && len(d.source) != d.sourceLen() {
+		return p.Text[start:end]
+	}
+	if d.replica != nil {
+		return d.copyReplicaText(p, start, end)
+	}
+	return d.copyEscapedText(p, start, end)
+}
+
+func (d *Document) copyReplicaText(p Projection, start, end int) string {
 	var out strings.Builder
+	cur := start
+	for _, run := range p.Runs[p.runAt(start):] {
+		if run.Text.Start >= end {
+			break
+		}
+		lo := max(start, run.Text.Start)
+		hi := min(end, run.Text.End)
+		if hi <= lo {
+			continue
+		}
+		if lo > cur {
+			out.WriteString(p.Text[cur:lo])
+		}
+		if isExactRunCopy(run, start, end) {
+			out.WriteString(d.source[run.Source.Start:run.Source.End])
+		} else {
+			out.WriteString(p.Text[lo:hi])
+		}
+		if hi > cur {
+			cur = hi
+		}
+	}
+	if cur < end {
+		out.WriteString(p.Text[cur:end])
+	}
+	return out.String()
+}
+
+func isExactRunCopy(run Run, start int, end int) bool {
+	return (run.Kind == Verbatim || run.Kind == Escaped) && run.Text.Start >= start && run.Text.End <= end
+}
+
+func (d *Document) copyEscapedText(p Projection, start, end int) string {
+	var out strings.Builder
+	pos := start
 	for _, run := range p.Runs[p.runAt(start):] {
 		if run.Text.End > end {
 			break
 		}
-		if run.Kind != Escaped || run.Text.Start < start {
+		if run.Kind != Escaped || run.Text.Start < pos {
 			continue
 		}
-		out.WriteString(p.Text[start:run.Text.Start])
+		out.WriteString(p.Text[pos:run.Text.Start])
 		out.WriteString(d.source[run.Source.Start:run.Source.End])
-		start = run.Text.End
+		pos = run.Text.End
 	}
 	if out.Len() == 0 {
 		return p.Text[start:end]
 	}
-	out.WriteString(p.Text[start:end])
+	out.WriteString(p.Text[pos:end])
 	return out.String()
 }
 
@@ -195,6 +241,9 @@ func (d *Document) separator(i int) string {
 }
 
 func (d *Document) blankBetween(i int) bool {
+	if d.replica != nil {
+		return d.blocks[i+1].blankBefore
+	}
 	gapStart := d.contentEnd(i)
 	gapEnd := d.blocks[i+1].Span.Start
 	if runs := d.blocks[i+1].Projection.Runs; len(runs) > 0 {
@@ -225,6 +274,9 @@ func (d *Document) Markdown(from, to Position) (string, error) {
 	}
 	if err := d.checkOffset(to.Offset, to.Affinity); err != nil {
 		return "", err
+	}
+	if d.replica != nil && len(d.source) != d.sourceLen() {
+		return "", fmt.Errorf("typed source pages through pager: %w", ErrPage)
 	}
 	start, end := min(from.Offset, to.Offset), max(from.Offset, to.Offset)
 	return d.source[start:end], nil

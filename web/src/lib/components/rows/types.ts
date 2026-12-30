@@ -1,4 +1,11 @@
-import type { QuestionFact, TranscriptItem } from "#lib/types.ts";
+import type {
+	DocSpan,
+	DocumentStateView,
+	FigureReadParams,
+	FigureReadResult,
+	QuestionFact,
+	TranscriptItem,
+} from "#lib/types.ts";
 import type { RowPresentation } from "#lib/verbosity.ts";
 
 export interface RowProps {
@@ -12,6 +19,13 @@ export interface RowProps {
 	readonly onOpen?: () => void;
 	readonly onFork?: ((turnId: string) => void) | undefined;
 	readonly onRewind?: ((turnId: string) => void) | undefined;
+	readonly document?: DocumentStateView | null;
+	readonly onReadFigure?:
+		| ((params: FigureReadParams) => Promise<FigureReadResult>)
+		| undefined;
+	readonly onCopySpanSource?:
+		| ((threadId: string, itemId: string, span: DocSpan) => Promise<string>)
+		| undefined;
 	readonly onInspectFlow?:
 		| ((symbol?: string, path?: string) => void)
 		| undefined;

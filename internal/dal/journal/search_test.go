@@ -136,6 +136,7 @@ func requireHitMatchesOracle(t *testing.T, hits []SearchHit, i int, expected map
 }
 
 func TestSearchMatchesBruteForce(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	defer closeStore(t, store)
@@ -176,6 +177,7 @@ func TestSearchMatchesBruteForce(t *testing.T) {
 }
 
 func TestSearchShortQuery(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	defer closeStore(t, store)
@@ -215,6 +217,7 @@ func ftsRowCount(t *testing.T, store *Store, sid string) int {
 }
 
 func TestMirrorRebuildRestoresIndex(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	appendRaw(t, store, "s1", searchUser("needle before migration"))
@@ -249,6 +252,7 @@ func TestMirrorRebuildRestoresIndex(t *testing.T) {
 }
 
 func TestMirrorReopenPreservesIndex(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	appendRaw(t, store, "s1", searchUser("needle one"))
@@ -338,6 +342,7 @@ func appendEphemeralFixture(t *testing.T, store *Store) {
 }
 
 func TestSearchExcludesEphemeralSession(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	defer closeStore(t, store)
@@ -352,6 +357,7 @@ func TestSearchExcludesEphemeralSession(t *testing.T) {
 }
 
 func TestSearchLimitCountsOnlyPersistentSessions(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	defer closeStore(t, store)
@@ -361,6 +367,7 @@ func TestSearchLimitCountsOnlyPersistentSessions(t *testing.T) {
 }
 
 func TestSearchEphemeralExclusionSurvivesRebuild(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	appendEphemeralFixture(t, store)
@@ -407,6 +414,7 @@ func mirrorRowCount(t *testing.T, store *Store, kind byte, sid string) int {
 }
 
 func TestRemoveSessionDeletesSearchRows(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	defer closeStore(t, store)

@@ -127,6 +127,14 @@ func (p *dirPin) leafExists(base string) (bool, error) {
 	return false, fmt.Errorf("patch: inspect path %s: %w", base, err)
 }
 
+func (p *dirPin) leafMode(base string) (fs.FileMode, error) {
+	var info unix.Stat_t
+	if err := unix.Fstatat(int(p.file.Fd()), base, &info, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return 0, fmt.Errorf("patch: inspect path %s: %w", base, err)
+	}
+	return fsutil.FromUnixMode(uint32(info.Mode)), nil
+}
+
 func (p *dirPin) leafExistsAfterChain(base, display string) (bool, error) {
 	dup, err := unix.Dup(int(p.file.Fd()))
 	if err != nil {

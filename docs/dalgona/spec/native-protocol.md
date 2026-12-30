@@ -482,6 +482,8 @@ Repeated unsubscribe is harmless and returns the appropriate status.
 Unsubscribe withdraws the decision requests that this connection holds for that thread, on native and legacy connections.
 A later answer from this connection to a withdrawn request has no effect.
 The GUI MUST discard queued answers and correction results from a withdrawn subscription.
+It MUST discard document replicas and pending document assembly for that thread subscription.
+A document response from an earlier subscription generation MUST NOT create or update a replica for a later subscription to the same thread.
 A new delivery on the same connection MAY reuse the request ID, but MUST NOT inherit the previous card's input.
 
 Approvals retain the core server request schemas and first-answer-wins behavior.
@@ -551,13 +553,15 @@ Idempotent connection-owned cleanup is excluded.
 That exclusion covers history close, unsubscribe, auth cancel, workspace unwatch, and upload abort.
 It also covers workspace close and terminal attachment detach under R11 and R12.
 Those calls release existing resources and never create a replacement effect.
-Negotiated existing mutations accept `dalgonaOperationId`.
-This member is legal only after `mutationReceipts:1` and exact method membership in `receiptMethods`.
+Covered mutations accept `dalgonaOperationId`. That member is legal only after `mutationReceipts:1` is advertised and the method appears in `receiptMethods`.
+Non-native clients may send it only on `turn/start` and `turn/steer`.
+Other covered mutations require the `dalgonaNative` capability for sending it.
+Servers that accept `dalgonaOperationId` from non-native clients on `turn/start` and `turn/steer` MUST advertise `nonNativeOperationIds:1` in `features`. Older servers advertise `mutationReceipts:1` and `receiptMethods` without this feature. They reject operation ids from non-native clients. A non-native client MUST omit `dalgonaOperationId` unless `mutationReceipts:1`, exact method membership in `receiptMethods`, and `nonNativeOperationIds:1` all hold.
 
 Covered existing methods are `thread/start`, `thread/name/set`, `thread/archive`, `thread/unarchive`, `thread/compact/start`, `thread/revert`, and `thread/fork`.
 They also include `turn/start`, `turn/steer`, `turn/interrupt`, `review/start`, `dalgona/thread/leaf/set`, the advisor mutations, and `dalgona/mail/set`.
 Both config write methods and both remote management mutations are covered.
-The new `thread/clear` method uses `dalgonaOperationId` under the same negotiation rules.
+The new `thread/clear` method uses `dalgonaOperationId` after `mutationReceipts:1` is advertised. Sending `dalgonaOperationId` on `thread/clear` requires the `dalgonaNative` capability.
 Native clients MUST NOT assume older backends honor an ignored operation identifier.
 
 The server reserves an operation identifier and canonical parameter digest durably before dispatching its external effect.
@@ -1059,7 +1063,8 @@ The synchronous result is `{exitCode, signal?, durationMs, outputBase64, outputT
 `termination` is `exited`, `timedOut`, or `cancelled`.
 The command has a 120-second execution deadline and retains at most 64 KiB of merged raw output.
 Additional output is drained and sets `outputTruncated:true`.
-The native request deadline is 125 seconds to allow bounded termination and final receipt persistence.
+The native request deadline is 138 seconds: the 120-second execution deadline, 8 seconds to stop a command, and 10 seconds of setup.
+A client MUST wait at least 145 seconds for the reply.
 
 There are at most four concurrent one-shot commands per connection.
 Their output is unmasked, user-requested data and never enters the transcript journal automatically.
@@ -1506,7 +1511,7 @@ Overridden homes and testing modes remain ineligible for remote reporting.
 Neither restarting nor changing authentication clears an HTTP restriction.
 The panel MUST show uncertain reports without offering an automatic duplicate submission.
 
-The daemon also wires `dalgona/bug/bundle {threadId?, submit?, note?}` through `report.SubmitBugBundle`.
+The daemon also wires `dalgona/bug/bundle {threadId?, submit?, note?, bundlePath?, digest?}` through `report.SubmitBugBundle`. The daemon records each send by digest before it contacts GitHub. It answers a repeat with the recorded link, or looks for the report before one more send. It answers an unproven outcome with `unknown_outcome`.
 Local redacted bundle creation runs without network access when `submit` is `false`.
 Remote submission to `gosuda/dalgona` runs only when `submit` is `true` and reporting consent and home eligibility hold.
 

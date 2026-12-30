@@ -582,8 +582,9 @@ func TestMissingReferencedBlobSurfacesAffectedDraftAndRestoresOthersIntact(t *te
 	})
 	mustRemove(t, filepath.Join(dir, blobFile(rawA)))
 	v, _ := restoredView(t, dir)
-	if !v.Draft(localDraft).empty() || v.Draft(boxDraft).Text != "intact" || len(v.Draft(boxDraft).Attachments) != 1 || v.Draft(boxDraft).Attachments[0].URL != urlB {
-		t.Fatalf("after removing one blob: local=%+v box=%+v", v.Draft(localDraft), v.Draft(boxDraft))
+	local := v.Draft(localDraft)
+	if local.Text != "affected" || len(local.Attachments) != 1 || !local.Attachments[0].Missing() || v.Draft(boxDraft).Text != "intact" || len(v.Draft(boxDraft).Attachments) != 1 || v.Draft(boxDraft).Attachments[0].URL != urlB {
+		t.Fatalf("after removing one blob: local=%+v box=%+v", local, v.Draft(boxDraft))
 	}
 	notices := noticeTexts(v)
 	if len(notices) != 1 || !strings.Contains(notices[0], "thread t1 on local") {
@@ -631,7 +632,7 @@ func checkAttachmentBlobBudgetLimitAndOver(t *testing.T) {
 	const chunks = attachmentBudget / (8 << 20)
 	img, keys := buildFullAttachmentBudgetImage()
 	written := map[string]draftDigest{}
-	res := writeRestore(dir, img, written)
+	res := writeRestore(dir, img, &draftStore{known: written, held: map[DraftKey]draftCost{}})
 	if !res.manifestCommitted || len(res.committed) != chunks {
 		t.Fatalf("exact 64 MiB attachment budget committed %d/%d drafts (err=%v)", len(res.committed), chunks, res.saveErr)
 	}
@@ -649,7 +650,7 @@ func checkAttachmentBlobBudgetLimitAndOver(t *testing.T) {
 	for k, d := range img.drafts {
 		m.drafts[k] = d
 	}
-	writeRestore(dir, img, written).apply(m)
+	writeRestore(dir, img, &draftStore{known: written, held: map[DraftKey]draftCost{}}).apply(m)
 	v := m.view()
 	if !v.Unsaved(overKey) || v.Draft(overKey).Text != "one byte over" || v.Unsaved(keys[0]) {
 		t.Fatalf("64 MiB + 1 byte: overUnsaved=%t firstUnsaved=%t", v.Unsaved(overKey), v.Unsaved(keys[0]))

@@ -49,7 +49,7 @@ func (q *followUpQueue) updateItem(gtx layout.Context, d *Dock, env frame, f sta
 	if c := q.steer[f.ID]; c != nil {
 		c.Disabled = !active
 		if c.Clicked(gtx) {
-			env.Submit(state.SteerFollowUp{Key: d.key, ID: f.ID, Turn: turn})
+			d.steerFollowUp(env, f)
 		}
 	}
 	if c := q.edit[f.ID]; c != nil && c.Clicked(gtx) {
@@ -72,6 +72,13 @@ func (q *followUpQueue) update(gtx layout.Context, d *Dock, env frame) {
 		q.updateItem(gtx, d, env, f, turn)
 	}
 	q.prune(live)
+}
+
+func (d *Dock) steerFollowUp(env frame, f state.FollowUp) {
+	if !d.acceptsTurn(env) || d.ui.shown.turn == "" {
+		return
+	}
+	env.Submit(state.SteerFollowUp{Key: d.key, ID: f.ID, Turn: d.ui.shown.turn})
 }
 
 func (q *followUpQueue) prune(live map[uint64]bool) {

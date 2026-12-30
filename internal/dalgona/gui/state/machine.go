@@ -18,36 +18,39 @@ const (
 	defaultSubscriptions = 8
 	methodResolved       = "serverRequest/resolved"
 	methodStatus         = "thread/status/changed"
+	methodTurnStarted    = "turn/started"
+	methodTurnCompleted  = "turn/completed"
 	methodSandboxChosen  = "dalgona/sandbox/chosen"
 	resolutionTimedOut   = "timedOut"
 	resolutionAnswered   = "answered"
 )
 
 type machine struct {
-	now        func() time.Time
-	endpoints  map[client.EndpointID]*endpointState
-	drafts     map[DraftKey]Draft
-	queues     map[DraftKey][]FollowUp
-	heldQueues map[DraftKey]bool
-	mutations  []*mutation
-	notices    []Notice
-	calls      map[uint64]continuation
-	serial     uint64
-	effects    []effect
-	cache      map[ThreadKey]cachedThread
-	windows    map[WindowID][]ThreadKey
-	refusals   map[WindowID]OpenRefusal
-	arrivals   map[RequestKey]uint64
-	slots      map[CallID]*callSlot
-	keywords   map[DraftKey]*keywordState
-	started    map[WindowID]ThreadKey
-	frames     map[WindowID]WindowFrame
-	meta       map[ThreadKey]threadMeta
-	committed  map[DraftKey]uint64
-	workspaces map[workspaceKey]*workspace
-	searches   map[DraftKey]*searchState
-	shells     map[DraftKey][]*shellState
-	dirty      bool
+	now             func() time.Time
+	endpoints       map[client.EndpointID]*endpointState
+	drafts          map[DraftKey]Draft
+	queues          map[DraftKey][]FollowUp
+	heldQueues      map[DraftKey]bool
+	mutations       []*mutation
+	notices         []Notice
+	calls           map[uint64]continuation
+	serial          uint64
+	effects         []effect
+	cache           map[ThreadKey]cachedThread
+	windows         map[WindowID][]ThreadKey
+	refusals        map[WindowID]OpenRefusal
+	arrivals        map[RequestKey]uint64
+	slots           map[CallID]*callSlot
+	keywords        map[DraftKey]*keywordState
+	started         map[WindowID]ThreadKey
+	frames          map[WindowID]WindowFrame
+	meta            map[ThreadKey]threadMeta
+	committed       map[DraftKey]uint64
+	committedDrafts map[DraftKey]Draft
+	workspaces      map[workspaceKey]*workspace
+	searches        map[DraftKey]*searchState
+	shells          map[DraftKey][]*shellState
+	dirty           bool
 }
 
 type endpointState struct {
@@ -71,6 +74,7 @@ type endpointState struct {
 	attach     attachment
 	lane       laneState
 	shared     sharedState
+	documents  map[documentKey]*replicaState
 	version    uint64
 }
 
@@ -96,6 +100,7 @@ type threadState struct {
 	pageErr             error
 	missing             bool
 	starting            string
+	turns               turnLedger
 	awaitingInitialPage bool
 	sandbox             uint64
 	pages               pageStore
@@ -104,25 +109,26 @@ type threadState struct {
 
 func newMachine() *machine {
 	return &machine{
-		now:        time.Now,
-		endpoints:  map[client.EndpointID]*endpointState{},
-		drafts:     map[DraftKey]Draft{},
-		queues:     map[DraftKey][]FollowUp{},
-		heldQueues: map[DraftKey]bool{},
-		calls:      map[uint64]continuation{},
-		cache:      map[ThreadKey]cachedThread{},
-		windows:    map[WindowID][]ThreadKey{},
-		refusals:   map[WindowID]OpenRefusal{},
-		arrivals:   map[RequestKey]uint64{},
-		slots:      map[CallID]*callSlot{},
-		keywords:   map[DraftKey]*keywordState{},
-		started:    map[WindowID]ThreadKey{},
-		frames:     map[WindowID]WindowFrame{},
-		meta:       map[ThreadKey]threadMeta{},
-		committed:  map[DraftKey]uint64{},
-		workspaces: map[workspaceKey]*workspace{},
-		searches:   map[DraftKey]*searchState{},
-		shells:     map[DraftKey][]*shellState{},
+		now:             time.Now,
+		endpoints:       map[client.EndpointID]*endpointState{},
+		drafts:          map[DraftKey]Draft{},
+		queues:          map[DraftKey][]FollowUp{},
+		heldQueues:      map[DraftKey]bool{},
+		calls:           map[uint64]continuation{},
+		cache:           map[ThreadKey]cachedThread{},
+		windows:         map[WindowID][]ThreadKey{},
+		refusals:        map[WindowID]OpenRefusal{},
+		arrivals:        map[RequestKey]uint64{},
+		slots:           map[CallID]*callSlot{},
+		keywords:        map[DraftKey]*keywordState{},
+		started:         map[WindowID]ThreadKey{},
+		frames:          map[WindowID]WindowFrame{},
+		meta:            map[ThreadKey]threadMeta{},
+		committed:       map[DraftKey]uint64{},
+		committedDrafts: map[DraftKey]Draft{},
+		workspaces:      map[workspaceKey]*workspace{},
+		searches:        map[DraftKey]*searchState{},
+		shells:          map[DraftKey][]*shellState{},
 	}
 }
 
@@ -145,7 +151,7 @@ func (m *machine) endpoint(id client.EndpointID) *endpointState {
 	if ep, ok := m.endpoints[id]; ok {
 		return ep
 	}
-	ep := &endpointState{id: id, threads: map[string]*threadState{}, responders: map[string]*responder{}}
+	ep := &endpointState{id: id, threads: map[string]*threadState{}, responders: map[string]*responder{}, documents: map[documentKey]*replicaState{}}
 	m.endpoints[id] = ep
 	return ep
 }
@@ -228,9 +234,11 @@ func (m *machine) retire(ep *endpointState) {
 	}
 	ep.backlog = nil
 	ep.lane.ticket, ep.shared.pending = 0, 0
+	ep.documents = nil
 	m.expireWorkspaces(ep)
 	for _, ts := range ep.threads {
 		ts.cut, ts.opening, ts.refresh, ts.paging, ts.queue, ts.fetching = threadCut{}, 0, false, 0, nil, 0
+		ts.turns = turnLedger{}
 		ts.subscribedAt, ts.childSince = time.Time{}, nil
 		ts.pages = pageStore{}
 		ts.proj.settle()
@@ -272,6 +280,10 @@ func (m *machine) notified(msg notifyMsg) {
 	}
 	if msg.method == rpc.MethodTopologyUpdated {
 		m.applyDirectTopology(ep, msg.params)
+		return
+	}
+	if msg.method == rpc.MethodDocumentPatch || msg.method == rpc.MethodDocumentSnapshot || msg.method == rpc.MethodDocumentFragment {
+		m.documentNotified(ep, msg)
 		return
 	}
 	if msg.method != rpc.MethodEvent {
@@ -355,6 +367,7 @@ func (m *machine) intake(ep *endpointState, e envelope) *responder {
 		m.resync(ep, err)
 		return nil
 	}
+	m.progressCovered(ep, e)
 	return to
 }
 
@@ -366,11 +379,27 @@ func (m *machine) deliver(ep *endpointState, ts *threadState, e envelope) error 
 	if e.method == methodSandboxChosen {
 		m.reportSandboxFallback(ts)
 	}
+	if e.method == methodTurnStarted || e.method == methodTurnCompleted {
+		e.arrived = m.next()
+		ts.turns.arrive(e, ts.shownTurn(), ts.cut.phase == cutOpening)
+		if ts.turns.advance != 0 && !m.hasFollowUps(ts.key) {
+			ts.turns.advance = 0
+		}
+		m.touch(ts)
+	}
 	now, err := ts.cut.route(e)
 	if err != nil || !now {
 		return err
 	}
 	return m.applyLive(ep, ts, e)
+}
+
+func (m *machine) progressCovered(ep *endpointState, e envelope) {
+	for _, ts := range ep.threads {
+		if ts.cut.phase == cutKnown && ep.seq.passed(ts.cut.cut) {
+			m.progressRecorded(ep, ts)
+		}
+	}
 }
 
 func (m *machine) reportSandboxFallback(ts *threadState) {
@@ -510,16 +539,15 @@ func (m *machine) applyProjection(ep *endpointState, ts *threadState, e envelope
 		m.loadDetails(ep, ts)
 	case e.method == methodResolved:
 		m.announceResolution(ep, ts)
-	case e.method == "turn/completed":
+	case e.method == methodTurnCompleted:
 		if note, decErr := decode[turnNote](e.params); decErr == nil && ts.starting == note.Turn.ID {
 			ts.starting = ""
 		}
-		if turnCompletedSuccessfully(e.params) {
-			m.progress(ep, ts)
-		} else {
+		if !turnCompletedSuccessfully(e.params) {
 			m.holdFollowUps(ts.key)
 		}
 	}
+	m.progressRecorded(ep, ts)
 	return nil
 }
 

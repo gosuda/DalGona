@@ -61,6 +61,18 @@ function resumeAnswer(
 	};
 }
 
+function undoAnswer(params: JsonValue): JsonValue {
+	if (!asObject<{ dryRun?: JsonValue; turnId?: JsonValue }>(params)) {
+		throw new Error("missing undo parameters");
+	}
+	const turnId = params.dryRun === true ? "turn-0" : params.turnId;
+	if (turnId !== "turn-0") throw new Error("expected the previewed undo turn");
+	return {
+		turnId,
+		files: [{ path: "a.ts", restoredSha: "abc123", mode: "0644" }],
+	};
+}
+
 function answers(runningThread: string): Record<string, Answer> {
 	return {
 		initialize: () => ({
@@ -505,6 +517,7 @@ describe("web stabilization contracts", () => {
 		"a delayed %s reply on t1 leaves t2 active with its queued follow-up untouched",
 		async (kind) => {
 			let listIncludeHandoff = false;
+			const undoFiles = vi.fn<Answer>(undoAnswer);
 			const { dial, ports } = fakeDial("t2", {
 				"thread/list": () => ({
 					data: [
@@ -525,10 +538,7 @@ describe("web stabilization contracts", () => {
 				}),
 				"dalgona/thread/leaf/set": () => ({}),
 				"thread/revert": () => ({}),
-				"dalgona/thread/undoFiles": () => ({
-					turnId: "turn-0",
-					files: [{ path: "a.ts", restoredSha: "abc123" }],
-				}),
+				"dalgona/thread/undoFiles": undoFiles,
 				"dalgona/thread/handoff": () => {
 					listIncludeHandoff = true;
 					return { newThreadId: "t-handoff", brief: "handed off" };
@@ -545,6 +555,11 @@ describe("web stabilization contracts", () => {
 				undo: "dalgona/thread/undoFiles",
 				handoff: "dalgona/thread/handoff",
 			} as const;
+			const preview =
+				kind === "undo" ? await session.previewUndoFiles() : undefined;
+			if (kind === "undo" && !preview?.turnId) {
+				throw new Error("missing undo preview turn");
+			}
 			const gate = Promise.withResolvers<void>();
 			holdMethod(port, methodByKind[kind], gate.promise);
 
@@ -555,8 +570,8 @@ describe("web stabilization contracts", () => {
 						? session.setLeaf("turn-0")
 						: kind === "rewind"
 							? session.rewindTo("turn-0")
-							: kind === "undo"
-								? session.undoFiles(false)
+							: preview
+								? session.restoreUndoFiles(preview.turnId)
 								: session.handoffThread("continue work");
 
 			await session.selectThread("t2");
@@ -570,6 +585,12 @@ describe("web stabilization contracts", () => {
 			gate.resolve();
 			await pending;
 
+			if (kind === "undo") {
+				expect(undoFiles).toHaveBeenNthCalledWith(
+					2,
+					expect.objectContaining({ threadId: "t1", turnId: "turn-0" }),
+				);
+			}
 			expect(session.activeThreadId).toBe("t2");
 			expect(session.queuedFollowups).toEqual(["keep queued on t2"]);
 			expect(port.calls.filter((name) => name === "turn/start")).toHaveLength(
@@ -596,6 +617,7 @@ describe("web stabilization contracts", () => {
 		"%s refreshes or navigates when selection remains on t1",
 		async (kind) => {
 			let listIncludeHandoff = false;
+			const undoFiles = vi.fn<Answer>(undoAnswer);
 			const resumedIds: string[] = [];
 			const baseResume = resumeAnswer("none");
 			const { dial, ports } = fakeDial("none", {
@@ -622,10 +644,7 @@ describe("web stabilization contracts", () => {
 				}),
 				"dalgona/thread/leaf/set": () => ({}),
 				"thread/revert": () => ({}),
-				"dalgona/thread/undoFiles": () => ({
-					turnId: "turn-0",
-					files: [{ path: "a.ts", restoredSha: "abc123" }],
-				}),
+				"dalgona/thread/undoFiles": undoFiles,
 				"dalgona/thread/handoff": () => {
 					listIncludeHandoff = true;
 					return { newThreadId: "t-handoff", brief: "handed off" };
@@ -648,7 +667,15 @@ describe("web stabilization contracts", () => {
 			} else {
 				if (kind === "leaf") await session.setLeaf("turn-0");
 				else if (kind === "rewind") await session.rewindTo("turn-0");
-				else await session.undoFiles(false);
+				else {
+					const preview = await session.previewUndoFiles();
+					if (!preview?.turnId) throw new Error("missing undo preview turn");
+					await session.restoreUndoFiles(preview.turnId);
+					expect(undoFiles).toHaveBeenNthCalledWith(
+						2,
+						expect.objectContaining({ threadId: "t1", turnId: "turn-0" }),
+					);
+				}
 				expect(session.activeThreadId).toBe("t1");
 				expect(resumedIds).toEqual(["t1"]);
 			}
@@ -864,8 +891,19 @@ describe("web stabilization contracts", () => {
 		failNextSend = false;
 		retryOnce();
 		retryOnce();
+		const sendAsNew = await vi.waitFor(() => {
+			const notice = session.notices.find((entry) =>
+				entry.text.startsWith("Unable to send message"),
+			);
+			expect(notice?.text).toContain("may already have been sent");
+			return retryAction(session, "Send as new message");
+		});
+		expect(startTargets).toEqual(["t1"]);
+		sendAsNew();
+		sendAsNew();
 		await vi.waitFor(() => {
 			expect(startTargets).toEqual(["t1", "t1"]);
+			expect(session.running).toBe(true);
 		});
 		expect(
 			session.notices.some((entry) =>

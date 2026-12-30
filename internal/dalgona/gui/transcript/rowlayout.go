@@ -194,7 +194,7 @@ func (t *Transcript) text(f *frame, info *placed) {
 		return
 	}
 	line := r.lineOf(b, ref.Row)
-	if r.sheet.source == "" && r.doc.Len() == 1 {
+	if r.sheet.source == "" && r.sheet.replica == nil && r.doc.Len() == 1 {
 		return
 	}
 	if b.Kind == document.KindCode {
@@ -207,7 +207,7 @@ func (t *Transcript) text(f *frame, info *placed) {
 		info.split, info.text = t.paintSplit(f, b, diff)
 		return
 	}
-	info.layout, info.text = t.paintText(f, b, diff, line)
+	t.paintText(f, info, b, diff, line)
 }
 
 func blockSpacing(gtx layout.Context, b document.Block) int {
@@ -230,7 +230,7 @@ func (t *Transcript) textActions(f *frame, b document.Block, diff diffLine, line
 	}
 }
 
-func (t *Transcript) paintText(f *frame, b document.Block, diff diffLine, line int) (*document.RowLayout, image.Point) {
+func (t *Transcript) paintText(f *frame, info *placed, b document.Block, diff diffLine, line int) {
 	gtx, r, ref := f.gtx, f.row, f.ref
 	role := r.role(line)
 	at := image.Pt(0, f.y)
@@ -240,22 +240,80 @@ func (t *Transcript) paintText(f *frame, b document.Block, diff diffLine, line i
 	t.diffGutter(gtx, f.env, image.Pt(gutterCell(gtx), f.y), diff.new, 1)
 	cgtx := textContext(gtx, width)
 	rl := t.shape(cgtx, f, b, role)
+	inset := int(rl.Inset)
+	scroll := f.row.tableOverflow(f.ref.Block, b, rl.Size().X, width, inset)
 	stack := op.Offset(at).Push(gtx.Ops)
 	area := clip.Rect{Max: rl.Size()}.Push(gtx.Ops)
 	span := b.Rows[ref.Row]
-	semantic.LabelOp(strings.TrimRight(b.Projection.Text[span.Start:span.End], "\n")).Add(gtx.Ops)
+	rowLabel(gtx, b, rl, span)
 	t.rowSemantics(gtx, r, line, role)
 	area.Pop()
 	ink := roleColor(t.palette, role)
 	rl.SetTokens(t.codeTokens(f, b))
-	rl.Paint(cgtx, f.env.Shaper, documentPalette(t.palette, ink), f.pane.selectedSpan(r, ref.Block, b.Rows[ref.Row]))
-	t.paintFormulas(cgtx, b, rl, ink)
-	t.underline(gtx, r, b, ref.Row, rl)
+	if scroll == nil {
+		t.paintRow(cgtx, f, b, rl, ink)
+	} else {
+		x := scroll.clampScroll()
+		rl.SetVisible(float32(x+inset), max(width-inset, 0))
+		palette := documentPalette(t.palette, ink)
+		rl.PaintChrome(cgtx, f.env.Shaper, palette)
+		view := clip.Rect{Min: image.Pt(inset, 0), Max: image.Pt(width, rl.Size().Y)}.Push(gtx.Ops)
+		shift := op.Offset(image.Pt(-x, 0)).Push(gtx.Ops)
+		t.paintContent(cgtx, f, b, rl, ink)
+		shift.Pop()
+		view.Pop()
+		info.scroll, info.scrollX, info.clipLeft, info.clipWidth = scroll, x, inset, width
+	}
 	stack.Pop()
 	t.extras(f, line, rl.Size().Y, width+at.X)
 	f.y += rl.Size().Y
+	if scroll != nil && (ref.Row == len(b.Rows)-1 || ref.Hidden > 0) {
+		t.layoutHScrollBar(f, scroll, inset, width-inset)
+	}
 	t.foldNote(f)
-	return rl, at
+	info.layout, info.text = rl, at
+}
+
+func rowLabel(gtx layout.Context, b document.Block, rl *document.RowLayout, span document.Span) {
+	text := strings.TrimRight(b.Projection.Text[span.Start:span.End], "\n")
+	if rl == nil || len(rl.Lines) == 0 || !strings.Contains(text, "\n") {
+		semantic.LabelOp(text).Add(gtx.Ops)
+		return
+	}
+	for _, ln := range rl.Lines {
+		if ln.Text.Start < span.Start || ln.Text.End > span.End || ln.Text.Start > ln.Text.End {
+			continue
+		}
+		lineText := strings.TrimRight(b.Projection.Text[ln.Text.Start:ln.Text.End], "\n")
+		if strings.TrimSpace(lineText) == "" {
+			continue
+		}
+		line := clip.Rect{Min: image.Pt(0, int(ln.Top)), Max: image.Pt(rl.Size().X, int(ln.Bottom))}.Push(gtx.Ops)
+		semantic.LabelOp(lineText).Add(gtx.Ops)
+		line.Pop()
+	}
+}
+
+func (t *Transcript) paintRow(gtx layout.Context, f *frame, b document.Block, rl *document.RowLayout, ink color.NRGBA) {
+	palette := documentPalette(t.palette, ink)
+	rl.PaintChrome(gtx, f.env.Shaper, palette)
+	t.paintContent(gtx, f, b, rl, ink)
+}
+
+func (t *Transcript) paintContent(gtx layout.Context, f *frame, b document.Block, rl *document.RowLayout, ink color.NRGBA) {
+	palette := documentPalette(t.palette, ink)
+	rl.PaintContent(gtx, f.env.Shaper, palette, f.pane.selectedSpan(f.row, f.ref.Block, b.Rows[f.ref.Row]))
+	t.paintFormulas(gtx, b, rl, ink)
+	t.underline(f.gtx, f.row, b, f.ref.Row, rl)
+}
+
+func (r *row) tableOverflow(block int, b document.Block, rowWidth, width, inset int) *hscroll {
+	if b.Kind != document.KindTable || rowWidth <= width {
+		return nil
+	}
+	s := r.tableScroll(block)
+	s.viewWidth, s.maxWidth = width-inset, float32(rowWidth-inset)
+	return s
 }
 
 func textContext(gtx layout.Context, width int) layout.Context {
@@ -269,7 +327,12 @@ const (
 )
 
 func (t *Transcript) textWidth(f *frame, d diffLine, line int) int {
-	return f.column - t.extrasWidth(f, line) - gutterWidth(f.gtx, d)
+	ref := f.ref
+	if b := f.row.doc.Block(ref.Block); b.Kind == document.KindTable {
+		ref.Row = 0
+		line = f.row.lineOf(b, 0)
+	}
+	return f.column - t.extrasWidth(f, ref, line) - gutterWidth(f.gtx, d)
 }
 
 func proseBlock(b document.Block) bool {
@@ -491,7 +554,7 @@ func (r *row) lineOf(b document.Block, rowIndex int) int {
 	if len(r.sheet.diffLines) > 0 {
 		return sort.Search(len(r.sheet.diffLines), func(i int) bool { return r.sheet.diffLines[i].start > start }) - 1
 	}
-	if r.doc.Format() == document.FormatMarkdown {
+	if r.doc.Format() == document.FormatReplica {
 		return 0
 	}
 	return strings.Count(src[:min(start, len(src))], "\n")
@@ -611,8 +674,8 @@ func (r *row) action(ref document.RowRef, line int, scope *document.Scope) (rowA
 	return r.foldAction(ref, scope)
 }
 
-func (t *Transcript) extrasWidth(f *frame, line int) int {
-	if _, ok := f.row.action(f.ref, line, f.pane.scope); ok {
+func (t *Transcript) extrasWidth(f *frame, ref document.RowRef, line int) int {
+	if _, ok := f.row.action(ref, line, f.pane.scope); ok {
 		return chrome.Dp(f.gtx, theme.QuestionActionWidth)
 	}
 	return 0

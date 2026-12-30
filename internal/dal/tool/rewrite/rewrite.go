@@ -60,33 +60,6 @@ type args struct {
 	Glob    string `json:"glob"`
 }
 
-type wireArgs struct {
-	Lang    string  `json:"lang"`
-	Pattern string  `json:"pattern"`
-	Target  string  `json:"target"`
-	Replace *string `json:"replace"`
-	Path    string  `json:"path"`
-	Glob    string  `json:"glob"`
-}
-
-func parseArgs(raw jsontext.Value) (args, error) {
-	var w wireArgs
-	if err := json.Unmarshal(raw, &w, json.RejectUnknownMembers(true)); err != nil {
-		return args{}, fmt.Errorf("rewrite: invalid arguments: %w", err)
-	}
-	if w.Replace == nil {
-		return args{}, errors.New("rewrite: invalid arguments: replace is required")
-	}
-	return args{
-		Lang:    w.Lang,
-		Pattern: w.Pattern,
-		Target:  w.Target,
-		Replace: *w.Replace,
-		Path:    w.Path,
-		Glob:    w.Glob,
-	}, nil
-}
-
 type query struct {
 	lang  syntax.Language
 	query *syntax.Query
@@ -124,8 +97,24 @@ func (c *collection) add(item changed) {
 	c.retained = append(c.retained, item)
 }
 
+func decodeArgs(raw jsontext.Value) (args, error) {
+	type Fields = args
+	var input struct {
+		Fields
+		Replace *string `json:"replace"`
+	}
+	if err := json.Unmarshal(raw, &input, json.RejectUnknownMembers(true)); err != nil {
+		return args{}, fmt.Errorf("rewrite: invalid arguments: %w", err)
+	}
+	if input.Replace == nil {
+		return args{}, errors.New("rewrite: invalid arguments: replace is required and must be a string")
+	}
+	input.Fields.Replace = *input.Replace
+	return input.Fields, nil
+}
+
 func (e Editor) Plan(ctx context.Context, call tool.Call, env tool.Env) (tool.Plan, error) {
-	a, err := parseArgs(call.Args)
+	a, err := decodeArgs(call.Args)
 	if err != nil {
 		return tool.Plan{}, err
 	}

@@ -1,12 +1,14 @@
 package figure
 
 import (
+	"bytes"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
 
 	"github.com/gosuda/dalgona/internal/dalgona/gui/document"
+	"github.com/gosuda/marksani"
 )
 
 type markdownRun struct {
@@ -50,11 +52,7 @@ const (
 )
 
 func layoutMarkdown(source string, size int, faces *TextFaces) (*markdownLayout, error) {
-	identity, err := document.LocalDraft("figure", "", "d2-label")
-	if err != nil {
-		return nil, err
-	}
-	doc, err := document.New(document.Header{Identity: identity, Format: document.FormatMarkdown}, source)
+	doc, err := markdownDocument(source)
 	if err != nil {
 		return nil, err
 	}
@@ -66,12 +64,46 @@ func layoutMarkdown(source string, size int, faces *TextFaces) (*markdownLayout,
 		p.block(doc.Block(i))
 	}
 	p.layout.height = p.y
+	if p.layout.height == 0 {
+		p.layout.height = float64(size) * paragraphLeading
+	}
 	for i := range p.layout.rects {
 		if r := &p.layout.rects[i]; r.full {
 			r.width = math.Max(p.layout.width-r.x, 0)
 		}
 	}
 	return p.layout, nil
+}
+
+func markdownDocument(source string) (*document.Document, error) {
+	identity, err := document.LocalDraft("figure", "", "d2-label")
+	if err != nil {
+		return nil, err
+	}
+	rep := document.Replica{Generation: "d2-label", DialectRevision: marksani.DialectRevision}
+	sink := func(p marksani.Patch) error {
+		rep.Revision = p.Revision
+		rep.Through = p.Through
+		rep.Final = p.Final
+		rep.Sealed = append(rep.Sealed, p.Sealed...)
+		rep.Tail = p.Tail
+		return nil
+	}
+	stream := marksani.NewStream("d2-label", bytes.NewReader([]byte(source)), sink, marksani.Options{Images: true, D2: true, Mermaid: true})
+	err = stream.Feed([]byte(source))
+	if err != nil {
+		return nil, err
+	}
+	err = stream.Preview()
+	if err != nil {
+		return nil, err
+	}
+	err = stream.Finish()
+	if err != nil {
+		return nil, err
+	}
+	doc, _, err := document.NewReplica(document.Header{Identity: identity, Format: document.FormatReplica}, nil, rep)
+	return doc, err
 }
 
 func (p *markdownPen) em(k float64) float64 { return k * float64(p.base) }

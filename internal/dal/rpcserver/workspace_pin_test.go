@@ -59,6 +59,7 @@ func readPinnedText(t *testing.T, w *workspaceWindow, id string) string {
 }
 
 func TestWorkspacePinnedAfterOpenIgnoresSymlinkSwap(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		base := t.TempDir()
 		approved := filepath.Join(base, "approved")
@@ -82,6 +83,7 @@ func TestWorkspacePinnedAfterOpenIgnoresSymlinkSwap(t *testing.T) {
 }
 
 func TestWorkspacePinnedDuringPromptIgnoresSymlinkSwap(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		base := t.TempDir()
 		approved := filepath.Join(base, "approved")
@@ -156,6 +158,7 @@ func awaitOpened(t *testing.T, openedCh chan workspaceOpened, errCh chan error) 
 }
 
 func TestWorkspacePinnedExecFailsClosedAfterSwap(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		base := t.TempDir()
 		approved := filepath.Join(base, "approved")

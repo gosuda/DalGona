@@ -53,6 +53,7 @@ func historicalThread(t *testing.T, r *rig, first, second []byte) (string, *rpc.
 }
 
 func TestSpillRangeKeepsFirstTurnBytes(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	first := []byte("FIRST-01")
 	second := []byte("SECOND-2")
@@ -73,6 +74,7 @@ func TestSpillRangeKeepsFirstTurnBytes(t *testing.T) {
 }
 
 func TestSpillRangeRejectsChangedSpill(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	first := []byte("FIRST-01")
 	second := []byte("SECOND-2")
@@ -99,6 +101,7 @@ func TestSpillRangeRejectsChangedSpill(t *testing.T) {
 }
 
 func TestSpillRangeBlobDescriptorMismatchDrifts(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	data := []byte("blob-historical")
 	sha, err := r.cfg.Journal.PutBlob(data)

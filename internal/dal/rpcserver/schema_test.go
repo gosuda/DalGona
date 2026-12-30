@@ -31,6 +31,7 @@ func validateCodexSchema(t *testing.T, path string, input any) {
 }
 
 func TestCodexSchemasValidateUserInput(t *testing.T) {
+	t.Parallel()
 	params := rpc.ToolRequestUserInputParams{
 		ThreadID: "thread", TurnID: "turn", ItemID: "call", IsBlocking: true,
 		Questions: []rpc.ToolRequestUserInputQuestion{

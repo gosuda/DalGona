@@ -51,6 +51,7 @@ func TestTerminalReadAndCheckpointLimitsAreBounded(t *testing.T) {
 }
 
 func TestTerminalResizeAndWriteBoundsFailBeforeTheirEffects(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		h := newLeaseHarness(t, newScriptedTerminal())
 		w := h.writer()

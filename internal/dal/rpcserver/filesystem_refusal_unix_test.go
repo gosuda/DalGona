@@ -37,6 +37,7 @@ func refuseDirectoryWrite(t *testing.T, dir string, action func() message) {
 }
 
 func TestRefusedSettingsSaveKeepsDiskAndNextProviderEffort(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	requests := recordRequestsListing(t, r, `{"data":[{"id":"gpt-6.1-sol"}]}`)
 	r.cfg.Config.Model = "openai/gpt-6.1-sol"
@@ -67,6 +68,7 @@ func TestRefusedSettingsSaveKeepsDiskAndNextProviderEffort(t *testing.T) {
 }
 
 func TestRefusedThreadStartLeavesOnlyUsableOriginalJournal(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	id := startThread(t, r, c, nil)

@@ -15,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/cvt"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/charmbracelet/x/term"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 )
@@ -26,9 +27,10 @@ const (
 )
 
 type lockedNewline struct {
-	mu  *sync.Mutex
-	em  *cvt.Emulator
-	raw []byte
+	mu          *sync.Mutex
+	em          *cvt.Emulator
+	raw         []byte
+	mapNewlines bool
 }
 
 func (w *lockedNewline) Write(p []byte) (int, error) {
@@ -36,8 +38,8 @@ func (w *lockedNewline) Write(p []byte) (int, error) {
 	defer w.mu.Unlock()
 	w.raw = append(w.raw, p...)
 	text := p
-	if runtime.GOOS != "windows" {
-		text = bytes.ReplaceAll(p, []byte("\r\n"), []byte("\n"))
+	if w.mapNewlines {
+		text = bytes.ReplaceAll(text, []byte("\r\n"), []byte("\n"))
 		text = bytes.ReplaceAll(text, []byte("\n"), []byte("\r\n"))
 	}
 	if _, err := w.em.Write(text); err != nil {
@@ -117,7 +119,7 @@ func startEmulatedThrough(em *cvt.Emulator, input io.Reader, inject *injection, 
 	var mu sync.Mutex
 	width, height := em.Width(), em.Height()
 	var program *tea.Program
-	wire := &lockedNewline{mu: &mu, em: em}
+	wire := &lockedNewline{mu: &mu, em: em, mapNewlines: libraryMapsNewlines(input)}
 	output := newDockOutput(through(wire), input, func(msg dockWrittenMsg) { program.Send(msg) })
 	program = tea.NewProgram(
 		noInit{model: newModel(new(fakeCaller), Options{}, nil), inject: inject},
@@ -135,6 +137,14 @@ func startEmulatedThrough(em *cvt.Emulator, input io.Reader, inject *injection, 
 		_, _ = program.Run()
 	}()
 	return run
+}
+
+func libraryMapsNewlines(input io.Reader) bool {
+	terminal, isFile := input.(term.File)
+	if isFile && term.IsTerminal(terminal.Fd()) {
+		return false
+	}
+	return runtime.GOOS != "windows"
 }
 
 func startupModels() resultMsg {
@@ -239,7 +249,7 @@ func commandOutput(command, output string) notificationMsg {
 
 func commandOutputIn(turn, command, output string) notificationMsg {
 	id := "c-" + strings.ReplaceAll(command, " ", "-")
-	return newNotification("item/completed", []byte(fmt.Sprintf(`{"threadId":"t1","turnId":%q,"completedAtMs":4,"item":{"type":"commandExecution","id":%q,"command":%q,"commandActions":[],"cwd":"/work","status":"completed","aggregatedOutput":%q,"exitCode":0}}`, turn, id, command, output)))
+	return newNotification("item/completed", []byte(fmt.Sprintf(`{"threadId":"t1","turnId":%q,"completedAtMs":4,"item":{"type":"commandExecution","id":%q,"command":%q,"target":%q,"commandActions":[],"cwd":"/work","status":"completed","aggregatedOutput":%q,"exitCode":0}}`, turn, id, command, command, output)))
 }
 
 func numberedOutput(lines int) string {
@@ -282,6 +292,7 @@ func printBatchWithCommand(m *model) {
 	m.settleItem(fixtureItemKey("c-seq-20"), rpc.Item{
 		Type:    rpc.KindCommand,
 		Command: "seq 20",
+		Target:  "seq 20",
 		Status:  rpc.StatusCompleted,
 		Output:  numberedOutput(20),
 	}, nil)
@@ -668,12 +679,13 @@ func TestDockRejectsRowOneReportAsModifiedF3(t *testing.T) {
 	}
 }
 
-func agentMessageTurn(text string) []tea.Msg {
+func agentMessageTurn(t *testing.T, text string) []tea.Msg {
 	return []tea.Msg{
 		fuzzNote("thread/started", invThreadStarted),
 		fuzzNote("turn/started", invTurnStarted),
 		fuzzNote("item/started", fuzzAgentStarted),
 		fuzzDelta("item/agentMessage/delta", "a1", text),
+		docSnapshotNotification(t, "t1", "a1", text),
 		fuzzNote("item/completed", fuzzAgentDone),
 		fuzzNote("turn/completed", `{"threadId":"t1","turn":{"id":"turn-1","items":[],"status":"completed"}}`),
 	}
@@ -713,7 +725,7 @@ func TestTabbedCodeRowsKeepDockOutOfHistory(t *testing.T) {
 		run.send(commandDone("anchor-turn"))
 		bandAtBottom(t, run, em, 12, "startup before any input")
 		run.send(resultMsg{op: "new", value: &rpc.ThreadStartResponse{Thread: rpc.Thread{ID: "t1"}, Model: "local/test"}})
-		for _, msg := range agentMessageTurn(tabbedFence()) {
+		for _, msg := range agentMessageTurn(t, tabbedFence()) {
 			run.send(msg)
 		}
 		run.waitFor(t, "text after the block printed", func(history, screen string) bool {

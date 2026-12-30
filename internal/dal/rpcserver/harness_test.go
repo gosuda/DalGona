@@ -21,6 +21,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
 
@@ -66,7 +67,14 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	code := m.Run()
+	exitTests(m.Run())
+}
+
+func exitTests(code int) {
+	if err := checkScratchHomes(scratchHome); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
 	claudetest.Cleanup()
 	os.Exit(code)
 }
@@ -101,7 +109,44 @@ func prepareTestEnvironment() error {
 	if err := os.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0")); err != nil {
 		return fmt.Errorf("configure race detector for child processes: %w", err)
 	}
+	return prepareScratchHomes()
+}
+
+var scratchHome string
+
+func prepareScratchHomes() error {
+	root, err := os.MkdirTemp("", "rpcserver-home-")
+	if err != nil {
+		return fmt.Errorf("create scratch homes: %w", err)
+	}
+	scratchHome = root
+	for name, variable := range map[string]string{"dal": "DAL_HOME", "dalgona": "DALGONA_HOME"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0o500); err != nil {
+			return fmt.Errorf("create scratch home %s: %w", name, err)
+		}
+		if err := os.Setenv(variable, filepath.Join(root, name)); err != nil {
+			return fmt.Errorf("point %s at the scratch home: %w", variable, err)
+		}
+	}
 	return nil
+}
+
+func checkScratchHomes(root string) error {
+	var written []string
+	for _, home := range []string{"dal", "dalgona"} {
+		dir := filepath.Join(root, home)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return fmt.Errorf("read scratch home %s: %w", home, err)
+		}
+		for _, entry := range entries {
+			written = append(written, filepath.Join(dir, entry.Name()))
+		}
+	}
+	if len(written) > 0 {
+		return fmt.Errorf("tests wrote into the shared scratch homes: %s", strings.Join(written, ", "))
+	}
+	return os.RemoveAll(root)
 }
 
 var rigSlots = make(chan struct{}, 8)
@@ -219,15 +264,47 @@ func sseCompleted() string {
 	return sseEvent("response.completed", `{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":20,"output_tokens":7}}}`)
 }
 
-func quoted(s string) string { return strconv.Quote(s) }
+func quoted(s string) string {
+	out, err := jsontext.AppendQuote(nil, s)
+	if err != nil {
+		panic(err)
+	}
+	return string(out)
+}
 
 func sseText(parts ...string) string {
 	var b strings.Builder
 	for _, part := range parts {
-		b.WriteString(sseEvent("response.output_text.delta", `{"type":"response.output_text.delta","output_index":0,"delta":`+quoted(part)+`}`))
+		writeSSETextPart(&b, part)
 	}
 	b.WriteString(sseCompleted())
 	return b.String()
+}
+
+func writeSSETextPart(b *strings.Builder, part string) {
+	for {
+		chunk, rest := splitSSETextPart(part)
+		b.WriteString(sseEvent("response.output_text.delta", `{"type":"response.output_text.delta","output_index":0,"delta":`+quoted(chunk)+`}`))
+		if rest == "" {
+			return
+		}
+		part = rest
+	}
+}
+
+func splitSSETextPart(part string) (string, string) {
+	const maxChunkBytes = 256 << 10
+	if len(part) <= maxChunkBytes {
+		return part, ""
+	}
+	end := maxChunkBytes
+	for end > 0 && !utf8.RuneStart(part[end]) {
+		end--
+	}
+	if end == 0 {
+		end = maxChunkBytes
+	}
+	return part[:end], part[end:]
 }
 
 func sseCall(id, name, args string) string {

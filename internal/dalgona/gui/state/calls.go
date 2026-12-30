@@ -250,6 +250,9 @@ func snapshotNeedsHold(snap rpc.HistorySnapshot) bool {
 }
 
 func (m *machine) installSnapshotProjection(ep *endpointState, ts *threadState, snap rpc.HistorySnapshot, call openCall) {
+	if snap.ActiveTurnID != "" && (!ts.turns.seen || ts.turns.active != "") && ts.turns.active != snap.ActiveTurnID {
+		ts.turns = turnLedger{seen: true, active: snap.ActiveTurnID}
+	}
 	cut, _ := rpc.ParseDecimal(snap.CutOrdinal)
 	meta := m.meta[ts.key]
 	if !call.roleWritten {
@@ -284,6 +287,9 @@ func (m *machine) establish(ep *endpointState, ts *threadState, result resultMsg
 		return err
 	}
 	m.installSnapshotProjection(ep, ts, snap, call)
+	if !ep.seq.passed(cut) {
+		m.holdFollowUps(ts.key)
+	}
 	m.touch(ts)
 	m.stamp(ep, ts, result.at)
 	for _, e := range apply {
@@ -294,7 +300,7 @@ func (m *machine) establish(ep *endpointState, ts *threadState, result resultMsg
 	m.beginInitialHistoryPage(ep, ts)
 	m.loadDetails(ep, ts)
 	m.emit(timerEffect{after: leaseInterval, fire: leaseMsg{thread: ts.key, history: snap.HistoryID}})
-	m.progress(ep, ts)
+	m.progressRecorded(ep, ts)
 	return nil
 }
 
@@ -354,11 +360,19 @@ func (m *machine) settleInitialPageFollowUps(ep *endpointState, ts *threadState,
 		m.holdFollowUps(ts.key)
 		return
 	}
-	if ts.proj.activeTurn == "" && len(ts.proj.turns) > 0 && ts.proj.turns[len(ts.proj.turns)-1].meta.Status != "completed" {
+	if m.progressRecorded(ep, ts) {
+		return
+	}
+	if len(ts.proj.turns) == 0 {
+		return
+	}
+	if ts.proj.activeTurn == "" && ts.proj.turns[len(ts.proj.turns)-1].meta.Status != "completed" {
 		m.holdFollowUps(ts.key)
 		return
 	}
-	m.progress(ep, ts)
+	if ts.proj.activeTurn == "" {
+		m.progress(ep, ts)
+	}
 }
 
 func expired(err error) bool {
@@ -386,6 +400,7 @@ func (c leaseCall) resume(m *machine, r resultMsg) {
 func (m *machine) release(ep *endpointState, ts *threadState) {
 	delete(ep.threads, ts.key.Thread)
 	delete(ep.statuses, ts.key.Thread)
+	ep.releaseDocuments(ts.key.Thread)
 	delete(m.cache, ts.key)
 	m.releaseRequests(ep, ts)
 	if ep.live && ts.proj != nil && ts.proj.stream == ep.stream {

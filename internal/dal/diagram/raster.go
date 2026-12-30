@@ -14,6 +14,7 @@ import (
 	"github.com/d2lang/d2/d2themes/d2themescatalog"
 	mermaid "github.com/zkrebbekx/go-mermaid"
 
+	"github.com/gosuda/dalgona/internal/dal/diagramtheme"
 	"github.com/gosuda/dalgona/internal/dal/svgrender"
 )
 
@@ -28,73 +29,8 @@ const (
 	d2XHeight         = 0.486
 )
 
-type designPalette struct {
-	dark       bool
-	canvas     string
-	surface    string
-	tone       string
-	line       string
-	strong     string
-	text       string
-	dim        string
-	faint      string
-	accentText string
-}
-
-var designPalettes = map[string]designPalette{
-	PaletteNight: {
-		dark:       true,
-		canvas:     "#111113",
-		surface:    "#18191b",
-		tone:       "#212225",
-		line:       "#363a3f",
-		strong:     "#696e77",
-		text:       "#CECDC3",
-		dim:        "#9F9D96",
-		faint:      "#6F6E69",
-		accentText: "#DA702C",
-	},
-	PaletteSoftNight: {
-		dark:       true,
-		canvas:     "#212225",
-		surface:    "#272a2d",
-		tone:       "#2e3135",
-		line:       "#43484e",
-		strong:     "#777b84",
-		text:       "#CECDC3",
-		dim:        "#9F9D96",
-		faint:      "#6F6E69",
-		accentText: "#EC8B49",
-	},
-	PaletteDay: {
-		dark:       false,
-		canvas:     "#FFFCF0",
-		surface:    "#E6E4D9",
-		tone:       "#CECDC3",
-		line:       "#B7B5AC",
-		strong:     "#6F6E69",
-		text:       "#100F0F",
-		dim:        "#403E3C",
-		faint:      "#6F6E69",
-		accentText: "#71320D",
-	},
-	PaletteSoftDay: {
-		dark:       false,
-		canvas:     "#E6E4D9",
-		surface:    "#FFFCF0",
-		tone:       "#CECDC3",
-		line:       "#B7B5AC",
-		strong:     "#6F6E69",
-		text:       "#100F0F",
-		dim:        "#403E3C",
-		faint:      "#6F6E69",
-		accentText: "#71320D",
-	},
-}
-
-func resolveDesignPalette(req Request) (string, designPalette) {
-	name, _ := normalizePalette(req.Palette, req.Dark)
-	return name, designPalettes[name]
+func resolveDesignPalette(req Request) (string, diagramtheme.Palette) {
+	return diagramtheme.Resolve(req.Palette, req.Dark)
 }
 
 var bundledFaces = sync.OnceValues(loadBundledFaces)
@@ -152,20 +88,20 @@ func renderDiagramSVG(ctx context.Context, req Request, compiled *d2target.Diagr
 	return nil, 0, ErrUnsupported
 }
 
-func mermaidPalette(p designPalette) mermaid.Palette {
+func mermaidPalette(p diagramtheme.Palette) mermaid.Palette {
 	return mermaid.Palette{
-		Background: p.canvas,
-		NodeFill:   p.surface,
-		NodeStroke: p.strong,
-		Text:       p.text,
-		Edge:       p.accentText,
+		Background: p.Canvas,
+		NodeFill:   p.Surface,
+		NodeStroke: p.Strong,
+		Text:       p.Text,
+		Edge:       p.AccentText,
 	}
 }
 
-func renderD2SVG(compiled *d2target.Diagram, p designPalette) ([]byte, error) {
+func renderD2SVG(compiled *d2target.Diagram, p diagramtheme.Palette) ([]byte, error) {
 	pad := int64(16)
 	themeID := d2themescatalog.NeutralDefault.ID
-	if p.dark {
+	if p.Dark {
 		themeID = d2themescatalog.DarkFlagshipTerrastruct.ID
 	}
 	omit := true
@@ -178,26 +114,26 @@ func renderD2SVG(compiled *d2target.Diagram, p designPalette) ([]byte, error) {
 	})
 }
 
-func d2ThemeOverrides(p designPalette) *d2target.ThemeOverrides {
+func d2ThemeOverrides(p diagramtheme.Palette) *d2target.ThemeOverrides {
 	return &d2target.ThemeOverrides{
-		N1:  &p.text,
-		N2:  &p.dim,
-		N3:  &p.faint,
-		N4:  &p.strong,
-		N5:  &p.line,
-		N6:  &p.surface,
-		N7:  &p.canvas,
-		B1:  &p.strong,
-		B2:  &p.accentText,
-		B3:  &p.line,
-		B4:  &p.tone,
-		B5:  &p.surface,
-		B6:  &p.surface,
-		AA2: &p.accentText,
-		AA4: &p.tone,
-		AA5: &p.surface,
-		AB4: &p.tone,
-		AB5: &p.surface,
+		N1:  &p.Text,
+		N2:  &p.Dim,
+		N3:  &p.Faint,
+		N4:  &p.Strong,
+		N5:  &p.Line,
+		N6:  &p.Surface,
+		N7:  &p.Canvas,
+		B1:  &p.Strong,
+		B2:  &p.AccentText,
+		B3:  &p.Line,
+		B4:  &p.Tone,
+		B5:  &p.Surface,
+		B6:  &p.Surface,
+		AA2: &p.AccentText,
+		AA4: &p.Tone,
+		AA5: &p.Surface,
+		AB4: &p.Tone,
+		AB5: &p.Surface,
 	}
 }
 

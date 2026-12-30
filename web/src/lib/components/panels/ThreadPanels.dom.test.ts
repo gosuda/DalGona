@@ -11,11 +11,13 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import App from "#lib/components/App.svelte";
 import ResumePanel from "#lib/components/panels/ResumePanel.svelte";
 import ThreadPanels from "#lib/components/panels/ThreadPanels.svelte";
+import { RpcError } from "#lib/protocol.ts";
 import { type RpcPort, Session } from "#lib/session.svelte.ts";
 import type {
 	JsonValue,
 	RpcHandlers,
 	ThreadListResult,
+	ThreadSummary,
 	TreeTurn,
 } from "#lib/types.ts";
 
@@ -735,6 +737,507 @@ describe("thread command panels", () => {
 				.disabled,
 		).toBe(true);
 	});
+});
+
+describe("file undo panel openings", () => {
+	const restored = "The files already have their content from before the turn.";
+	const unmatched =
+		"A file is not as the last turn left it, or it cannot be read, so nothing can be restored.";
+	const drifted = "undo-files: refused because file drifted externally: a.go";
+	const stale = (): Error => new RpcError(-32012, "stale_revision");
+	const lost = (): Error => new Error("connection closed");
+	const restoredRefusal = (): Error =>
+		new RpcError(-32600, drifted, { restored: true });
+
+	function filesOf(path: string): JsonValue {
+		return { turnId: "turn-1", files: [{ path, restoredSha: "abc123" }] };
+	}
+
+	async function undoSession() {
+		const requests: PromiseWithResolvers<JsonValue>[] = [];
+		const { port } = recordingPort({
+			initialize: () => ({
+				userAgent: "dalgona/0.1.0",
+				codexHome: "/home/dev/.codex",
+				platformFamily: "linux",
+				platformOs: "linux",
+			}),
+		});
+		let connection: RpcHandlers | undefined;
+		const other = port.call.bind(port);
+		port.call = <T>(
+			method: string,
+			params: JsonValue,
+			parse: (value: unknown) => T,
+		): Promise<T> => {
+			if (method !== "dalgona/thread/undoFiles") {
+				return other(method, params, parse);
+			}
+			const reply = Promise.withResolvers<JsonValue>();
+			requests.push(reply);
+			return reply.promise.then(parse);
+		};
+		const session = new Session((_url, handlers) => {
+			connection = handlers;
+			return port;
+		});
+		session.start({
+			hash: "#token=abc",
+			host: "localhost:7437",
+			pathname: "/",
+			protocol: "http:",
+			search: "",
+		});
+		const settle = async (): Promise<void> => {
+			if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
+			else await new Promise((resolve) => setTimeout(resolve, 0));
+		};
+		await settle();
+		session.activeThreadId = "thread-1";
+		session.threads = [
+			summary("thread-1", "Fix parser"),
+			summary("thread-2", "Write docs"),
+		];
+		render(ThreadPanels, { props: { session } });
+		const request = (index: number): PromiseWithResolvers<JsonValue> => {
+			const found = requests[index];
+			if (found === undefined) throw new Error(`no undo request ${index}`);
+			return found;
+		};
+		return {
+			session,
+			requests,
+			drop: async (): Promise<void> => {
+				connection?.onStateChange("disconnected");
+				await settle();
+			},
+			reconnect: async (): Promise<void> => {
+				await vi.advanceTimersByTimeAsync(10_000);
+			},
+			answer: async (index: number, result: JsonValue): Promise<void> => {
+				request(index).resolve(result);
+				await settle();
+			},
+			refuse: async (index: number, failure: Error): Promise<void> => {
+				request(index).reject(failure);
+				await settle();
+			},
+		};
+	}
+
+	type Undo = Awaited<ReturnType<typeof undoSession>>;
+
+	function summary(id: string, title: string): ThreadSummary {
+		return {
+			id,
+			title,
+			preview: "",
+			status: "idle",
+			updatedAt: 1,
+			model: null,
+			cwd: "/work",
+		};
+	}
+
+	function undoNotices(session: Session): [string, string][] {
+		return session.notices
+			.filter((notice) => /^(Undo file edits|Restored)/.test(notice.text))
+			.map((notice) => [notice.tone, notice.text]);
+	}
+
+	function alerts(): string[] {
+		return within(screen.getByRole("dialog", { name: "Undo file edits" }))
+			.getAllByRole("alert")
+			.map((region) => region.textContent?.trim() ?? "")
+			.filter((text) => text !== "");
+	}
+
+	function button(name: string): HTMLElement {
+		return screen.getByRole("button", { name });
+	}
+
+	function noticeTexts(session: Session): string[] {
+		return session.notices.map((notice) => notice.text);
+	}
+
+	async function openPreview(): Promise<Undo> {
+		const undo = await undoSession();
+		undo.session.openPanel("undo-files");
+		await tick();
+		await undo.answer(0, filesOf("a.go"));
+		return undo;
+	}
+
+	async function pressRestore(): Promise<Undo> {
+		const undo = await openPreview();
+		await fireEvent.click(button("Restore files"));
+		return undo;
+	}
+
+	async function reopen(session: Session): Promise<void> {
+		await fireEvent.click(button("Close"));
+		session.openPanel("undo-files");
+		await tick();
+	}
+
+	function expectAlreadyRestored(): void {
+		expect(screen.getByText(restored)).toBeTruthy();
+		expect(screen.queryByText(/Undo applied/)).toBeNull();
+		expect(
+			screen.queryByRole("button", { name: /Restor|Retry|Refresh/ }),
+		).toBeNull();
+		expect(screen.queryByText(/may not have finished|refused/)).toBeNull();
+		expect(document.activeElement).toBe(button("Close"));
+	}
+
+	test("a failed first preview says what failed and can be retried by keyboard and mouse", async () => {
+		const { session, requests, answer, refuse } = await undoSession();
+		const user = userEvent.setup();
+		session.openPanel("undo-files");
+		await tick();
+		await refuse(0, new Error("disk offline"));
+		const failure = "Unable to preview file edits: disk offline";
+		expect(screen.getByText(failure)).toBeTruthy();
+
+		const retry = button("Retry preview");
+		retry.focus();
+		await user.keyboard("{Enter}");
+		expect(button("Retrying…")).toBe(retry);
+		await refuse(1, new Error("disk offline"));
+		expect(requests).toHaveLength(2);
+		expect(document.activeElement).toBe(retry);
+		expect(screen.getByText(failure)).toBeTruthy();
+
+		await user.click(retry);
+		await answer(2, filesOf("a.go"));
+		expect(screen.getByText("a.go")).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Retry preview" })).toBeNull();
+		expect(document.activeElement).toBe(button("Close"));
+	});
+
+	test("a restore that fails while connected is read again at once", async () => {
+		const { requests, answer, refuse } = await pressRestore();
+
+		await refuse(1, new RpcError(-32603, "internal error"));
+		expect(requests).toHaveLength(3);
+		await answer(2, filesOf("b.go"));
+
+		expect(screen.getByText("b.go")).toBeTruthy();
+		expect(alerts()).toEqual([
+			"The restore may not have finished: rpc error -32603: internal error.",
+		]);
+		expect(button("Restore files").getAttribute("aria-disabled")).toBeNull();
+		await fireEvent.click(button("Restore files"));
+		expect(alerts()).toEqual([]);
+	});
+
+	test("a lost reply waits for the connection and then reads the files once", async () => {
+		vi.useFakeTimers();
+		const { session, requests, answer, refuse, drop, reconnect } =
+			await pressRestore();
+		const unknown = "The restore may not have finished: connection closed.";
+		const waiting = "The files will be checked when the connection is back.";
+
+		await drop();
+		await refuse(1, lost());
+		expect(session.connection).toBe("disconnected");
+		expect(requests).toHaveLength(2);
+		expect(alerts()).toEqual([unknown]);
+		expect(screen.getByText(waiting)).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
+
+		await reconnect();
+		expect(session.connection).toBe("connected");
+		expect(requests).toHaveLength(3);
+		expect(screen.queryByText(waiting)).toBeNull();
+		await answer(2, filesOf("b.go"));
+		expect(screen.getByText("b.go")).toBeTruthy();
+		expect(alerts()).toEqual([unknown]);
+
+		await drop();
+		await reconnect();
+		expect(requests).toHaveLength(3);
+	});
+
+	test("a check that loses the connection again waits for it instead of failing", async () => {
+		vi.useFakeTimers();
+		const { requests, refuse, drop, reconnect } = await pressRestore();
+		await drop();
+		await refuse(1, lost());
+		await reconnect();
+
+		await drop();
+		await refuse(2, lost());
+		expect(alerts()).toEqual([
+			"The restore may not have finished: connection closed.",
+		]);
+		expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
+
+		await reconnect();
+		expect(requests).toHaveLength(4);
+		await refuse(3, restoredRefusal());
+		expectAlreadyRestored();
+		expect(alerts()).toEqual([]);
+	});
+
+	test("a check refused while connected shows both causes in one alert and can be retried", async () => {
+		const { refuse } = await pressRestore();
+		await refuse(1, new RpcError(-32603, "internal error"));
+
+		await refuse(2, new Error("disk offline"));
+
+		expect(alerts()).toEqual([
+			"The restore may not have finished: rpc error -32603: internal error. Unable to preview file edits: disk offline",
+		]);
+		expect(button("Retry preview")).toBeTruthy();
+	});
+
+	test("a restore refused because the files are already restored says so without claiming the undo", async () => {
+		const { refuse } = await pressRestore();
+		button("Restoring…").focus();
+
+		await refuse(1, restoredRefusal());
+
+		expectAlreadyRestored();
+	});
+
+	test("an opening over restored files says so instead of a failed preview", async () => {
+		const { session, refuse } = await undoSession();
+		session.openPanel("undo-files");
+		await tick();
+
+		await refuse(0, restoredRefusal());
+
+		expectAlreadyRestored();
+	});
+
+	test.each([
+		[
+			new RpcError(-32600, `${drifted}: permission denied`, {
+				restored: false,
+			}),
+			unmatched,
+		],
+		[
+			new RpcError(-32600, drifted),
+			"The server refused to restore the files, so nothing was changed.",
+		],
+	])(
+		"a refused restore says why in plain words: %o",
+		async (failure, plain) => {
+			const { requests, refuse } = await pressRestore();
+
+			await refuse(1, failure);
+
+			expect(alerts()).toEqual([`${plain} Details: ${failure.detail}`]);
+			expect(screen.queryByText(/changed after/)).toBeNull();
+			expect(screen.queryByText(restored)).toBeNull();
+			expect(requests).toHaveLength(2);
+		},
+	);
+
+	test.each([
+		[new RpcError(-32600, drifted, { restored: false }), unmatched],
+		[
+			new RpcError(-32600, drifted),
+			"The server refused to preview the file edits.",
+		],
+	])(
+		"a refused preview says why in plain words: %o",
+		async (failure, plain) => {
+			const { session, refuse } = await undoSession();
+			session.openPanel("undo-files");
+			await tick();
+
+			await refuse(0, failure);
+
+			expect(screen.getByText(`${plain} Details: ${drifted}`)).toBeTruthy();
+			expect(button("Retry preview")).toBeTruthy();
+		},
+	);
+
+	test.each(["before", "after"])(
+		"a stale refusal that lands %s the panel reopens stays with the earlier opening",
+		async (order) => {
+			const { session, requests, answer, refuse } = await pressRestore();
+			await fireEvent.click(button("Close"));
+			if (order === "before") await refuse(1, stale());
+			session.openPanel("undo-files");
+			await tick();
+			if (order === "after") await refuse(1, stale());
+
+			expect(requests).toHaveLength(3);
+			expect(
+				screen.queryByRole("button", { name: /Refresh|Retry/ }),
+			).toBeNull();
+			expect(screen.queryByText("This preview is out of date.")).toBeNull();
+			expect(noticeTexts(session)).toContain(
+				'Undo file edits in "Fix parser": This preview was out of date, so nothing was restored.',
+			);
+			expect(
+				screen.getByText("Checking files edited in the last turn…"),
+			).toBeTruthy();
+			await answer(2, filesOf("a.go"));
+			expect(screen.getByText("a.go")).toBeTruthy();
+		},
+	);
+
+	test.each<[string, (undo: Undo) => Promise<void>, string, string]>([
+		[
+			"lost reply",
+			(undo) => undo.refuse(1, lost()),
+			"warning",
+			'Undo file edits in "Fix parser": The restore may not have finished: connection closed. Open /undo-files in that thread to check.',
+		],
+		[
+			"stale refusal",
+			(undo) => undo.refuse(1, stale()),
+			"warning",
+			'Undo file edits in "Fix parser": This preview was out of date, so nothing was restored.',
+		],
+		[
+			"refusal",
+			(undo) => undo.refuse(1, new RpcError(-32600, drifted)),
+			"warning",
+			`Undo file edits in "Fix parser": The server refused to restore the files, so nothing was changed. Details: ${drifted}`,
+		],
+		[
+			"already restored refusal",
+			(undo) => undo.refuse(1, restoredRefusal()),
+			"info",
+			`Undo file edits in "Fix parser": ${restored}`,
+		],
+		[
+			"success",
+			(undo) => undo.answer(1, filesOf("a.go")),
+			"info",
+			'Restored 1 file in "Fix parser"',
+		],
+	])(
+		"a late %s names its thread after the panel closed or moved to another",
+		async (_name, land, tone, text) => {
+			for (const leave of ["close", "switch"]) {
+				const undo = await pressRestore();
+				if (leave === "close") await fireEvent.click(button("Close"));
+				else undo.session.activeThreadId = "thread-2";
+				await tick();
+
+				await land(undo);
+
+				expect(undoNotices(undo.session)).toEqual([[tone, text]]);
+				cleanup();
+			}
+		},
+	);
+
+	test("a restore that succeeds late leaves the new opening in place", async () => {
+		const { session, answer } = await pressRestore();
+		await reopen(session);
+		await answer(2, filesOf("a.go"));
+
+		await answer(1, filesOf("a.go"));
+
+		expect(noticeTexts(session)).toContain('Restored 1 file in "Fix parser"');
+		expect(session.panel).toBe("undo-files");
+		expect(screen.getByText("a.go")).toBeTruthy();
+	});
+
+	test("a panel reopened during a restore offers its own Restore files", async () => {
+		const { session, answer } = await pressRestore();
+		await reopen(session);
+
+		await answer(2, filesOf("a.go"));
+
+		expect(button("Restore files").getAttribute("aria-disabled")).toBeNull();
+	});
+
+	test("an earlier restore that lands during a newer one leaves the newer one busy", async () => {
+		const { session, requests, answer, refuse } = await pressRestore();
+		await reopen(session);
+		await answer(2, filesOf("a.go"));
+		await fireEvent.click(button("Restore files"));
+
+		await refuse(1, stale());
+		const busy = button("Restoring…");
+		await fireEvent.click(busy);
+
+		expect(busy.getAttribute("aria-disabled")).toBe("true");
+		expect(requests).toHaveLength(4);
+	});
+
+	test.each<[string, (undo: Undo) => Promise<void>, RegExp]>([
+		[
+			"success",
+			(undo) => undo.answer(1, filesOf("a.go")),
+			/^Restored 1 file in "Fix parser"$/,
+		],
+		["stale refusal", (undo) => undo.refuse(1, stale()), /out of date/],
+		[
+			"refusal",
+			(undo) => undo.refuse(1, new RpcError(-32600, drifted)),
+			/refused to restore/,
+		],
+		[
+			"applied refusal",
+			(undo) => undo.refuse(1, restoredRefusal()),
+			/already have their content/,
+		],
+		["lost reply", (undo) => undo.refuse(1, lost()), /may not have finished/],
+	])(
+		"a restore %s for another thread changes nothing in the panel",
+		async (_name, land, report) => {
+			const undo = await pressRestore();
+			undo.session.activeThreadId = "thread-2";
+			await tick();
+			expect(screen.queryByRole("button", { name: "Restoring…" })).toBeNull();
+			await undo.answer(2, filesOf("b.go"));
+			const close = button("Close");
+			close.focus();
+
+			await land(undo);
+
+			expect(undo.session.panel).toBe("undo-files");
+			expect(screen.getByText("b.go")).toBeTruthy();
+			expect(button("Restore files").getAttribute("aria-disabled")).toBeNull();
+			expect(
+				screen.queryByRole("button", { name: /Refresh|Retry/ }),
+			).toBeNull();
+			expect(screen.queryByText(restored)).toBeNull();
+			expect(screen.queryByText(/drifted|out of date|finished/)).toBeNull();
+			expect(document.activeElement).toBe(close);
+			expect(undo.requests).toHaveLength(3);
+			expect(noticeTexts(undo.session)).toContainEqual(
+				expect.stringMatching(report),
+			);
+		},
+	);
+
+	test.each<[string, (undo: Undo) => Promise<void>]>([
+		["success", (undo) => undo.answer(1, filesOf("a.go"))],
+		["applied refusal", (undo) => undo.refuse(1, restoredRefusal())],
+	])(
+		"a late retry %s for another thread neither labels nor focuses the open preview",
+		async (_name, land) => {
+			const undo = await undoSession();
+			const { session, refuse } = undo;
+			session.openPanel("undo-files");
+			await tick();
+			await refuse(0, new Error("disk offline"));
+			await fireEvent.click(button("Retry preview"));
+
+			session.activeThreadId = "thread-2";
+			await tick();
+			expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
+			await refuse(2, new Error("disk offline"));
+			const retry = button("Retry preview");
+			retry.focus();
+			await land(undo);
+
+			expect(screen.queryByText("a.go")).toBeNull();
+			expect(screen.queryByText(restored)).toBeNull();
+			expect(document.activeElement).toBe(retry);
+		},
+	);
 });
 
 test("searches conversation text after a pause and ignores cancelled results", async () => {

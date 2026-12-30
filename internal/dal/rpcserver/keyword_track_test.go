@@ -92,6 +92,7 @@ func TestTrackerEffortLiveAndReplayLifecycle(t *testing.T) {
 }
 
 func TestTrackerTakesItsKeywordSourceAtConstruction(t *testing.T) {
+	t.Parallel()
 	source := func(threadID, text string, kind agent.InputKind) []agent.KeywordMatch {
 		if threadID != "t1" || kind != agent.InputPrompt {
 			return nil

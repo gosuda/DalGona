@@ -4,16 +4,12 @@ import (
 	"strings"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
-	"github.com/gosuda/dalgona/internal/dal/textinput"
-	"github.com/gosuda/dalgona/internal/uilanguage"
 )
 
 func (m *model) commitTool(key string, item rpc.Item, children []string) {
-	summary := m.callRow(key, item, verbosityMedium)
+	summary := m.callRow(item, verbosityMedium)
 	var full []string
-	if isAskItem(item) {
-		delete(m.live.asks, key)
-	} else {
+	if !isAskItem(item) {
 		full = m.withAttachments(item, m.renderSettled(item, children, verbosityFull))
 	}
 	if m.commitSummary(key, summary, full) && !isAskItem(item) {
@@ -40,7 +36,7 @@ func (m *model) markToolEntry(key string) {
 	}
 }
 
-func (m *model) callRow(key string, item rpc.Item, level string) row {
+func (m *model) callRow(item rpc.Item, level string) row {
 	switch {
 	case item.Type == rpc.KindCommand:
 		return m.commandRow(item, level)
@@ -49,7 +45,7 @@ func (m *model) callRow(key string, item rpc.Item, level string) row {
 	case item.Type == rpc.KindMCP:
 		return m.mcpRow(item, level)
 	case isAskItem(item):
-		return m.askRow(key, item)
+		return m.askRow(item)
 	case item.Tool == evalTool:
 		return m.evalRow(item, level)
 	case item.Tool == subagentTool:
@@ -81,50 +77,86 @@ func (m *model) rowSuffix(r row, room int) string {
 	return meta
 }
 
-func (s *screenState) rowSubject(r row, room, offset int, cuts *linkCuts) string {
-	if r.diagnostic == "" {
+type targetKind uint8
+
+const (
+	keepStart targetKind = iota
+	keepName
+)
+
+const diagnosticCells = 8
+
+var nameTools = map[string]bool{
+	"read": true, "read_file": true, "write": true, "edit": true, "ls": true,
+	"list": true, "list_dir": true, "glob": true, "find": true, "web_fetch": true,
+}
+
+func kindOfTarget(item rpc.Item) targetKind {
+	if item.Target != "" && (item.Type == rpc.KindFileChange || item.Type == rpc.KindDynamic && nameTools[item.Tool]) {
+		return keepName
+	}
+	return keepStart
+}
+
+func splitTarget(kind targetKind, target string) (head, name string) {
+	if kind == keepStart {
+		return target, ""
+	}
+	start := max(0, strings.LastIndexAny(strings.TrimRight(target, `/\`), `/\`))
+	return target[:start], target[start:]
+}
+
+func (cuts *linkCuts) fitSubject(s *screenState, r row, room, offset int) string {
+	full := s.expand(r.subject)
+	prefix := full[:r.prefixLen]
+	head, name := splitTarget(r.keep, full[r.prefixLen:])
+	left := room - s.cells(prefix)
+	if name == "" || left < len("...") || s.cells(full) <= room {
 		return cuts.fit(s, r.subject, room, offset)
 	}
-	if r.subject == "" || room < 8 {
-		return cuts.fit(s, r.diagnostic, room, offset)
+	tail := "..." + name
+	head = prefix + s.truncate(head, left-s.cells(tail), "")
+	tail = s.fitSuffix(tail, room-s.cells(head))
+	if cuts != nil {
+		*cuts = append(*cuts, linkCut{at: offset + len(head), partial: true})
+	}
+	return head + tail
+}
+
+func (s *screenState) rowSubject(r row, room, offset int, cuts *linkCuts) (string, int) {
+	if r.diagnostic == "" {
+		return cuts.fitSubject(s, r, room, offset), room
+	}
+	if r.subject == "" || room < diagnosticCells {
+		return cuts.fit(s, r.diagnostic, room, offset), 0
 	}
 	separator := s.iconSet().separator
 	free := room - s.cells(separator)
-	target := min(s.cells(r.subject), max(free/2, free-s.cells(r.diagnostic)))
-	subject := cuts.fit(s, r.subject, target, offset)
-	diagnostic := cuts.fit(s, r.diagnostic, free-target, offset+len(subject)+len(separator))
-	return subject + separator + diagnostic
+	_, name := splitTarget(r.keep, r.subject[r.prefixLen:])
+	share := min(s.cells(r.subject), max(free/2, free-s.cells(r.diagnostic), min(s.cells(r.subject[:r.prefixLen]+"..."+name), free-diagnosticCells)))
+	subject := cuts.fitSubject(s, r, share, offset)
+	subject = s.pad(subject, share)
+	diagnostic := cuts.fit(s, r.diagnostic, free-share, offset+len(subject)+len(separator))
+	return subject + separator + diagnostic, share
 }
 
-func firstDiagnostic(lines []string) string {
-	for _, line := range lines {
-		if text := strings.TrimSpace(line); text != "" {
-			return text
-		}
-	}
-	return ""
-}
-
-func (r *row) output(lines []string, level string) {
+func (r *row) output(item rpc.Item, lines []string, level string) {
+	r.diagnostic = item.Diagnostic
 	if level == verbosityFull {
 		r.body, r.dimBody = lines, true
-	} else if state := uilanguage.Status(r.state); state == uilanguage.Failed || state == uilanguage.Declined {
-		r.diagnostic = firstDiagnostic(lines)
 	}
 }
 
 func (m *model) fileSummary(item rpc.Item) row {
-	r := row{label: "Change", state: item.Status, duration: durationText(item.DurationMs)}
+	r := row{label: "Change", state: item.Status, duration: durationText(item.DurationMs), diagnostic: item.Diagnostic, keep: kindOfTarget(item)}
 	if len(item.Changes) == 0 {
 		return m.proposedChange(item, r)
 	}
-	first := item.Changes[0]
-	r.label, r.subject = changeLabel(first.Kind), firstLine(textinput.ApprovalText(first.Path))
+	r.label, r.subject = changeLabel(item.Changes[0].Kind), targetText(item)
 	if len(item.Changes) > 1 {
 		r.label = "Changed"
-		r.subject = pluralText(len(item.Changes), "file") + m.iconSet().separator + r.subject
+		r.subject, r.prefixLen = m.countedSubject(len(item.Changes), r.subject)
 	}
-	r.output(itemBody(item), verbosityMedium)
 	for _, change := range item.Changes {
 		if change.DiffOmitted {
 			r.meta = "diff omitted"
@@ -138,17 +170,22 @@ func (m *model) fileSummary(item rpc.Item) row {
 }
 
 func (m *model) proposedChange(item rpc.Item, r row) row {
-	r.output(itemBody(item), verbosityMedium)
-	if item.Status != rpc.StatusDeclined {
+	r.subject = targetText(item)
+	if item.Status != rpc.StatusDeclined || r.subject == "" {
 		return r
 	}
-	targets := declinedEditTargets(item.Arguments)
-	if len(targets) == 0 {
-		return r
-	}
-	r.label, r.subject = "", firstLine(textinput.ApprovalText(targets[0]))
-	if len(targets) > 1 {
-		r.subject = pluralText(len(targets), "file") + m.iconSet().separator + r.subject
+	r.label = ""
+	if count := len(declinedEditTargets(item.Arguments)); count > 1 {
+		r.subject, r.prefixLen = m.countedSubject(count, r.subject)
 	}
 	return r
+}
+
+func (m *model) countedSubject(count int, target string) (string, int) {
+	files := pluralText(count, "file")
+	if target == "" {
+		return files, 0
+	}
+	prefix := files + m.iconSet().separator
+	return prefix + target, len(prefix)
 }

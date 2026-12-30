@@ -220,12 +220,26 @@ func assignRailPreview(turn *railTurn, r *row) {
 		return
 	}
 	raw := r.sheet.source
+	if raw == "" && r.doc != nil {
+		raw = railDocPreview(r)
+	}
 	if toolKind(r.entry.Kind) {
 		raw = entryHeaderTitle(r)
 	}
 	if text := strings.TrimSpace(raw); text != "" {
 		turn.preview = text
 	}
+}
+
+func railDocPreview(r *row) string {
+	var b strings.Builder
+	for i := 0; i < r.doc.Len() && b.Len() < turnRailPreviewRunes; i++ {
+		if b.Len() > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(r.doc.Block(i).Projection.Text)
+	}
+	return b.String()
 }
 
 func railPreviewText(raw string) string {

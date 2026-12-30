@@ -75,7 +75,7 @@ const waitingLabel = $derived(
 				</span>
 			{/if}
 		</h2>
-		<StateTag {state} {startedAtMs} {tick} {point} {retryRemainingMs} />
+		<StateTag {state} mark={state === "awaitingApproval" ? "?" : ""} {startedAtMs} {tick} {point} {retryRemainingMs} />
 		{#if showWaiting}
 			<button
 				type="button"
@@ -85,8 +85,8 @@ const waitingLabel = $derived(
 				onclick={() => onOpenWaiting()}
 			>
 				<span class="waiting-head">
-					<span class="waiting-mark" aria-hidden="true">?</span>
 					{#if state !== "awaitingApproval"}
+						<span class="waiting-mark" aria-hidden="true">?</span>
 						<span class="waiting-word">Waiting</span>
 					{/if}
 					{#if identity.reason !== null}

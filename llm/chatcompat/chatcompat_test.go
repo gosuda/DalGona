@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json/jsontext"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	json "encoding/json/v2"
@@ -138,6 +141,92 @@ func TestUsageFallback(t *testing.T) {
 	}
 }
 
+func TestNullUsageIsAbsentAndExplicitZeroWins(t *testing.T) {
+	t.Parallel()
+	const (
+		choiceCounts    = `data: {"choices":[{"index":0,"delta":{},"usage":{"prompt_tokens":5,"completion_tokens":2}}]}` + "\n\n"
+		topNull         = `data: {"choices":[{"index":0,"delta":{},"usage":{"prompt_tokens":5,"completion_tokens":2}}],"usage":null}` + "\n\n"
+		topNullFirst    = `data: {"usage":null,"choices":[{"index":0,"delta":{},"usage":{"prompt_tokens":5,"completion_tokens":2}}]}` + "\n\n"
+		bothNull        = `data: {"choices":[{"index":0,"delta":{},"usage":null}],"usage":null}` + "\n\n"
+		onlyTopNull     = `data: {"choices":[],"usage":null}` + "\n\n"
+		onlyChoiceNull  = `data: {"choices":[{"index":0,"delta":{},"usage":null}]}` + "\n\n"
+		topZero         = `data: {"choices":[{"index":0,"delta":{},"usage":{"prompt_tokens":9,"completion_tokens":4}}],"usage":{"prompt_tokens":0,"completion_tokens":0}}` + "\n\n"
+		choiceZero      = `data: {"choices":[{"index":0,"delta":{},"usage":{"prompt_tokens":0,"completion_tokens":0}}],"usage":null}` + "\n\n"
+		topCountsNullIn = `data: {"choices":[{"index":0,"delta":{},"usage":null}],"usage":{"prompt_tokens":5,"completion_tokens":2}}` + "\n\n"
+	)
+	counted := model.Usage{Input: 5, Output: 2}
+	for _, tc := range []struct {
+		name string
+		body string
+		want model.Usage
+	}{
+		{"top-level null uses choice counts", topNull + chatFinishFrame, counted},
+		{"top-level null before choices uses choice counts", topNullFirst + chatFinishFrame, counted},
+		{"choice null keeps top-level counts", topCountsNullIn + chatFinishFrame, counted},
+		{"top-level counts survive null at both levels", chatUsageFrame + bothNull + chatFinishFrame, counted},
+		{"choice counts survive null at both levels", choiceCounts + bothNull + chatFinishFrame, counted},
+		{"counts survive top-level null", chatUsageFrame + onlyTopNull + chatFinishFrame, counted},
+		{"counts survive choice null", chatUsageFrame + onlyChoiceNull + chatFinishFrame, counted},
+		{"counts survive null after finish", chatFinishFrame + chatUsageFrame + bothNull, counted},
+		{"top-level zeros beat choice counts", chatUsageFrame + topZero + chatFinishFrame, model.Usage{}},
+		{"choice zeros replace earlier counts", chatUsageFrame + choiceZero + chatFinishFrame, model.Usage{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := finiteChatTerminator(t, tc.body+chatDoneFrame)
+			if got.failure != nil || got.done != 1 || got.usageAtDone != tc.want {
+				t.Fatalf("got %+v; want one completion with usage %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNullUsageCountKeepsTheEarlierValue(t *testing.T) {
+	t.Parallel()
+	const earlier = `data: {"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":4,"cache_write_tokens":1}}}` + "\n\n"
+	for _, tc := range []struct {
+		name  string
+		event string
+		want  model.Usage
+	}{
+		{"null prompt", `{"choices":[],"usage":{"prompt_tokens":null,"completion_tokens":9}}`, model.Usage{Input: 15, Output: 9, CacheRead: 4, CacheWrite: 1}},
+		{"null completion", `{"choices":[],"usage":{"prompt_tokens":30,"completion_tokens":null}}`, model.Usage{Input: 25, Output: 7, CacheRead: 4, CacheWrite: 1}},
+		{"null choice count", `{"choices":[{"index":0,"delta":{},"usage":{"prompt_tokens":null,"completion_tokens":9}}]}`, model.Usage{Input: 15, Output: 9, CacheRead: 4, CacheWrite: 1}},
+		{"missing counts", `{"choices":[],"usage":{"completion_tokens":9}}`, model.Usage{Input: 15, Output: 9, CacheRead: 4, CacheWrite: 1}},
+		{"null nested cache counts", `{"choices":[],"usage":{"prompt_tokens":30,"prompt_tokens_details":{"cached_tokens":null,"cache_write_tokens":null}}}`, model.Usage{Input: 25, Output: 7, CacheRead: 4, CacheWrite: 1}},
+		{"null flat cache counts", `{"choices":[],"usage":{"prompt_cache_hit_tokens":null,"cached_tokens":null}}`, model.Usage{Input: 15, Output: 7, CacheRead: 4, CacheWrite: 1}},
+		{"null details count yields to the next source", `{"choices":[],"usage":{"prompt_cache_hit_tokens":6,"prompt_tokens_details":{"cached_tokens":null}}}`, model.Usage{Input: 13, Output: 7, CacheRead: 6, CacheWrite: 1}},
+		{"null reasoning count", `{"choices":[],"usage":{"completion_tokens":9,"completion_tokens_details":{"reasoning_tokens":null}}}`, model.Usage{Input: 15, Output: 9, CacheRead: 4, CacheWrite: 1}},
+		{"explicit zeros", `{"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":0,"prompt_tokens_details":{"cached_tokens":0,"cache_write_tokens":0}}}`, model.Usage{Input: 20}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := finiteChatTerminator(t, earlier+"data: "+tc.event+"\n\n"+chatFinishFrame+chatDoneFrame)
+			if got.failure != nil || got.done != 1 || got.usageAtDone != tc.want {
+				t.Fatalf("got %+v; want one completion with usage %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestMalformedUsageFailsTheStream(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{`7`, `"5"`, `true`, `[]`, `{"prompt_tokens":"5"}`, `{"completion_tokens":true}`, `{"cached_tokens":{}}`, `{"prompt_cache_hit_tokens":false}`, `{"prompt_tokens_details":{"cached_tokens":"4"}}`, `{"prompt_tokens_details":{"cache_write_tokens":[]}}`} {
+		for _, tc := range []struct{ name, event string }{
+			{"top level", `{"choices":[],"usage":` + value + `}`},
+			{"choice", `{"choices":[{"index":0,"delta":{},"usage":` + value + `}]}`},
+		} {
+			t.Run(tc.name+" "+value, func(t *testing.T) {
+				t.Parallel()
+				got := finiteChatTerminator(t, chatTextFrame+chatUsageFrame+"data: "+tc.event+"\n\n"+chatFinishFrame+chatDoneFrame)
+				if got.failure == nil || string(got.failure.Body) != tc.event || got.done != 0 {
+					t.Fatalf("got %+v; want a failure retaining %s", got, tc.event)
+				}
+			})
+		}
+	}
+}
+
 func TestUsageCachePrecedence(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -232,6 +321,277 @@ func TestModels(t *testing.T) {
 	}
 }
 
+const (
+	chatTextFrame    = `data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}` + "\n\n"
+	chatFinishFrame  = `data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}` + "\n\n"
+	chatUsageFrame   = `data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":2}}` + "\n\n"
+	chatDoneFrame    = "data: [DONE]\n\n"
+	chatFinishedBody = chatTextFrame + chatFinishFrame + chatUsageFrame
+)
+
+func TestChatTerminatorReleasesBodyBeforeEOF(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	defer close(release)
+	canceled := make(chan struct{})
+	var requests, retries atomic.Int32
+	server := newStreamServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) != 1 {
+			http.Error(w, "unexpected retry", http.StatusBadRequest)
+			return
+		}
+		if err := flushChatTerminator(w, r); err != nil {
+			t.Errorf("serving stream: %v", err)
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			close(canceled)
+			<-release
+		case <-release:
+		}
+	})
+	retry := fastRetry()
+	retry.OnRetry = func(int, model.Verdict, int, time.Duration) { retries.Add(1) }
+	provider := New(Config{BaseURL: server.URL, APIKey: testKey, Retry: retry})
+	got := drainChatTerminator(t, provider)
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("stream closed but the server did not observe request cancellation")
+	}
+	if requests.Load() != 1 || retries.Load() != 0 {
+		t.Fatalf("requests = %d, retries = %d; want one request without retry", requests.Load(), retries.Load())
+	}
+	requireChatCompletion(t, got)
+}
+
+func flushChatTerminator(w http.ResponseWriter, r *http.Request) error {
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	if _, err := io.WriteString(w, chatFinishedBody+chatDoneFrame); err != nil {
+		return err
+	}
+	return http.NewResponseController(w).Flush()
+}
+
+func TestChatTerminatorRejectsInvalidStreams(t *testing.T) {
+	t.Parallel()
+	const unfinished = `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"read","arguments":"{"}}]}}]}` + "\n\n"
+	const malformed = `data: {"choices":7}` + "\n\n"
+	for _, tc := range []struct{ name, tail string }{
+		{"missing finish reason", chatDoneFrame},
+		{"unfinished tool", unfinished + chatDoneFrame},
+		{"unfinished tool after finish", chatFinishFrame + unfinished + chatDoneFrame},
+		{"invalid event after finish", chatFinishFrame + malformed + chatDoneFrame},
+		{"incomplete EOF", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := finiteChatTerminator(t, chatTextFrame+tc.tail)
+			if got.text != "ok" || got.failure == nil || got.failure.Err == nil || got.done != 0 || len(got.calls) != 0 {
+				t.Fatalf("got %+v; want partial text and an error without completion or tool calls", got)
+			}
+		})
+	}
+}
+
+func TestChatTerminatorIgnoresTrailingDataAndAcceptsFinishedEOF(t *testing.T) {
+	t.Parallel()
+	const tool = `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}` + "\n\n"
+	for _, tc := range []struct{ name, tail string }{
+		{"finished EOF", ""},
+		{"text after terminator", chatDoneFrame + chatTextFrame},
+		{"tool after terminator", chatDoneFrame + tool},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireChatCompletion(t, finiteChatTerminator(t, chatFinishedBody+tc.tail))
+		})
+	}
+}
+
+func TestChatTerminatorPreservesOrdinaryEOFFinishReasons(t *testing.T) {
+	t.Parallel()
+	const tool = `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-7","function":{"name":"read","arguments":{"path":"a", "limit":2}}}]}}]}` + "\n\n"
+	calls := []model.ToolCall{{ID: "call-7", Name: "read", Args: jsontext.Value(`{"path":"a", "limit":2}`)}}
+	for _, tc := range []struct {
+		reason string
+		frame  string
+		want   streamSummary
+	}{
+		{"stop", tool, streamSummary{calls: calls, stop: "stop"}},
+		{"end", tool, streamSummary{calls: calls, stop: "stop"}},
+		{"length", tool, streamSummary{calls: calls, stop: "length"}},
+		{"tool_calls", chatTextFrame, streamSummary{text: "ok", stop: "toolUse"}},
+		{"function_call", chatTextFrame, streamSummary{text: "ok", stop: "toolUse"}},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			finish := `data: {"choices":[{"index":0,"delta":{},"finish_reason":"` + tc.reason + `"}]}` + "\n\n"
+			got := finiteChatTerminator(t, tc.frame+finish)
+			requireOrdinaryEOF(t, got, tc.want)
+		})
+	}
+}
+
+func TestChatTerminatorRepeatedFinishReason(t *testing.T) {
+	t.Parallel()
+	frame := func(delta, reason string) string {
+		return `data: {"choices":[{"index":0,"delta":` + delta + `,"finish_reason":"` + reason + `"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}` + "\n\n"
+	}
+	const call = `"tool_calls":[{"index":0,"id":"c","function":{"name":"read","arguments":"{}"}}]`
+	finish := frame(`{"content":"ok",`+call+`}`, "tool_calls")
+	repeated := frame(`{"content":""}`, "tool_calls")
+	want := streamSummary{
+		text:  "ok",
+		calls: []model.ToolCall{{ID: "c", Name: "read", Args: jsontext.Value(`{}`)}},
+		usage: model.Usage{Input: 5, Output: 2},
+		stop:  "toolUse",
+	}
+	for _, tc := range []struct{ name, tail string }{
+		{"repeated before terminator", repeated + chatDoneFrame},
+		{"repeated twice", repeated + repeated + chatDoneFrame},
+		{"repeated before EOF", repeated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requireOrdinaryEOF(t, finiteChatTerminator(t, finish+tc.tail), want)
+		})
+	}
+	for _, tc := range []struct{ name, tail string }{
+		{"changed reason", frame(`{"content":""}`, "stop")},
+		{"provider failure reason", frame(`{"content":""}`, "content_filter")},
+		{"added content", frame(`{"content":"more"}`, "tool_calls")},
+		{"added reasoning", frame(`{"reasoning":"more"}`, "tool_calls")},
+		{"added tool call", frame(`{`+call+`}`, "tool_calls")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := finiteChatTerminator(t, finish+tc.tail+chatDoneFrame)
+			if got.failure == nil || got.done != 0 || got.text != "ok" {
+				t.Fatalf("got %+v; want one attempt that fails without completion", got)
+			}
+		})
+	}
+}
+
+func TestChatTerminatorSettlesCompletedCalls(t *testing.T) {
+	t.Parallel()
+	const completed = `data: {"choices":[{"index":0,"delta":{"content":"ok","tool_calls":[{"index":0,"id":"a","function":{"name":"read","arguments":"{}"}},{"index":1,"id":"b","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}` + "\n\n"
+	const unfinished = `data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":2,"id":"c","function":{"name":"read","arguments":"{"}}]}}]}` + "\n\n"
+	t.Run("accepted", func(t *testing.T) {
+		got := finiteChatTerminator(t, completed+chatDoneFrame)
+		requireOrdinaryEOF(t, got, streamSummary{
+			text: "ok",
+			calls: []model.ToolCall{
+				{ID: "a", Name: "read", Args: jsontext.Value(`{}`)},
+				{ID: "b", Name: "read", Args: jsontext.Value(`{}`)},
+			},
+			stop: "toolUse",
+		})
+		if got.callsAtDone != 2 {
+			t.Fatalf("calls before Done = %d, want 2", got.callsAtDone)
+		}
+	})
+	t.Run("rejected", func(t *testing.T) {
+		got := finiteChatTerminator(t, completed+unfinished+chatDoneFrame)
+		if got.failure == nil || got.done != 0 || got.text != "ok" {
+			t.Fatalf("got %+v; want one attempt that fails without completion", got)
+		}
+	})
+}
+
+func requireOrdinaryEOF(t *testing.T, got chatTermination, want streamSummary) {
+	t.Helper()
+	if got.failure != nil {
+		t.Fatalf("ordinary EOF failure = %+v, want no failure", got.failure)
+	}
+	if got.done != 1 {
+		t.Fatalf("ordinary EOF done = %d, want 1", got.done)
+	}
+	if got.stop != want.stop {
+		t.Fatalf("ordinary EOF stop = %q, want %q", got.stop, want.stop)
+	}
+	if got.text != want.text {
+		t.Fatalf("ordinary EOF text = %q, want %q", got.text, want.text)
+	}
+	if got.reasoning != want.reasoning {
+		t.Fatalf("ordinary EOF reasoning = %q, want %q", got.reasoning, want.reasoning)
+	}
+	if got.usage != want.usage || got.usageAtDone != want.usage {
+		t.Fatalf("ordinary EOF usage = %+v (at Done %+v), want %+v", got.usage, got.usageAtDone, want.usage)
+	}
+	if !reflect.DeepEqual(got.calls, want.calls) {
+		t.Fatalf("ordinary EOF calls = %+v, want %+v", got.calls, want.calls)
+	}
+}
+
+func finiteChatTerminator(t *testing.T, body string) chatTermination {
+	t.Helper()
+	provider := New(Config{
+		BaseURL: "https://chat.invalid", APIKey: testKey,
+		Client: &http.Client{Transport: toolFragmentResponse(body), Timeout: 5 * time.Second},
+		Retry:  fastRetry(),
+	})
+	return drainChatTerminator(t, provider)
+}
+
+type chatTermination struct {
+	streamSummary
+	done        int
+	usageAtDone model.Usage
+	callsAtDone int
+}
+
+func drainChatTerminator(t *testing.T, provider *Provider) chatTermination {
+	t.Helper()
+	stream, err := provider.Stream(t.Context(), stubRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got chatTermination
+	events := stream.Events()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case <-deadline:
+			t.Fatalf("stream did not close; events so far: %+v", got)
+		case event, ok := <-events:
+			if !ok {
+				return got
+			}
+			got.record(event)
+		}
+	}
+}
+
+func (got *chatTermination) record(event any) {
+	switch value := event.(type) {
+	case model.TextDelta:
+		got.text += value.Text
+	case model.ToolCall:
+		got.calls = append(got.calls, value)
+	case model.Usage:
+		got.usage = value
+	case model.Done:
+		got.done++
+		got.stop = value.StopReason
+		got.usageAtDone = got.usage
+		got.callsAtDone = len(got.calls)
+	case model.Error:
+		got.failure = &value
+	}
+}
+
+func requireChatCompletion(t *testing.T, got chatTermination) {
+	t.Helper()
+	if got.text != "ok" || got.failure != nil || len(got.calls) != 0 || got.done != 1 || got.stop != "stop" {
+		t.Fatalf("got %+v; want only text ok and one successful stop", got)
+	}
+	want := model.Usage{Input: 5, Output: 2}
+	if got.usageAtDone != want || got.usage != want {
+		t.Fatalf("usage at Done = %+v, final usage = %+v; want %+v", got.usageAtDone, got.usage, want)
+	}
+}
+
 func TestMalformedEventRetainsBody(t *testing.T) {
 	t.Parallel()
 	server := newStreamServer(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -261,6 +621,218 @@ func TestInvalidToolArgumentsFailTheStream(t *testing.T) {
 	}
 }
 
+func TestStreamedToolIdentityRejectsInvalidBatch(t *testing.T) {
+	t.Parallel()
+	const start = `{"index":0,"id":"a","function":{"name":"read"}}`
+	const valid = `{"index":0,"id":"a","function":{"name":"read","arguments":"{}"}}`
+	const orphan = `{"index":1,"function":{"arguments":"{\"path\":\"lost\"}"}}`
+	for name, fragments := range map[string][]string{
+		"reassigned ID": {
+			start, `{"index":0,"id":"b","function":{"name":"read","arguments":"{}"}}`,
+		},
+		"reassigned name": {
+			start, `{"index":0,"id":"a","function":{"name":"search","arguments":"{}"}}`,
+		},
+		"ID on two indices": {
+			valid, `{"index":1,"id":"a","function":{"name":"read","arguments":"{}"}}`,
+		},
+		"orphan arguments":           {orphan},
+		"orphan after resolved call": {valid, orphan},
+		"conflicting names in one fragment": {
+			`{"index":0,"id":"a","function":{"name":"read","arguments":"{}"},"custom":{"name":"search"}}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			summary := collectToolFragments(t, fragments...)
+			if summary.failure == nil || summary.failure.Err == nil || !bytes.Contains(summary.failure.Body, []byte(fragments[len(fragments)-1])) {
+				t.Errorf("want decode error on the invalid fragment, got %+v", summary.failure)
+			}
+			if len(summary.calls) != 0 || summary.stop != "" {
+				t.Errorf("invalid batch emitted calls = %+v, stop = %q", summary.calls, summary.stop)
+			}
+		})
+	}
+}
+
+func TestStreamedToolIdentityPreservesInterleavedCalls(t *testing.T) {
+	t.Parallel()
+	summary := collectToolFragments(t,
+		`{"index":3,"function":{"arguments":"{\"path\":"}}`,
+		`{"index":0,"id":"b","function":{"name":"search","arguments":"{\"query\":"}}`,
+		`{"index":3,"id":"a","function":{"name":"read","arguments":" \"a\""}}`,
+		`{"index":0,"function":{"arguments":"\"needle\""}}`,
+		`{"index":3,"function":{"arguments":"}"}}`,
+		`{"index":0,"id":"b","function":{"name":"search","arguments":"}"}}`,
+	)
+	if summary.failure != nil || summary.stop != "toolUse" || len(summary.calls) != 2 {
+		t.Fatalf("calls = %+v, stop = %q, error = %+v", summary.calls, summary.stop, summary.failure)
+	}
+	for i, want := range []struct{ id, name, args string }{
+		{"a", "read", `{"path": "a"}`},
+		{"b", "search", `{"query":"needle"}`},
+	} {
+		got := summary.calls[i]
+		if got.ID != want.id || got.Name != want.name || string(got.Args) != want.args || got.Freeform {
+			t.Errorf("call %d = %+v, want %+v", i, got, want)
+		}
+	}
+}
+
+func TestStreamedToolIdentityPreservesCustomInput(t *testing.T) {
+	t.Parallel()
+	summary := collectToolFragments(t,
+		`{"index":0,"id":"p","custom":{"name":"apply_patch","input":"first\n"}}`,
+		`{"index":0,"custom":{"input":" second"}}`,
+	)
+	if summary.failure != nil || summary.stop != "toolUse" || len(summary.calls) != 1 {
+		t.Fatalf("calls = %+v, stop = %q, error = %+v", summary.calls, summary.stop, summary.failure)
+	}
+	if call := summary.calls[0]; call.ID != "p" || call.Name != "apply_patch" || !call.Freeform || string(call.Args) != "first\n second" {
+		t.Fatalf("custom call = %+v", call)
+	}
+}
+
+type toolFragmentResponse string
+
+func (body toolFragmentResponse) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(string(body))),
+	}, nil
+}
+
+func collectToolFragments(t *testing.T, fragments ...string) streamSummary {
+	t.Helper()
+	const prefix = `data: {"choices":[{"index":0,"delta":{"tool_calls":[`
+	const separator = "]}}]}\n\n" + prefix
+	const finish = `]},"finish_reason":"tool_calls"}]}` + "\n\ndata: [DONE]\n\n"
+	body := prefix + strings.Join(fragments, separator) + finish
+	provider := New(Config{
+		BaseURL: "https://chat.invalid", APIKey: testKey,
+		Client: &http.Client{Transport: toolFragmentResponse(body), Timeout: 5 * time.Second},
+		Retry: model.RetryOptions{Sleep: func(context.Context, time.Duration) error {
+			return errors.New("unexpected tool stream retry")
+		}},
+	})
+	return collectStream(t, provider, stubRequest())
+}
+
+type streamTimeoutTransport struct {
+	attempts atomic.Int32
+	partial  io.Reader
+	cancel   context.CancelFunc
+}
+
+func (tr *streamTimeoutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	var body io.Reader
+	if tr.attempts.Add(1) == 1 {
+		timeout := fmt.Errorf("upstream read: %w", context.DeadlineExceeded)
+		if tr.cancel != nil {
+			tr.cancel()
+		}
+		if tr.partial == nil {
+			return nil, timeout
+		}
+		body = io.MultiReader(tr.partial, iotest.ErrReader(timeout))
+	} else {
+		body = io.MultiReader(transportDelta("recovered"), bytes.NewReader(successFixture()))
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"text/event-stream"}},
+		Body:       io.NopCloser(body),
+	}, nil
+}
+
+func transportDelta(text string) io.Reader {
+	return strings.NewReader("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"" + text + "\"}}]}\n\n")
+}
+
+func TestStreamTransportTimeoutRetriesOnlyBeforeContent(t *testing.T) {
+	t.Parallel()
+	t.Run("before content", testTimeoutRecoversBeforeContent)
+	t.Run("after content", testTimeoutDoesNotReplayContent)
+	t.Run("caller canceled", testCallerCancellationStopsRetries)
+}
+
+func testTimeoutRecoversBeforeContent(t *testing.T) {
+	text, done, failure := runStreamTimeout(t.Context(), t, &streamTimeoutTransport{}, 2)
+	if text != "recovered" || done != 1 || failure != nil {
+		t.Fatalf("text = %q, completions = %d, failure = %+v; want recovered once without error", text, done, failure)
+	}
+}
+
+func testTimeoutDoesNotReplayContent(t *testing.T) {
+	text, done, failure := runStreamTimeout(t.Context(), t, &streamTimeoutTransport{partial: transportDelta("partial")}, 1)
+	if text != "partial" || done != 0 || failure == nil || !errors.Is(failure.Err, context.DeadlineExceeded) {
+		t.Fatalf("text = %q, completions = %d, failure = %+v; want partial text then deadline", text, done, failure)
+	}
+}
+
+func testCallerCancellationStopsRetries(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	text, done, failure := runStreamTimeout(ctx, t, &streamTimeoutTransport{cancel: cancel}, 1)
+	if text != "" || done != 0 || (failure != nil && !errors.Is(failure.Err, context.Canceled)) {
+		t.Fatalf("canceled stream produced text = %q, completions = %d, failure = %+v", text, done, failure)
+	}
+}
+
+func runStreamTimeout(ctx context.Context, t *testing.T, tr *streamTimeoutTransport, wantAttempts int) (string, int, *model.Error) {
+	t.Helper()
+	retry := fastRetry()
+	var retries int
+	retry.OnRetry = func(_ int, verdict model.Verdict, status int, _ time.Duration) {
+		retries++
+		if verdict != model.Retry || status != 0 {
+			t.Errorf("retry verdict = %v, status = %d; want transport retry without HTTP response", verdict, status)
+		}
+	}
+	provider := New(Config{
+		BaseURL: "https://chat.invalid", APIKey: testKey,
+		Client: &http.Client{Transport: tr}, Retry: retry,
+	})
+	text, done, failure := collectTimeoutStream(ctx, t, provider)
+	if attempts := int(tr.attempts.Load()); attempts != wantAttempts || retries != wantAttempts-1 {
+		t.Errorf("attempts = %d, retries = %d; want %d, %d", attempts, retries, wantAttempts, wantAttempts-1)
+	}
+	return text, done, failure
+}
+
+func collectTimeoutStream(ctx context.Context, t *testing.T, provider *Provider) (string, int, *model.Error) {
+	t.Helper()
+	stream, err := provider.Stream(ctx, model.Request{Model: "test-model"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text string
+	var done int
+	var failure *model.Error
+	deadline := time.After(2 * time.Second)
+	events := stream.Events()
+	for {
+		select {
+		case <-deadline:
+			t.Fatal("stream did not close")
+		case event, ok := <-events:
+			if !ok {
+				return text, done, failure
+			}
+			switch value := event.(type) {
+			case model.TextDelta:
+				text += value.Text
+			case model.Done:
+				done++
+			case model.Error:
+				failure = &value
+			}
+		}
+	}
+}
+
 type retryScenario struct {
 	name         string
 	handler      http.HandlerFunc
@@ -283,6 +855,36 @@ func TestRetryContract(t *testing.T) {
 			t.Parallel()
 			runRetryScenario(t, scenario)
 		})
+	}
+}
+
+func TestRetryDropsFailedAttemptUsage(t *testing.T) {
+	t.Parallel()
+	var requests atomic.Int32
+	retry := fastRetry()
+	var retries atomic.Int32
+	retry.OnRetry = func(int, model.Verdict, int, time.Duration) { retries.Add(1) }
+	server := newStreamServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		if requests.Add(1) == 1 {
+			_, _ = w.Write([]byte(`data: {"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":7,"prompt_tokens_details":{"cached_tokens":4,"cache_write_tokens":1}}}
+
+` +
+				`{"error":{"code":503,"message":"overloaded"}}
+`))
+			return
+		}
+		_, _ = w.Write([]byte(`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"completion_tokens":2}}
+
+data: [DONE]
+
+`))
+	})
+	provider := New(Config{BaseURL: server.URL, APIKey: testKey, Retry: retry})
+	summary := collectStream(t, provider, model.Request{Model: "test-model"})
+	want := model.Usage{Output: 2}
+	if requests.Load() != 2 || retries.Load() != 1 || summary.failure != nil || summary.stop != "stop" || summary.usage != want {
+		t.Fatalf("requests = %d, retries = %d, summary = %+v; want one retry and usage %+v", requests.Load(), retries.Load(), summary, want)
 	}
 }
 

@@ -2,6 +2,8 @@ package tui
 
 import (
 	"encoding/json/jsontext"
+	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -174,7 +176,8 @@ func (c *questionCard) editAskText(key, text string) bool {
 	draft := textinput.Draft{Text: *value, Selection: textinput.Range{Start: a.caret, End: a.caret}}
 	next, err := editAskDraft(draft, key, text)
 	if err != nil {
-		a.problem = "Edit refused: " + err.Error()
+		reason, _ := errors.AsType[textinput.Reason](err)
+		a.problem = plainRefusal(reason, a.edit)
 		return true
 	}
 	a.caret = next.Selection.Start
@@ -570,10 +573,46 @@ func (m *model) correctStructuredAsk(c *questionCard, event rpc.WarningNotificat
 		return
 	}
 	c.sent = false
-	c.ask.problem = textinput.DisplayLine(event.Message)
+	c.ask.problem = refusalWords(event)
 	if m.approvals[0].card == c {
 		m.resetArm(&m.approvals[0])
 	}
+}
+
+var refusalText = map[textinput.Reason]string{
+	textinput.TextTooLarge:        "Shorten this %s to " + strconv.Itoa(textinput.AnswerScalars) + " characters or fewer.",
+	textinput.DisallowedControl:   "Remove the NUL character from this %s.",
+	textinput.InvalidEncoding:     "Retype this %s: it holds an incomplete character.",
+	textinput.LineBreakNotAllowed: "Remove the line break from this %s.",
+	textinput.InvalidOffset:       "Retype this %s.",
+}
+
+func plainRefusal(reason textinput.Reason, part string) string {
+	noun := "answer"
+	if part == "note" || part == "optionNotes" {
+		noun = "note"
+	}
+	return fmt.Sprintf(refusalText[reason], noun)
+}
+
+func refusalWords(event rpc.WarningNotification) string {
+	reason := textinput.Reason(event.Reason)
+	if _, known := refusalText[reason]; !known {
+		return textinput.DisplayLine(event.Message)
+	}
+	_, rest, _ := strings.Cut(strings.TrimPrefix(event.Field, "answers."), ".")
+	part, _, _ := strings.Cut(rest, ".")
+	return plainRefusal(reason, part)
+}
+
+func (c *questionCard) namedRefusal(event rpc.WarningNotification) string {
+	text := refusalWords(event)
+	id, _, _ := strings.Cut(strings.TrimPrefix(event.Field, "answers."), ".")
+	i := slices.IndexFunc(c.params.Questions, func(q rpc.ToolRequestUserInputQuestion) bool { return q.ID == id })
+	if i < 0 {
+		return text
+	}
+	return c.text[i].header + ": " + text
 }
 
 func askCorrectionTarget(q rpc.ToolRequestUserInputQuestion, name, option string) bool {

@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/svelte";
 import { tick } from "svelte";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import DiagramViewer from "#lib/components/DiagramViewer.svelte";
-import Markdown from "#lib/components/Markdown.svelte";
 import { clearDiagramCache } from "#lib/diagrams.ts";
 
 afterEach(() => {
@@ -17,19 +16,13 @@ async function flushFrame(): Promise<void> {
 }
 
 describe("DiagramViewer pan-zoom modal", () => {
-	test("opens from Markdown Inspect diagram button, pans via GPU transform without layout thrash, zooms, and closes on Escape", async () => {
+	test("pans via GPU transform without layout thrash, zooms, and closes on Escape", async () => {
+		const onClose = vi.fn();
 		const source =
 			'<svg viewBox="0 0 100 60"><rect width="100" height="60" /></svg>';
-		const { container } = render(Markdown, {
-			props: { text: ["```svg", source, "```"].join("\n"), streaming: false },
+		render(DiagramViewer, {
+			props: { open: true, svg: source, label: "svg", onClose },
 		});
-		await vi.waitFor(() => {
-			expect(container.querySelector("div.diagram-rendered")).not.toBeNull();
-		});
-
-		const trigger = screen.getByRole("button", { name: "Inspect diagram" });
-		trigger.focus();
-		await fireEvent.click(trigger);
 		await tick();
 
 		const dialog = screen.getByRole("dialog", {
@@ -82,8 +75,7 @@ describe("DiagramViewer pan-zoom modal", () => {
 
 		await fireEvent.keyDown(dialog, { key: "Escape" });
 		await tick();
-		expect(dialog.open).toBe(false);
-		expect(document.activeElement).toBe(trigger);
+		expect(onClose).toHaveBeenCalled();
 	});
 
 	test("supports wheel zoom, two-pointer pinch zoom, and keyboard pan controls", async () => {

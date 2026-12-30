@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/agent/event"
@@ -69,6 +70,11 @@ func TestHookDeadlineLetsTheCallProceedAfterATimeout(t *testing.T) {
 
 func TestHookDeadlineKeepsALaterDenial(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, checkLaterDenialSurvivesAHookTimeout)
+}
+
+func checkLaterDenialSurvivesAHookTimeout(t *testing.T) {
+	t.Helper()
 	logs := &lockedBuffer{}
 	h := newHostHarness(t, withHookPlugins(t, map[string]string{"aa-hang.star": hangPlugin, "bb-deny.star": laterDenyPlugin}, logs))
 	h.model.push(toolCallReply("x", "read", `{"path":"notes.txt"}`), textReply())

@@ -76,6 +76,7 @@ type application struct {
 	dir       string
 	figures   *figure.Hub
 	owner     *state.Owner
+	set       *client.EndpointSet
 	observer  *observer
 	hub       *manage.Hub
 	notifier  *platform.Notifier
@@ -257,7 +258,7 @@ func (a *application) closed(win *window, err error) {
 		a.failure = err
 	}
 	a.mu.Unlock()
-	if !final {
+	if err == nil && !final {
 		a.owner.Submit(state.CloseWindow{Window: win.id})
 	}
 	if err != nil && !final {
@@ -622,4 +623,11 @@ func endpointSetting(ep state.EndpointView, key string) any {
 		return nil
 	}
 	return ep.Settings[i].Value
+}
+
+func (a *application) callRPC(ctx context.Context, link client.Link, method string, params, result any) error {
+	if a.set == nil {
+		return errors.New("document RPC is not available")
+	}
+	return a.set.Call(ctx, link, method, params, result)
 }

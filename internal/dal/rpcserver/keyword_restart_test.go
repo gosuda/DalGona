@@ -23,6 +23,7 @@ type restartResume struct {
 }
 
 func TestUserMessageKeywordSurvivesRestart(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	r.cfg.Config.Keywords = map[string]config.KeywordSpec{"probe": {Enabled: true, Text: "probe notice", Requires: []string{"exec"}}}
 	reopen(t, r)

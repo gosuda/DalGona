@@ -34,6 +34,7 @@ func requireHomeOwned(t *testing.T, dir string, err error) {
 }
 
 func TestOpenSharedDoesNotQuarantineBusyMirror(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	owner := mustOpen(t, dir)
 	appendEvents(t, owner, "active", 1)

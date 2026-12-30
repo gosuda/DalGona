@@ -1,6 +1,6 @@
 <script lang="ts">
 import { getAbortSignal } from "svelte";
-import Markdown from "#lib/components/Markdown.svelte";
+import DocumentView from "#lib/components/DocumentView.svelte";
 import Panel from "#lib/components/panels/Panel.svelte";
 import CommandCard from "#lib/components/rows/CommandCard.svelte";
 import FileChangeRow from "#lib/components/rows/FileChangeRow.svelte";
@@ -8,7 +8,14 @@ import { formatDuration } from "#lib/format.ts";
 import { stateKey } from "#lib/labels.ts";
 import { stateWords } from "#lib/language.generated.ts";
 import { approvalText } from "#lib/text/display.ts";
-import type { OutputPage, TranscriptItem } from "#lib/types.ts";
+import type {
+	DocSpan,
+	DocumentStateView,
+	FigureReadParams,
+	FigureReadResult,
+	OutputPage,
+	TranscriptItem,
+} from "#lib/types.ts";
 import { isPrivateAsk, tailoredOutput, toolArguments } from "#lib/verbosity.ts";
 
 interface Props {
@@ -18,6 +25,14 @@ interface Props {
 	readonly onClose: () => void;
 	readonly onAnnounce?: ((text: string) => void) | undefined;
 	readonly onQuote?: ((text: string) => void) | undefined;
+	readonly threadId?: string | null;
+	readonly document?: DocumentStateView | null;
+	readonly onReadFigure?:
+		| ((params: FigureReadParams) => Promise<FigureReadResult>)
+		| undefined;
+	readonly onCopySpanSource?:
+		| ((threadId: string, itemId: string, span: DocSpan) => Promise<string>)
+		| undefined;
 }
 
 let {
@@ -27,10 +42,21 @@ let {
 	onClose,
 	onAnnounce,
 	onQuote,
+	threadId,
+	document,
+	onReadFigure,
+	onCopySpanSource,
 }: Props = $props();
 const item = $derived(target && !isPrivateAsk(target) ? target : null);
 let diffView = $state<"unified" | "split">("unified");
 let loaded = $state.raw<{ item: TranscriptItem; text: string } | null>(null);
+
+function copySpan(span: DocSpan): Promise<string> {
+	if (onCopySpanSource === undefined || !threadId || item === null) {
+		return Promise.reject(new Error("document source unavailable"));
+	}
+	return onCopySpanSource(threadId, item.id, span);
+}
 
 function checkOutputPage(
 	page: OutputPage,
@@ -123,7 +149,14 @@ const output = $derived.by(() => {
 			{:else if item.kind === "reasoning"}
 				<p class="prose reasoning">{item.text}</p>
 			{:else if item.kind === "agentMessage"}
-				<Markdown text={item.text} streaming={false} />
+				<DocumentView
+					threadId={threadId ?? ""}
+					itemId={item.id}
+					document={document ?? null}
+					fallbackText={item.text}
+					{onReadFigure}
+					onCopySpan={onCopySpanSource === undefined ? undefined : copySpan}
+				/>
 			{:else if item.kind === "userMessage"}
 				<p class="prose">{item.text}</p>
 			{/if}

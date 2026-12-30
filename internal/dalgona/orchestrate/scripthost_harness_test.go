@@ -175,8 +175,7 @@ func newHostHarness(t *testing.T, configure ...func(*hostHarness)) *hostHarness 
 		_, _ = io.WriteString(w, `{"data":[{"id":"gpt-test"}]}`)
 	})
 	mux.HandleFunc("POST /responses", h.model.respond)
-	h.model.server = httptest.NewServer(mux)
-	t.Cleanup(h.model.server.Close)
+	h.model.server = httptest.NewTestServer(t, mux)
 	h.scripts = orchestrate.Config{Core: corescripthost.Config{Mode: config.ToolModeEvalOnly, Logger: slog.New(slog.DiscardHandler)}}
 	h.cfg = agent.HostConfig{
 		Config: config.Config{
@@ -251,8 +250,9 @@ func (h *hostHarness) providers(agent.RetryFunc) (*model.Registry, error) {
 	retry := model.DefaultRetryOptions()
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
 	registry := model.NewRegistry()
+	client := h.model.server.Client()
 	provider := openai.New(openai.Config{
-		BaseURL: h.model.server.URL, Client: h.model.server.Client(), Retry: retry,
+		BaseURL: h.model.server.URL, Client: client, Retry: retry,
 		APIKey: func(context.Context) (string, error) { return "key", nil },
 	})
 	return registry, registry.Register("openai", provider)

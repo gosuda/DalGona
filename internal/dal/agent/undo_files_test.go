@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gosuda/dalgona/internal/dal/agent/event"
 	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/journal"
@@ -489,4 +490,20 @@ func lastTurnID(t *testing.T, thread *Thread) string {
 		t.Fatal("no completed turn found")
 	}
 	return turnID
+}
+
+func deletePreImage(h *harness, change *event.FileChange) {
+	h.t.Helper()
+	if err := os.Remove(filepath.Join(h.home, "blobs", change.PreBlob.Blob)); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *harness) requireFiles(want map[string]string) {
+	h.t.Helper()
+	for path, content := range want {
+		if got := h.read(path); got != content {
+			h.t.Fatalf("%s = %q, want %q", path, got, content)
+		}
+	}
 }

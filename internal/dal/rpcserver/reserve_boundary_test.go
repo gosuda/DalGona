@@ -8,6 +8,7 @@ import (
 )
 
 func TestConfigValueWriteReserveNeitherClampsNorRestrictsToMenuOptions(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	for _, tc := range []struct {

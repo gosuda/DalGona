@@ -1,0 +1,52 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "dalgona/document/source params",
+  "type": "object",
+  "required": [
+    "threadId",
+    "itemId",
+    "generation",
+    "dialectRevision",
+    "span"
+  ],
+  "properties": {
+    "threadId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "itemId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "generation": {
+      "type": "string",
+      "minLength": 1
+    },
+    "dialectRevision": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "span": {
+      "$ref": "#/definitions/span"
+    }
+  },
+  "definitions": {
+    "span": {
+      "type": "object",
+      "required": [
+        "start",
+        "end"
+      ],
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "end": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

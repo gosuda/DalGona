@@ -75,7 +75,7 @@ func TestUntrustedTextIsSanitizedAtEveryEntry(t *testing.T) {
 	cases := []untrustedCase{
 		{name: "agentMessage delta", msg: newNotification("item/agentMessage/delta", []byte(`{"threadId":"t1","turnId":"turn-1","itemId":"a1","delta":"x\u001b]0;pwn\u0007y\u202e"}`))},
 		{name: "commandExecution output delta", msg: newNotification("item/commandExecution/outputDelta", []byte(`{"threadId":"t1","turnId":"turn-1","itemId":"c1","delta":"x\u001b]0;pwn\u0007y\u202e"}`))},
-		{name: "item/started command", msg: newNotification("item/started", []byte(`{"threadId":"t1","turnId":"turn-1","item":{"type":"commandExecution","id":"c1","command":"x\u001b]0;pwn\u0007y\u202e"}}`))},
+		{name: "item/started command", msg: newNotification("item/started", []byte(`{"threadId":"t1","turnId":"turn-1","item":{"type":"commandExecution","id":"c1","command":"x\u001b]0;pwn\u0007y\u202e","target":"x\u001b]0;pwn\u0007y\u202e"}}`))},
 		{name: "error message", msg: newNotification("error", []byte(`{"threadId":"t1","turnId":"turn-1","willRetry":false,"error":{"message":"x\u001b]0;pwn\u0007y\u202e"}}`))},
 		{name: "plan step", msg: newNotification("turn/plan/updated", []byte(`{"threadId":"t1","turnId":"turn-1","plan":[{"step":"x\u001b]0;pwn\u0007y\u202e","status":"inProgress"}]}`))},
 		{name: "advisor note", msg: newNotification("dalgona/advisor/note", []byte(`{"threadId":"t1","advisor":"x\u001b]0;pwn\u0007y\u202e","severity":"info","note":"x\u001b]0;pwn\u0007y\u202e"}`))},

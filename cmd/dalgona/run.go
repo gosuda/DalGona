@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/gosuda/dalgona/internal/dal/agent"
 	"github.com/gosuda/dalgona/internal/dal/rpc"
@@ -39,7 +40,16 @@ type workflowInvocation struct {
 	args   jsontext.Value
 }
 
-var recipeNodeWorker = defaultRecipeNodeWorker
+var (
+	recipeNodeWorkerMu sync.Mutex
+	recipeNodeWorker   = defaultRecipeNodeWorker
+)
+
+func currentRecipeNodeWorker() func(*agent.Thread) orchestrate.WorkerFunc {
+	recipeNodeWorkerMu.Lock()
+	defer recipeNodeWorkerMu.Unlock()
+	return recipeNodeWorker
+}
 
 func runWorkflow(ctx context.Context, args []string, std stdio) int {
 	inv, err := parseWorkflowInvocation(args)
@@ -99,10 +109,10 @@ func parseWorkflowInvocation(args []string) (workflowInvocation, error) {
 }
 
 func loadWorkflowSource(entry string) (string, error) {
-	if slices.Contains(scripthost.BuiltinRecipes(), entry) {
-		return "", nil
-	}
 	if !strings.HasSuffix(entry, ".star") {
+		if slices.Contains(scripthost.BuiltinRecipes(), entry) {
+			return "", nil
+		}
 		return "", fmt.Errorf("unknown recipe %q: expected boost, teamwork, swarm, or a .star file", entry)
 	}
 	raw, err := os.ReadFile(entry)
@@ -186,7 +196,7 @@ func runOnThread(ctx context.Context, host *agent.Host, d *battery.Daemon, nativ
 		RunID:       thread.ID(),
 		RepoDir:     run.Cwd,
 		AllowNonGit: true,
-		Worker:      recipeNodeWorker(thread),
+		Worker:      currentRecipeNodeWorker()(thread),
 		Postbox:     postbox,
 		OnSnapshot:  onSnapshot,
 	}

@@ -4,11 +4,16 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gosuda/dalgona/internal/dal/scripthost"
 )
@@ -36,7 +41,8 @@ func initDalTestGitRepo(t *testing.T, dir string) {
 	}
 }
 
-func TestDalRunBuiltinAndStarlarkRecipes(t *testing.T) {
+func setupRecipeRunWorkspace(t *testing.T) string {
+	t.Helper()
 	home, work := t.TempDir(), t.TempDir()
 	userHome := t.TempDir()
 	t.Setenv("DAL_HOME", home)
@@ -46,6 +52,260 @@ func TestDalRunBuiltinAndStarlarkRecipes(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(work)
+	return work
+}
+
+type recipeFileCase struct {
+	name, entry, diagnostic string
+	source                  []byte
+}
+
+type recipeBuiltinCase struct {
+	name, first string
+}
+
+type recipeFileRun struct {
+	builtin      recipeBuiltinCase
+	tc           recipeFileCase
+	path, custom string
+	recorder     *recipeNodeRecorder
+}
+
+type recipeFileOutcome struct {
+	code           int
+	got            []string
+	stdout, stderr string
+}
+
+type recipeNodeRecorder struct {
+	mu    sync.Mutex
+	nodes []string
+}
+
+func (r *recipeNodeRecorder) worker(_ context.Context, in scripthost.WorkerInput) (scripthost.WorkerOutput, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.nodes = append(r.nodes, in.Node.ID)
+	return scripthost.WorkerOutput{Text: "done"}, nil
+}
+
+func (r *recipeNodeRecorder) drain() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	got := r.nodes
+	r.nodes = nil
+	return got
+}
+
+func recipeFileCases(path, builtinName string, source []byte) []recipeFileCase {
+	return []recipeFileCase{
+		{name: "missing", entry: path, diagnostic: "cannot read"},
+		{name: "empty", entry: path, source: []byte{}, diagnostic: "empty"},
+		{name: "custom", entry: path, source: source},
+		{name: "builtin", entry: builtinName, source: source},
+	}
+}
+
+func writeRecipeFileCaseSource(t *testing.T, path string, source []byte) {
+	t.Helper()
+	if source == nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.WriteFile(path, source, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func executeRecipeFileCase(t *testing.T, entry string) (code int, stdout, stderr string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	var out, errOut bytes.Buffer
+	code = run(ctx, []string{"run", entry, "audit cache"}, strings.NewReader(""), &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func assertRecipeFileRejected(t *testing.T, runCase recipeFileRun, outcome recipeFileOutcome) {
+	t.Helper()
+	shown := strings.ReplaceAll(outcome.stderr, "\\\\", "\\")
+	if outcome.code == 0 || len(outcome.got) != 0 || !strings.Contains(shown, runCase.path) || !strings.Contains(outcome.stderr, runCase.tc.diagnostic) {
+		t.Errorf("want %q error for %s before dispatch; exit = %d, nodes = %q, stdout = %q, stderr = %q", runCase.tc.diagnostic, runCase.path, outcome.code, outcome.got, outcome.stdout, outcome.stderr)
+	}
+}
+
+func assertRecipeCustomNodes(t *testing.T, got []string, custom string) {
+	t.Helper()
+	if !slices.Equal(got, []string{custom}) {
+		t.Errorf("nodes = %q, want only %q", got, custom)
+	}
+}
+
+func assertRecipeBuiltinNodes(t *testing.T, builtin recipeBuiltinCase, got []string, custom string) {
+	t.Helper()
+	if len(got) == 0 || got[0] != builtin.first || slices.Contains(got, custom) {
+		t.Errorf("nodes = %q, want %q first and no %q", got, builtin.first, custom)
+	}
+}
+
+func assertRecipeFileAccepted(t *testing.T, runCase recipeFileRun, outcome recipeFileOutcome) {
+	t.Helper()
+	if outcome.code != 0 {
+		t.Fatalf("exit = %d, stdout = %q, stderr = %q", outcome.code, outcome.stdout, outcome.stderr)
+	}
+	if runCase.tc.entry == runCase.path {
+		assertRecipeCustomNodes(t, outcome.got, runCase.custom)
+		return
+	}
+	assertRecipeBuiltinNodes(t, runCase.builtin, outcome.got, runCase.custom)
+}
+
+func assertRecipeFileResult(t *testing.T, runCase recipeFileRun, outcome recipeFileOutcome) {
+	t.Helper()
+	if runCase.tc.diagnostic != "" {
+		assertRecipeFileRejected(t, runCase, outcome)
+		return
+	}
+	assertRecipeFileAccepted(t, runCase, outcome)
+}
+
+func runRecipeFileCase(t *testing.T, runCase recipeFileRun) {
+	t.Helper()
+	writeRecipeFileCaseSource(t, runCase.path, runCase.tc.source)
+	code, stdout, stderr := executeRecipeFileCase(t, runCase.tc.entry)
+	outcome := recipeFileOutcome{code: code, got: runCase.recorder.drain(), stdout: stdout, stderr: stderr}
+	assertRecipeFileResult(t, runCase, outcome)
+}
+
+func TestRecipeFileNeverFallsBackToBuiltin(t *testing.T) {
+	work := setupRecipeRunWorkspace(t)
+	initDalTestGitRepo(t, work)
+	recorder := &recipeNodeRecorder{}
+	withDalRunWorker(t, recorder.worker)
+
+	for _, builtin := range []recipeBuiltinCase{
+		{name: "boost", first: "plan"},
+		{name: "teamwork", first: "lead"},
+		{name: "swarm", first: "board"},
+	} {
+		path := filepath.Join(work, builtin.name+".star")
+		custom := "file_" + builtin.name
+		source := []byte(`plan = {"nodes": [{"id": "` + custom + `", "role": "explorer", "prompt": "inspect files"}]}`)
+		for _, tc := range recipeFileCases(path, builtin.name, source) {
+			t.Run(builtin.name+"/"+tc.name, func(t *testing.T) {
+				runRecipeFileCase(t, recipeFileRun{builtin: builtin, tc: tc, path: path, custom: custom, recorder: recorder})
+			})
+		}
+	}
+}
+
+type recipeDeliveryWriter struct {
+	accepted bytes.Buffer
+	limit    int
+	err      error
+	writes   int
+	failed   bool
+	retried  bool
+}
+
+func (w *recipeDeliveryWriter) Write(p []byte) (int, error) {
+	w.writes++
+	if w.failed {
+		w.retried = true
+		return w.accepted.Write(p)
+	}
+	remaining := w.limit - w.accepted.Len()
+	if len(p) <= remaining {
+		return w.accepted.Write(p)
+	}
+	w.failed = true
+	w.accepted.Write(p[:remaining])
+	return remaining, w.err
+}
+
+func runRecipeDelivery(t *testing.T, text string, stdout io.Writer) (int, string) {
+	t.Helper()
+	work := setupRecipeRunWorkspace(t)
+	source := []byte(`plan = {"nodes": [{"id": "report", "role": "explorer", "prompt": "report findings"}]}`)
+	writeRecipeFileCaseSource(t, filepath.Join(work, "delivery.star"), source)
+	var executions atomic.Int32
+	withDalRunWorker(t, func(context.Context, scripthost.WorkerInput) (scripthost.WorkerOutput, error) {
+		executions.Add(1)
+		return scripthost.WorkerOutput{Text: text}, nil
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	var stderr bytes.Buffer
+	code := run(ctx, []string{"run", "delivery.star", "inspect"}, strings.NewReader(""), stdout, &stderr)
+	if got := executions.Load(); got != 1 {
+		t.Errorf("worker executions = %d, want 1 (exit = %d, stderr = %q)", got, code, stderr.String())
+	}
+	return code, stderr.String()
+}
+
+func assertRecipeDeliveryError(t *testing.T, code int, stderr string, cause error) {
+	t.Helper()
+	if code == 0 {
+		t.Errorf("exit = 0 after failed delivery, stderr = %q", stderr)
+	}
+	message := strings.ToLower(stderr)
+	for _, detail := range []string{"completed", "deliver", "fail", cause.Error()} {
+		if !strings.Contains(message, detail) {
+			t.Errorf("stderr = %q, missing %q", stderr, detail)
+		}
+	}
+}
+
+func TestDalRunOutputDeliveryFailsWithoutReplay(t *testing.T) {
+	writeErr := errors.New("report sink unavailable")
+	for _, tc := range []struct {
+		name, text, prefix string
+		err, cause         error
+	}{
+		{"error", "findings", "", writeErr, writeErr},
+		{"error_with_newline", "findings\n", "", writeErr, writeErr},
+		{"short", "findings", "fin", nil, io.ErrShortWrite},
+		{"short_with_newline", "findings\n", "fin", nil, io.ErrShortWrite},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := &recipeDeliveryWriter{limit: len(tc.prefix), err: tc.err}
+			code, stderr := runRecipeDelivery(t, tc.text, out)
+			if !out.failed || out.retried || out.accepted.String() != tc.prefix {
+				t.Errorf("failed = %t, retried = %t, accepted = %q; want failure without replay, accepted = %q", out.failed, out.retried, out.accepted.String(), tc.prefix)
+			}
+			assertRecipeDeliveryError(t, code, stderr, tc.cause)
+		})
+	}
+}
+
+func TestDalRunOutputDeliveryPreservesNewline(t *testing.T) {
+	for _, tc := range []struct{ name, text, want string }{
+		{"append", "findings", "findings\n"},
+		{"preserve", "findings\n", "findings\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			code, stderr := runRecipeDelivery(t, tc.text, &out)
+			if code != 0 || out.String() != tc.want {
+				t.Errorf("exit = %d, stdout = %q, stderr = %q; want success and %q", code, out.String(), stderr, tc.want)
+			}
+		})
+	}
+}
+
+func TestDalRunOutputDeliverySkipsEmptyResult(t *testing.T) {
+	out := &recipeDeliveryWriter{err: errors.New("unexpected output")}
+	code, stderr := runRecipeDelivery(t, "", out)
+	if code != 0 || out.writes != 0 {
+		t.Errorf("exit = %d, writes = %d, stderr = %q; want success without any write", code, out.writes, stderr)
+	}
+}
+
+func TestDalRunBuiltinAndStarlarkRecipes(t *testing.T) {
+	work := setupRecipeRunWorkspace(t)
 
 	recipeSrc := `
 def build(spec):

@@ -101,6 +101,7 @@ func resolutionOf(t *testing.T, observer *correctingClient, requestID string) st
 }
 
 func TestDialedClientCorrectsARejectedAnswerThroughResponder(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	args := `{"questions":[{"header":"Database","question":"Which database?","options":[{"label":"SQLite","description":"One file."},{"label":"Postgres","description":"A server."}]}]}`
 	r.llm.push(llmReply{body: sseCall("call-q", "ask", args)}, llmReply{body: sseText("done")})

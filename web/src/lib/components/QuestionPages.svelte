@@ -52,6 +52,11 @@ let confirming = $state(false);
 let composing = $state(false);
 let remaining = $state(untrack(() => questionRemainingMs(request)));
 const question = $derived(request.questions[draft.page]);
+const recommended = $derived(
+	request.questions.some(
+		({ default: value }) => value.picks.length > 0 || value.text !== "",
+	),
+);
 const sent = $derived(submission?.correction === null);
 const waiting = $derived(sent || remaining === 0);
 const correction = $derived(waiting ? null : submission?.correction);
@@ -173,6 +178,12 @@ function submit(): void {
 	onSubmit(request, draft.answers);
 }
 
+function reveal(event: FocusEvent): void {
+	const target = event.target;
+	if (target instanceof HTMLElement && target.matches(":focus-visible"))
+		target.scrollIntoView({ block: "nearest" });
+}
+
 function onKeydown(event: KeyboardEvent): void {
 	if (event.defaultPrevented || composing || isImeKey(event)) return;
 	const target = event.target;
@@ -208,8 +219,8 @@ function composition(event: CompositionEvent): void {
 		<QuestionTime {request} bind:remaining />
 	</header>
 	<h2 id="question-title" tabindex="-1" bind:this={heading}><EscapedText text={title} /></h2>
-	<p class="timeout">Recommendations apply at timeout</p>
-	<div role="region" aria-label="Question details" class="question-body" bind:this={details}>
+	<p class="timeout">{recommended ? "Recommendations apply at timeout" : "No choice is made at timeout"}</p>
+	<div role="region" aria-label="Question details" class="question-body" bind:this={details} onfocusin={reveal}>
 		{#if subagent !== null}<p>From subagent <EscapedText text={projectLine(subagent)} /></p>{/if}
 		{#if waiting}
 			<p>{sent ? "Waiting for the question to close." : "This window can no longer send a reply."}</p>
@@ -249,9 +260,10 @@ function composition(event: CompositionEvent): void {
 <style>
 	.question-card {
 		display: flex;
-		flex: none;
+		flex: 0 1000 auto;
 		flex-direction: column;
 		min-width: 0;
+		min-height: 0;
 		max-width: 100%;
 		margin: var(--space-2) var(--space-6) 0;
 		border: var(--border-width) solid var(--line);
@@ -291,8 +303,10 @@ function composition(event: CompositionEvent): void {
 
 	.question-body {
 		--body-floor: calc(var(--control-height) * 2 + var(--space-6));
+		flex: 1 1 auto;
 		min-width: 0;
-		max-height: clamp(var(--body-floor), calc(var(--vvh, 100dvh) * 0.4), 40rem);
+		min-height: var(--control-height);
+		max-height: var(--question-body-max, clamp(var(--body-floor), calc(var(--vvh, 100dvh) * 0.4), 40rem));
 		margin-inline: calc(-1 * var(--space-1));
 		padding: var(--space-1);
 		scroll-padding-block: var(--space-1);
@@ -325,7 +339,11 @@ function composition(event: CompositionEvent): void {
 	}
 
 	@media (max-height: 30rem) {
-		.question-body { max-height: var(--body-floor); }
+		.question-body { max-height: var(--question-body-max, var(--body-floor)); }
+	}
+
+	@media (max-width: 52rem), (max-height: 30rem) {
+		.question-body :global(textarea) { field-sizing: content; }
 	}
 
 	@media (max-width: 52rem) {

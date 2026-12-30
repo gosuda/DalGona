@@ -7,6 +7,7 @@ import (
 )
 
 func TestWorkspaceSearchPrefersBasenameBeforeLexicalPath(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	writeTree(t, r.cwd, map[string]string{"alpha/file": "", "z/alpha.go": "", "y/alpha.go": "", "x/alpha": ""})
 	w := openWorkspaceWindow(t, r)
@@ -19,6 +20,7 @@ func TestWorkspaceSearchPrefersBasenameBeforeLexicalPath(t *testing.T) {
 }
 
 func TestFileSearchRanksTrigramsBeforeCutoff(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	files := map[string]string{"z/very/deep/abcdef": "", "abcdef.go": "", "a_bc_def": "", "abc____def": "", "é/abcdXf": ""}
 	for i := range 1030 {
@@ -44,6 +46,7 @@ func TestFileSearchRanksTrigramsBeforeCutoff(t *testing.T) {
 }
 
 func TestFileSearchHighlightsOverlapWithoutSubsequence(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	writeTree(t, r.cwd, map[string]string{"é/abcdXf": ""})
 	var reply fuzzyReply

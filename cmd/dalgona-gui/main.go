@@ -28,6 +28,7 @@ import (
 	"github.com/gosuda/dalgona/internal/dalgona/gui/figure"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/manage"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/platform"
+	"github.com/gosuda/dalgona/internal/fontfaces"
 )
 
 const (
@@ -46,7 +47,7 @@ func serveFigureChild() int {
 }
 
 func bundledFigureFonts() (figure.Fonts, error) {
-	mathData, err := platform.MathFontData()
+	mathData, err := fontfaces.MathFontData()
 	if err != nil {
 		return figure.Fonts{}, fmt.Errorf("load the bundled math font: %w", err)
 	}
@@ -136,6 +137,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	a.set = set
 	defer func() { _ = set.Close() }()
 	a.attachHub(manage.NewHub(ctx, manage.Deps{
 		Session: set, Lifecycle: lifecycle{set: set, remotes: remotes, backend: backend, onDiagnose: a.triggerStats},

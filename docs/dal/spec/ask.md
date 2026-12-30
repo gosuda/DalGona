@@ -238,6 +238,14 @@ Reject later answers as unknown requests and never publish a resolved offer agai
 An interrupt applies no defaults.
 
 Keep call identity and lifecycle events, but never journal question arguments, answers, notes, drafts or request IDs.
+The agent MUST journal the question count of a valid batch as `questions` on `tool.started`.
+The agent MUST journal the resolution as `resolution` on `tool.completed`.
+The resolution MUST be `answered`, `skipped`, `dismissed`, `timedOut`, `interrupted` or `declined`.
+`skipped` means every question was skipped without a note.
+`declined` means no client answered, or the offer failed.
+Recovery and interruption without a journaled resolution MUST project `interrupted`.
+These two fields MUST NOT carry question or answer text.
+The `ask` item carries them as `questionCount` and `resolution` under [Protocol](protocol.md#tool-records).
 Generic tool disclosure MUST NOT expose private arguments or answers.
 Release private questions and answers when the turn ends or the thread closes.
 After restart, the model sees empty arguments and `Private question closed.` for a completed ask, never the original answer.

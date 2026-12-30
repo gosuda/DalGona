@@ -84,7 +84,7 @@ func (b button) width(gtx layout.Context, shaper *text.Shaper, p theme.Palette) 
 	_, dims := chrome.Record(inner, func(gtx layout.Context) layout.Dimensions {
 		return chrome.PaintText(gtx, shaper, st, b.text())
 	})
-	return dims.Size.X + 2*chrome.Dp(gtx, look.Inline)
+	return max(b.wide, dims.Size.X+2*chrome.Dp(gtx, look.Inline))
 }
 
 func drawButton(gtx layout.Context, shaper *text.Shaper, p theme.Palette, b button) layout.Dimensions {

@@ -20,6 +20,7 @@ func TestTurnEndKeepsStreamedAnswerOfItemThatNeverCompleted(t *testing.T) {
 				m, _ = drive(t, m, agentStarted())
 				m, _ = drive(t, m, agentDelta(tc.delta))
 				m, _ = drive(t, m, turnCompleted(status))
+				m, _ = drive(t, m, docSnapshotNotification(t, "t1", "a1", tc.delta))
 				if got := stripANSI(committedText(m) + m.liveRow()); !strings.Contains(got, tc.want) {
 					t.Fatalf("after a %s turn the transcript = %q, want the streamed %q kept", status, got, tc.want)
 				}

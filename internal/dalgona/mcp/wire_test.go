@@ -83,6 +83,10 @@ func assertInvalidArgsSkipServer(t *testing.T, fn tool.Tool, capture *wireCaptur
 func newWireCaptureServer(t *testing.T, capture *wireCapture) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.Method == http.MethodGet && request.URL.Path == "/" && request.Header.Get("Authorization") == "" && request.UserAgent() == "Go-http-client/1.1" && request.Close {
+			http.NotFound(writer, request)
+			return
+		}
 		body, _ := io.ReadAll(request.Body)
 		msg := capture.record(t, body)
 		if msg == nil {

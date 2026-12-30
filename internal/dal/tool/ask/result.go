@@ -20,6 +20,15 @@ const (
 	TextUnknownOutcome = "ask: unknown reply outcome"
 )
 
+const (
+	ResolutionAnswered    = "answered"
+	ResolutionSkipped     = "skipped"
+	ResolutionDismissed   = "dismissed"
+	ResolutionTimedOut    = "timedOut"
+	ResolutionInterrupted = "interrupted"
+	ResolutionDeclined    = "declined"
+)
+
 func Answers(questions []Question, byID map[string][]string) [][]string {
 	answers := make([][]string, len(questions))
 	for i, question := range questions {
@@ -70,6 +79,30 @@ func CheckAnswers(byID map[string][]string) *textinput.Error {
 }
 
 func Format(questions []Question, reply Reply) tool.Result {
+	result := format(questions, reply)
+	result.Resolution = resolution(reply.Outcome, result)
+	return result
+}
+
+func resolution(outcome Outcome, result tool.Result) string {
+	switch outcome {
+	case OutcomeAnswered:
+		if string(result.Output) == TextSkipped {
+			return ResolutionSkipped
+		}
+		return ResolutionAnswered
+	case OutcomeCancelled:
+		return ResolutionDismissed
+	case OutcomeTimedOut:
+		return ResolutionTimedOut
+	case OutcomeInterrupted:
+		return ResolutionInterrupted
+	case OutcomeNoClient, OutcomeFailed:
+	}
+	return ResolutionDeclined
+}
+
+func format(questions []Question, reply Reply) tool.Result {
 	switch reply.Outcome {
 	case OutcomeAnswered:
 		return decisionResult(questions, reply)

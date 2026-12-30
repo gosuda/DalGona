@@ -4,11 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	json "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"os"
 	"os/signal"
 	"strings"
 	"sync"
@@ -16,6 +16,9 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/gosuda/dalgona/internal/dal/document"
+	"github.com/gosuda/marksani"
 )
 
 type outputBuffer struct {
@@ -133,9 +136,8 @@ func TestRunStreamsTurnAndAnswersApproval(t *testing.T) {
 }
 
 func warmSignalPackage() {
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, syscall.SIGINT)
-	signal.Stop(signals)
+	_, stop := signal.NotifyContext(context.Background(), syscall.SIGINT)
+	stop()
 }
 
 func TestRunPreservesAndValidatesRawBracketedPaste(t *testing.T) {
@@ -283,10 +285,7 @@ func serveTurn(conn net.Conn) error {
 	if err := writeMessages(conn, after); err != nil {
 		return err
 	}
-	if _, err := io.Copy(io.Discard, reader); err != nil {
-		return fmt.Errorf("drain client after turn: %w", err)
-	}
-	return nil
+	return answerDocumentSnapshots(conn, reader, map[string]string{"a1": "hello, settled answer"})
 }
 
 func readNotification(reader *bufio.Reader, method string) error {
@@ -306,6 +305,103 @@ func answerRequest(conn net.Conn, reader *bufio.Reader, method, result string) e
 		return err
 	}
 	return writeServerLine(conn, `{"jsonrpc":"2.0","id":`+id+`,"result":`+result+`}`)
+}
+
+func answerDocumentSnapshots(conn net.Conn, reader *bufio.Reader, texts map[string]string) error {
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) {
+				return nil
+			}
+			return err
+		}
+		if _, err := replyDocumentSnapshot(conn, line, texts); err != nil {
+			return err
+		}
+	}
+}
+
+func answerOneDocumentSnapshot(conn net.Conn, reader *bufio.Reader, texts map[string]string) error {
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) || errors.Is(err, io.ErrClosedPipe) {
+				return nil
+			}
+			return err
+		}
+		handled, err := replyDocumentSnapshot(conn, line, texts)
+		if handled {
+			return err
+		}
+	}
+}
+
+func replyDocumentSnapshot(conn net.Conn, line string, texts map[string]string) (bool, error) {
+	if !strings.Contains(line, `"dalgona/document/snapshot"`) {
+		return false, nil
+	}
+	id := requestID(line)
+	if id == "" {
+		return false, nil
+	}
+	var envelope struct {
+		Params struct {
+			ThreadID string `json:"threadId"`
+			ItemID   string `json:"itemId"`
+		} `json:"params"`
+	}
+	if err := json.Unmarshal([]byte(line), &envelope); err != nil {
+		return true, err
+	}
+	text, ok := texts[envelope.Params.ItemID]
+	if !ok {
+		if err := writeServerLine(conn, `{"jsonrpc":"2.0","id":`+id+`,"error":{"code":-32601,"message":"unknown document item"}}`); err != nil {
+			return true, err
+		}
+		return true, nil
+	}
+	raw, err := documentSnapshotResult(envelope.Params.ThreadID, envelope.Params.ItemID, text)
+	if err != nil {
+		return true, err
+	}
+	if err := writeServerLine(conn, `{"jsonrpc":"2.0","id":`+id+`,"result":`+raw+`}`); err != nil {
+		return true, err
+	}
+	return true, nil
+}
+
+func documentSnapshotResult(threadID, itemID, text string) (string, error) {
+	patches, err := document.ReplayFinal(itemID, []byte(text), document.ServerOptions)
+	if err != nil {
+		return "", err
+	}
+	var cumulative []marksani.Block
+	for _, patch := range patches {
+		cumulative = append(cumulative, patch.Sealed...)
+	}
+	var last marksani.Patch
+	if len(patches) > 0 {
+		last = patches[len(patches)-1]
+	}
+	wire, err := testWireSnapshot(document.Snapshot{
+		Key:             document.MessageKey{Thread: threadID, Item: itemID},
+		Generation:      itemID,
+		DialectRevision: marksani.DialectRevision,
+		Revision:        last.Revision,
+		Through:         last.Through,
+		Final:           true,
+		Sealed:          document.ProjectBlocks(cumulative, []byte(text)),
+	})
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(wire)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
 }
 
 func readRequest(reader *bufio.Reader, method string) (string, error) {

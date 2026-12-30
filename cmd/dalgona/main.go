@@ -10,6 +10,8 @@ import (
 
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/diagram"
+	"github.com/gosuda/dalgona/internal/dal/figure"
+	"github.com/gosuda/dalgona/internal/dal/model/claudesub"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool/search"
 	"github.com/gosuda/dalgona/internal/dal/tool/webfetch"
@@ -35,6 +37,12 @@ func (e *commandWriteError) Error() string { return e.message }
 func (e *commandWriteError) Unwrap() error { return e.cause }
 
 func main() {
+	if handled, code := claudesub.ServeBrowserCapture(os.Args[1:]); handled {
+		os.Exit(code)
+	}
+	if len(os.Args) > 1 && (os.Args[1] == figure.WorkerArgument || os.Args[1] == diagram.WorkerArgument) {
+		os.Exit(run(context.Background(), os.Args[1:], stdio{in: os.Stdin, out: os.Stdout, errOut: os.Stderr}))
+	}
 	if err := config.AnchorHome(); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", binary, err)
 		os.Exit(1)
@@ -80,6 +88,7 @@ var hidden = map[string]func([]string, stdio) int{
 	"__search-index":       func(args []string, std stdio) int { return search.BuildMain(args, std.out) },
 	"__fetch":              func(args []string, std stdio) int { return webfetch.Main(args, std.out) },
 	diagram.WorkerArgument: func(args []string, std stdio) int { return diagram.WorkerMain(args, std.in, std.out, std.errOut) },
+	figure.WorkerArgument:  func(args []string, std stdio) int { return figure.WorkerMain(args, std.in, std.out, std.errOut) },
 }
 
 var commands = map[string]func(context.Context, []string, stdio) int{

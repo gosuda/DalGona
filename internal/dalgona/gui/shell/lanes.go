@@ -136,6 +136,7 @@ type navigator struct {
 	wsHovers                  map[string]*gesture.Click
 	wsTips                    map[string]*chrome.Tooltip
 	start                     widget.Clickable
+	probe                     widget.Clickable
 	loaded                    map[client.EndpointID]bool
 	entries                   []layout.Widget
 	compact                   bool
@@ -590,12 +591,7 @@ func (s *Shell) threadRow(gtx layout.Context, f frame, r laneRow) layout.Dimensi
 		semantic.LabelOp(r.title).Add(gtx.Ops)
 		semantic.SelectedOp(selected).Add(gtx.Ops)
 		semantic.DescriptionOp(rowDescription(r)).Add(gtx.Ops)
-		gtx.Constraints.Min.X = gtx.Constraints.Max.X
-		call, dims := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions {
-			return layout.UniformInset(logical(theme.Space1)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return s.rowContent(gtx, f, r, selected)
-			})
-		})
+		call, dims := chrome.Record(gtx, func(gtx layout.Context) layout.Dimensions { return s.rowFace(gtx, f, r, selected) })
 		chrome.Cursor(gtx, image.Rectangle{Max: dims.Size}, pointer.CursorPointer)
 		if selected {
 			chrome.FillRRect(gtx, p.Tone, image.Rectangle{Max: dims.Size}, chrome.Dp(gtx, theme.RadiusControl))
@@ -610,6 +606,13 @@ func (s *Shell) threadRow(gtx layout.Context, f frame, r laneRow) layout.Dimensi
 		id := platform.NodeID(access.Path("thread", string(r.key.Endpoint), r.key.Thread))
 		access.Add(gtx, image.Rectangle{Max: dims.Size}, platform.SemanticNode{ID: id, Role: platform.RoleButton, Name: r.title, Description: rowDescription(r), Action: "open", Selectable: true, Selected: selected}, access.Actions{Click: click})
 		return dims
+	})
+}
+
+func (s *Shell) rowFace(gtx layout.Context, f frame, r laneRow, selected bool) layout.Dimensions {
+	gtx.Constraints.Min.X = gtx.Constraints.Max.X
+	return layout.UniformInset(logical(theme.Space1)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return s.rowContent(gtx, f, r, selected)
 	})
 }
 

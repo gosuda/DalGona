@@ -39,6 +39,10 @@ func (a *actor) startExternalTurn(ctx context.Context, text string, run func(con
 	if a.state.Archived {
 		return archivedError(a.t.id)
 	}
+	a.writeUnsettled()
+	if err := a.unsettledError(); err != nil {
+		return err
+	}
 	if a.busy {
 		return runningError(a.t.id)
 	}

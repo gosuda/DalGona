@@ -63,28 +63,49 @@ func (s *Store) joinMirror() (_ map[string]*sessIndex, retErr error) {
 	if err != nil {
 		return nil, err
 	}
-	s.users = users
+	locked := false
+	defer func() {
+		if !locked {
+			retErr = errors.Join(retErr, users.Close())
+		}
+	}()
 	sole, err := tryLock(users)
 	if err != nil {
 		return nil, err
 	}
 	var snapshot map[string]*sessIndex
 	if sole {
-		snapshot, err = s.openMirrorSnapshot()
+		snapshot, err = s.openSoleSnapshot(users, &locked)
 		if err != nil {
 			return nil, err
-		}
-		if err := unlockFile(users); err != nil {
-			return nil, fmt.Errorf("journal: unlock %s: %w", users.Name(), err)
 		}
 	}
 	if err := waitFileShared(users); err != nil {
 		return nil, fmt.Errorf("journal: lock %s: %w", users.Name(), err)
 	}
+	s.users = users
+	locked = true
 	if sole {
 		return snapshot, nil
 	}
 	return s.attachMirrorSnapshot()
+}
+
+func (s *Store) openSoleSnapshot(users *os.File, locked *bool) (map[string]*sessIndex, error) {
+	s.users = users
+	*locked = true
+	snapshot, err := s.openMirrorSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	if err := unlockFile(users); err != nil {
+		s.users = nil
+		*locked = false
+		return nil, fmt.Errorf("journal: unlock %s: %w", users.Name(), err)
+	}
+	s.users = nil
+	*locked = false
+	return snapshot, nil
 }
 
 func (s *Store) attachMirrorSnapshot() (map[string]*sessIndex, error) {
@@ -153,7 +174,7 @@ func (s *Store) refreshUnowned(sid string) error {
 	if err != nil || current {
 		return err
 	}
-	return s.lockAndReloadUnowned(sid, false, nil)
+	return s.tolerateUnpublished(sid, s.lockAndReloadUnowned(sid, false, nil))
 }
 
 func (s *Store) lockAndReloadUnowned(sid string, fast bool, si *sessIndex) (retErr error) {
@@ -199,7 +220,7 @@ func (s *Store) refreshOwned(sid string) error {
 	if err != nil || current {
 		return err
 	}
-	return s.loadSession(sid)
+	return s.tolerateUnpublished(sid, s.loadSession(sid))
 }
 
 func (s *Store) isCurrent(sid string) (bool, error) {
@@ -213,12 +234,11 @@ func (s *Store) isCurrent(sid string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("journal: stat %s: %w", sid, err)
 	}
-	if st == nil || st.info == nil {
-		return false, nil
-	}
-	same := os.SameFile(st.info, info) && st.info.Size() == info.Size() &&
-		st.info.ModTime().Equal(info.ModTime())
-	return same, nil
+	return st != nil && sameState(st.info, info), nil
+}
+
+func sameState(a, b os.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 type loadSessionSpec struct {
@@ -249,11 +269,12 @@ func (s *Store) loadSession(sid string) error {
 			return perr
 		}
 		plan := reconcilePlan{scan: &scan, head: step.head, hasMarker: hasMarker, mirror: si}
-		if _, ferr := s.finishMirrorReconcile(sid, plan); ferr != nil {
-			return ferr
-		}
+		_, step.unpublished = s.finishMirrorReconcile(sid, plan)
 	}
-	return s.recordLoadedSession(sid, step.head, scan.lastHash)
+	if err := s.recordLoadedSession(sid, step.head, scan.lastHash); err != nil {
+		return err
+	}
+	return s.owePublication(sid, step.unpublished, si, scan.emits)
 }
 
 func (s *Store) scanSharedSessionInDB(spec loadSessionSpec) (sessionStepResult, *sessIndex, error) {

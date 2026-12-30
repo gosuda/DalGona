@@ -109,6 +109,7 @@ func TestLiveWidthChangeDoesNotCommitDockReserveBeforeAnswer(t *testing.T) {
 				t.Fatalf("dock height at width %d = %d, want %d", width, got, dockRows)
 			}
 		}
+		run.send(docSnapshotNotification(t, "t1", "a1", "Starting."))
 		run.send(turnCompleted("interrupted"))
 		run.waitFor(t, "answer committed", func(_, s string) bool { return strings.Contains(s, "Starting.") })
 		run.send(commitRows("flush", 31))
@@ -135,7 +136,7 @@ func reflowWideDock(t *testing.T, run *emulatedRun, dock []string, width int) {
 	for _, line := range dock[2:] {
 		below += (ansi.StringWidth(line)-1)/width + 1
 	}
-	redraw := ansi.SetModeAutoWrap + ansi.CursorUp(1) + "\r" + strings.Join(dock, "\n")
+	redraw := ansi.SetModeAutoWrap + ansi.CursorUp(1) + "\r" + strings.Join(dock, "\r\n")
 	caret := "\r" + ansi.CursorUp(below) + ansi.CursorForward(2)
 	if _, err := run.wire.Write([]byte(redraw + caret)); err != nil {
 		t.Fatalf("emulate tmux reflow: %v", err)
@@ -161,7 +162,7 @@ func TestLiveStopSkipsFillerOverTmuxReserve(t *testing.T) {
 			now := time.Date(2026, 11, 12, 10, 0, 0, 0, time.UTC)
 			m := liveModel(t, &now)
 			now = now.Add(2 * time.Second)
-			m = notifyItem(t, m, "item/started", "{\"type\":\"commandExecution\",\"id\":\"c1\",\"command\":\"show build\",\"status\":\"inProgress\"}")
+			m = notifyItem(t, m, "item/started", "{\"type\":\"commandExecution\",\"id\":\"c1\",\"command\":\"show build\",\"target\":\"show build\",\"status\":\"inProgress\"}")
 			if tc.detected {
 				m.updateTerminal(tea.TerminalVersionMsg{Name: "tmux 3.6"})
 			}
@@ -188,7 +189,7 @@ func TestLiveStopSkipsFillerOverTmuxReserve(t *testing.T) {
 func requireExactFitStopCue(t *testing.T, m model) {
 	t.Helper()
 	m.screen.width = 40
-	m.live.items = []liveItem{{ID: "c2", Type: "commandExecution", Command: "abcdefg", Status: "inProgress"}}
+	m.live.items = []liveItem{{ID: "c2", Type: "commandExecution", Command: "abcdefg", Target: "abcdefg", Status: "inProgress"}}
 	if exact := stripANSI(m.liveRow()); !strings.HasSuffix(exact, "Working Running abcdefg Esc Esc stops") {
 		t.Fatalf("exact-fit stop cue = %q", exact)
 	}

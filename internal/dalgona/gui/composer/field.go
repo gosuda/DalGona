@@ -91,7 +91,7 @@ func (d *Dock) handleEvent(gtx layout.Context, env frame, ev editor.Event) {
 	switch ev.Kind {
 	case editor.Submit:
 		d.observeText(env)
-		if !d.listTakesEnter(env) {
+		if !d.listTakesEnter(env) && d.acceptsTurn(env) {
 			d.act(env, ev.Modifiers.Contain(key.ModAlt))
 		}
 	case editor.Cancel:
@@ -136,6 +136,7 @@ func (d *Dock) listTakesEnter(env frame) bool {
 }
 
 func (d *Dock) escape(gtx layout.Context, env frame) {
+	tv := d.syncGuard(env)
 	switch {
 	case d.selectors.isOpen():
 		d.selectors.close()
@@ -143,17 +144,18 @@ func (d *Dock) escape(gtx layout.Context, env frame) {
 		d.palette.closed = true
 	case d.files.open(d) || d.files.pending(env):
 		d.files.dismiss(env)
-	case running(env):
-		if d.guard.escape(gtx.Now, activeTurn(env), rateLimited(env)) {
-			d.interrupt(env)
+	case tv != nil && d.acceptsTurn(env):
+		if d.guard.escape(gtx.Now, tv.ActiveTurn, rateLimited(tv, gtx.Now)) {
+			d.interruptTurn(env, tv.ActiveTurn)
 		}
 	}
 }
 
-func (d *Dock) interrupt(env frame) {
-	turn := activeTurn(env)
+func (d *Dock) interruptTurn(env frame, turn string) {
 	d.guard = interruptGuard{}
-	env.Submit(state.Interrupt{Window: env.Window, Thread: env.Thread, Turn: turn})
+	if turn != "" {
+		env.Submit(state.Interrupt{Window: env.Window, Thread: env.Thread, Turn: turn})
+	}
 }
 
 func (d *Dock) claimedKey(gtx layout.Context, env frame, ev editor.Event) {

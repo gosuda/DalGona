@@ -122,6 +122,7 @@ type sheet struct {
 	diffHunks       []int
 	diffLimited     bool
 	patchProjection bool
+	replica         *state.DocumentReplica
 	thinkingLines   int
 	target          string
 	progress        string
@@ -155,6 +156,7 @@ type sheetInput struct {
 	expanded  bool
 	diffSplit bool
 	diffFull  bool
+	replica   *state.DocumentReplica
 }
 
 func buildSheet(in sheetInput) sheet {
@@ -162,10 +164,7 @@ func buildSheet(in sheetInput) sheet {
 	case KindUser:
 		return userSheet(in)
 	case KindAssistant:
-		ft := in.read.fullText("text")
-		s := sheet{format: document.FormatMarkdown, source: ft.text, open: in.entry.Item.Provisional}
-		s.need(ft)
-		return s
+		return assistantSheet(in)
 	case KindThinking:
 		return thinkingSheet(in)
 	case KindCommand:
@@ -179,6 +178,91 @@ func buildSheet(in sheetInput) sheet {
 	case KindPlanItem, KindCompaction, KindOther:
 	}
 	return plainSheet(in)
+}
+
+func assistantSheet(in sheetInput) sheet {
+	ft := in.read.fullText("text")
+	if oversizedTable(ft.text) {
+		s := sheet{format: document.FormatNotice, source: ft.text, open: in.entry.Item.Provisional}
+		s.need(ft)
+		return s
+	}
+	if in.replica != nil {
+		s := sheet{format: document.FormatReplica, open: !in.replica.Final, replica: in.replica}
+		if len(ft.text) == in.replica.Through {
+			s.source = ft.text
+		}
+		return s
+	}
+	s := sheet{format: document.FormatNotice, source: ft.text, open: in.entry.Item.Provisional}
+	s.need(ft)
+	return s
+}
+
+const maxStructuredTableCells = 4096
+
+func oversizedTable(text string) bool {
+	cols := 0
+	rows := 0
+	inTable := false
+	for len(text) > 0 {
+		line, rest, _ := strings.Cut(text, "\n")
+		text = rest
+		if !inTable {
+			updateTableHeader(line, &cols, &inTable)
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(line), "|") {
+			rows++
+			if rows*cols > maxStructuredTableCells {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func updateTableHeader(line string, cols *int, inTable *bool) {
+	switch {
+	case *cols == 0:
+		*cols = tableCols(line)
+	case tableSeparator(line):
+		*inTable = true
+	default:
+		*cols = tableCols(line)
+	}
+}
+
+func tableCols(line string) int {
+	line = strings.TrimSpace(line)
+	if !strings.Contains(line, "|") {
+		return 0
+	}
+	line = strings.TrimPrefix(line, "|")
+	line = strings.TrimSuffix(line, "|")
+	return strings.Count(line, "|") + 1
+}
+
+func tableSeparator(line string) bool {
+	cells := 0
+	dash := false
+	for _, cell := range strings.Split(line, "|") {
+		cell = strings.TrimSpace(cell)
+		if cell == "" {
+			continue
+		}
+		cells++
+		for _, r := range cell {
+			if r == '-' {
+				dash = true
+				continue
+			}
+			if r != ':' {
+				return false
+			}
+		}
+	}
+	return cells > 0 && dash
 }
 
 func plainSheet(in sheetInput) sheet {

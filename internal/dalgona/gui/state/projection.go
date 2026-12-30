@@ -12,6 +12,7 @@ import (
 
 const (
 	turnInProgress   = "inProgress"
+	turnCompleted    = "completed"
 	historyPageTurns = 20
 )
 

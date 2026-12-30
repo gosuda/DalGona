@@ -30,13 +30,14 @@ func runAt(p document.Projection, offset int) (document.Run, bool) {
 
 func (p *pane) linkAt(at f32.Point) (document.Link, bool) {
 	pl, local, ok := p.placedAt(at)
-	if !ok || pl.layout == nil {
+	if !ok || pl.layout == nil || local.X < float32(pl.clipLeft) {
 		return document.Link{}, false
 	}
-	offset, affinity := pl.layout.Hit(local)
+	content := pl.content(local)
+	offset, affinity := pl.layout.Hit(content)
 	b := pl.row.doc.Block(pl.block)
 	l, span, ok := linkFor(b, offset, affinity)
-	return l, ok && linkHit(pl.layout, span, local)
+	return l, ok && linkHit(pl.layout, span, content)
 }
 
 func (t *Transcript) openCaretLink(p *pane) {

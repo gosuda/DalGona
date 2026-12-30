@@ -214,7 +214,7 @@ func TestStructuredAskValidationKeepsFocusedChoice(t *testing.T) {
 			m = askKeys(t, m, "enter")
 			view := askScreen(t, m, "● 1 ( ) Remove", "Answer or Skip", "Enter Next", "4:58 left")
 			if height > 5 {
-				assertContains(t, view, "Recommendations apply at timeout")
+				assertContains(t, view, "Only recommendations apply at timeout")
 			}
 			m = askKeys(t, m, "down")
 			askScreen(t, m, "● 2 ( ) Keep", "Answer or Skip", "Enter Next", "4:58 left")
@@ -244,17 +244,17 @@ func TestStructuredAskCorrectionKeepsSelectionAcrossResize(t *testing.T) {
 	requireAskReply(t, answer, `{"answers":{"q1":{"picks":["o2"]},"q2":{"text":"7"},"q3":{"picks":["o2"]}}}`)
 	m, _ = drive(t, m, tea.WindowSizeMsg{Width: 40, Height: 5})
 	m, _ = drive(t, m, correctionWarning("t1", "req-1", "answers.q3.picks"))
-	askScreen(t, m, "● 2 [x] Archive", "disallowed_control", "arming…", "4:11 left")
+	askScreen(t, m, "● 2 [x] Archive", "Remove the", "arming…", "4:11 left")
 	now = now.Add(time.Second)
 	for _, height := range []int{5, 6, 7, 8, 9, 10, 12, 8} {
 		m, _ = drive(t, m, tea.WindowSizeMsg{Width: 40, Height: height})
-		view := askScreen(t, m, "● 2 [x] Archive", "disallowed_control", "Enter Review", "4:10 left")
+		view := askScreen(t, m, "● 2 [x] Archive", "Remove the", "Enter Review", "4:10 left")
 		if height >= 9 {
 			assertContains(t, view, "1-3 pick")
 		}
 	}
 	m = askKeys(t, m, "up")
-	askScreen(t, m, "● 1 [ ] Local", "disallowed_control", "Enter Review")
+	askScreen(t, m, "● 1 [ ] Local", "Remove the", "Enter Review")
 	m = askKeys(t, m, "space")
 	askScreen(t, m, "● 1 [x] Local")
 	assertQuestionUnsent(t, answer)
@@ -411,7 +411,7 @@ func TestQuestionWarningReopensTheAnswerForACorrection(t *testing.T) {
 	if card.sent || card.index != 1 || !card.typing || m.input.field.value() != " Ready  " {
 		t.Fatalf("warning reopened sent=%v index=%d typing=%v field=%q", card.sent, card.index, card.typing, m.input.field.value())
 	}
-	assertContains(t, m.notice, "Answer not accepted: invalid text: answers.q2.answers[0]: text_too_large")
+	assertContains(t, m.notice, "Answer not accepted.", "Shorten this answer to 2000 characters or fewer.")
 	m = typeKeys(t, armModel(m), "!")
 	m, _ = drive(t, m, press(tea.KeyEnter, 0, ""))
 	m, _ = drive(t, m, press('s', 0, "s"))

@@ -21,6 +21,7 @@ func requireCursorKind(t *testing.T, err error, kind rpc.ErrorKind, cursor repla
 }
 
 func TestTerminalReadRejectsInconsistentCursorPairs(t *testing.T) {
+	t.Parallel()
 	output := &outputRing{}
 	output.append(bytes.Repeat([]byte("a"), 100))
 	resizes := &resizeRing{}
@@ -49,6 +50,7 @@ func TestTerminalReadRejectsInconsistentCursorPairs(t *testing.T) {
 }
 
 func TestTerminalResizeRingKeepsTheNewest1024AndItsBoundary(t *testing.T) {
+	t.Parallel()
 	output := &outputRing{}
 	output.append(bytes.Repeat([]byte("a"), 2000))
 	resizes := &resizeRing{}

@@ -24,6 +24,8 @@ import (
 	"github.com/gosuda/dalgona/internal/dal/auth"
 	"github.com/gosuda/dalgona/internal/dal/config"
 	"github.com/gosuda/dalgona/internal/dal/diagram"
+	"github.com/gosuda/dalgona/internal/dal/figure"
+	"github.com/gosuda/dalgona/internal/dal/model/claudesub"
 	"github.com/gosuda/dalgona/internal/dal/rpcserver"
 	"github.com/gosuda/dalgona/internal/dal/runner"
 	"github.com/gosuda/dalgona/internal/dal/tool/search"
@@ -33,6 +35,9 @@ import (
 const binary = "dal"
 
 func main() {
+	if handled, code := claudesub.ServeBrowserCapture(os.Args[1:]); handled {
+		os.Exit(code)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	stop()
@@ -42,6 +47,9 @@ func main() {
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == diagram.WorkerArgument {
 		return diagram.WorkerMain(args[1:], stdin, stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == figure.WorkerArgument {
+		return figure.WorkerMain(args[1:], stdin, stdout, stderr)
 	}
 	if err := config.AnchorHome(); err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", binary, err)
@@ -103,6 +111,7 @@ type localHost struct {
 	host     *agent.Host
 	log      *slog.Logger
 	advisors *advisor.Registry
+	figures  *figure.Service
 	close    func() error
 }
 
@@ -139,8 +148,19 @@ func startHost(ctx context.Context, home string, flags config.Flags) (localHost,
 	if err != nil {
 		return localHost{}, errors.Join(err, closeLog())
 	}
-	closeAll := func() error { return errors.Join(closeHost(), closeLog()) }
-	return localHost{host: host, log: logger, advisors: advisors, close: closeAll}, nil
+	figures, err := figure.NewDefault()
+	if err != nil {
+		logger.Warn("figure service unavailable", slog.Any("error", err))
+		figures = nil
+	}
+	closeFigures := func() error {
+		if figures == nil {
+			return nil
+		}
+		return figures.Close()
+	}
+	closeAll := func() error { return errors.Join(closeFigures(), closeHost(), closeLog()) }
+	return localHost{host: host, log: logger, advisors: advisors, figures: figures, close: closeAll}, nil
 }
 
 func scanHostFlags(args []string) config.Flags {
@@ -212,7 +232,7 @@ func (p *inProcess) dial(ctx context.Context) (io.ReadWriteCloser, error) {
 	client, server := net.Pipe()
 	served := make(chan error, 1)
 	go func() {
-		options := rpcserver.ServeOptions{Logger: local.log, Advisors: local.advisors}
+		options := rpcserver.ServeOptions{Logger: local.log, Advisors: local.advisors, Figures: local.figures}
 		served <- rpcserver.ServeWith(context.WithoutCancel(ctx), server, local.host, options)
 	}()
 	return newServedPipe(client, served), nil

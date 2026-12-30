@@ -10,6 +10,7 @@ import (
 )
 
 func TestCapturedRequestEffortFollowsTurnInputs(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	requests := recordRequests(t, r)
 	c := r.connect()

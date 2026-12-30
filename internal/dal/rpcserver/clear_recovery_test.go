@@ -9,6 +9,7 @@ import (
 )
 
 func TestInterruptedClearRecoversWithoutRepeatingClear(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	thread, err := r.host.Start(t.Context(), agent.ThreadSpec{Cwd: r.cwd})
 	if err != nil {

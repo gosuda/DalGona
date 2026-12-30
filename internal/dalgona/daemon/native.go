@@ -149,6 +149,9 @@ func (n *Native) registerHooks(host *agent.Host, opts *rpcserver.ServeOptions) {
 	if opts.BugSubmit == nil {
 		opts.BugSubmit = bugBundleSubmitter(n.home, n.homeOverridden)
 	}
+	if opts.BugLookup == nil {
+		opts.BugLookup = bugBundleFinder(n.home, n.homeOverridden)
+	}
 	if opts.LSPQuery == nil {
 		opts.LSPQuery = n.lsp.queryHook(host)
 	}

@@ -1803,6 +1803,39 @@ func assertLatchedWriteRefused(t *testing.T, client *Client, status int, calls *
 	}
 }
 
+func TestBotLatchesOnlyRateLimitsAndTheyExpire(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		latches    bool
+	}{
+		{"limit without a reset time", `{"message":"slow down"}`, http.StatusTooManyRequests, true},
+		{"permission refusal", `{"message":"Resource not accessible by integration"}`, http.StatusForbidden, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			client := testClient(t, server, policyBot, &stubCredential{tokens: []string{"tok"}})
+			clock := newFakeClock()
+			clock.install(client)
+			if _, _, err := client.CreateComment(t.Context(), CreateCommentRequest{Repository: repo(), Number: 1, Body: "x"}); err == nil {
+				t.Fatal("the refused write succeeded")
+			}
+			latch, latched := client.WriteLatch()
+			if latched != tc.latches || latched && latch.RetryAt.Sub(latch.At) != time.Minute {
+				t.Fatalf("latch = %+v latched = %t", latch, latched)
+			}
+			client.setClockForTest(func() time.Time { return latch.At.Add(time.Minute) }, nil)
+			if _, latched := client.WriteLatch(); latched {
+				t.Fatal("the latch did not expire")
+			}
+		})
+	}
+}
+
 func TestBotDisablesReactions(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Error("bot reaction must not hit network")

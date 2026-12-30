@@ -65,12 +65,24 @@ type mirrorDB struct {
 	guard  *mirrorGuard
 	runner *pebbleRunner
 	closed bool
+	holds  int
 }
 
 func (m *mirrorDB) apply(fn func(*pebble.DB) error) error {
-	if m.db != nil {
+	if m.runner != nil {
 		return m.runner.call(func() error { return fn(m.db) })
 	}
+	if m.db != nil {
+		return fn(m.db)
+	}
+	if err := m.openLocked(); err != nil {
+		return err
+	}
+	defer func() { _ = m.dropDBLocked() }()
+	return fn(m.db)
+}
+
+func (m *mirrorDB) openLocked() error {
 	guard, err := lockMirrorDir(m.path)
 	if err != nil {
 		return fmt.Errorf("journal: open state.db: %w", err)
@@ -80,9 +92,32 @@ func (m *mirrorDB) apply(fn func(*pebble.DB) error) error {
 		_ = guard.Close()
 		return fmt.Errorf("journal: open state.db: %w", err)
 	}
-	defer func() { _ = guard.Close() }()
-	defer func() { _ = db.Close() }()
-	return fn(db)
+	m.db, m.guard = db, guard
+	return nil
+}
+
+func (m *mirrorDB) hold() (func(), error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, errMirrorClosed
+	}
+	if m.db == nil {
+		if err := m.openLocked(); err != nil {
+			return nil, err
+		}
+	}
+	m.holds++
+	return m.unhold, nil
+}
+
+func (m *mirrorDB) unhold() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.holds--
+	if m.holds == 0 && m.runner == nil {
+		_ = m.dropDBLocked()
+	}
 }
 
 var errMirrorClosed = errors.New("journal: state.db is closed")
@@ -685,16 +720,42 @@ func insertEvents(batch *pebble.Batch, sid string, recs []emitRec) error {
 
 func mirrorAppend(m *mirrorDB, sid string, recs []emitRec, headSeq uint64) error {
 	return m.withDB(func(db *pebble.DB) error {
-		batch := db.NewBatch()
-		defer func() { _ = batch.Close() }()
-		if err := insertEvents(batch, sid, recs); err != nil {
-			return err
-		}
-		if err := setSessionRow(batch, db, sid, string(SessionOK), headSeq); err != nil {
-			return err
-		}
-		return batch.Commit(pebble.Sync)
+		return appendRows(db, sid, recs, headSeq)
 	})
+}
+
+func mirrorRetry(m *mirrorDB, sid string, recs []emitRec, headSeq uint64) error {
+	return m.withDB(func(db *pebble.DB) error {
+		current, err := rowHead(db, sid)
+		if err != nil || current > headSeq {
+			return err
+		}
+		return appendRows(db, sid, recs, max(current, recs[len(recs)-1].seq))
+	})
+}
+
+func rowHead(db *pebble.DB, sid string) (uint64, error) {
+	value, closer, err := db.Get(keySession(sid))
+	if errors.Is(err, pebble.ErrNotFound) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	head := coerceSessionRow(value).headSeq
+	return head, closer.Close()
+}
+
+func appendRows(db *pebble.DB, sid string, recs []emitRec, headSeq uint64) error {
+	batch := db.NewBatch()
+	defer func() { _ = batch.Close() }()
+	if err := insertEvents(batch, sid, recs); err != nil {
+		return err
+	}
+	if err := setSessionRow(batch, db, sid, string(SessionOK), headSeq); err != nil {
+		return err
+	}
+	return batch.Commit(pebble.Sync)
 }
 
 func deleteSessionRows(batch *pebble.Batch, db *pebble.DB, sid string) error {

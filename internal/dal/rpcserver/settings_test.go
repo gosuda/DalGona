@@ -87,6 +87,7 @@ func fileVersion(t *testing.T, path string) string {
 }
 
 func TestSettingWriteReachesTheWorker(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	requests := recordRequestsListing(t, r, `{"data":[{"id":"gpt-6.1-sol"}]}`)
 	r.cfg.Config.Model = "openai/gpt-6.1-sol"
@@ -105,6 +106,7 @@ func TestSettingWriteReachesTheWorker(t *testing.T) {
 }
 
 func TestBatchWriteIsAllOrNothing(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	setDefaultSettings(t, r)
 	c := r.connect()
@@ -161,6 +163,7 @@ func TestBatchWriteIsAllOrNothing(t *testing.T) {
 }
 
 func TestBatchWriteRefusesEmptyEdits(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	path := filepath.Join(r.home, "settings.toml")
@@ -172,6 +175,7 @@ func TestBatchWriteRefusesEmptyEdits(t *testing.T) {
 }
 
 func TestModelWriteRejectsMalformedID(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	c := r.connect()
 	path := filepath.Join(r.home, "settings.toml")
@@ -189,6 +193,7 @@ func TestModelWriteRejectsMalformedID(t *testing.T) {
 }
 
 func TestSettingsReadReloadsAnotherHostsVersion(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	loaded, err := config.LoadWithHome(config.ProductDalgona, r.home, r.cwd, config.Flags{Approval: "ask"})
 	if err != nil {
@@ -229,6 +234,7 @@ func TestSettingsReadReloadsAnotherHostsVersion(t *testing.T) {
 }
 
 func TestSettingsUnversionedWriteKeepsAnotherHostsChange(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	setDefaultSettings(t, r)
 	reader := r.connect()
@@ -242,6 +248,7 @@ func TestSettingsUnversionedWriteKeepsAnotherHostsChange(t *testing.T) {
 }
 
 func TestTerminalSettingsPersistInOrderAcrossHosts(t *testing.T) {
+	parallelRig(t)
 	for _, product := range []config.Product{config.ProductDal, config.ProductDalgona} {
 		t.Run(string(product), func(t *testing.T) {
 			r := newRig(t, config.ApprovalAuto)
@@ -282,6 +289,7 @@ func TestTerminalSettingsPersistInOrderAcrossHosts(t *testing.T) {
 }
 
 func TestSettingsReadListsInteractiveSettings(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	r.cfg.Config.Product = config.ProductDalgona
 	setDefaultSettings(t, r)
@@ -487,6 +495,7 @@ func verifyPersistedExpandedSettings(t *testing.T, cwd string) {
 }
 
 func TestSettingsWriteValidatesUsageReservePctAndStatusHide(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Product = config.ProductDalgona
 	setDefaultSettings(t, r)
@@ -529,6 +538,7 @@ func TestSettingsWriteValidatesUsageReservePctAndStatusHide(t *testing.T) {
 }
 
 func TestDalSettingWritesRejectMemoryAndLSPBeforePersistence(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.cfg.Config.Product = config.ProductDal
 	setDefaultSettings(t, r)

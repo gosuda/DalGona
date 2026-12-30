@@ -55,7 +55,7 @@ type stressCase struct {
 
 var stressCases = []stressCase{
 	{name: "100,000-line code block", rows: 100_000, first: "line 000000", last: "line 099999", turns: stressCode},
-	{name: "20,000-row table", rows: 20_001, first: "key\tvalue", last: "k19999\tv19999", turns: stressTable},
+	{name: "20,000-row table", rows: 20_002, first: "| key | value |", last: "| k19999 | v19999 |", turns: stressTable},
 	{name: "100,000-line diff", rows: 100_000, first: "diff big.txt · Changed · +49999 −49999", last: "+new 49998", turns: stressDiff},
 }
 

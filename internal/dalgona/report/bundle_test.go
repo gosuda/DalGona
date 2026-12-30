@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/gosuda/dalgona/internal/dal/rpc"
 	"github.com/gosuda/dalgona/internal/dalgona/github"
 )
 
@@ -73,6 +74,35 @@ func TestSubmitBugBundleGatesConsentAndSecrets(t *testing.T) {
 	created := spy.creates[0]
 	if created.Owner != "gosuda" || created.Repo != "dalgona" || len(created.Labels) != 0 {
 		t.Fatalf("create input = %+v, want gosuda/dalgona title+body only", created)
+	}
+}
+
+func TestSubmitBugBundleSendsTheApprovedBodyWholeOrNotAtAll(t *testing.T) {
+	spy := &spyBundleGitHub{}
+	assertBundleRejected(t, spy, BugBundleSubmitOptions{
+		Submit: true,
+		Title:  "bug",
+		Body:   strings.Repeat("a", rpc.BugBundleMaxBytes+1),
+		Client: spy,
+	}, "body past the preview bound")
+	approved := "  indented report\n"
+	if _, err := SubmitBugBundle(t.Context(), BugBundleSubmitOptions{Submit: true, Title: "bug", Body: approved, Client: spy}); err != nil {
+		t.Fatalf("SubmitBugBundle: %v", err)
+	}
+	if len(spy.creates) != 1 || spy.creates[0].Body != approved {
+		t.Fatalf("created = %+v, want the approved body unchanged", spy.creates)
+	}
+}
+
+func TestSubmitBugBundleCutsALongTitleOnACharacter(t *testing.T) {
+	for _, title := range []string{strings.Repeat("가", 100), "a" + strings.Repeat("가", 100)} {
+		spy := &spyBundleGitHub{}
+		if _, err := SubmitBugBundle(t.Context(), BugBundleSubmitOptions{Submit: true, Title: title, Body: "report", Client: spy}); err != nil {
+			t.Fatalf("SubmitBugBundle: %v", err)
+		}
+		if sent := spy.creates[0].Title; !utf8.ValidString(sent) || len(sent) > rpc.BugBundleMaxTitleBytes || !strings.HasPrefix(title, sent) {
+			t.Fatalf("title = %d bytes, valid=%v: %q", len(sent), utf8.ValidString(sent), sent)
+		}
 	}
 }
 
@@ -203,24 +233,28 @@ func TestSubmitBugBundleLatchesOnRestriction(t *testing.T) {
 	}
 }
 
-func TestSubmitBugBundleTruncatesOnRuneBoundary(t *testing.T) {
+func TestSubmitBugBundleClipsTitleAndRefusesOversizedBody(t *testing.T) {
 	spy := &spyBundleGitHub{}
 	titleKeep := strings.Repeat("t", maxTitleBytes-1)
-	bodyKeep := strings.Repeat("b", maxBugBundleBodyBytes-1)
 	_, err := SubmitBugBundle(t.Context(), BugBundleSubmitOptions{
 		Submit: true,
 		Title:  titleKeep + "é",
-		Body:   bodyKeep + "é",
+		Body:   "body",
 		Client: spy,
 	})
 	if err != nil || len(spy.creates) != 1 {
 		t.Fatalf("err=%v creates=%d", err, len(spy.creates))
 	}
-	created := spy.creates[0]
-	if !utf8.ValidString(created.Title) || created.Title != titleKeep {
+	if created := spy.creates[0]; !utf8.ValidString(created.Title) || created.Title != titleKeep {
 		t.Fatalf("title len=%d valid=%v, want whole runes within %d bytes", len(created.Title), utf8.ValidString(created.Title), maxTitleBytes)
 	}
-	if !utf8.ValidString(created.Body) || created.Body != bodyKeep {
-		t.Fatalf("body len=%d valid=%v, want whole runes within %d bytes", len(created.Body), utf8.ValidString(created.Body), maxBugBundleBodyBytes)
+	_, err = SubmitBugBundle(t.Context(), BugBundleSubmitOptions{
+		Submit: true,
+		Title:  "title",
+		Body:   strings.Repeat("b", rpc.BugBundleMaxBytes) + "é",
+		Client: spy,
+	})
+	if err == nil || len(spy.creates) != 1 {
+		t.Fatalf("oversized body err=%v creates=%d, want a refusal and no create", err, len(spy.creates))
 	}
 }

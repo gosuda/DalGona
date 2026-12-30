@@ -108,6 +108,11 @@ func replaceSavedRow(h *harness) {
 	item.ItemRevision += "-updated"
 	h.d.mu.Lock()
 	item.Contents = []rpc.ContentReference{h.d.ref("updated-markdown", "text", "utf8", []byte("replacement"))}
+	h.d.turns[0].Items[1] = item
+	if h.d.latestText == nil {
+		h.d.latestText = map[string][]byte{}
+	}
+	h.d.latestText["i2\x00text"] = []byte("replacement")
 	h.d.mu.Unlock()
 	h.d.event(h.key.Thread, "item/completed", map[string]any{"turnId": h.d.turns[0].TurnID, "item": item})
 	h.frame()
@@ -129,9 +134,11 @@ func checkFinishedMarkdownSave(t *testing.T, h *harness, path string, source *do
 		t.Fatal("the finished export still holds window source bytes")
 	}
 	got, err := os.ReadFile(path)
-	if err != nil || string(got) != source.Source() {
-		t.Fatalf("save wrote %q from the pending revision; want %q: %v", got, source.Source(), err)
+	want := "# Plan\n\nAll **done**."
+	if err != nil || string(got) != want {
+		t.Fatalf("save wrote %q from the pending revision; want %q: %v", got, want, err)
 	}
+	_ = source
 }
 
 func checkWindowSourceBudget(t *testing.T, h *harness, saved *document.Document) {

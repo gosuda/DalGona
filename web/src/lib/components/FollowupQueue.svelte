@@ -1,44 +1,104 @@
 <script lang="ts">
+import type { OutboxEntry } from "../session/turns";
+
 interface Props {
 	items: readonly string[];
 	running?: boolean;
 	onSteerNow?: ((index: number) => void) | undefined;
 	onEdit: (index: number) => void;
 	onRemove: (index: number) => void;
+	unsent?: readonly OutboxEntry[];
+	onSendAsNew?: ((operationId: string) => void) | undefined;
+	onCheckAgain?: ((operationId: string) => void) | undefined;
+	onDiscardUnsent?: ((operationId: string) => void) | undefined;
 }
 
-let { items, running = false, onSteerNow, onEdit, onRemove }: Props = $props();
+let {
+	items,
+	unsent = [],
+	running = false,
+	onSteerNow,
+	onEdit,
+	onRemove,
+	onSendAsNew,
+	onCheckAgain,
+	onDiscardUnsent,
+}: Props = $props();
 
 function firstLine(text: string): string {
 	return text.split("\n", 1)[0] ?? "";
 }
 </script>
 
-{#if items.length > 0}
+{#if items.length > 0 || unsent.length > 0}
 	<div class="queue-tray">
 		<div class="queue-head">
 			<span class="queue-label">Queued</span>
-			<span class="count">{items.length}</span>
+			{#if items.length > 0}
+				<span class="count">{items.length} of 32</span>
+			{/if}
+			{#if !running && items.length > 0}
+				<span class="queue-hint">Enter sends next · {items.length} held</span>
+			{/if}
 			<span class="queue-hint">Ctrl+↑ recalls latest</span>
 		</div>
-		<ol class="queue" aria-label="Queued follow-ups">
-			{#each items as item, index (index)}
-				<li>
-					<span class="text">{firstLine(item)}</span>
-					<span class="queue-actions">
-						{#if running && onSteerNow !== undefined}
-							<button
-								class="quiet"
-								type="button"
-								onclick={() => onSteerNow(index)}
-							>Steer now</button>
+		{#if items.length > 0}
+			<ol class="queue" aria-label="Queued follow-ups">
+				{#each items as item, index (index)}
+					<li>
+						<span class="text">{firstLine(item)}</span>
+						<span class="queue-actions">
+							{#if running && onSteerNow !== undefined}
+								<button
+									class="quiet"
+									type="button"
+									onclick={() => onSteerNow(index)}
+								>Steer now</button>
+							{/if}
+							<button class="quiet" type="button" onclick={() => onEdit(index)}>Edit</button>
+							<button class="quiet" type="button" onclick={() => onRemove(index)}>Remove</button>
+						</span>
+					</li>
+				{/each}
+			</ol>
+		{/if}
+		{#if unsent.length > 0}
+			<ol class="queue" aria-label="Not sent follow-ups">
+				{#each unsent as entry, index (entry.operationId || index)}
+					<li>
+						<span class="text">{firstLine(entry.text)}</span>
+						{#if entry.state === "refused"}
+							<span>Refused</span>
+						{:else if entry.state === "unknown"}
+							<span>Unknown</span>
 						{/if}
-						<button class="quiet" type="button" onclick={() => onEdit(index)}>Edit</button>
-						<button class="quiet" type="button" onclick={() => onRemove(index)}>Remove</button>
-					</span>
-				</li>
-			{/each}
-		</ol>
+						<span class="queue-actions">
+							{#if entry.state === "refused" && onSendAsNew !== undefined}
+								<button
+									class="quiet"
+									type="button"
+									onclick={() => onSendAsNew(entry.operationId)}
+								>Send as new message</button>
+							{/if}
+							{#if entry.state === "unknown" && onCheckAgain !== undefined}
+								<button
+									class="quiet"
+									type="button"
+									onclick={() => onCheckAgain(entry.operationId)}
+								>Check again</button>
+							{/if}
+							{#if onDiscardUnsent !== undefined}
+								<button
+									class="quiet"
+									type="button"
+									onclick={() => onDiscardUnsent(entry.operationId)}
+								>Discard</button>
+							{/if}
+						</span>
+					</li>
+				{/each}
+			</ol>
+		{/if}
 	</div>
 {/if}
 

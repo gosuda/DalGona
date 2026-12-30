@@ -300,6 +300,7 @@ type tokenFields struct {
 	token     string
 	idToken   string
 	expiresIn int64
+	timed     bool
 }
 
 func readTokenFields(decoded object) (tokenFields, error) {
@@ -323,7 +324,8 @@ func readTokenFields(decoded object) (tokenFields, error) {
 	if err != nil {
 		return tokenFields{}, fmt.Errorf("decode oauth expiry: %w", err)
 	}
-	return tokenFields{access: access, refresh: refresh, token: tokenValue, idToken: idToken, expiresIn: expiresIn}, nil
+	lifetime, stated := decoded["expires_in"]
+	return tokenFields{access: access, refresh: refresh, token: tokenValue, idToken: idToken, expiresIn: expiresIn, timed: stated && lifetime.Kind() != 'n'}, nil
 }
 
 func tokenFromObject(decoded object, previousRefresh string) (Token, error) {
@@ -343,7 +345,7 @@ func tokenFromObject(decoded object, previousRefresh string) (Token, error) {
 		OrgID:   identity.orgID,
 		OrgName: identity.orgName,
 	}
-	if fields.expiresIn > 0 {
+	if fields.timed {
 		token.Expires = time.Now().Add(time.Duration(fields.expiresIn) * time.Second)
 	} else {
 		token.Expires = jwtExpiry(fields.access)

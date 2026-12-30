@@ -13,7 +13,7 @@ func TestTurnEndClearsActivityOfItemsThatNeverCompleted(t *testing.T) {
 			m := newTestModel(nil, Options{})
 			m.screen.width = 160
 			m, _ = drive(t, m, turnStartedMsg())
-			m, _ = drive(t, m, newNotification("item/started", []byte(`{"threadId":"t1","turnId":"turn-1","item":{"type":"commandExecution","id":"c1","command":"sleep 30"}}`)))
+			m, _ = drive(t, m, newNotification("item/started", []byte(`{"threadId":"t1","turnId":"turn-1","item":{"type":"commandExecution","id":"c1","command":"sleep 30","target":"sleep 30"}}`)))
 			m, _ = drive(t, m, newNotification("item/started", []byte(`{"threadId":"t1","turnId":"turn-1","item":{"type":"agentMessage","id":"a1"}}`)))
 			m, _ = drive(t, m, newNotification("item/agentMessage/delta", []byte(`{"threadId":"t1","turnId":"turn-1","itemId":"a1","delta":"Starting."}`)))
 			if row := stripANSI(m.liveRow()); !strings.Contains(row, "Running sleep 30") {

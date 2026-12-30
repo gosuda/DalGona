@@ -260,6 +260,32 @@ describe("structured question pages", () => {
 		vi.restoreAllMocks();
 	});
 
+	test.each([
+		["a pick", [{ picks: ["o1"] }, {}]],
+		["a text on a later question", [{}, { text: "8" }]],
+	])(
+		"says recommendations apply when the offer has %s",
+		(_, [first, second]) => {
+			mountOffer(
+				offer({
+					...batch,
+					questions: [
+						{ ...batch.questions[0], default: first },
+						{ ...batch.questions[1], default: second },
+					],
+				}),
+			);
+			expect(screen.getByText("Recommendations apply at timeout")).toBeTruthy();
+			expect(screen.queryByText("No choice is made at timeout")).toBeNull();
+		},
+	);
+
+	test("says no choice is made when the offer has no recommendation", () => {
+		mountOffer(editorOffer("text"));
+		expect(screen.getByText("No choice is made at timeout")).toBeTruthy();
+		expect(screen.queryByText("Recommendations apply at timeout")).toBeNull();
+	});
+
 	test("scrolls questions and Review from the title and actions without taking editor, modifier or IME keys", async () => {
 		const request = offer({ ...batch, questions: batch.questions.slice(0, 2) });
 		const submit = vi.fn();

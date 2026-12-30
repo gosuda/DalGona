@@ -29,6 +29,7 @@ type Config struct {
 	ContextWindows map[string]int
 	TokenURL       string
 	BaseURL        string
+	Sessions       *Sessions
 }
 
 type Provider struct {
@@ -48,15 +49,21 @@ func New(cfg Config) *Provider {
 		next:   cmp.Or[http.RoundTripper](exchange.Transport, http.DefaultTransport),
 		editor: "dalgona/" + config.Version(),
 	}
-	tokens := newTokenSource(cfg.Token, exchange, cmp.Or(cfg.TokenURL, DefaultExchangeURL))
+	sessions := cfg.Sessions
+	if sessions == nil {
+		sessions = NewSessions()
+	}
+	tokens := newTokenSource(cfg.Token, exchange, cmp.Or(cfg.TokenURL, DefaultExchangeURL), sessions)
 	baseURL := cmp.Or(cfg.BaseURL, DefaultBaseURL)
+	retry := cfg.Retry
+	retry.Authorize = tokens.reauthorizing(cfg.Retry.Authorize)
 	return &Provider{
 		chat: chatcompat.New(chatcompat.Config{
 			ProviderID:     "copilot",
 			BaseURL:        baseURL,
 			APIKey:         tokens.bearer,
 			Client:         &api,
-			Retry:          cfg.Retry,
+			Retry:          retry,
 			ContextWindows: cfg.ContextWindows,
 		}),
 		tokens:  tokens,

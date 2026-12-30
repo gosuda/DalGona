@@ -13,6 +13,7 @@ import (
 )
 
 func TestSnapshotCutDropsASettledRequestBeforeItsRelease(t *testing.T) {
+	t.Parallel()
 	left, right := net.Pipe()
 	t.Cleanup(func() { _ = right.Close() })
 	go func() { _, _ = io.Copy(io.Discard, right) }()

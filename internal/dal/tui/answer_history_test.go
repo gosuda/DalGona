@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -31,6 +30,7 @@ func liveAnswer(t *testing.T, m model, turn, id, text string) model {
 	send("item/started", `{"threadId":"t1","turnId":"`+turn+`","startedAtMs":1,"item":{"type":"agentMessage","id":"`+id+`","text":""}}`)
 	send("item/agentMessage/delta", `{"threadId":"t1","turnId":"`+turn+`","itemId":"`+id+`","delta":"`+text+`"}`)
 	send("item/completed", `{"threadId":"t1","turnId":"`+turn+`","completedAtMs":2,"item":{"type":"agentMessage","id":"`+id+`","text":"`+text+`"}}`)
+	m, _ = drive(t, m, docSnapshotNotification(t, "t1", id, text))
 	send("turn/completed", `{"threadId":"t1","turn":{"id":"`+turn+`","items":[],"status":"completed"}}`)
 	return m
 }
@@ -42,7 +42,42 @@ func answerTurn(turn, text string) rpc.Turn {
 func loadThread(t *testing.T, m model, turns ...rpc.Turn) model {
 	t.Helper()
 	m, _ = drive(t, m, resultMsg{op: "resumed", value: &resumedThread{Thread: rpc.Thread{ID: "t1", Name: "Plan", Turns: turns}}})
+	total := 0
+	for _, turn := range turns {
+		total += len(turn.Items)
+	}
+	drop := max(0, total-maxSettledItems)
+	idx := 0
+	for _, turn := range turns {
+		if turn.Status != "completed" {
+			idx += len(turn.Items)
+			continue
+		}
+		for _, item := range turn.Items {
+			itemIdx := idx
+			idx++
+			if !threadItemLoadable(m, turn, item, itemIdx, drop) {
+				continue
+			}
+			m.resetDocForTurn(m.docFor("t1", item.ID), turn.ID)
+			m, _ = drive(t, m, docSnapshotNotification(t, "t1", item.ID, item.Text))
+			m.out.printed[itemKey("t1", turn.ID, item.ID)] = struct{}{}
+		}
+	}
 	return m
+}
+
+func threadItemLoadable(m model, turn rpc.Turn, item rpc.Item, itemIdx, drop int) bool {
+	if itemIdx < drop {
+		return false
+	}
+	if item.Type != "agentMessage" {
+		return false
+	}
+	if _, ok := m.out.printed[itemKey("t1", turn.ID, item.ID)]; ok {
+		return false
+	}
+	return true
 }
 
 func entriesHolding(m model, text string) int {
@@ -93,16 +128,21 @@ func TestReloadSkipsPrintedAnswerWhoseTextGrew(t *testing.T) {
 
 func TestHistoryAnswerPrintsDiagramFenceAsCard(t *testing.T) {
 	t.Parallel()
-	m := playTerminal(newModel(nil, Options{}, nil))
-	m.screen.width = 80
-	m.out.draw = func(context.Context, string, string) (string, error) { return "ART-ROW", nil }
 	text := "intro line\n\n```mermaid\ngraph LR\n a-->b\n```\n\noutro line"
+	caller := &treeCaller{turns: []rpc.Turn{answerTurn("turn-1", text)}}
+	m := playTerminal(newModel(caller, Options{}, nil))
+	m.screen.width = 80
 	m, command := drive(t, m, resultMsg{op: "resumed", value: &resumedThread{Thread: rpc.Thread{ID: "t1", Name: "Plan", Turns: []rpc.Turn{answerTurn("turn-1", text)}}}})
+	for _, msg := range flatten(command) {
+		if rm, ok := msg.(resultMsg); ok && rm.op == "docSnapshot" {
+			m, command = drive(t, m, rm)
+		}
+	}
 	requireCopies(t, m, "while the diagram renders", map[string]int{"intro line": 1, "outro line": 1, "diagram mermaid · drawing": 1, "```": 0})
 	for _, msg := range flatten(command) {
 		if drawn, ok := msg.(renderedMsg); ok {
 			m, _ = drive(t, m, drawn)
 		}
 	}
-	requireCopies(t, m, "after the render", map[string]int{"diagram mermaid · 1 rows": 1, "ART-ROW": 1, "diagram mermaid · drawing": 0, "```": 0})
+	requireCopies(t, m, "after the render", map[string]int{"diagram mermaid · source": 1, "a-->b": 1, "diagram mermaid · drawing": 0, "```": 0})
 }

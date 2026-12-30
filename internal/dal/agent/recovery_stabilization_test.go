@@ -522,6 +522,60 @@ func testUndoContinuousChainAndExplicitAbsence(t *testing.T) {
 	assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "A\n")
 }
 
+func recoveryModeDriftHook(bPath string, armed *atomic.Bool) func(context.Context, runner.Runner, string, []byte, fs.FileMode) (bool, error) {
+	return func(ctx context.Context, base runner.Runner, path string, data []byte, perm fs.FileMode) (bool, error) {
+		if filepath.Base(path) != "a.txt" || !armed.CompareAndSwap(true, false) {
+			return false, nil
+		}
+		if err := base.WriteFile(ctx, path, data, perm); err != nil {
+			return true, err
+		}
+		if err := os.Chmod(bPath, 0o600); err != nil {
+			return true, err
+		}
+		return true, nil
+	}
+}
+
+func TestRecoverEditKeepsModeChangedBetweenRestores(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits require Unix")
+	}
+	t.Parallel()
+	h, lr := newLoggedUndoHarness(t, nil)
+	bPath := filepath.Join(h.cwd, "b.txt")
+	var armed atomic.Bool
+	lr.onWrite = recoveryModeDriftHook(bPath, &armed)
+	h.model.push(text("recovered"))
+	shaA, blobA := putPreBlob(t, h, "a-old\n")
+	shaB, blobB := putPreBlob(t, h, "b-old\n")
+	shaC, blobC := putPreBlob(t, h, "c-old\n")
+	h.write("a.txt", "a-new\n")
+	h.write("b.txt", "b-new\n")
+	h.write("c.txt", "c-foreign\n")
+	if err := os.Chmod(bPath, 0o755); err != nil { //nolint:gosec // executable fixture mode is the behavior under test
+		t.Fatal(err)
+	}
+	seeded := append(openTurn("interrupted"),
+		assistantCall("e1", "patch", `{}`),
+	)
+	seeded = append(seeded, approved("e1", "edit")...)
+	seeded = append(seeded, event.ToolStarted{
+		TurnID: "t", CallID: "e1", Tool: "patch", Class: "edit", Args: jsontext.Value(`{}`),
+		Files: []event.FileChange{
+			{Path: "a.txt", PreSHA: shaA, PreBlob: blobA, PostSHA: snapshot.Digest([]byte("a-new\n"))},
+			{Path: "b.txt", PreSHA: shaB, PreMode: 0o755, PreModeKnown: true, PreBlob: blobB, PostSHA: snapshot.Digest([]byte("b-new\n"))},
+			{Path: "c.txt", PreSHA: shaC, PreBlob: blobC, PostSHA: snapshot.Digest([]byte("c-new\n"))},
+		},
+	})
+	h.seed(seeded...)
+	armed.Store(true)
+	_ = h.recoverSession()
+	assertDiskContent(t, filepath.Join(h.cwd, "a.txt"), "a-old\n")
+	assertFileBytesAndMode(t, bPath, "b-old\n", 0o600)
+	assertDiskContent(t, filepath.Join(h.cwd, "c.txt"), "c-foreign\n")
+}
+
 func TestRecoverEditVerifiesAllPreImagesBeforeMutation(t *testing.T) {
 	t.Parallel()
 	t.Run("corrupted-second-preimage-aborts-before-any-write", func(t *testing.T) {
@@ -680,6 +734,102 @@ func testRecoverPreImageVariants(t *testing.T) { //nolint:cyclop,gocognit // pre
 			}
 		})
 	}
+}
+
+func TestUndoFilesUsesFirstRemovalModeAcrossRecreation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits require Unix")
+	}
+	t.Parallel()
+	h := newHarness(t, withApproval(config.ApprovalYolo))
+	shaBefore, beforeBlob := putPreBlob(t, h, "before\n")
+	shaEdited, editedBlob := putPreBlob(t, h, "edited\n")
+	shaRecreated, recreatedBlob := putPreBlob(t, h, "recreated\n")
+	thread := h.start()
+	err := thread.Append(t.Context(),
+		event.TurnStarted{TurnID: "undo-mode"},
+		event.ToolStarted{
+			TurnID: "undo-mode", CallID: "mode-chain", Tool: "patch", Class: "edit", Args: jsontext.Value(`{}`),
+			Files: []event.FileChange{
+				{Path: "run.sh", PreSHA: shaBefore, PreMode: 0o755, PreModeKnown: true, PreBlob: beforeBlob, PostSHA: shaEdited},
+				{Path: "run.sh", PreSHA: shaEdited, PreMode: 0o400, PreModeKnown: true, PreBlob: editedBlob},
+				{Path: "run.sh", PreBlob: recreatedBlob, PostSHA: shaRecreated},
+				{Path: "run.sh", PreSHA: shaRecreated, PreMode: 0o644, PreModeKnown: true, PreBlob: recreatedBlob},
+			},
+		},
+		event.ToolCompleted{CallID: "mode-chain", OK: true, Output: "ok", Recovered: "none"},
+		event.TurnCompleted{TurnID: "undo-mode", Status: "completed"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dry, err := thread.UndoFiles(t.Context(), "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := thread.UndoFiles(t.Context(), dry.TurnID, false); err != nil {
+		t.Fatal(err)
+	}
+	assertFileBytesAndMode(t, filepath.Join(h.cwd, "run.sh"), "before\n", 0o400)
+}
+
+func permissionDriftWriteHook(armed *atomic.Bool, writeErr error) func(context.Context, runner.Runner, string, []byte, fs.FileMode) (bool, error) {
+	return func(ctx context.Context, base runner.Runner, path string, data []byte, perm fs.FileMode) (bool, error) {
+		if filepath.Base(path) != "drifted.sh" || !armed.CompareAndSwap(true, false) {
+			return false, nil
+		}
+		if err := base.WriteFile(ctx, path, data, perm); err != nil {
+			return true, err
+		}
+		if err := os.Chmod(path, 0o640); err != nil { //nolint:gosec // the fixture requires permission-only drift outside the owner-private modes
+			return true, err
+		}
+		return true, writeErr
+	}
+}
+
+func TestUndoCleanupTreatsPermissionOnlyDriftAsUnrelatedEdit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permission bits require Unix")
+	}
+	t.Parallel()
+	writeErr := errors.New("injected undo write failure")
+	var armed atomic.Bool
+	h, _ := newLoggedUndoHarness(t, func(lr *loggedRunner) {
+		lr.onWrite = permissionDriftWriteHook(&armed, writeErr)
+	})
+	shaBefore, beforeBlob := putPreBlob(t, h, "before\n")
+	shaAfter := snapshot.Digest([]byte("after\n"))
+	livePath := filepath.Join(h.cwd, "drifted.sh")
+	if err := os.WriteFile(livePath, []byte("after\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(livePath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	thread := h.start()
+	err := thread.Append(t.Context(),
+		event.TurnStarted{TurnID: "undo-permission-drift"},
+		event.ToolStarted{
+			TurnID: "undo-permission-drift", CallID: "permission-chain", Tool: "patch", Class: "edit", Args: jsontext.Value(`{}`),
+			Files: []event.FileChange{{Path: "drifted.sh", PreSHA: shaBefore, PreMode: 0o600, PreModeKnown: true, PreBlob: beforeBlob, PostSHA: shaAfter}},
+		},
+		event.ToolCompleted{CallID: "permission-chain", OK: true, Output: "ok", Recovered: "none"},
+		event.TurnCompleted{TurnID: "undo-permission-drift", Status: "completed"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	armed.Store(true)
+	dry, err := thread.UndoFiles(t.Context(), "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = thread.UndoFiles(t.Context(), dry.TurnID, false)
+	if !errors.Is(err, writeErr) || !strings.Contains(err.Error(), "unresolved path drifted.sh") {
+		t.Fatalf("UndoFiles err = %v, want write failure and unresolved permission drift", err)
+	}
+	assertFileBytesAndMode(t, livePath, "before\n", 0o640)
 }
 
 func TestUndoFilesAndRecoveryPreserveFileModes(t *testing.T) {

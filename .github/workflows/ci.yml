@@ -161,6 +161,7 @@ jobs:
       - *go_cache
       - *install_just
       - name: Record native target
+        id: native_target
         run: |
           unset GOCACHEPROG
           echo "native execution: $(go env GOOS)/$(go env GOARCH) CGO_ENABLED=$(go env CGO_ENABLED)"
@@ -189,6 +190,12 @@ jobs:
         run: |
           unset GOCACHEPROG
           DALGONA_PACKAGE_VERSION=0.0.1 bash deploy/desktop/package-macos.sh --check-only
+      - &native_risk
+        name: Test high-risk native behavior
+        if: ${{ !cancelled() && steps.native_target.outcome == 'success' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') }}
+        run: |
+          unset GOCACHEPROG
+          just verify-native-test "$(go env GOOS)"
 
   desktop-windows:
     needs: web
@@ -211,6 +218,7 @@ jobs:
       - *go_cache
       - *install_just
       - name: Record native target
+        id: native_target
         run: |
           unset GOCACHEPROG
           echo "native execution: $(go env GOOS)/$(go env GOARCH) CGO_ENABLED=$(go env CGO_ENABLED)"
@@ -251,6 +259,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PATH = "$tools;$env:PATH"
           & ./deploy/desktop/package-windows.ps1 -CheckOnly
+      - *native_risk
 
   go:
     permissions:

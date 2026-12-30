@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/gosuda/dalgona/internal/dal/diagramtheme"
 )
 
 const (
@@ -57,10 +59,10 @@ const (
 )
 
 const (
-	PaletteNight     = "night"
-	PaletteSoftNight = "soft-night"
-	PaletteDay       = "day"
-	PaletteSoftDay   = "soft-day"
+	PaletteNight     = diagramtheme.PaletteNight
+	PaletteSoftNight = diagramtheme.PaletteSoftNight
+	PaletteDay       = diagramtheme.PaletteDay
+	PaletteSoftDay   = diagramtheme.PaletteSoftDay
 )
 
 type Request struct {
@@ -92,26 +94,11 @@ func (r Request) normalized() Request {
 	if r.MaxRows <= 0 {
 		r.MaxRows = DefaultMaxRows
 	}
-	r.Palette, r.Dark = normalizePalette(r.Palette, r.Dark)
+	var pal diagramtheme.Palette
+	r.Palette, pal = diagramtheme.Resolve(r.Palette, r.Dark)
+	r.Dark = pal.Dark
 	if r.Proto == ProtoNone {
 		r.WantImage = false
 	}
 	return r
-}
-
-func normalizePalette(name string, dark bool) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case PaletteNight:
-		return PaletteNight, true
-	case PaletteSoftNight:
-		return PaletteSoftNight, true
-	case PaletteDay:
-		return PaletteDay, false
-	case PaletteSoftDay:
-		return PaletteSoftDay, false
-	}
-	if dark {
-		return PaletteNight, true
-	}
-	return PaletteDay, false
 }

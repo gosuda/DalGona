@@ -62,6 +62,7 @@ func (w *reasoningWire) observe(t *testing.T, i int, m message) {
 }
 
 func TestReasoningDeltaCarriesReasoningItemID(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAuto)
 	r.llm.push(llmReply{body: sseReasoning("think ", "harder") + sseText("ans", "wer")})
 	c := r.connect()

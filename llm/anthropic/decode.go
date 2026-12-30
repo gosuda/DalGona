@@ -13,12 +13,13 @@ import (
 	model "github.com/gosuda/dalgona/llm"
 )
 
-var errTerminalEvent = errors.New("anthropic: terminal response event")
+var errTerminalEvent = errors.New("anthropic: terminal message_stop event")
 
 type responseState struct {
 	stream          *model.EventStream
 	freeform        map[string]bool
 	tools           map[int]*model.ToolCall
+	open            map[int]string
 	text            strings.Builder
 	thinking        strings.Builder
 	signature       strings.Builder
@@ -28,8 +29,6 @@ type responseState struct {
 	usagePending    bool
 	sawTool         bool
 	sawContent      bool
-	done            bool
-	stopped         bool
 	stopReason      string
 	errorBody       []byte
 }
@@ -83,11 +82,12 @@ type usage struct {
 
 func (s *responseState) consume(ctx context.Context, gate *model.StartGate, body io.ReadCloser, options model.RetryOptions) model.AttemptResult {
 	err := gate.ConsumeSSE(ctx, body, s.stream.Timers(), options.IdleTimeout, s.handle)
-	if errors.Is(err, errTerminalEvent) {
+	switch {
+	case err == nil:
+		err = errors.New("anthropic: stream ended before message_stop")
+	case errors.Is(err, errTerminalEvent):
+		s.finish()
 		err = nil
-	}
-	if err == nil {
-		err = s.finish()
 	}
 	return model.AttemptResult{Status: 200, SawTool: s.sawTool, SawContent: s.sawContent, Body: s.errorBody, Err: err}
 }
@@ -97,13 +97,10 @@ func (s *responseState) handle(_ []byte, data []byte) error {
 	if err == nil {
 		err = s.dispatch(value)
 	}
-	if err != nil {
-		if errors.Is(err, errTerminalEvent) {
-			return err
-		}
+	if err != nil && !errors.Is(err, errTerminalEvent) {
 		return s.fail(data, err)
 	}
-	return nil
+	return err
 }
 
 func (s *responseState) dispatch(value responseEvent) error {
@@ -129,13 +126,12 @@ func (s *responseState) dispatch(value responseEvent) error {
 }
 
 func (s *responseState) handleMessageStop() error {
-	if !s.done {
+	if s.stopReason == "" {
 		return errors.New("anthropic: message_stop before message_delta")
 	}
 	if len(s.tools) != 0 {
 		return errors.New("anthropic: stream completed with an unfinished tool call")
 	}
-	s.stopped = true
 	return errTerminalEvent
 }
 
@@ -149,44 +145,67 @@ func (s *responseState) flushPendingUsage() {
 func (s *responseState) handleContent(value responseEvent) error {
 	switch value.Type {
 	case "content_block_start":
-		s.startBlock(value.Index, value.ContentBlock)
+		return s.startBlock(value.Index, value.ContentBlock)
 	case "content_block_delta":
 		return s.contentDelta(value.Index, value.Delta)
 	case "content_block_stop":
+		delete(s.open, value.Index)
 		return s.finishTool(value.Index)
 	}
 	return nil
 }
 
-func (s *responseState) startBlock(index int, block block) {
+func (s *responseState) startBlock(index int, block block) error {
+	if open, ok := s.open[index]; ok {
+		return fmt.Errorf("anthropic: content_block_start replaced an open %s block at index %d", open, index)
+	}
 	switch block.Type {
 	case "fallback":
 		s.applyHandoff(block.FromModel, block.ToModel)
 	case "thinking":
-		s.thinking.Reset()
-		s.signature.Reset()
-		s.signature.WriteString(block.Signature)
-		s.sigDeltaStarted = false
+		if err := s.startThinking(block.Signature); err != nil {
+			return err
+		}
 	case "redacted_thinking":
 		s.redacted = append(s.redacted, block.Data)
 	case "tool_use":
 		s.startTool(index, block)
 	}
+	if s.open == nil {
+		s.open = make(map[int]string)
+	}
+	s.open[index] = block.Type
+	return nil
 }
 
 func (s *responseState) startTool(index int, block block) {
-	tool := s.tool(index)
-	tool.ID = block.ID
-	tool.Name = block.Name
-	tool.Freeform = s.freeform[block.Name]
+	if s.tools == nil {
+		s.tools = make(map[int]*model.ToolCall)
+	}
+	tool := &model.ToolCall{ID: block.ID, Name: block.Name, Freeform: s.freeform[block.Name]}
 	if len(block.Input) != 0 && !bytes.Equal(bytes.TrimSpace(block.Input), []byte("{}")) {
 		tool.Args = block.Input
 	}
+	s.tools[index] = tool
 	s.sawTool = true
+}
+
+func (s *responseState) startThinking(signature string) error {
+	for index, open := range s.open {
+		if open == "thinking" {
+			return fmt.Errorf("anthropic: content_block_start replaced an open thinking block at index %d", index)
+		}
+	}
+	s.thinking.Reset()
+	s.signature.Reset()
+	s.signature.WriteString(signature)
+	s.sigDeltaStarted = false
+	return nil
 }
 
 func (s *responseState) applyHandoff(fromModel, toModel string) {
 	clear(s.tools)
+	clear(s.open)
 	s.thinking.Reset()
 	s.signature.Reset()
 	s.sigDeltaStarted = false
@@ -215,21 +234,13 @@ func (s *responseState) contentDelta(index int, delta delta) error {
 		}
 		s.signature.WriteString(delta.Signature)
 	case "input_json_delta":
-		tool := s.tool(index)
+		tool, ok := s.tools[index]
+		if !ok {
+			return fmt.Errorf("anthropic: input_json_delta without an open tool block at index %d", index)
+		}
 		tool.Args = append(tool.Args, delta.Partial...)
-		s.sawTool = true
 	}
 	return nil
-}
-
-func (s *responseState) tool(index int) *model.ToolCall {
-	if s.tools == nil {
-		s.tools = make(map[int]*model.ToolCall)
-	}
-	if s.tools[index] == nil {
-		s.tools[index] = &model.ToolCall{}
-	}
-	return s.tools[index]
 }
 
 func (s *responseState) finishTool(index int) error {
@@ -267,7 +278,6 @@ func (s *responseState) handleMessageDelta(value responseEvent) error {
 	if err != nil {
 		return err
 	}
-	s.done = true
 	s.stopReason = reason
 	return nil
 }
@@ -297,20 +307,13 @@ func (s *responseState) fail(data []byte, err error) error {
 	return err
 }
 
-func (s *responseState) finish() error {
-	if !s.done || !s.stopped {
-		return errors.New("anthropic: stream ended before message_stop")
-	}
-	if len(s.tools) != 0 {
-		return errors.New("anthropic: stream completed with an unfinished tool call")
-	}
+func (s *responseState) finish() {
 	s.flushPendingUsage()
-	s.stream.Emit(model.Done{StopReason: s.stopReason})
 	sig := s.signature.String()
 	if !s.sawTool && (sig != "" || len(s.redacted) > 0) {
 		defaultSignatureCache.put(s.text.String(), s.thinking.String(), sig, s.redacted)
 	}
-	return nil
+	s.stream.Emit(model.Done{StopReason: s.stopReason})
 }
 
 func (u usage) normalized() model.Usage {

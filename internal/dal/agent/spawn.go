@@ -369,8 +369,9 @@ func nextSpawnUpdate(ctx context.Context, child *Thread, updates <-chan Update, 
 }
 
 func (a *actor) childReport() childReport {
-	if a.damage != nil {
-		return childReport{stage: stageGaveUp, result: tool.Result{Output: []byte(a.damage.Error())}, damage: a.damage}
+	a.writeUnsettled()
+	if broken := cmp.Or(a.damage, a.unsettledError()); broken != nil {
+		return childReport{stage: stageGaveUp, result: tool.Result{Output: []byte(broken.Error())}, damage: broken}
 	}
 	if a.busy || a.state.TurnID != "" {
 		return childReport{stage: stageRunning}

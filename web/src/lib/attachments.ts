@@ -19,21 +19,24 @@ interface PasteChip {
 	readonly lines: number;
 }
 
-export interface ImageChip {
-	readonly kind: "image";
+interface ImageFile {
 	readonly id: number;
 	readonly name: string;
 	readonly mime: string;
 	readonly size: number;
+}
+
+export interface ImageChip extends ImageFile {
+	readonly kind: "image";
 	readonly dataUrl: string;
 }
 
-export interface PendingImageChip {
-	readonly kind: "pendingImage";
-	readonly id: number;
-	readonly name: string;
-	readonly mime: string;
-	readonly size: number;
+export interface ReadingImage extends ImageFile {
+	readonly kind: "image-reading";
+}
+
+export interface FailedImage extends ImageFile {
+	readonly kind: "image-failed";
 }
 
 export interface ShellRun {
@@ -48,7 +51,12 @@ interface ShellChip extends ShellRun {
 	readonly id: number;
 }
 
-export type Chip = PasteChip | ImageChip | PendingImageChip | ShellChip;
+export type Chip =
+	| PasteChip
+	| ImageChip
+	| ReadingImage
+	| FailedImage
+	| ShellChip;
 
 export interface Attachments {
 	readonly texts: readonly string[];
@@ -113,6 +121,11 @@ export function readDataUrl(file: Blob): Promise<string> {
 	);
 	reader.readAsDataURL(file);
 	return promise;
+}
+
+export function imageReadError(name: string, failure: unknown): string {
+	const message = failure instanceof Error ? failure.message : String(failure);
+	return `Unable to read ${name}: ${message}. Attach it again or choose another file.`;
 }
 
 export function shellOutput(

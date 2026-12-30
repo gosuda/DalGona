@@ -6,12 +6,16 @@ import (
 )
 
 type pendingApproval struct {
-	replies chan Reply
-	refused map[<-chan Update]struct{}
+	prompt    ApprovalPrompt
+	thread    string
+	opened    uint64
+	replies   chan Reply
+	refused   map[<-chan Update]struct{}
+	journaled bool
 }
 
-func newPendingApproval(replies chan Reply) *pendingApproval {
-	return &pendingApproval{replies: replies, refused: map[<-chan Update]struct{}{}}
+func newPendingApproval(prompt ApprovalPrompt, thread string, opened uint64, replies chan Reply, journaled bool) *pendingApproval {
+	return &pendingApproval{prompt: prompt, thread: thread, opened: opened, replies: replies, refused: map[<-chan Update]struct{}{}, journaled: journaled}
 }
 
 func (t *Thread) CannotAnswerApproval(requestID string, window <-chan Update) error {
@@ -46,5 +50,11 @@ func (a *actor) resolveApproval(requestID string, reply Reply) {
 	select {
 	case pending.replies <- reply:
 	default:
+	}
+	if !pending.journaled {
+		prompt := pending.prompt
+		prompt.Resolved = true
+		prompt.Resolution = replyResolution(reply)
+		a.publish(Update{Kind: UpdateApproval, Thread: pending.thread, Approval: prompt})
 	}
 }

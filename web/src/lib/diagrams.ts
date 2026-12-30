@@ -67,7 +67,7 @@ const URI_ATTRS = new Set([
 
 const svgPurifiers = new Map<"svg" | "d2", Purifier>();
 
-function sizeD2Viewport(svg: SVGSVGElement): void {
+function sizeSvgViewport(svg: SVGSVGElement): void {
 	if (svg.hasAttribute("width") || svg.hasAttribute("height")) return;
 	const box = svg.viewBox.baseVal;
 	if (!box || box.width <= 0 || box.height <= 0) return;
@@ -76,7 +76,7 @@ function sizeD2Viewport(svg: SVGSVGElement): void {
 }
 
 function preserveD2Layout(node: Element): void {
-	if (node instanceof SVGSVGElement) sizeD2Viewport(node);
+	if (node instanceof SVGSVGElement) sizeSvgViewport(node);
 	if (node.localName !== "text" || !(node instanceof SVGElement)) return;
 	const anchor = node.style.getPropertyValue("text-anchor");
 	if (anchor === "start" || anchor === "middle" || anchor === "end") {
@@ -132,6 +132,8 @@ function sanitizeSvg(lang: string, svg: string): string {
 			}
 		}
 	}
+	const root = fragment.firstElementChild;
+	if (lang === "svg" && root instanceof SVGSVGElement) sizeSvgViewport(root);
 	const host = document.createElement("div");
 	host.append(fragment);
 	return host.innerHTML;

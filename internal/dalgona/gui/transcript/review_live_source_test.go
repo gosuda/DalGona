@@ -48,7 +48,7 @@ func openLiveTail(t *testing.T, h *harness) (string, rpc.ItemHeader) {
 	t.Helper()
 	h.d.event(h.key.Thread, "turn/started", map[string]any{"turn": map[string]any{"id": "live", "status": rpc.StatusInProgress}})
 	h.d.mu.Lock()
-	item := h.d.header("command", rpc.KindCommand, map[string]any{"status": rpc.StatusInProgress}, fieldData{name: "command", data: "seq"})
+	item := h.d.headerLocked("command", rpc.KindCommand, map[string]any{"status": rpc.StatusInProgress}, fieldData{name: "command", data: "seq"})
 	h.d.mu.Unlock()
 	tail := strings.Repeat("live output with CRLF\r\n", 27000)
 	publishLiveTail(h, item, tail)

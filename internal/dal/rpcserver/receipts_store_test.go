@@ -28,6 +28,7 @@ func emptyReceiptStore(t *testing.T) *receiptStore {
 }
 
 func TestReceiptInProgressDuplicateIsBusy(t *testing.T) {
+	t.Parallel()
 	store := emptyReceiptStore(t)
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	op := operation{method: "turn/start", id: operationIDAt(now, 1), digest: "d"}
@@ -52,6 +53,7 @@ func TestReceiptInProgressDuplicateIsBusy(t *testing.T) {
 }
 
 func TestReceiptAdmitsIdentifiersInsideTheClockWindow(t *testing.T) {
+	t.Parallel()
 	store := emptyReceiptStore(t)
 	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	cases := []struct {
@@ -81,6 +83,7 @@ func TestReceiptAdmitsIdentifiersInsideTheClockWindow(t *testing.T) {
 }
 
 func TestReceiptRetentionKeepsReservationsAndDropsOutcomesAfter25Hours(t *testing.T) {
+	t.Parallel()
 	store := emptyReceiptStore(t)
 	start := time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
 	done := operation{method: "turn/start", id: operationIDAt(start, 1), digest: "d"}
@@ -114,6 +117,7 @@ func TestReceiptRetentionKeepsReservationsAndDropsOutcomesAfter25Hours(t *testin
 }
 
 func TestReceiptStoreRefusesThe10001stReceiptWithoutEviction(t *testing.T) {
+	t.Parallel()
 	store := emptyReceiptStore(t)
 	now := time.Date(2026, 1, 4, 0, 0, 0, 0, time.UTC)
 	for i := range 10000 {

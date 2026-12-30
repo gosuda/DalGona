@@ -22,6 +22,7 @@ func awaitApprovalRequest(t *testing.T, c *wireClient) message {
 }
 
 func TestApprovalErrorWaitsForOtherWindow(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	first := r.connect()
 	second := r.connect()
@@ -46,6 +47,7 @@ func TestApprovalErrorWaitsForOtherWindow(t *testing.T) {
 }
 
 func TestApprovalErrorDeclinesWhenAlone(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	c := r.connect()
 	r.llm.push(
@@ -63,6 +65,7 @@ func TestApprovalErrorDeclinesWhenAlone(t *testing.T) {
 }
 
 func TestApprovalErrorFromEveryWindowDeclines(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalAsk)
 	first := r.connect()
 	second := r.connect()

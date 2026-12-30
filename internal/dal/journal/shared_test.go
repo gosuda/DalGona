@@ -42,6 +42,7 @@ func mustLockSession(t *testing.T, dir, session string) func() error {
 	if err != nil {
 		t.Fatalf("LockSession %s: %v", session, err)
 	}
+	t.Cleanup(func() { _ = release() })
 	return release
 }
 
@@ -96,6 +97,7 @@ func requireNoMirrorQuarantine(t *testing.T, dir string) {
 }
 
 func TestOpenSharedTwoStores(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	first := mustOpenShared(t, dir)
 	second := mustOpenShared(t, dir)
@@ -134,6 +136,7 @@ func TestOpenSharedTwoStores(t *testing.T) {
 }
 
 func TestOpenSharedAcrossProcesses(t *testing.T) {
+	t.Parallel()
 	if home := os.Getenv(childHomeEnv); home != "" {
 		runSharedChild(t, home)
 		return
@@ -206,10 +209,12 @@ func mustLockOwnedSession(t *testing.T, store *Store, session string) func() err
 	if err != nil {
 		t.Fatalf("LockSession %s: %v", session, err)
 	}
+	t.Cleanup(func() { _ = release() })
 	return release
 }
 
 func TestOpenSharedSkipsOwnedSession(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sessions", "x", "journal.jsonl")
 	owner := mustOpenShared(t, dir)
@@ -247,6 +252,7 @@ func TestOpenSharedSkipsOwnedSession(t *testing.T) {
 }
 
 func TestOpenSharedRepairsMirrorRowsPerSession(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpenShared(t, dir)
 	appendEvents(t, store, "m", 3)
@@ -271,6 +277,7 @@ func TestOpenSharedRepairsMirrorRowsPerSession(t *testing.T) {
 }
 
 func TestOpenSharedConcurrentBackups(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	stores := []*Store{mustOpenShared(t, dir), mustOpenShared(t, dir)}
 	appendEvents(t, stores[0], "a", 4)
@@ -308,6 +315,7 @@ func removeStateDB(t *testing.T, dir string) {
 }
 
 func TestOpenSharedLeavesMirrorWhilePeerIsOpen(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpenShared(t, dir)
 	events := appendEvents(t, store, "s", 2)
@@ -319,6 +327,8 @@ func TestOpenSharedLeavesMirrorWhilePeerIsOpen(t *testing.T) {
 	if err = waitFileShared(peer); err != nil {
 		t.Fatal(err)
 	}
+	releasePeer := sync.OnceValue(func() error { return releaseLock(peer) })
+	t.Cleanup(func() { _ = releasePeer() })
 	dbPath := filepath.Join(dir, "state.db")
 	removeStateDB(t, dir)
 	garbage := bytes.Repeat([]byte("not a database "), 512)
@@ -335,7 +345,7 @@ func TestOpenSharedLeavesMirrorWhilePeerIsOpen(t *testing.T) {
 		t.Fatal("OpenShared replaced state.db while a peer is open")
 	}
 	requireNoMirrorQuarantine(t, dir)
-	if err = releaseLock(peer); err != nil {
+	if err = releasePeer(); err != nil {
 		t.Fatal(err)
 	}
 
@@ -349,6 +359,7 @@ func TestOpenSharedLeavesMirrorWhilePeerIsOpen(t *testing.T) {
 }
 
 func TestSessionReleaseHoldsRepairGate(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpenShared(t, dir)
 	appendEvents(t, store, "g", 1)
@@ -402,6 +413,7 @@ func unblockRepairGate(t *testing.T, gatePath string) {
 }
 
 func TestReleaseRetriesAfterGateFailure(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpenShared(t, dir)
 	appendEvents(t, store, "g", 1)
@@ -432,6 +444,7 @@ func TestReleaseRetriesAfterGateFailure(t *testing.T) {
 }
 
 func TestReplayConcurrentWithRelease(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpenShared(t, dir)
 	release := mustLockOwnedSession(t, store, "s")
@@ -457,6 +470,7 @@ func TestReplayConcurrentWithRelease(t *testing.T) {
 }
 
 func TestLockSessionWaitsForRepairProbe(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sdir := filepath.Join(dir, "sessions", "g")
 	if err := os.MkdirAll(sdir, 0o700); err != nil {
@@ -492,6 +506,7 @@ func TestLockSessionWaitsForRepairProbe(t *testing.T) {
 }
 
 func TestSessionsSharedReloadsMirrorRows(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	first := mustOpenShared(t, dir)
 	release := mustLockSession(t, dir, "s")
@@ -519,6 +534,7 @@ func TestSessionsSharedReloadsMirrorRows(t *testing.T) {
 }
 
 func TestSessionsSharedKeepsLocalDamage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpenShared(t, dir)
 	release := mustLockSession(t, dir, "s")
@@ -543,6 +559,7 @@ func TestSessionsSharedKeepsLocalDamage(t *testing.T) {
 }
 
 func TestOpenSharedListsPeerSessions(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	first := mustOpenShared(t, dir)
 	second := mustOpenShared(t, dir)
@@ -559,6 +576,7 @@ func TestOpenSharedListsPeerSessions(t *testing.T) {
 }
 
 func TestSessionDirForRetriesParentSync(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	injected := errors.New("injected dir sync failure")
 	if _, err := sessionDirForSync(dir, "s", func(string) error { return injected }); err == nil {
@@ -581,6 +599,7 @@ func TestSessionDirForRetriesParentSync(t *testing.T) {
 }
 
 func TestReplaySeesDamageUnderOwnSessionLock(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpenShared(t, dir)
 	release := mustLockOwnedSession(t, store, "s")
@@ -658,6 +677,7 @@ func requireCachedHandle(t *testing.T, store *Store, session string, want *os.Fi
 }
 
 func TestLoadSessionFailureKeepsCachedEntry(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpenShared(t, dir)
 	release := mustLockSession(t, dir, "s")

@@ -11,6 +11,7 @@ interface Props {
 	tick?: number;
 	point?: boolean;
 	retryRemainingMs?: number | null;
+	mark?: string;
 }
 
 let {
@@ -19,6 +20,7 @@ let {
 	tick = 0,
 	point = false,
 	retryRemainingMs = null,
+	mark = "",
 }: Props = $props();
 
 const reducedMotion = new MediaQuery("(prefers-reduced-motion: reduce)");
@@ -73,7 +75,7 @@ let retry = $derived(retryUntil === null ? "" : formatRetryWait(retryLeft));
 {:else if key === "failed"}
 	<span class="failed">{word}</span>
 {:else}
-	<span class="tag" class:offline={key === "disconnected"}>{word}</span>
+	<span class="tag" class:offline={key === "disconnected"}>{#if mark}<span class="mark" aria-hidden="true">{mark}{" "}</span>{/if}<span class="word">{word}</span></span>
 {/if}
 
 <style>

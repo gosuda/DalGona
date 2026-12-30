@@ -51,12 +51,14 @@ function rpcFields(value: unknown): RpcFields | null {
 export class RpcError extends Error {
 	readonly code: number | null;
 	readonly detail: string;
+	readonly data: JsonValue | undefined;
 
-	constructor(code: number | null, message: string) {
+	constructor(code: number | null, message: string, data?: JsonValue) {
 		super(`rpc error ${code ?? "?"}: ${message}`);
 		this.name = "RpcError";
 		this.code = code;
 		this.detail = message;
+		this.data = data;
 	}
 }
 
@@ -69,6 +71,7 @@ function rpcError(value: JsonValue | undefined): RpcError {
 	return new RpcError(
 		typeof code === "number" ? code : null,
 		typeof message === "string" ? message : "rpc error",
+		readField(value, "data"),
 	);
 }
 
@@ -153,7 +156,16 @@ export class RpcClient {
 			},
 			reject,
 		});
-		this.send({ jsonrpc: "2.0", id, method, params });
+		try {
+			this.send({ jsonrpc: "2.0", id, method, params });
+		} catch (error) {
+			this.pending.delete(id);
+			reject(
+				error instanceof Error
+					? error
+					: new Error("failed to send rpc request"),
+			);
+		}
 		return promise;
 	}
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/gosuda/dalgona/internal/dalgona/github"
 )
@@ -47,6 +48,17 @@ func remoteRefSHA(t *testing.T, ctx context.Context, bare, branch string) string
 	return strings.TrimSpace(out)
 }
 
+func competeWithAncestor(t *testing.T, trees *Worktrees, repo github.Repository, ancestor string) {
+	t.Helper()
+	pushFault(func(ctx context.Context, bare, refspec string, push gitPush) (string, error) {
+		_, ref, _ := strings.Cut(refspec, ":")
+		if _, err := runGit(ctx, trees.mirror(repo), nil, "push", "--quiet", bare, ancestor+":"+ref); err != nil {
+			t.Fatalf("competing ancestor push: %v", err)
+		}
+		return push()
+	}).install(trees, repo)
+}
+
 func TestPublishRejectsConcurrentAncestorBranchCreationWithoutCreatingPR(t *testing.T) {
 	ctx := context.Background()
 	remoteBase := t.TempDir() + string(filepath.Separator)
@@ -64,17 +76,12 @@ func TestPublishRejectsConcurrentAncestorBranchCreationWithoutCreatingPR(t *test
 	defer func() { _ = svc.Close(ctx) }()
 	svc.publishing = true
 
-	draft := setupWaitingFixDraftWithCommit(t, svc, repo, b, "")
-	mirror := trees.mirror(repo)
-	trees.afterHeadCheck = func(intent PushIntent) {
-		if _, err := runGit(ctx, mirror, nil, "push", "--quiet", bare, a1+":refs/heads/"+intent.Branch); err != nil {
-			t.Errorf("competing ancestor push: %v", err)
-		}
-	}
+	draft := approveLocalFix(ctx, t, svc, PushIntent{Repository: repo, Branch: "daltoki/j-fix", Commit: b})
+	competeWithAncestor(t, trees, repo, a1)
 
 	err := svc.publish(ctx, draft)
-	var stale *StaleDraftError
-	if !errors.As(err, &stale) || stale.Expected != "" || stale.Current != a1 {
+	stale, ok := errors.AsType[*StaleDraftError](err)
+	if !ok || stale.Expected != "" || stale.Current != a1 {
 		t.Fatalf("publish race err = %v, want StaleDraftError(\"\", %s)", err, a1)
 	}
 	if got := remoteRefSHA(t, ctx, bare, draft.Head); got != a1 {
@@ -103,13 +110,13 @@ func TestWorktreesPushLeaseRetryAndNoHistoryRewrite(t *testing.T) {
 func assertInitialAndRetryPush(t *testing.T, ctx context.Context, trees *Worktrees, bare, a1 string) {
 	t.Helper()
 	repo := github.Repository{Owner: "octo", Name: "repo"}
-	if err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: a1}); err != nil {
+	if err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: a1}, nil); err != nil {
 		t.Fatalf("initial Push: %v", err)
 	}
 	if got := remoteRefSHA(t, ctx, bare, "daltoki/fresh"); got != a1 {
 		t.Fatalf("fresh head = %s, want %s", got, a1)
 	}
-	if err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: a1}); err != nil {
+	if err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: a1}, nil); err != nil {
 		t.Fatalf("identical retry Push: %v", err)
 	}
 }
@@ -118,16 +125,13 @@ func assertCompetingAncestorRejected(t *testing.T, ctx context.Context, trees *W
 	t.Helper()
 	repo := github.Repository{Owner: "octo", Name: "repo"}
 	a1, a2, b := shas[0], shas[1], shas[2]
-	mirror := trees.mirror(repo)
-	trees.afterHeadCheck = func(intent PushIntent) {
-		_, _ = runGit(ctx, mirror, nil, "push", "--quiet", bare, a2+":refs/heads/"+intent.Branch)
-	}
-	err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: b, ExpectedHeadSHA: a1})
-	var stale *StaleDraftError
-	if !errors.As(err, &stale) || stale.Expected != a1 || stale.Current != a2 {
+	competeWithAncestor(t, trees, repo, a2)
+	err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: b, ExpectedHeadSHA: a1}, nil)
+	stale, ok := errors.AsType[*StaleDraftError](err)
+	if !ok || stale.Expected != a1 || stale.Current != a2 {
 		t.Fatalf("moved ancestor err = %v, want StaleDraftError(%s, %s)", err, a1, a2)
 	}
-	trees.afterHeadCheck = nil
+	trees.publishGit = startGit
 	if got := remoteRefSHA(t, ctx, bare, "daltoki/fresh"); got != a2 {
 		t.Fatalf("head after rejected update = %s, want %s", got, a2)
 	}
@@ -137,13 +141,13 @@ func assertFastForwardAndNoRewrite(t *testing.T, ctx context.Context, trees *Wor
 	t.Helper()
 	repo := github.Repository{Owner: "octo", Name: "repo"}
 	a1, a2, b := shas[0], shas[1], shas[2]
-	if err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: b, ExpectedHeadSHA: a2}); err != nil {
+	if err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: b, ExpectedHeadSHA: a2}, nil); err != nil {
 		t.Fatalf("valid fast-forward Push: %v", err)
 	}
-	if err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: b, ExpectedHeadSHA: a2}); err != nil {
+	if err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: b, ExpectedHeadSHA: a2}, nil); err != nil {
 		t.Fatalf("settled retry Push: %v", err)
 	}
-	if err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: a1, ExpectedHeadSHA: b}); err == nil {
+	if err := trees.Push(ctx, PushIntent{Repository: repo, Branch: "daltoki/fresh", Commit: a1, ExpectedHeadSHA: b}, nil); err == nil {
 		t.Fatal("non-fast-forward history rewrite succeeded")
 	}
 	if got := remoteRefSHA(t, ctx, bare, "daltoki/fresh"); got != b {
@@ -252,34 +256,6 @@ func writeLookupReply(w http.ResponseWriter, hook func(), fail bool, items []map
 	_, _ = w.Write(raw)
 }
 
-func setupWaitingFixDraftWithCommit(t *testing.T, svc *Service, repo github.Repository, commit, expectedHeadSHA string) Draft {
-	t.Helper()
-	ctx := context.Background()
-	job := &jobRecord{
-		ID: "j-fix", Kind: JobFix, Repository: repositoryName(repo),
-		Issue: 9, Title: "Fix", Trigger: "poll|fix", State: JobQueued,
-	}
-	if _, err := svc.store.accept(ctx, deliveryRecord{Source: "poll", Key: "poll|fix"}, job); err != nil {
-		t.Fatalf("accept: %v", err)
-	}
-	limits := BudgetLimits{JobsPerDay: 5, Job: Usage{Tokens: 1000, CostUSDMicros: 1000}, Daily: Usage{Tokens: 5000, CostUSDMicros: 5000}}
-	if _, _, err := svc.store.StartNext(ctx, limits); err != nil {
-		t.Fatalf("StartNext: %v", err)
-	}
-	draftRec := &draftRecord{
-		ID: "d-fix", JobID: "j-fix", Kind: DraftPullRequest, Title: "Fix #9", Body: "Fix body",
-		Head: "daltoki/j-fix", Base: "main", Commit: commit, ExpectedHeadSHA: expectedHeadSHA,
-	}
-	if err := svc.store.Finish(ctx, "j-fix", jobOutcome{state: JobWaitingApproval, draft: draftRec}); err != nil {
-		t.Fatalf("Finish: %v", err)
-	}
-	rev := svc.store.drafts["d-fix"].Revision()
-	if err := svc.store.DecideDraft(ctx, "d-fix", rev, DraftApproved); err != nil {
-		t.Fatalf("DecideDraft: %v", err)
-	}
-	return svc.store.Publishable()[0]
-}
-
 func setupWaitingCommentDraft(t *testing.T, svc *Service, repo github.Repository) Draft {
 	t.Helper()
 	ctx := context.Background()
@@ -386,15 +362,23 @@ func testPRLookupUncertainRequiresDecision(t *testing.T) {
 	repo := github.Repository{Owner: "octo", Name: "repo"}
 	home := t.TempDir()
 	srv, client := newPublishProbeServer(t)
-	srv.failGetPulls = true
+	srv.onLookup = func() {
+		srv.mu.Lock()
+		defer srv.mu.Unlock()
+		srv.onLookup = nil
+		srv.failGetPulls = true
+	}
 	deps := fakeDeps(t, home)
 	deps.Client = client
 	svc := newService(t, enabledConfig(), deps)
 	svc.publishing = true
-	draft := setupWaitingFixDraftWithCommit(t, svc, repo, strings.Repeat("c", 40), "")
+	draft := approveLocalFix(ctx, t, svc, PushIntent{Repository: repo, Branch: "daltoki/j-fix", Commit: strings.Repeat("c", 40)})
 
 	if err := svc.publish(ctx, draft); err == nil {
 		t.Fatal("expected post-admission PR lookup error")
+	}
+	if got := svc.Drafts()[0]; !got.Sent || got.State != DraftUncertain || got.Reason == "" {
+		t.Fatalf("after failed receipt lookup: draft = %+v, want uncertain with a reason after admission", got)
 	}
 	if srv.createdPRs() != 0 {
 		t.Fatalf("created PRs = %d, want 0", srv.createdPRs())
@@ -446,16 +430,30 @@ func testLookupCancelPreservesStoreError(t *testing.T) {
 	draft := setupWaitingCommentDraft(t, svc, repo)
 
 	lookupCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	injectedStoreErr := errors.New("injected journal append failure")
+	publishDone := make(chan struct{})
 	srv.onLookup = func() {
-		cancel()
+		if current := draftState(svc, draft.ID); current.State != DraftSending || !current.Sent {
+			return
+		}
 		svc.store.mu.Lock()
 		svc.store.damaged = injectedStoreErr
 		svc.store.mu.Unlock()
+		cancel()
+		select {
+		case <-publishDone:
+		case <-time.After(10 * time.Second):
+			t.Error("publish did not return after canceling the admitted comment lookup")
+		}
 	}
 
 	err := svc.publish(lookupCtx, draft)
+	close(publishDone)
 	if !errors.Is(err, context.Canceled) || !errors.Is(err, injectedStoreErr) {
 		t.Fatalf("err = %v, want both context.Canceled and injectedStoreErr", err)
+	}
+	if got := srv.createdComments(); got != 0 {
+		t.Fatalf("created comments = %d, want 0", got)
 	}
 }

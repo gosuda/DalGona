@@ -102,6 +102,33 @@ func TestSpendRespectsClaimedHead(t *testing.T) {
 	}
 }
 
+func TestSpendCacheReturnsOversizedLinePrefixWithoutCachingIt(t *testing.T) {
+	t.Parallel()
+	records := usageWindowRecords()[:2]
+	cache := agent.NewSpendCache()
+	damage := &journal.DamageError{Session: "test", Seq: 3, LineTooLong: true}
+	entry, err := cache.GetOrLoad("test", 2, func() ([]event.Seqd, bool, error) { return records, false, damage })
+	if !errors.Is(err, damage) || entry == nil {
+		t.Fatalf("oversized line: got %v, %v, want verified prefix and original damage", entry, err)
+	}
+	if got := usageWindowTotal(entry); got != 13 {
+		t.Fatalf("verified prefix: got %d micros, want 13", got)
+	}
+
+	entry, err = cache.GetOrLoad("test", 2, func() ([]event.Seqd, bool, error) { return records, false, os.ErrPermission })
+	if !errors.Is(err, os.ErrPermission) || entry != nil {
+		t.Fatalf("read failure: got %v, %v, want nil and permission error", entry, err)
+	}
+
+	entry, err = cache.GetOrLoad("test", 2, func() ([]event.Seqd, bool, error) { return records, false, nil })
+	if err != nil || entry == nil {
+		t.Fatalf("reload: got %v, %v, want complete spend and no error", entry, err)
+	}
+	if got := usageWindowTotal(entry); got != 13 {
+		t.Fatalf("reload: got %d micros, want 13", got)
+	}
+}
+
 func TestSpendCacheIncompleteLoadDoesNotPoisonLaterLoad(t *testing.T) {
 	t.Parallel()
 	records := usageWindowRecords()

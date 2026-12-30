@@ -20,6 +20,7 @@ type ToolStarted struct {
 	Files     []FileChange
 	Command   string
 	Cwd       string
+	Questions int
 	StartedAt time.Time
 }
 
@@ -44,6 +45,9 @@ func (e ToolStarted) Validate() error {
 	}
 	if err := e.validateCommandLine(); err != nil {
 		return err
+	}
+	if e.Questions < 0 {
+		return errors.New("questions must not be negative")
 	}
 	return validateFileChanges(e.Files)
 }
@@ -76,11 +80,8 @@ func validateFileChange(file FileChange) error {
 	if file.Path == "" {
 		return errors.New("path must not be empty")
 	}
-	if !file.PreModeKnown && file.PreMode != 0 {
-		return errors.New("pre_mode presence is missing")
-	}
-	if file.PreModeKnown && file.PreMode > 0o777 {
-		return errors.New("pre_mode exceeds 0777")
+	if err := validatePreMode(file); err != nil {
+		return err
 	}
 	if err := optionalSHA("pre_sha", file.PreSHA); err != nil {
 		return err
@@ -92,6 +93,23 @@ func validateFileChange(file FileChange) error {
 		return err
 	}
 	return validateBlob("post_blob", file.PostBlob)
+}
+
+func validatePreMode(file FileChange) error {
+	switch {
+	case !file.PreModeKnown && file.PreMode != 0:
+		return errors.New("pre_mode presence is missing")
+	case file.PreModeKnown && file.PreMode > 0o7777:
+		return errors.New("pre_mode exceeds 07777")
+	}
+	return validateModePreImage(file)
+}
+
+func validateModePreImage(file FileChange) error {
+	if file.PreModeKnown && file.PreSHA == "" {
+		return errors.New("pre_mode needs pre_sha")
+	}
+	return nil
 }
 
 type ToolProcessBound struct {
@@ -118,6 +136,7 @@ type ToolCompleted struct {
 	ExitCode    *int
 	Recovered   string
 	Failure     string
+	Resolution  string
 	Meta        jsontext.Value
 	CompletedAt time.Time
 }
@@ -134,6 +153,9 @@ func (e ToolCompleted) Validate() error {
 		return err
 	}
 	if err := oneOf("failure", e.Failure, "", "internal"); err != nil {
+		return err
+	}
+	if err := oneOf("resolution", e.Resolution, "", "answered", "skipped", "dismissed", "timedOut", "interrupted", "declined"); err != nil {
 		return err
 	}
 	return optionalRawJSON("meta", e.Meta)

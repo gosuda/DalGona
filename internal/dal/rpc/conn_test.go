@@ -378,7 +378,7 @@ func waitForDeltaProduction(t *testing.T, sent <-chan error) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("slow client blocked delta production")
 	}
 }

@@ -15,6 +15,7 @@ import (
 )
 
 func TestEnvelopeIsJSON(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	store := mustOpen(t, dir)
 	written := [][]byte{

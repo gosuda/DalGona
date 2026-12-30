@@ -17,12 +17,19 @@ import (
 
 const (
 	execExitTimeout = 124
-	execStopGrace   = 4 * time.Second
+	execTermGrace   = 5 * time.Second
+	execCancelGrace = 3 * time.Second
+	execKillGrace   = time.Second
+	execReadLimit   = 500 * time.Millisecond
 	execSignalLimit = 500 * time.Millisecond
 	execPoll        = 20 * time.Millisecond
 )
 
+const ExecLongestStop = execTermGrace + execKillGrace + 2*(execSignalLimit+execReadLimit)
+
 var errExecTimedOut = errors.New("agent: execution deadline reached")
+
+var errStopUnconfirmed = errors.New("agent: exec stop without confirmed exit")
 
 type ExecSpec struct {
 	Argv      []string
@@ -116,17 +123,22 @@ func collectExec(ctx context.Context, run runner.Runner, id string, spec ExecSpe
 		defer cancel()
 	}
 	err := collector.poll(running)
-	switch {
-	case err == nil:
+	if err == nil {
 		return collector.result, nil
-	case running.Err() == nil:
-		collector.signal(context.WithoutCancel(ctx), runner.SignalKill)
+	}
+	cause := context.Cause(running)
+	grace := execCancelGrace
+	if errors.Is(cause, errExecTimedOut) {
+		grace = execTermGrace
+	}
+	unconfirmed := collector.settle(context.WithoutCancel(ctx), grace)
+	if unconfirmed != nil {
+		err = errors.Join(err, fmt.Errorf("%w: %w", errStopUnconfirmed, unconfirmed))
+	}
+	if cause == nil || unconfirmed != nil {
 		return collector.result, err
 	}
-	if err := collector.settle(ctx); err != nil {
-		return collector.result, fmt.Errorf("agent: exec stop without confirmed exit: %w", err)
-	}
-	if errors.Is(context.Cause(running), errExecTimedOut) {
+	if grace == execTermGrace {
 		collector.result.TimedOut = true
 		collector.result.ExitCode = execExitTimeout
 	}
@@ -137,15 +149,9 @@ func (c *execCollector) poll(ctx context.Context) error {
 	ticker := time.NewTicker(execPoll)
 	defer ticker.Stop()
 	for {
-		out, err := c.run.Read(ctx, c.id, c.offset)
-		if err != nil {
-			return fmt.Errorf("agent: exec read: %w", err)
-		}
-		c.offset = out.Next
-		c.result.keep(out.Data, c.spec.OutputCap, c.spec.OnOutput)
-		if out.Exit != nil {
-			c.result.ExitCode = out.Exit.Code
-			return nil
+		exited, err := c.read(ctx)
+		if exited || err != nil {
+			return err
 		}
 		select {
 		case <-ticker.C:
@@ -155,26 +161,49 @@ func (c *execCollector) poll(ctx context.Context) error {
 	}
 }
 
-func (c *execCollector) settle(ctx context.Context) error {
-	stop := context.WithoutCancel(ctx)
-	grace := execStopGrace
-	if deadline, ok := ctx.Deadline(); ok {
-		var cancel context.CancelFunc
-		stop, cancel = context.WithDeadline(stop, deadline)
-		defer cancel()
-		grace = min(grace, time.Until(deadline))
+func (c *execCollector) read(ctx context.Context) (bool, error) {
+	out, err := c.run.Read(ctx, c.id, c.offset)
+	if err != nil {
+		return false, fmt.Errorf("agent: exec read: %w", err)
 	}
-	term, cancelTerm := context.WithTimeout(stop, grace*3/4)
-	c.signal(term, runner.SignalTerm)
-	err := c.poll(term)
-	cancelTerm()
-	if err == nil {
+	c.offset = out.Next
+	c.result.keep(out.Data, c.spec.OutputCap, c.spec.OnOutput)
+	if out.Exit == nil {
+		return false, nil
+	}
+	c.result.ExitCode = out.Exit.Code
+	return true, nil
+}
+
+func (c *execCollector) settle(ctx context.Context, termGrace time.Duration) error {
+	if c.stop(ctx, runner.SignalTerm, termGrace) == nil {
 		return nil
 	}
-	c.signal(stop, runner.SignalKill)
-	confirm, cancelConfirm := context.WithTimeout(stop, execStopGrace/4)
-	defer cancelConfirm()
-	return c.poll(confirm)
+	return c.stop(ctx, runner.SignalKill, execKillGrace)
+}
+
+func (c *execCollector) stop(ctx context.Context, signal runner.Signal, wait time.Duration) error {
+	c.signal(ctx, signal)
+	waiting, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	ticker := time.NewTicker(execPoll)
+	defer ticker.Stop()
+	for waiting.Err() == nil {
+		if exited, _ := c.read(waiting); exited {
+			return nil
+		}
+		<-ticker.C
+	}
+	last, cancelLast := context.WithTimeout(ctx, execReadLimit)
+	defer cancelLast()
+	exited, err := c.read(last)
+	if exited {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return waiting.Err()
 }
 
 func (c *execCollector) signal(ctx context.Context, signal runner.Signal) {

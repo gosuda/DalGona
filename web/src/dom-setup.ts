@@ -6,6 +6,13 @@ const nodeNames: Readonly<Record<number, string>> = {
 };
 
 document.execCommand = () => false;
+const focusElement = HTMLElement.prototype.focus;
+
+HTMLElement.prototype.focus = function (options) {
+	if (this.closest("[inert], [hidden], dialog:not([open])") === null) {
+		focusElement.call(this, options);
+	}
+};
 
 const openPopovers = new WeakSet<HTMLElement>();
 

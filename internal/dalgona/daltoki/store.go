@@ -37,6 +37,8 @@ var errJournalDamaged = errors.New("daltoki: journal is damaged")
 
 var errDeliveryConflict = errors.New("daltoki: delivery id conflict")
 
+var errJournalReread = errors.New("daltoki: the journal was read again after a failed write. Retry the change")
+
 type payloadKind int
 
 const (
@@ -133,10 +135,13 @@ type deliveryMeta struct {
 	at     time.Time
 }
 
-type serviceStore struct {
-	mu         sync.Mutex
-	journal    *journal.Store
-	clock      func() time.Time
+type serviceJournal interface {
+	Append(ctx context.Context, session string, events ...[]byte) (uint64, error)
+	Replay(session string, fn func(seq uint64, ev []byte) error) error
+	Close() error
+}
+
+type journalState struct {
 	damaged    error
 	firstAt    time.Time
 	deliveries map[string]deliveryMeta
@@ -152,6 +157,16 @@ type serviceStore struct {
 	budgets    map[string]budgetRecord
 }
 
+type serviceStore struct {
+	mu      sync.Mutex
+	journal serviceJournal
+	clock   func() time.Time
+	unread  bool
+
+	unconfirmed map[string]bool
+	journalState
+}
+
 func openServiceStore(ctx context.Context, dir string, clock func() time.Time) (*serviceStore, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -163,25 +178,61 @@ func openServiceStore(ctx context.Context, dir string, clock func() time.Time) (
 	if clock == nil {
 		clock = time.Now
 	}
-	store := &serviceStore{
-		journal:    j,
-		clock:      clock,
+	store := &serviceStore{journal: j, clock: clock, unconfirmed: map[string]bool{}}
+	read, err := store.readState()
+	if err != nil {
+		_ = j.Close()
+		return nil, fmt.Errorf("daltoki: open service journal: %w", err)
+	}
+	store.journalState = read
+	if store.firstAt.IsZero() {
+		store.firstAt = clock().UTC()
+	}
+	return store, nil
+}
+
+func newJournalState(firstAt time.Time) journalState {
+	return journalState{
+		firstAt:    firstAt,
 		deliveries: map[string]deliveryMeta{},
 		jobs:       map[string]*Job{},
 		issueJobs:  map[string]string{},
 		drafts:     map[string]*Draft{},
 		budgets:    map[string]budgetRecord{},
 	}
-	if err := j.Replay(journalSession, func(_ uint64, ev []byte) error {
-		return store.fold(ev)
-	}); err != nil {
-		_ = j.Close()
-		return nil, fmt.Errorf("daltoki: open service journal: %w", err)
+}
+
+func (s *serviceStore) readState() (journalState, error) {
+	read := &serviceStore{journalState: newJournalState(s.firstAt)}
+	err := s.journal.Replay(journalSession, func(_ uint64, ev []byte) error {
+		return read.fold(ev)
+	})
+	return read.journalState, err
+}
+
+func (s *serviceStore) reload() error {
+	read, err := s.readState()
+	if err != nil {
+		return fmt.Errorf("daltoki: read the journal after a failed write: %w", err)
 	}
-	if store.firstAt.IsZero() {
-		store.firstAt = clock().UTC()
+	s.unread = false
+	if read.damaged != nil {
+		s.damaged = read.damaged
+		return s.damaged
 	}
-	return store, nil
+	s.journalState = read
+	s.holdUnconfirmed()
+	return nil
+}
+
+func (s *serviceStore) writable() error {
+	if s.damaged != nil || !s.unread {
+		return s.damaged
+	}
+	if err := s.reload(); err != nil {
+		return err
+	}
+	return errJournalReread
 }
 
 func (s *serviceStore) fold(ev []byte) error {
@@ -265,8 +316,8 @@ func (s *serviceStore) record(kind string, at time.Time) serviceRecord {
 }
 
 func (s *serviceStore) commit(ctx context.Context, records ...serviceRecord) error {
-	if s.damaged != nil {
-		return s.damaged
+	if err := s.writable(); err != nil {
+		return err
 	}
 	raws := make([][]byte, 0, len(records))
 	for i := range records {
@@ -281,7 +332,8 @@ func (s *serviceStore) commit(ctx context.Context, records ...serviceRecord) err
 		raws = append(raws, raw)
 	}
 	if _, err := s.journal.Append(ctx, journalSession, raws...); err != nil {
-		return fmt.Errorf("daltoki: append service record: %w", err)
+		s.unread = true
+		return errors.Join(fmt.Errorf("daltoki: append service record: %w", err), s.reload())
 	}
 	for _, record := range records {
 		s.apply(record)
@@ -337,14 +389,15 @@ func (s *serviceStore) accept(ctx context.Context, delivery deliveryRecord, job 
 	}
 	now := s.clock().UTC()
 	s.prune(now)
-	accepted := s.record(kindDeliveryAccepted, now)
-	accepted.Delivery = &delivery
-	records := []serviceRecord{accepted}
-	if job != nil && !s.issueBusy(job.Kind, job.Repository, job.Issue) {
+	var records []serviceRecord
+	if job != nil && s.jobs[job.ID] == nil && !s.issueBusy(job.Kind, job.Repository, job.Issue) {
 		created := s.record(kindJobCreated, now)
 		created.Job = job
 		records = append(records, created)
 	}
+	accepted := s.record(kindDeliveryAccepted, now)
+	accepted.Delivery = &delivery
+	records = append(records, accepted)
 	if err := s.commit(ctx, records...); err != nil {
 		return false, err
 	}

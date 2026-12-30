@@ -14,6 +14,7 @@ import (
 )
 
 func TestTerminalAuthorityDoesNotBlockActorTerminalAccess(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	armActor := make(chan struct{})
 	actorEntered := make(chan struct{})
@@ -120,6 +121,7 @@ func (w *timedWorkspaceSearch) Workspace(ctx context.Context, req runner.Workspa
 }
 
 func TestSearchCursorRechecksOnlyItsOriginalTimedCut(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		files := &timedWorkspaceSearch{delayPath: "a"}
 		s := &server{}
@@ -147,6 +149,7 @@ func TestSearchCursorRechecksOnlyItsOriginalTimedCut(t *testing.T) {
 }
 
 func TestSearchCursorRemainsUsableWhenRecheckingTimesOut(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		files := &timedWorkspaceSearch{delayPath: "b"}
 		s := &server{}

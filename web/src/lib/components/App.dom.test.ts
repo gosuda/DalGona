@@ -116,6 +116,58 @@ function sessionWithHandler(
 	return { session, handlers };
 }
 
+describe("held follow-up composer wiring", () => {
+	afterEach(() => {
+		cleanup();
+	});
+
+	test("empty Enter releases the oldest held follow-up in the production composer", async () => {
+		const starts: JsonValue[] = [];
+		const { session } = sessionWithHandler(() => ({
+			...idlePort(),
+			call: <T>(
+				method: string,
+				params: JsonValue,
+				parse: (value: unknown) => T,
+			): Promise<T> => {
+				if (method !== "turn/start") {
+					return Promise.reject(new Error(`unexpected call ${method}`));
+				}
+				starts.push(params);
+				return Promise.resolve(
+					parse({ turn: { id: "turn-held", items: [], status: "inProgress" } }),
+				);
+			},
+		}));
+		session.activeThreadId = "thread-1";
+		session.connection = "connected";
+		session.outbox = [
+			{
+				operationId: "held-operation",
+				threadId: "thread-1",
+				kind: "turn",
+				expectedTurnId: null,
+				text: "held text",
+				attachments: { texts: [], images: [] },
+				model: "",
+				state: "waiting",
+				released: false,
+				held: true,
+			},
+		];
+		render(App, { props: { session } });
+		const field = screen.getByRole("textbox", { name: "Message" });
+		await fireEvent.keyDown(field, { key: "Enter" });
+		await vi.waitFor(() => expect(starts).toHaveLength(1));
+		expect(starts[0]).toMatchObject({
+			threadId: "thread-1",
+			input: [{ type: "text", text: "held text" }],
+		});
+		expect(session.queuedFollowups).toEqual([]);
+		session.stop();
+	});
+});
+
 function parsed(method: string, params: JsonValue) {
 	const notification = parseNotification({ method, params });
 	if (notification === null) throw new Error(`${method} did not parse`);
@@ -417,7 +469,7 @@ describe("thread header state", () => {
 		cleanup();
 	});
 
-	function openTurn(flags: readonly string[]) {
+	function openTurnWithHandlers(flags: readonly string[]) {
 		const { session, handlers } = sessionWithHandler();
 		session.activeThreadId = "thread-1";
 		handlers.onNotification(
@@ -437,7 +489,29 @@ describe("thread header state", () => {
 				turn: { id: "turn-2", status: "inProgress", items: [] },
 			}),
 		);
-		return session;
+		return { session, handlers };
+	}
+
+	function openTurn(flags: readonly string[]) {
+		return openTurnWithHandlers(flags).session;
+	}
+
+	function startCall(handlers: RpcHandlers, id: string) {
+		handlers.onNotification(
+			parsed("item/started", {
+				threadId: "thread-1",
+				turnId: "turn-2",
+				startedAtMs: 1000,
+				item: {
+					id,
+					type: "commandExecution",
+					command: "pwd",
+					cwd: "/work",
+					commandActions: [],
+					status: "inProgress",
+				},
+			}),
+		);
 	}
 
 	test("keeps the open header and sidebar on the same delivered causes", () => {
@@ -485,6 +559,101 @@ describe("thread header state", () => {
 			session.stop();
 		},
 	);
+
+	function askApproval(handlers: RpcHandlers, threadId: string) {
+		handlers.onRequest({
+			id: "approval-1",
+			method: "item/commandExecution/requestApproval",
+			threadId,
+			turnId: "turn-2",
+			itemId: "call-1",
+			title: "pwd",
+			detail: "/work",
+			reason: null,
+		});
+	}
+
+	const liveRow = (container: HTMLElement) =>
+		container.querySelector(".turn-outcome")?.textContent?.trim() ?? "";
+
+	test("says the agent waits for this user until the answer is sent", async () => {
+		const { session, handlers } = openTurnWithHandlers([]);
+		const { container } = render(App, { props: { session } });
+		startCall(handlers, "call-1");
+		askApproval(handlers, "thread-1");
+		await tick();
+		expect(liveRow(container)).toContain("Waiting");
+		expect(liveRow(container)).toContain("for your reply");
+		expect(liveRow(container)).not.toContain("new output appears here");
+
+		const [request] = session.requests;
+		if (
+			request === undefined ||
+			request.method === "item/tool/requestUserInput"
+		)
+			throw new Error("no approval is open");
+		session.respondApproval(request, "accept");
+		await tick();
+		expect(liveRow(container)).toBe("Working · new output appears here");
+	});
+
+	test("returns to Working once the question is dismissed and still open", async () => {
+		const { session, handlers } = openTurnWithHandlers([]);
+		const { container } = render(App, { props: { session } });
+		handlers.onQuestion({
+			id: "question-1",
+			method: "item/tool/requestUserInput",
+			threadId: "thread-1",
+			turnId: "turn-2",
+			itemId: "call-1",
+			questions: [
+				{
+					id: "q1",
+					header: "Target",
+					question: "Which one?",
+					options: [],
+					isOther: true,
+					multiSelect: false,
+				},
+			],
+		});
+		await tick();
+		expect(liveRow(container)).toContain("for your reply");
+
+		const [request] = session.requests;
+		if (request?.method !== "item/tool/requestUserInput")
+			throw new Error("no question is open");
+		session.cancelQuestion(request);
+		await tick();
+		expect(session.requests).toHaveLength(1);
+		expect(liveRow(container)).toBe("Working · new output appears here");
+	});
+
+	test("keeps Working while another call of the turn still runs", async () => {
+		const { session, handlers } = openTurnWithHandlers([]);
+		const { container } = render(App, { props: { session } });
+		startCall(handlers, "call-1");
+		startCall(handlers, "call-2");
+		askApproval(handlers, "thread-1");
+		await tick();
+		expect(liveRow(container)).toBe("Working · new output appears here");
+	});
+
+	test.each([
+		["another thread", "thread-other"],
+		["a subagent", "child-1"],
+	])("keeps Working for a request of %s", async (_, threadId) => {
+		const { session, handlers } = openTurnWithHandlers([]);
+		const { container } = render(App, { props: { session } });
+		handlers.onNotification({
+			type: "childSpawned",
+			threadId: "thread-1",
+			childId: "child-1",
+		});
+		askApproval(handlers, threadId);
+		await tick();
+		expect(liveRow(container)).toBe("Working · new output appears here");
+	});
 
 	test("shows Waiting while the open thread waits on an approval", () => {
 		const { container } = render(App, {
@@ -2072,7 +2241,7 @@ describe("return to reading", () => {
 		vi.stubGlobal("matchMedia", (media: string) => ({
 			media,
 			matches:
-				media.includes("max-width: 70rem") ||
+				(width <= 70 && media.includes("max-width: 70rem")) ||
 				(width <= 52 && media.includes("max-width: 52rem")),
 			addEventListener: () => undefined,
 			removeEventListener: () => undefined,
@@ -2143,15 +2312,49 @@ describe("return to reading", () => {
 		await user.tab();
 		await user.tab();
 		await user.tab();
-		expect(document.activeElement).toBe(
-			screen.getByRole("button", { name: "Files · 2" }),
-		);
+		const files = screen.getByRole("button", { name: "Files · 2" });
+		expect(document.activeElement).toBe(files);
 		await user.keyboard("{Enter}");
+		vi.spyOn(files, "focus").mockImplementation(() => undefined);
 		within(dialog()).getByRole("searchbox").focus();
 		await user.keyboard("{Escape}");
 		expect(document.activeElement).toBe(more);
 		session.stop();
 	});
+
+	test.each([
+		[48, "More"],
+		[60, "Files · 2"],
+		[80, "Files · 2"],
+	] as const)(
+		"Ctrl+Shift+D inside Changed Files at %irem returns focus to %s",
+		async (width, name) => {
+			const { session } = renderFileChanges(width);
+			const target = screen.getByRole("button", { name });
+			if (name === "More") {
+				vi.spyOn(
+					screen.getByRole("button", { name: "Files · 2" }),
+					"focus",
+				).mockImplementation(() => undefined);
+			}
+			const shortcut = { key: "D", ctrlKey: true, shiftKey: true };
+			const message = screen.getByRole("textbox", { name: "Message" });
+			message.focus();
+			await fireEvent.keyDown(message, shortcut);
+			await tick();
+			const filter = screen.getByRole("searchbox", {
+				name: "Filter changed files",
+			});
+			filter.focus();
+			expect(document.activeElement).toBe(filter);
+
+			await fireEvent.keyDown(filter, shortcut);
+			await tick();
+			expect(filter.isConnected).toBe(false);
+			expect(document.activeElement).toBe(target);
+			session.stop();
+		},
+	);
 
 	test.each(["collapsed", "duplicate"] as const)(
 		"Open source centers the selected raw hunk for a %s change",
@@ -2664,7 +2867,7 @@ describe("page live regions", () => {
 			kind: "undo-files",
 			turnId: null,
 			button: null,
-			shown: "no call in this test",
+			shown: "Unable to preview file edits: no call in this test",
 		},
 		{
 			kind: "bug",
@@ -3208,10 +3411,10 @@ describe("collapsible sidebar, mobile drawer, and subagent attention bubbling", 
 			more.focus();
 			await user.keyboard("{Enter}");
 			await user.tab();
-			expect(document.activeElement).toBe(
-				screen.getByRole("button", { name: "Search transcript" }),
-			);
+			const item = screen.getByRole("button", { name: "Search transcript" });
+			expect(document.activeElement).toBe(item);
 			await user.keyboard("{Enter}");
+			vi.spyOn(item, "focus").mockImplementation(() => undefined);
 			const search = screen.getByRole("searchbox", {
 				name: "Search transcript",
 			});

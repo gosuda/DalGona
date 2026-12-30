@@ -2,6 +2,7 @@ package document
 
 import (
 	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -9,15 +10,16 @@ import (
 )
 
 type Cluster struct {
-	Text    Span
-	Advance float32
-	Ascent  float32
-	Descent float32
-	RTL     bool
-	Break   bool
-	Object  bool
-	Style   Style
-	Glyphs  Span
+	Text          Span
+	Advance       float32
+	Ascent        float32
+	Descent       float32
+	RTL           bool
+	Break         bool
+	Object        bool
+	inlineControl bool
+	Style         Style
+	Glyphs        Span
 }
 
 type Line struct {
@@ -27,6 +29,17 @@ type Line struct {
 	Baseline float32
 	Bottom   float32
 	Width    float32
+}
+
+type flowCell struct {
+	order, text Span
+	left, right float32
+}
+
+type tableRowLayout struct {
+	cols  []float32
+	cells []flowCell
+	view  Span
 }
 
 type Flow struct {
@@ -39,6 +52,7 @@ type Flow struct {
 	Width    float32
 	Height   float32
 	Inset    float32
+	table    *tableRowLayout
 }
 
 type Measure struct {
@@ -173,11 +187,11 @@ func (f *Flow) first(i int) rune {
 
 func (f *Flow) newline(i int) bool {
 	c := f.Clusters[i].Text
-	return c.Len() > 0 && f.Text[c.End-1] == '\n'
+	return !f.Clusters[i].inlineControl && c.Len() > 0 && f.Text[c.End-1] == '\n'
 }
 
 func (f *Flow) tab(i int) bool {
-	return f.first(i) == '\t'
+	return !f.Clusters[i].inlineControl && f.first(i) == '\t'
 }
 
 func (f *Flow) space(i int) bool {
@@ -213,6 +227,16 @@ func (f *Flow) endsLine(i int, affinity Affinity) bool {
 
 func (f *Flow) Hit(x, y float32) (int, Affinity) {
 	line := f.Lines[f.lineAt(y)]
+	if f.hasCells() {
+		cell := f.cellAt(x)
+		if x < cell.left {
+			return cell.text.Start, After
+		}
+		if x >= cell.right {
+			return cell.text.End, Before
+		}
+		line.Clusters, line.Text = cell.order, cell.text
+	}
 	if line.Clusters.Len() == 0 {
 		return line.Text.Start, After
 	}
@@ -229,7 +253,37 @@ func (f *Flow) Hit(x, y float32) (int, Affinity) {
 	return f.contentEnd(line), Before
 }
 
+func (f *Flow) hasCells() bool {
+	return f.table != nil && len(f.table.cells) != 0
+}
+
+func (f *Flow) cellAt(x float32) flowCell {
+	t := f.table
+	n := min(len(t.cells), len(t.cols)-1)
+	i := sort.Search(n-1, func(i int) bool { return x < t.cols[i+1] })
+	return t.cells[i]
+}
+
+func (f *Flow) CellAt(x float32) (float32, float32, bool) {
+	if !f.hasCells() {
+		return 0, 0, false
+	}
+	t := f.table
+	n := min(len(t.cells), len(t.cols)-1)
+	col := sort.Search(n-1, func(i int) bool { return x-f.Inset < t.cols[i+1] })
+	return t.cols[col] + f.Inset, t.cols[col+1] + f.Inset, true
+}
+
+func (f *Flow) cellOf(offset int) flowCell {
+	cells := f.table.cells
+	i := sort.Search(len(cells)-1, func(i int) bool { return offset <= cells[i].text.End })
+	return cells[i]
+}
+
 func (f *Flow) contentEnd(line Line) int {
+	if f.hasCells() {
+		return min(line.Text.End, f.table.cells[len(f.table.cells)-1].text.End)
+	}
 	text := f.Text[line.Text.Start:line.Text.End]
 	switch {
 	case strings.HasSuffix(text, "\r\n"):
@@ -276,9 +330,21 @@ func clusterEdges(text string, c Cluster) []int {
 
 func (f *Flow) Caret(offset int, affinity Affinity) (float32, float32, float32) {
 	line := f.Lines[f.lineOf(offset, affinity)]
+	var cell flowCell
+	if f.hasCells() {
+		cell = f.cellOf(offset)
+		line.Clusters = cell.order
+		offset = min(offset, cell.text.End)
+	}
 	x, ok := f.caretIn(line, offset, affinity)
 	if !ok {
 		x, _ = f.caretIn(line, offset, affinity.opposite())
+	}
+	if f.hasCells() {
+		if x >= cell.right {
+			x = cell.right - 1
+		}
+		x = max(x, cell.left)
 	}
 	return x, line.Top, line.Bottom
 }
@@ -315,15 +381,39 @@ type Rect struct {
 func (f *Flow) Highlight(selected Span) []Rect {
 	var rects []Rect
 	for _, line := range f.Lines {
-		for _, i := range f.Order[line.Clusters.Start:line.Clusters.End] {
-			c := f.Clusters[i]
-			if c.Text.End <= selected.Start || c.Text.Start >= selected.End || f.newline(i) {
+		if !f.hasCells() {
+			rects = f.highlightLine(rects, line, selected, nil)
+			continue
+		}
+		for i := f.table.view.Start; i < f.table.view.End; i++ {
+			cell := &f.table.cells[i]
+			if selected.End <= cell.text.Start || selected.Start >= cell.text.End {
 				continue
 			}
-			x0 := f.X[i] + f.within(i, max(selected.Start, c.Text.Start))
-			x1 := f.X[i] + f.within(i, min(selected.End, c.Text.End))
-			rects = appendRect(rects, Rect{X0: min(x0, x1), Y0: line.Top, X1: max(x0, x1), Y1: line.Bottom})
+			line.Clusters = cell.order
+			rects = f.highlightLine(rects, line, selected, cell)
 		}
+	}
+	return rects
+}
+
+func (f *Flow) highlightLine(rects []Rect, line Line, selected Span, cell *flowCell) []Rect {
+	for _, i := range f.Order[line.Clusters.Start:line.Clusters.End] {
+		c := f.Clusters[i]
+		if c.Text.End <= selected.Start || c.Text.Start >= selected.End || f.newline(i) {
+			continue
+		}
+		x0 := f.X[i] + f.within(i, max(selected.Start, c.Text.Start))
+		x1 := f.X[i] + f.within(i, min(selected.End, c.Text.End))
+		r := Rect{X0: min(x0, x1), Y0: line.Top, X1: max(x0, x1), Y1: line.Bottom}
+		if cell != nil {
+			r.X0 = max(r.X0, cell.left)
+			r.X1 = min(r.X1, cell.right)
+			if r.X0 >= r.X1 {
+				continue
+			}
+		}
+		rects = appendRect(rects, r)
 	}
 	return rects
 }
@@ -357,11 +447,22 @@ type Placement struct {
 func (f *Flow) Objects() []Placement {
 	var placed []Placement
 	for _, line := range f.Lines {
-		for _, i := range f.Order[line.Clusters.Start:line.Clusters.End] {
-			if c := f.Clusters[i]; c.Object {
-				x := f.Inset + f.X[i]
-				placed = append(placed, Placement{Text: c.Text, Rect: Rect{X0: x, Y0: line.Baseline - c.Ascent, X1: x + c.Advance, Y1: line.Baseline + c.Descent}, Baseline: line.Baseline})
-			}
+		if !f.hasCells() {
+			placed = f.placeObjects(placed, line, line.Clusters)
+			continue
+		}
+		for _, cell := range f.table.cells[f.table.view.Start:f.table.view.End] {
+			placed = f.placeObjects(placed, line, cell.order)
+		}
+	}
+	return placed
+}
+
+func (f *Flow) placeObjects(placed []Placement, line Line, order Span) []Placement {
+	for _, i := range f.Order[order.Start:order.End] {
+		if c := f.Clusters[i]; c.Object {
+			x := f.Inset + f.X[i]
+			placed = append(placed, Placement{Text: c.Text, Rect: Rect{X0: x, Y0: line.Baseline - c.Ascent, X1: x + c.Advance, Y1: line.Baseline + c.Descent}, Baseline: line.Baseline})
 		}
 	}
 	return placed

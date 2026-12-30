@@ -106,6 +106,9 @@ type replayCursor struct {
 	openTail    bool
 	collectFrom uint64
 	records     []emitRec
+	collect     func(emitRec)
+	end         int64
+	bad         int64
 }
 
 type replayScanner struct {
@@ -128,8 +131,8 @@ func replayStream(rc io.Reader, file *os.File, limit int64, cursor *replayCursor
 		reader: bufio.NewReaderSize(io.LimitReader(rc, limit), 64*1024),
 	}
 	for {
-		line, hadNL, readErr := readJournalLine(scanner.reader, &scanner.scratch)
-		stop, err := scanner.chunk(line, hadNL, readErr)
+		counted, readErr := readJournalLineCounted(scanner.reader, &scanner.scratch)
+		stop, err := scanner.chunk(counted.line, counted.hadNL, counted.count, readErr)
 		if err != nil {
 			return err
 		}
@@ -139,8 +142,9 @@ func replayStream(rc io.Reader, file *os.File, limit int64, cursor *replayCursor
 	}
 }
 
-func (s *replayScanner) chunk(line []byte, hadNL bool, readErr error) (bool, error) {
+func (s *replayScanner) chunk(line []byte, hadNL bool, count int64, readErr error) (bool, error) {
 	if errors.Is(readErr, errLineTooLong) {
+		s.cursor.bad = count
 		return true, s.overlongErr(hadNL)
 	}
 	if line != nil && (hadNL || !s.cursor.openTail) {
@@ -148,8 +152,10 @@ func (s *replayScanner) chunk(line []byte, hadNL bool, readErr error) (bool, err
 			return true, nil
 		}
 		if err := s.cursor.replayLine(line, hadNL); err != nil {
+			s.cursor.bad = count
 			return true, err
 		}
+		s.cursor.end += count
 	}
 	if readErr == nil {
 		return false, nil
@@ -164,7 +170,7 @@ func (s *replayScanner) overlongErr(hadNL bool) error {
 	if !hadNL && (s.cursor.openTail || s.cutShort(false, io.EOF)) {
 		return nil
 	}
-	return &DamageError{Session: s.cursor.session, Seq: s.cursor.seq}
+	return &DamageError{Session: s.cursor.session, Seq: s.cursor.seq, LineTooLong: true}
 }
 
 func (s *replayScanner) cutShort(hadNL bool, readErr error) bool {
@@ -188,6 +194,15 @@ func (c *replayCursor) replayLine(line []byte, hadNL bool) error {
 	if verified.kind != lineOK || !hadNL {
 		return &DamageError{Session: c.session, Seq: c.seq}
 	}
+	if err := c.emit(verified); err != nil {
+		return err
+	}
+	c.prevHash = verified.hash
+	c.seq++
+	return nil
+}
+
+func (c *replayCursor) emit(verified record) error {
 	if c.fn != nil {
 		if err := c.fn(verified.seq, verified.ev); err != nil {
 			return err
@@ -198,11 +213,13 @@ func (c *replayCursor) replayLine(line []byte, hadNL bool) error {
 			return err
 		}
 	}
+	rec := emitRec{seq: verified.seq, hash: verified.hash, ev: verified.ev}
 	if c.collectFrom != 0 && verified.seq >= c.collectFrom {
 		c.records = append(c.records, emitRec{seq: verified.seq, hash: verified.hash, ev: slices.Clone(verified.ev)})
 	}
-	c.prevHash = verified.hash
-	c.seq++
+	if c.collect != nil {
+		c.collect(rec)
+	}
 	return nil
 }
 

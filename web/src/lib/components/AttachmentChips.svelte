@@ -32,8 +32,8 @@ function promptField(): HTMLElement | undefined {
 		{#each chips as chip (chip.id)}
 			<li
 				class="chip"
-				class:pending={chip.kind === "pendingImage"}
-				aria-busy={chip.kind === "pendingImage" ? "true" : undefined}
+				class:pending={chip.kind === "image-reading"}
+				aria-busy={chip.kind === "image-reading" ? "true" : undefined}
 			>
 				{#if chip.kind === "paste"}
 					<span class="label">Pasted text · {countLabel(chip.lines, "line", "lines")}</span>
@@ -44,8 +44,10 @@ function promptField(): HTMLElement | undefined {
 					>{shown[chip.id] ? "Hide" : "Show"}</button>
 				{:else if chip.kind === "shell"}
 					<span class="label">[Shell #{chip.n} exit {chip.exitCode}, {countLabel(chip.lines, "line", "lines")}]</span>
-				{:else if chip.kind === "pendingImage"}
+				{:else if chip.kind === "image-reading"}
 					<span class="label">Reading image · <EscapedText text={chip.name} /> · {sizeLabel(chip.size)}</span>
+				{:else if chip.kind === "image-failed"}
+					<span class="label">Image read failed · <EscapedText text={chip.name} /></span>
 				{:else}
 					<span class="label">Image · <EscapedText text={chip.name} /> · {sizeLabel(chip.size)}</span>
 				{/if}

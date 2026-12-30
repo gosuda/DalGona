@@ -173,6 +173,38 @@ func TestFinalWindowErrorIsTheApplicationFailure(t *testing.T) {
 	}
 }
 
+func TestWindowThatDiedKeepsItsThreadsAndDrafts(t *testing.T) {
+	l := runLifecycleApp(t)
+	l.show("window-1", labThread("t-1"))
+	second := l.show("window-2", labThread("t-2"))
+	key := state.DraftKey{Endpoint: "lab", Window: "window-2", Thread: "t-2"}
+	l.owner.Submit(state.PutDraft{Key: key, Draft: state.Draft{Text: "unsent", Revision: 1}})
+	l.closed(second, fmt.Errorf("lost the display"))
+	both := map[state.WindowID][]state.ThreadKey{"window-1": {labThread("t-1")}, "window-2": {labThread("t-2")}}
+	if got := l.settled(t); fmt.Sprint(got) != fmt.Sprint(both) {
+		t.Fatalf("windows after one died: %v, want %v so the next start restores both", got, both)
+	}
+	if got := l.view().Draft(key).Text; got != "unsent" {
+		t.Fatalf("the draft of the window that died reads %q, want it kept", got)
+	}
+}
+
+func TestWindowIDStaysTakenWhileAFailedWindowHoldsOnlyANewDraft(t *testing.T) {
+	l := runLifecycleApp(t)
+	l.show("window-1", labThread("t-1"))
+	second := l.show("window-2")
+	key := state.DraftKey{Endpoint: "lab", Window: "window-2", Thread: ""}
+	l.owner.Submit(state.PutDraft{Key: key, Draft: state.Draft{Text: "unsent", Revision: 1}})
+	l.closed(second, fmt.Errorf("lost the display"))
+	l.settled(t)
+	if id := l.freeWindowID(); id != "window-3" {
+		t.Fatalf("the next window gets %s, want window-3 because the failed window-2 still holds a draft", id)
+	}
+	if got := l.view().Draft(key).Text; got != "unsent" {
+		t.Fatalf("the draft of the window that died reads %q, want it kept", got)
+	}
+}
+
 func TestAdoptKeepsOnlyTheLastThreadOfASavedWindow(t *testing.T) {
 	l := runLifecycleApp(t)
 	saved := []state.ThreadKey{labThread("t-1"), labThread("t-2"), labThread("t-3")}

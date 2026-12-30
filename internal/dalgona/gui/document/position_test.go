@@ -9,7 +9,7 @@ import (
 
 func TestPositionAndMarkdownRejectOffsetsOffScalarBoundaries(t *testing.T) {
 	id := committed(t, "offsets")
-	d, err := New(Header{Identity: id, Format: FormatMarkdown}, "a한b\n")
+	d, err := New(Header{Identity: id, Format: FormatReplica}, "a한b\n")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -27,9 +27,13 @@ type (
 		Window WindowID
 		Frame  WindowFrame
 	}
-	LoadOlder struct{ Thread ThreadKey }
-	Refresh   struct{ Thread ThreadKey }
-	PutDraft  struct {
+	LoadOlder     struct{ Thread ThreadKey }
+	FetchDocument struct {
+		Thread ThreadKey
+		Item   string
+	}
+	Refresh  struct{ Thread ThreadKey }
+	PutDraft struct {
 		Key   DraftKey
 		Draft Draft
 	}
@@ -41,6 +45,11 @@ type (
 		Key   DraftKey
 		Draft Draft
 		Turn  string
+	}
+	SteerNote struct {
+		Key  DraftKey
+		Turn string
+		Text string
 	}
 	SteerFollowUp struct {
 		Key  DraftKey
@@ -59,6 +68,10 @@ type (
 		Key DraftKey
 		ID  uint64
 	}
+	SendFollowUp struct {
+		Key DraftKey
+		ID  uint64
+	}
 	ReleaseFollowUps struct{ Key DraftKey }
 	DiscardFollowUps struct{ Key DraftKey }
 	Interrupt        struct {
@@ -72,12 +85,16 @@ type (
 		Arrival uint64
 		Result  jsontext.Value
 	}
-	RetryDetails     struct{ Request RequestKey }
-	Retry            struct{ OperationID string }
-	Check            struct{ OperationID string }
-	Dismiss          struct{ OperationID string }
-	Restore          struct{ OperationID string }
-	DismissNotice    struct{ ID uint64 }
+	RetryDetails  struct{ Request RequestKey }
+	Retry         struct{ OperationID string }
+	Check         struct{ OperationID string }
+	Dismiss       struct{ OperationID string }
+	Restore       struct{ OperationID string }
+	DismissNotice struct{ ID uint64 }
+	PostNotice    struct {
+		Text    string
+		Failure bool
+	}
 	SetThreadSandbox struct {
 		Thread ThreadKey
 		Mode   string
@@ -284,6 +301,24 @@ func (i Steer) apply(m *machine) {
 	m.submit(i.Key, i.Draft, &mutation{key: i.Key, method: methodTurnSteer, params: params, payload: i.Draft})
 }
 
+func (i SteerNote) apply(m *machine) {
+	note := Draft{Text: i.Text}
+	turn := m.activeTurn(i.Key.thread())
+	valid := turn != "" && i.Turn == turn
+	if valid {
+		params := rpc.TurnSteerParams{ThreadID: i.Key.Thread, ExpectedTurnID: turn, Input: note.input()}
+		if m.admit(m.endpoint(i.Key.Endpoint), &mutation{key: i.Key, method: methodTurnSteer, params: params, payload: note}) {
+			return
+		}
+	}
+	if turn == "" {
+		m.notify(Notice{Endpoint: i.Key.Endpoint, Thread: i.Key.Thread, Text: messages.EndpointNoTurnToSteer})
+	} else if !valid {
+		m.notify(Notice{Endpoint: i.Key.Endpoint, Thread: i.Key.Thread, Text: messages.EndpointSteerTurnEnded})
+	}
+	m.place(i.Key, note)
+}
+
 func (i SteerFollowUp) apply(m *machine) {
 	queue := m.queues[i.Key]
 	at := slices.IndexFunc(queue, func(f FollowUp) bool { return f.ID == i.ID })
@@ -317,6 +352,20 @@ func (i EditFollowUp) apply(m *machine) {
 }
 
 func (i RemoveFollowUp) apply(m *machine) { m.dropFollowUp(i.Key, i.ID) }
+
+func (i SendFollowUp) apply(m *machine) {
+	queue := m.queues[i.Key]
+	if len(queue) == 0 || queue[0].ID != i.ID {
+		return
+	}
+	ep, ts := m.thread(i.Key.thread())
+	if ts == nil || !m.ready(ep, ts) {
+		return
+	}
+	if m.sendFollowUpFrom(ep, i.Key) {
+		m.touch(ts)
+	}
+}
 
 func (i ReleaseFollowUps) apply(m *machine) {
 	if len(m.queues[i.Key]) == 0 {
@@ -450,7 +499,7 @@ func (i Dismiss) apply(m *machine) {
 	m.mutations = slices.DeleteFunc(m.mutations, func(x *mutation) bool { return x == mu })
 	if ep, ts := m.thread(mu.key.thread()); ts != nil {
 		m.touch(ts)
-		m.progress(ep, ts)
+		m.progressRecorded(ep, ts)
 	}
 }
 
@@ -461,7 +510,18 @@ func (i Restore) apply(m *machine) {
 	}
 	if m.place(mu.key, mu.payload) {
 		m.mutations = slices.DeleteFunc(m.mutations, func(x *mutation) bool { return x == mu })
+		if ep, ts := m.thread(mu.key.thread()); ts != nil {
+			m.progressRecorded(ep, ts)
+		}
 	}
+}
+
+func (i PostNotice) apply(m *machine) {
+	tone := NoticeStatus
+	if i.Failure {
+		tone = NoticeError
+	}
+	m.notify(Notice{Text: i.Text, Tone: tone})
 }
 
 func (i DismissNotice) apply(m *machine) {

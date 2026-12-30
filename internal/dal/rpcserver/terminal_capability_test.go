@@ -22,6 +22,7 @@ func terminalCapabilities(t *testing.T, c *nativeClient) rpc.Capabilities {
 }
 
 func TestTerminalMethodsFollowTheEngineAndNativeNegotiation(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	dal := r.connectNative(ServeOptions{})
 	host := NewTerminalHost(transcriptEngine)

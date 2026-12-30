@@ -14,6 +14,14 @@ import (
 
 var prepareThread = state.ThreadKey{Endpoint: "local", Thread: "t1"}
 
+func projectedDocText(doc *document.Document) string {
+	var b strings.Builder
+	for i := 0; i < doc.Len(); i++ {
+		b.WriteString(doc.Block(i).Projection.Text)
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
 func TestBodyTextMemoFollowsAppend(t *testing.T) {
 	l := newLoader()
 	l.begin(state.Snapshot{}.View())
@@ -122,7 +130,7 @@ func checkTailDelta(t *testing.T, h *harness, p *pane) {
 	h.settle()
 	h.d.event(h.key.Thread, "item/agentMessage/delta", map[string]any{"turnId": "u1", "itemId": "n1", "delta": " beta"})
 	h.settle()
-	if r := p.rows[identity(h.key, "u1", "n1")]; r == nil || r.doc == nil || !strings.Contains(r.doc.Source(), "alpha beta") {
+	if r := p.rows[identity(h.key, "u1", "n1")]; r == nil || r.doc == nil || !strings.Contains(projectedDocText(r.doc), "alpha beta") {
 		t.Fatal("a tail delta did not reach its row: the row kept a stale sheet")
 	}
 }
@@ -146,11 +154,16 @@ func TestChangedRowShowsNewContentWhileNeighboursStay(t *testing.T) {
 		item.ItemRevision += "-updated"
 		h.d.mu.Lock()
 		item.Contents = []rpc.ContentReference{h.d.ref("i2-updated", "text", "utf8", []byte("replacement"))}
+		h.d.turns[0].Items[1] = item
+		if h.d.latestText == nil {
+			h.d.latestText = map[string][]byte{}
+		}
+		h.d.latestText["i2\x00text"] = []byte("replacement")
 		h.d.mu.Unlock()
 		h.d.event(h.key.Thread, "item/completed", map[string]any{"turnId": "u1", "item": item})
 		h.settle()
 		changed := p.rows[identity(h.key, "u1", "i2")]
-		if changed == nil || changed.doc == nil || changed.doc.Source() != "replacement" {
+		if changed == nil || changed.doc == nil || projectedDocText(changed.doc) != "replacement" {
 			t.Fatal("a revision change did not reach its row")
 		}
 		if neighbour.doc != neighbourDoc || !neighbour.current {

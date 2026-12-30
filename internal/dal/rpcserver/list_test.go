@@ -10,6 +10,7 @@ import (
 )
 
 func TestThreadListRejectsNegativeLimit(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := r.connect()
 	var page rpc.ThreadListResponse
@@ -19,6 +20,7 @@ func TestThreadListRejectsNegativeLimit(t *testing.T) {
 }
 
 func TestThreadListClampsHugeLimit(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	startThread(t, r, c, nil)
@@ -30,6 +32,7 @@ func TestThreadListClampsHugeLimit(t *testing.T) {
 }
 
 func TestThreadListZeroLimitReturnsNoRows(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	startThread(t, r, c, nil)
@@ -44,6 +47,7 @@ func TestThreadListZeroLimitReturnsNoRows(t *testing.T) {
 }
 
 func TestThreadListNullLimitUsesDefault(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	first := startThread(t, r, c, nil)

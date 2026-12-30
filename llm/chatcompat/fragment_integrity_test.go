@@ -202,7 +202,7 @@ func TestDoneTerminatorRejectsIncompleteStreamsWithoutWaitingForEOF(t *testing.T
 	}
 }
 
-func TestNullUsageIsAbsentAndExplicitZeroWins(t *testing.T) {
+func TestNullUsageDoesNotEmitAndExplicitZerosDo(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name      string

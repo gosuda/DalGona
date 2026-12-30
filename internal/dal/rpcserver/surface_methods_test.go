@@ -295,7 +295,7 @@ func TestBugBundleRedactsAndRespectsSubmitConsent(t *testing.T) {
 	assertNoSensitiveLeak(t, "bundle", readFileText(t, local.BundlePath), fakeOpenAI, fakeGitHub, fakeEmail, "supersecrettoken987654", r.cwd)
 
 	var remote rpc.BugBundleResult
-	c.ok(rpc.MethodBugBundle, map[string]any{"note": note, "submit": true}, &remote)
+	c.ok(rpc.MethodBugBundle, approvedBug(local), &remote)
 	if submitCalls.Load() != 1 || remote.IssueURL != "https://github.com/gosuda/dalgona/issues/999" {
 		t.Fatalf("submit=true calls=%d result=%+v", submitCalls.Load(), remote)
 	}
@@ -421,6 +421,7 @@ func assertOperatorBodyASTSummary(t *testing.T, sum *rpc.ASTDiffSummary) {
 }
 
 func TestBugBundleTitleFailsClosedAndTruncatesUTF8ByRune(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{Product: config.ProductDalgona}
 	secretNote := "raw-secret-token-should-not-appear"
 	failedTitle := bugBundleTitleWith(cfg, secretNote, 2, func(string) (string, int, error) {
@@ -430,15 +431,13 @@ func TestBugBundleTitleFailsClosedAndTruncatesUTF8ByRune(t *testing.T) {
 		t.Fatalf("failed redaction title = %q, want generic redacted title without raw note", failedTitle)
 	}
 
-	multibyte := strings.Repeat("가", 220)
-	truncated := bugBundleTitleWith(cfg, multibyte, 0, func(raw string) (string, int, error) {
-		return raw, 0, nil
-	})
-	if !utf8.ValidString(truncated) {
-		t.Fatalf("truncated title is invalid UTF-8: %q", truncated)
-	}
-	if got := utf8.RuneCountInString(truncated); got != bugBundleMaxTitle {
-		t.Fatalf("truncated title rune count = %d, want %d", got, bugBundleMaxTitle)
+	for _, multibyte := range []string{strings.Repeat("가", 220), "a" + strings.Repeat("가", 220)} {
+		truncated := bugBundleTitleWith(cfg, multibyte, 0, func(raw string) (string, int, error) {
+			return raw, 0, nil
+		})
+		if !utf8.ValidString(truncated) || len(truncated) > rpc.BugBundleMaxTitleBytes || len(truncated) <= rpc.BugBundleMaxTitleBytes-utf8.UTFMax {
+			t.Fatalf("truncated title is %d bytes, valid=%v: %q", len(truncated), utf8.ValidString(truncated), truncated)
+		}
 	}
 }
 

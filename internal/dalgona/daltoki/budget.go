@@ -96,20 +96,29 @@ func (l dayLedger) verdict(limits BudgetLimits) (budgetVerdict, error) {
 func (s *serviceStore) StartNext(ctx context.Context, limits BudgetLimits) (Job, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.clock()
+	waiting := false
 	for _, id := range s.jobOrder {
 		job := s.jobs[id]
-		if job.State != JobQueued || (job.Kind == JobTaste && s.shutdown) {
+		if !s.due(job, now) {
+			continue
+		}
+		if _, reserved := s.budgets[id]; waiting && !reserved {
 			continue
 		}
 		started, err := s.startJob(ctx, job, limits)
+		current := s.jobs[id]
 		if err != nil || started {
-			return job.snapshot(), started, err
+			return current.snapshot(), current.State == JobRunning, err
 		}
-		if job.State == JobQueued {
-			return Job{}, false, nil
-		}
+		waiting = waiting || current.State == JobQueued
 	}
 	return Job{}, false, nil
+}
+
+func (s *serviceStore) due(job *Job, now time.Time) bool {
+	held := job.Kind == JobTaste && s.shutdown
+	return job.State == JobQueued && !now.Before(job.RetryAt) && !held
 }
 
 func (s *serviceStore) startJob(ctx context.Context, job *Job, limits BudgetLimits) (bool, error) {

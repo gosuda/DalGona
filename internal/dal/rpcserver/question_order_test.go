@@ -54,6 +54,7 @@ func requestAfterResolution(t *testing.T, c *wireClient) (string, bool) {
 }
 
 func TestServeQuestionInterruptedAtOfferGetsNoRequestAfterItsResolution(t *testing.T) {
+	parallelRig(t)
 	r := newDalgonaRig(t)
 	c := connectWithQuiesce(t, r)
 	thread := startQuestionThread(t, r, c)

@@ -140,7 +140,7 @@ func TestInvI5EachItemPrintedOnce(t *testing.T) {
 			return m.out.started && !m.out.settling && !m.out.printing && len(m.out.pending) == 0
 		}
 		reused := func(output string) rpc.Item {
-			return rpc.Item{Type: "commandExecution", ID: "c-seq-3", Command: "seq 3", Status: "completed", Output: output}
+			return rpc.Item{Type: "commandExecution", ID: "c-seq-3", Command: "seq 3", Target: "seq 3", Status: "completed", Output: output}
 		}
 		run.send(commandDone("seq 3"))
 		waitModel(t, run, "first row printed", settled)

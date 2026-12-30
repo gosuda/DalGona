@@ -19,6 +19,7 @@ type retryWaitParams struct {
 }
 
 func TestRetryWaitNotification(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	r.llm.push(llmReply{status: http.StatusTooManyRequests, retryAfter: "90", body: rateLimitBody}, llmReply{body: sseText("done")})
 	c := r.connect()

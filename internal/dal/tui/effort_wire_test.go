@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/marksani"
 )
 
 const wireConfiguredEffort = "low"
@@ -285,6 +286,18 @@ func (w *effortWire) completeTurn(threadID, turnID string) {
 
 func (w *effortWire) emitDelta(threadID string) {
 	turn, item := w.nextDelta(threadID)
+	w.notify(rpc.MethodDocumentPatch, rpc.DocumentPatch{
+		SchemaVersion:   rpc.DocumentSchemaVersion,
+		ThreadID:        threadID,
+		ItemID:          item,
+		Generation:      item,
+		DialectRevision: marksani.DialectRevision,
+		Base:            0,
+		Revision:        1,
+		Through:         len("partial"),
+		Sealed:          []rpc.DocumentBlock{},
+		Tail:            []rpc.DocumentBlock{docParagraph(item+"#0", 0, "partial")},
+	})
 	w.notify("item/agentMessage/delta", rpc.AgentMessageDeltaNotification{
 		ThreadID: threadID, TurnID: turn, ItemID: item, Delta: "partial",
 	})

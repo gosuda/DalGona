@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "dalgona/document/snapshot params",
+  "type": "object",
+  "required": [
+    "threadId",
+    "itemId"
+  ],
+  "properties": {
+    "threadId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "itemId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "transaction": {
+      "type": "string",
+      "minLength": 1
+    },
+    "index": {
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "dependencies": {
+    "transaction": [
+      "index"
+    ],
+    "index": [
+      "transaction"
+    ]
+  }
+}

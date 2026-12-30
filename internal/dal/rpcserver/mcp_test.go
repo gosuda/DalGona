@@ -44,6 +44,7 @@ func fixtureMCPStatus(context.Context, string) []agent.MCPServerStatus {
 }
 
 func TestMCPServerStatusList(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	r.cfg.MCPStatus = fixtureMCPStatus
 	r.openHost()
@@ -120,6 +121,7 @@ func checkMCPSecondPage(t *testing.T, c *wireClient, cursor string) {
 }
 
 func TestMCPServerStatusListWithoutHook(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, config.ApprovalYolo)
 	c := r.connect()
 	m := c.call("mcpServerStatus/list", map[string]any{})

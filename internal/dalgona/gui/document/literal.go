@@ -15,7 +15,7 @@ func literalKind(format Format) Kind {
 		return KindNotice
 	case FormatPatch:
 		return KindDiff
-	case FormatMarkdown:
+	case FormatReplica:
 		return KindParagraph
 	}
 	return KindParagraph

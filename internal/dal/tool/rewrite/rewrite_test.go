@@ -138,6 +138,62 @@ func TestRewriteExpandsCaptureAndLiteralAt(t *testing.T) {
 	}
 }
 
+func TestRewriteReplacementRequiresExplicitStringInPlan(t *testing.T) {
+	const source = "package a\nvar n = /* old */ -1\n"
+	const query = `{"lang":"go","pattern":"(comment) @c","target":"c"`
+	for _, tc := range []struct {
+		name, fields string
+		valid        bool
+		want         string
+	}{
+		{"missing", ``, false, source},
+		{"null", `,"replace":null`, false, source},
+		{"misspelled", `,"replcae":"/* new */"`, false, source},
+		{"unknownWithValid", `,"replace":"/* new */","extra":true`, false, source},
+		{"wrongType", `,"replace":42`, false, source},
+		{"empty", `,"replace":""`, true, "package a\nvar n =  -1\n"},
+		{"nonempty", `,"replace":"/* new */"`, true, "package a\nvar n = /* new */ -1\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := setup(t, map[string]string{"a.go": source})
+			call := tool.Call{ID: "r", Name: "rewrite", Args: jsontext.Value(query + tc.fields + `}`)}
+			if tc.valid {
+				applyReplacementPlan(t, env, call)
+			} else {
+				requireReplacementRefused(t, env, call)
+			}
+			if got := readFile(t, env, "a.go"); got != tc.want {
+				t.Errorf("a.go = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func requireReplacementRefused(t *testing.T, env tool.Env, call tool.Call) {
+	t.Helper()
+	plan, err := New().Plan(t.Context(), call, env)
+	if plan.Discard != nil {
+		t.Cleanup(func() { plan.Discard() })
+	}
+	if err == nil || plan.Apply != nil || plan.Discard != nil || len(plan.Files) != 0 {
+		t.Errorf("expected rejection without a plan, got %d files and error %v", len(plan.Files), err)
+	}
+}
+
+func applyReplacementPlan(t *testing.T, env tool.Env, call tool.Call) {
+	t.Helper()
+	plan, err := New().Plan(t.Context(), call, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Apply == nil {
+		t.Fatal("missing rewrite plan")
+	}
+	if _, err := plan.Apply(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRewriteReplacementThatStillMatchesRunsAgain(t *testing.T) {
 	env := setup(t, map[string]string{"a.go": "package a\n\n// Hi\n"})
 	a := goCall("(comment) @name", "name", "// @name")

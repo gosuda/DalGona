@@ -7,6 +7,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"strings"
 	"testing"
 
 	"gioui.org/io/key"
@@ -31,7 +32,7 @@ func bundle(f *guitest.Fixture) error {
 		if req.Submit || req.ThreadID != guitest.ThreadID {
 			return nil, fmt.Errorf("expected local preview for %s, got %+v", guitest.ThreadID, req)
 		}
-		return rpc.BugBundleResult{BundlePath: "/reports/masked.json", IssueURL: "https://example.invalid/issues/new?title=Desktop", RedactedCount: 2}, nil
+		return rpc.BugBundleResult{BundlePath: "/reports/masked.json", IssueURL: "https://example.invalid/issues/new?title=Desktop", RedactedCount: 2, Digest: strings.Repeat("a", 64), Title: "[dalgona] masked diagnostic report", Body: "## Summary\n- Synthetic gallery report."}, nil
 	}
 	return nil
 }

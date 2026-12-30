@@ -77,6 +77,7 @@ const (
 )
 
 func TestWorkspaceUploadSequencesChunksAndVerifiesCommit(t *testing.T) {
+	parallelRig(t)
 	eachWorkspaceRunner(t, func(t *testing.T, r *rig) {
 		w := openWorkspaceWindow(t, r)
 		workspaceID := w.open(startWorkspaceThread(t, r, r.cwd), "read", "write").WorkspaceID
@@ -118,6 +119,7 @@ func TestWorkspaceUploadSequencesChunksAndVerifiesCommit(t *testing.T) {
 }
 
 func TestWorkspaceUploadAbortFreesItsSlot(t *testing.T) {
+	parallelRig(t)
 	r := newRig(t, "")
 	w := openWorkspaceWindow(t, r)
 	workspaceID := w.open(startWorkspaceThread(t, r, r.cwd), "read", "write").WorkspaceID

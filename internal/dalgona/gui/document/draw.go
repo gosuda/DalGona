@@ -62,14 +62,15 @@ type Typography struct {
 
 type RowLayout struct {
 	Flow
-	block  Block
-	row    int
-	glyphs []text.Glyph
-	width  float32
-	cell   float32
-	marker []text.Glyph
-	tokens []code.Span
-	table  *tableRowLayout
+	block       Block
+	row         int
+	glyphs      []text.Glyph
+	width       float32
+	cell        float32
+	tableBorder float32
+	marker      []text.Glyph
+	tokens      []code.Span
+	painted     int
 }
 
 func (r *RowLayout) SetTokens(spans []code.Span) {
@@ -186,20 +187,34 @@ func (r *RowLayout) emptyCluster(s segment) Cluster {
 func (r *RowLayout) shapeSegment(gtx layout.Context, shaper *text.Shaper, t Typography, s segment, clusters []Cluster) []Cluster {
 	source := r.block.Projection.Text
 	if control(source, s.text) {
-		return append(clusters, r.emptyCluster(s))
+		c := r.emptyCluster(s)
+		c.inlineControl = r.inlineTableControl(s.text)
+		if c.inlineControl && source[s.text.Start] == '\t' {
+			c.Advance = r.tabStop(gtx, shaper, t)
+		}
+		return append(clusters, c)
 	}
 	if box, ok := r.inlineBox(t, s); ok {
 		c := r.emptyCluster(s)
 		c.Advance, c.Ascent, c.Descent, c.Object = box.Width, box.Ascent, box.Descent, true
 		return append(clusters, c)
 	}
+	first := len(clusters)
+	clusters = r.shapeGlyphClusters(gtx, shaper, t, s, clusters)
+	if s.style&InlineCode != 0 || monospaced(r.block.Kind) {
+		r.alignWide(gtx, shaper, t, clusters[first:])
+	}
+	return clusters
+}
+
+func (r *RowLayout) shapeGlyphClusters(gtx layout.Context, shaper *text.Shaper, t Typography, s segment, clusters []Cluster) []Cluster {
+	source := r.block.Projection.Text
 	shaper.LayoutString(text.Parameters{
 		Font:     t.fontFor(r.block, s.style),
 		PxPerEm:  em(text.Parameters{}.PxPerEm, gtx.Sp(t.sizeFor(r.block, s.style))),
 		MaxWidth: 1 << 24,
 		Locale:   gtx.Locale,
 	}, source[s.text.Start:s.text.End])
-	first := len(clusters)
 	at := s.text.Start
 	current := r.emptyCluster(segment{text: Span{Start: at, End: at}, style: s.style})
 	for g, ok := shaper.NextGlyph(); ok; g, ok = shaper.NextGlyph() {
@@ -219,9 +234,6 @@ func (r *RowLayout) shapeSegment(gtx layout.Context, shaper *text.Shaper, t Typo
 	}
 	if n := len(clusters); n > 0 && clusters[n-1].Text.End < s.text.End {
 		clusters[n-1].Text.End = s.text.End
-	}
-	if s.style&InlineCode != 0 || monospaced(r.block.Kind) {
-		r.alignWide(gtx, shaper, t, clusters[first:])
 	}
 	return clusters
 }
@@ -369,9 +381,12 @@ func (r *RowLayout) tabStops(gtx layout.Context, shaper *text.Shaper, t Typograp
 		column := width / float32(max(len(r.block.Alignments), 1))
 		return func(x float32) float32 { return (float32(int(x/column)) + 1) * column }
 	}
-	space := r.codeCell(gtx, shaper, t)
-	stop := max(space*float32(max(t.TabSpaces, 1)), 1)
+	stop := r.tabStop(gtx, shaper, t)
 	return func(x float32) float32 { return (float32(int(x/stop)) + 1) * stop }
+}
+
+func (r *RowLayout) tabStop(gtx layout.Context, shaper *text.Shaper, t Typography) float32 {
+	return max(r.codeCell(gtx, shaper, t)*float32(max(t.TabSpaces, 1)), 1)
 }
 
 func (r *RowLayout) shapeMarker(gtx layout.Context, shaper *text.Shaper, t Typography) []text.Glyph {
@@ -402,7 +417,11 @@ func (r *RowLayout) Size() image.Point {
 }
 
 func (r *RowLayout) Bytes() int {
-	return len(r.glyphs)*64 + len(r.Clusters)*72 + len(r.Lines)*48 + len(r.Order)*12
+	size := len(r.glyphs)*64 + len(r.Clusters)*72 + len(r.Lines)*48 + len(r.Order)*12
+	if r.table != nil {
+		size += cap(r.table.cells) * 40
+	}
+	return size
 }
 
 func (r *RowLayout) Hit(p f32.Point) (int, Affinity) {
@@ -415,7 +434,12 @@ func (r *RowLayout) Caret(offset int, affinity Affinity) (f32.Point, float32) {
 }
 
 func (r *RowLayout) Paint(gtx layout.Context, shaper *text.Shaper, p Palette, selected Span) layout.Dimensions {
-	r.paintChrome(gtx, shaper, p)
+	r.PaintChrome(gtx, shaper, p)
+	r.PaintContent(gtx, shaper, p, selected)
+	return layout.Dimensions{Size: r.Size()}
+}
+
+func (r *RowLayout) PaintContent(gtx layout.Context, shaper *text.Shaper, p Palette, selected Span) {
 	shift := op.Offset(image.Pt(int(r.Inset), 0)).Push(gtx.Ops)
 	if r.table != nil {
 		r.paintTable(gtx, shaper, p, selected)
@@ -428,7 +452,6 @@ func (r *RowLayout) Paint(gtx layout.Context, shaper *text.Shaper, p Palette, se
 		}
 	}
 	shift.Pop()
-	return layout.Dimensions{Size: r.Size()}
 }
 
 func fill(gtx layout.Context, c color.NRGBA, rect Rect) {
@@ -436,7 +459,7 @@ func fill(gtx layout.Context, c color.NRGBA, rect Rect) {
 	paint.FillShape(gtx.Ops, c, clip.Rect(bounds).Op())
 }
 
-func (r *RowLayout) paintChrome(gtx layout.Context, shaper *text.Shaper, p Palette) {
+func (r *RowLayout) PaintChrome(gtx layout.Context, shaper *text.Shaper, p Palette) {
 	indent := float32(0)
 	if len(r.block.Containers) > 0 {
 		indent = r.Inset / float32(len(r.block.Containers))

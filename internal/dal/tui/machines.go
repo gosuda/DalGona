@@ -276,6 +276,7 @@ func (m *machineModel) phaseChanged(change MachinePhase) tea.Cmd {
 		return nil
 	}
 	s.observed, s.model.conn.machinePhase = change.Link.Generation, change.Phase
+	s.model.loseBugSend()
 	copyTerminal(&s.model, &m.active.model)
 	var start tea.Cmd
 	if change.Phase == "connected" {
@@ -290,6 +291,9 @@ func (m *machineModel) phaseChanged(change MachinePhase) tea.Cmd {
 
 func (m *machineModel) machineConnected(s *machineSession, change MachinePhase) tea.Cmd {
 	view := &s.model
+	if view.conn.link.Generation != change.Link.Generation {
+		view.clearOtherInterrupt()
+	}
 	view.conn.link = change.Link
 	view.conn.client = machineCaller{set: m.set, link: change.Link}
 	if view.notice == view.conn.lost {

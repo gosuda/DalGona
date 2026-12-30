@@ -34,7 +34,7 @@ func TestDecisionCommandEvidenceSurvivesProfileAndScroll(t *testing.T) {
 
 func checkDecisionCommand(t *testing.T, profile string, width int) {
 	t.Helper()
-	m := newTestModel(nil, Options{Sandbox: "read-only"})
+	m := freezeClock(newTestModel(nil, Options{Sandbox: "read-only"}))
 	m.screen.iconsSetting = profile
 	m.thread.id, m.thread.title, m.conn.machine = "t1", "Parser", "build-box"
 	m, _ = drive(t, m, tea.WindowSizeMsg{Width: width, Height: 12})
