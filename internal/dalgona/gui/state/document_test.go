@@ -181,7 +181,7 @@ func TestLateSnapshotForParentDoesNotEnterFork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	call := documentCall{link: ep.link, thread: docParentThread, item: docItem}
+	call := documentCall{link: ep.link, thread: docParentThread, item: docItem, state: ep.threads[docParentThread]}
 	call.resume(m, resultMsg{endpoint: ep.id, raw: jsontext.Value(late)})
 
 	expectSealed(t, ep, docParentThread, 5, []string{"latep!"})
@@ -211,7 +211,7 @@ func TestDocumentSnapshotPagingDoesNotDisturbLiveFragments(t *testing.T) {
 		}
 	}
 	st := ep.replica(docParentThread, docItem)
-	call := documentCall{link: ep.link, thread: docParentThread, item: docItem}
+	call := documentCall{link: ep.link, thread: docParentThread, item: docItem, state: ep.threads[docParentThread]}
 	snapshotFirst := fragment(rpc.MethodDocumentSnapshot, "snapshot:1", 0, snapshotPayload)
 	call.resumeFragment(m, ep, st, &snapshotFirst)
 	m.applyDocumentFragment(ep, fragment(rpc.MethodDocumentPatch, "item-1:1", 0, patchPayload))
@@ -231,6 +231,7 @@ func TestClosingThreadSubscriptionDiscardsReplicasAndBlocksLateUpdates(t *testin
 
 	m.applyDocumentSnapshot(ep, docSnapshot(docParentThread, 2, 6, "part!!"))
 	m.applyDocumentSnapshot(ep, docSnapshot(docForkThread, 1, 6, "fork!!"))
+	oldState := ep.threads[docParentThread]
 
 	snapshotPayload, err := rpc.Marshal(docSnapshot(docParentThread, 3, 6, "paged!"))
 	if err != nil {
@@ -251,18 +252,14 @@ func TestClosingThreadSubscriptionDiscardsReplicasAndBlocksLateUpdates(t *testin
 	CloseView{Window: window, Thread: parentKey}.apply(m)
 	_ = m.takeEffects()
 
-	if view := ep.documentViews(docParentThread)[docItem]; view != nil {
-		t.Fatalf("closed thread retained replica view: %+v", view)
-	}
-	if _, exists := ep.documents[documentKey{thread: docParentThread, item: docItem}]; exists {
-		t.Fatal("closed thread retained document state entry")
-	}
+	requireNoDocumentView(t, ep, "closed thread retained replica view")
+	requireNoDocumentState(t, ep, "closed thread retained document state entry")
 
 	lateRaw, err := rpc.Marshal(docSnapshot(docParentThread, 4, 6, "stale!"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	documentCall{link: ep.link, thread: docParentThread, item: docItem}.resume(m, resultMsg{endpoint: ep.id, raw: jsontext.Value(lateRaw)})
+	documentCall{link: ep.link, thread: docParentThread, item: docItem, state: oldState}.resume(m, resultMsg{endpoint: ep.id, raw: jsontext.Value(lateRaw)})
 	m.applyDocumentPatch(ep, docPatch(docParentThread, 0, 6, "latep!", 0))
 	m.applyDocumentSnapshot(ep, docSnapshot(docParentThread, 5, 6, "lates!"))
 	m.applyDocumentFragment(ep, rpc.DocumentFragment{
@@ -270,9 +267,7 @@ func TestClosingThreadSubscriptionDiscardsReplicasAndBlocksLateUpdates(t *testin
 		DialectRevision: marksani.DialectRevision, Transaction: "item-1:1", Method: rpc.MethodDocumentPatch,
 		Index: 0, Count: 2, Total: len(snapshotPayload), Payload: snapshotPayload[:mid],
 	})
-	if _, exists := ep.documents[documentKey{thread: docParentThread, item: docItem}]; exists {
-		t.Fatal("unsubscribed thread accepted late document state")
-	}
+	requireNoDocumentState(t, ep, "unsubscribed thread accepted late document state")
 
 	ep.threads[docParentThread] = &threadState{key: parentKey, interest: map[WindowID]int{window: 1}}
 	FetchDocument{Thread: parentKey, Item: docItem}.apply(m)
@@ -280,13 +275,30 @@ func TestClosingThreadSubscriptionDiscardsReplicasAndBlocksLateUpdates(t *testin
 	if len(effects) != 1 {
 		t.Fatalf("reopened thread effects = %d, want 1 snapshot fetch", len(effects))
 	}
+	documentCall{link: ep.link, thread: docParentThread, item: docItem, state: oldState}.resume(m, resultMsg{endpoint: ep.id, raw: jsontext.Value(lateRaw)})
+	requireNoDocumentView(t, ep, "stale subscription reply after reopen became visible")
+
 	finalSnap := docSnapshot(docParentThread, 6, 6, "full!!")
 	finalSnap.Final = true
 	finalRaw, err := rpc.Marshal(finalSnap)
 	if err != nil {
 		t.Fatal(err)
 	}
-	documentCall{link: ep.link, thread: docParentThread, item: docItem}.resume(m, resultMsg{endpoint: ep.id, raw: jsontext.Value(finalRaw)})
+	documentCall{link: ep.link, thread: docParentThread, item: docItem, state: ep.threads[docParentThread]}.resume(m, resultMsg{endpoint: ep.id, raw: jsontext.Value(finalRaw)})
 	expectSealed(t, ep, docParentThread, 6, []string{"full!!"})
 	expectSealed(t, ep, docForkThread, 1, []string{"fork!!"})
+}
+
+func requireNoDocumentView(t *testing.T, ep *endpointState, message string) {
+	t.Helper()
+	if view := ep.documentViews(docParentThread)[docItem]; view != nil {
+		t.Fatalf("%s: %+v", message, view)
+	}
+}
+
+func requireNoDocumentState(t *testing.T, ep *endpointState, message string) {
+	t.Helper()
+	if _, exists := ep.documents[documentKey{thread: docParentThread, item: docItem}]; exists {
+		t.Fatal(message)
+	}
 }

@@ -482,6 +482,8 @@ Repeated unsubscribe is harmless and returns the appropriate status.
 Unsubscribe withdraws the decision requests that this connection holds for that thread, on native and legacy connections.
 A later answer from this connection to a withdrawn request has no effect.
 The GUI MUST discard queued answers and correction results from a withdrawn subscription.
+It MUST discard document replicas and pending document assembly for that thread subscription.
+A document response from an earlier subscription generation MUST NOT create or update a replica for a later subscription to the same thread.
 A new delivery on the same connection MAY reuse the request ID, but MUST NOT inherit the previous card's input.
 
 Approvals retain the core server request schemas and first-answer-wins behavior.

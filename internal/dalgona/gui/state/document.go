@@ -96,6 +96,14 @@ func validDocumentHeader(schema, dialect int, generation, item string) bool {
 		generation != "" && generation == item
 }
 
+func validOpenDocumentPatch(ep *endpointState, patch rpc.DocumentPatch) bool {
+	return validDocumentHeader(patch.SchemaVersion, patch.DialectRevision, patch.Generation, patch.ItemID) && ep.hasThread(patch.ThreadID)
+}
+
+func validOpenDocumentSnapshot(ep *endpointState, snap rpc.DocumentSnapshot) bool {
+	return validDocumentHeader(snap.SchemaVersion, snap.DialectRevision, snap.Generation, snap.ItemID) && ep.hasThread(snap.ThreadID)
+}
+
 func marksaniBlocks(blocks []rpc.DocumentBlock) []marksani.Block {
 	if len(blocks) == 0 {
 		return nil
@@ -114,7 +122,7 @@ func (m *machine) touchDocument(ep *endpointState, thread string) {
 }
 
 func (m *machine) applyDocumentPatch(ep *endpointState, patch rpc.DocumentPatch) {
-	if !ep.hasThread(patch.ThreadID) || !validDocumentHeader(patch.SchemaVersion, patch.DialectRevision, patch.Generation, patch.ItemID) {
+	if !validOpenDocumentPatch(ep, patch) {
 		return
 	}
 	st := ep.replica(patch.ThreadID, patch.ItemID)
@@ -136,7 +144,7 @@ func (m *machine) applyDocumentPatch(ep *endpointState, patch rpc.DocumentPatch)
 }
 
 func (m *machine) applyDocumentSnapshot(ep *endpointState, snap rpc.DocumentSnapshot) {
-	if !ep.hasThread(snap.ThreadID) || !validDocumentHeader(snap.SchemaVersion, snap.DialectRevision, snap.Generation, snap.ItemID) {
+	if !validOpenDocumentSnapshot(ep, snap) {
 		return
 	}
 	st := ep.replica(snap.ThreadID, snap.ItemID)
@@ -196,7 +204,7 @@ func (m *machine) requestDocument(ep *endpointState, thread, item string) {
 	if st.threadID == "" {
 		st.threadID = thread
 	}
-	m.call(ep, documentCall{link: ep.link, thread: thread, item: item},
+	m.call(ep, documentCall{link: ep.link, thread: thread, item: item, state: ep.threads[thread]},
 		rpc.MethodDocumentSnapshot, rpc.DocumentSnapshotParams{ThreadID: thread, ItemID: item})
 }
 
@@ -204,16 +212,28 @@ type documentCall struct {
 	link        client.Link
 	thread      string
 	item        string
+	state       *threadState
 	transaction string
 	index       int
 }
 
-func (c documentCall) resume(m *machine, r resultMsg) {
+func (c documentCall) endpoint(m *machine) *endpointState {
 	ep, ok := m.endpoints[c.link.Endpoint]
-	if !ok || !ep.live || !ep.connectedOn(c.link) || !ep.hasThread(c.thread) {
+	if !ok || !ep.live || !ep.connectedOn(c.link) {
 		if ok {
 			c.stopStale(ep)
 		}
+		return nil
+	}
+	if c.state == nil || ep.threads[c.thread] != c.state {
+		return nil
+	}
+	return ep
+}
+
+func (c documentCall) resume(m *machine, r resultMsg) {
+	ep := c.endpoint(m)
+	if ep == nil {
 		return
 	}
 	st := ep.replica(c.thread, c.item)
@@ -258,7 +278,7 @@ func (c documentCall) resumeFragment(m *machine, ep *endpointState, st *replicaS
 		return
 	}
 	if !result.Done {
-		m.call(ep, documentCall{link: c.link, thread: c.thread, item: c.item, transaction: frag.Transaction, index: frag.Index + 1},
+		m.call(ep, documentCall{link: c.link, thread: c.thread, item: c.item, state: c.state, transaction: frag.Transaction, index: frag.Index + 1},
 			rpc.MethodDocumentSnapshot, rpc.DocumentSnapshotParams{
 				ThreadID: c.thread, ItemID: c.item, Transaction: frag.Transaction, Index: frag.Index + 1,
 			})
