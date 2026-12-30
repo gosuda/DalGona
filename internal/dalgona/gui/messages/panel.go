@@ -1,8 +1,10 @@
 package messages
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -10,6 +12,12 @@ const (
 	SettingsSaved           = "Settings saved"
 	SettingsSaveUnconfirmed = "Settings save not confirmed. Open Settings to check the saved values."
 	ModelSaveUnconfirmed    = "Model change not confirmed. Check the selected model before saving again."
+	PanelBlameQuoteRefused  = "Cannot quote this receipt as an @ mention because its path or metadata cannot be represented as a single mention token."
+)
+
+var (
+	blameMentionSliceTail    = regexp.MustCompile(`^.+:[Ll]?\d+(?:-[Ll]?\d+)?$`)
+	blameMentionRangePattern = regexp.MustCompile(`^L(\d+)(?:-L(\d+))?$`)
 )
 
 func SettingsSaveFailed(cause string) string {
@@ -685,20 +693,91 @@ func PanelBlameDiffRowHeader(path, op, policy string, truncated bool) string {
 	return replacer.Replace("{path} · {op} · {policy}")
 }
 
-func PanelInspectBlame(path, spanLoc, tool, applicationID string) string {
-	if path == "" {
-		return strings.NewReplacer(
-			"{app}", applicationID,
-			"{tool}", tool,
-		).Replace("inspect edit receipt {app} ({tool})")
+func PanelInspectBlame(path, spanLoc, tool, applicationID string) (string, bool) {
+	if !validBlameMentionPath(path, spanLoc) {
+		return "", false
+	}
+	cleanTool, ok := cleanBlameMentionMeta(tool)
+	if !ok {
+		return "", false
+	}
+	cleanApp, ok := cleanBlameMentionMeta(applicationID)
+	if !ok {
+		return "", false
 	}
 	target := path
 	if spanLoc != "" {
 		target = strings.NewReplacer("{path}", path, "{loc}", spanLoc).Replace("{path}:{loc}")
 	}
-	return strings.NewReplacer(
+	out := strings.NewReplacer(
 		"{target}", target,
-		"{app}", applicationID,
-		"{tool}", tool,
+		"{app}", cleanApp,
+		"{tool}", cleanTool,
 	).Replace("@{target} inspect edit receipt {app} ({tool})")
+	if countBlameMentionStarts(out) != 1 {
+		return "", false
+	}
+	return out, true
+}
+
+func validBlameMentionPath(path, spanLoc string) bool {
+	if path == "" || !utf8.ValidString(path) {
+		return false
+	}
+	for _, r := range path {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	if spanLoc == "" {
+		return !blameMentionSliceTail.MatchString(path)
+	}
+	return validBlameMentionRange(spanLoc)
+}
+
+func validBlameMentionRange(spanLoc string) bool {
+	m := blameMentionRangePattern.FindStringSubmatch(spanLoc)
+	if len(m) != 3 {
+		return false
+	}
+	start, err := strconv.Atoi(m[1])
+	if err != nil || start < 1 {
+		return false
+	}
+	if m[2] == "" {
+		return true
+	}
+	end, err := strconv.Atoi(m[2])
+	return err == nil && end >= start
+}
+
+func cleanBlameMentionMeta(raw string) (string, bool) {
+	if !utf8.ValidString(raw) {
+		return "", false
+	}
+	cleaned := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, raw))
+	if cleaned == "" {
+		return "unknown", true
+	}
+	return cleaned, true
+}
+
+func countBlameMentionStarts(text string) int {
+	count := 0
+	prevSpace := true
+	for _, r := range text {
+		if r == '@' && prevSpace {
+			count++
+		}
+		prevSpace = unicode.IsSpace(r)
+	}
+	return count
 }

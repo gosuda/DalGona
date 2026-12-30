@@ -44,6 +44,7 @@ type blamePanel struct {
 	loaded      bool
 	readErr     string
 	contextErr  string
+	quoteErr    string
 	statusData  rpc.BlameStatusResult
 	queryData   rpc.BlameQueryResult
 	spanIdx     int
@@ -90,6 +91,7 @@ func (b *blamePanel) startTopLoad(s *scene) {
 	b.loaded = false
 	b.readErr = ""
 	b.contextErr = ""
+	b.quoteErr = ""
 	b.promptCtx = nil
 	b.diffCtx = nil
 	b.detailData = rpc.ChangeReadResult{}
@@ -133,6 +135,7 @@ func (b *blamePanel) openReceipt(s *scene, spanIdx, candIdx int) {
 	b.loaded = false
 	b.readErr = ""
 	b.contextErr = ""
+	b.quoteErr = ""
 	b.detailData = rpc.ChangeReadResult{}
 	b.promptCtx = nil
 	b.diffCtx = nil
@@ -149,6 +152,7 @@ func (b *blamePanel) backToSpans(s *scene) {
 	b.diffCtx = nil
 	b.readErr = ""
 	b.contextErr = ""
+	b.quoteErr = ""
 	b.mode = blameModeSpans
 	b.loaded = b.queryData.Path != "" || len(b.queryData.Spans) > 0
 }
@@ -386,19 +390,31 @@ func (b *blamePanel) handleContextClicks(gtx layout.Context, s *scene) {
 }
 
 func (b *blamePanel) quoteCurrentReceipt(s *scene) {
-	path := sanitizeBlameLine(b.queryData.Path)
 	spanLoc := ""
 	if b.spanIdx >= 0 && b.spanIdx < len(b.queryData.Spans) {
 		sp := b.queryData.Spans[b.spanIdx]
 		spanLoc = messages.PanelBlameMentionRange(sp.StartLine, sp.EndLine)
 	}
-	if path == "" && len(b.detailData.Paths) > 0 {
-		path = sanitizeBlameLine(b.detailData.Paths[0].Path)
-	}
 	tool := sanitizeBlameLine(b.detailData.Tool)
 	appID := sanitizeBlameLine(b.detailData.ApplicationID)
-	s.env.Quote(messages.PanelInspectBlame(path, spanLoc, tool, appID))
+	quote, ok := messages.PanelInspectBlame(b.rawReceiptPath(), spanLoc, tool, appID)
+	if !ok {
+		b.quoteErr = messages.PanelBlameQuoteRefused
+		return
+	}
+	b.quoteErr = ""
+	s.env.Quote(quote)
 	s.close()
+}
+
+func (b *blamePanel) rawReceiptPath() string {
+	if b.queryData.Path != "" {
+		return b.queryData.Path
+	}
+	if len(b.detailData.Paths) > 0 {
+		return b.detailData.Paths[0].Path
+	}
+	return ""
 }
 
 func (b *blamePanel) body(s *scene) []layout.Widget {
@@ -561,6 +577,9 @@ func (b *blamePanel) detailWidgets(s *scene) []layout.Widget {
 	}
 	out = append(out, b.detailPathsWidgets(s, d.Paths)...)
 	out = append(out, b.detailActionsRow(s))
+	if b.quoteErr != "" {
+		out = append(out, s.alert(b.quoteErr))
+	}
 	if b.contextErr != "" {
 		out = append(out, s.alert(messages.PanelBlameContextFailed(b.contextErr)))
 	}

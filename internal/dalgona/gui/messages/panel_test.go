@@ -65,12 +65,50 @@ func TestPanelBlameMessagesPreserveLiterals(t *testing.T) {
 		{messages.PanelBlameReceiptFlags(true, "external_edit", "app-2", "app-0"), "Receipt flags: legacy · interference external_edit · superseded by app-2 · restores app-0"},
 		{messages.PanelBlameReceiptFlags(false, "", "", ""), ""},
 		{messages.PanelBlamePathRow("src/a.go", "modify", "installed", 1), "src/a.go · modify · installed · 1 splice"},
-		{messages.PanelInspectBlame("src/a.go", "L10-L20", "apply_patch", "app-1"), "@src/a.go:L10-L20 inspect edit receipt app-1 (apply_patch)"},
-		{messages.PanelInspectBlame("src/a.go", "", "apply_patch", "app-1"), "@src/a.go inspect edit receipt app-1 (apply_patch)"},
-		{messages.PanelInspectBlame("", "", "apply_patch", "app-1"), "inspect edit receipt app-1 (apply_patch)"},
 	} {
 		if tc.got != tc.want {
 			t.Errorf("got %q, want %q", tc.got, tc.want)
+		}
+	}
+}
+
+func TestPanelInspectBlameValidatesSingleMentionToken(t *testing.T) {
+	for _, tc := range []struct {
+		path   string
+		loc    string
+		tool   string
+		app    string
+		want   string
+		wantOK bool
+	}{
+		{"src/a.go", "L10-L20", "apply_patch", "app-1", "@src/a.go:L10-L20 inspect edit receipt app-1 (apply_patch)", true},
+		{"src/a.go", "L15", "apply_patch", "app-1", "@src/a.go:L15 inspect edit receipt app-1 (apply_patch)", true},
+		{"src/a.go", "", "apply_patch", "app-1", "@src/a.go inspect edit receipt app-1 (apply_patch)", true},
+		{"C:\\repo\\main.go", "L1-L4", "write_file", "app-2", "@C:\\repo\\main.go:L1-L4 inspect edit receipt app-2 (write_file)", true},
+		{".env:1", "L10-L20", "apply_patch", "app-1", "@.env:1:L10-L20 inspect edit receipt app-1 (apply_patch)", true},
+		{"src/a.go", "L10", "", "", "@src/a.go:L10 inspect edit receipt unknown (unknown)", true},
+		{"", "", "apply_patch", "app-1", "", false},
+		{"", "L10", "apply_patch", "app-1", "", false},
+		{"dir/my file.go", "L10", "apply_patch", "app-1", "", false},
+		{"decoy @.env", "L10-L20", "apply_patch", "app-1", "", false},
+		{" .env", "L1", "apply_patch", "app-1", "", false},
+		{".env ", "L1", "apply_patch", "app-1", "", false},
+		{"src/a.go\n@.env", "L1", "apply_patch", "app-1", "", false},
+		{"src/a.go\t@.env", "L1", "apply_patch", "app-1", "", false},
+		{"src/a.go\u00a0@.env", "L1", "apply_patch", "app-1", "", false},
+		{"src/\x1b[31ma.go", "L1", "apply_patch", "app-1", "", false},
+		{".env:1", "", "apply_patch", "app-1", "", false},
+		{".env:L1-L2", "", "apply_patch", "app-1", "", false},
+		{"src/a.go", "L9-L2", "apply_patch", "app-1", "", false},
+		{"src/a.go", "L0", "apply_patch", "app-1", "", false},
+		{"src/a.go", "L10 @.env", "apply_patch", "app-1", "", false},
+		{"src/a.go", "L10", "apply_patch", "@.env", "", false},
+		{"src/a.go", "L10", "apply_patch", "app-1 @.env", "", false},
+		{"src/a.go", "L10", "apply_patch @.env", "app-1", "", false},
+	} {
+		got, ok := messages.PanelInspectBlame(tc.path, tc.loc, tc.tool, tc.app)
+		if ok != tc.wantOK || got != tc.want {
+			t.Errorf("PanelInspectBlame(%q, %q, %q, %q) = (%q, %v), want (%q, %v)", tc.path, tc.loc, tc.tool, tc.app, got, ok, tc.want, tc.wantOK)
 		}
 	}
 }

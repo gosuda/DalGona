@@ -9,6 +9,7 @@ import (
 	"gioui.org/io/key"
 
 	"github.com/gosuda/dalgona/internal/dal/rpc"
+	"github.com/gosuda/dalgona/internal/dalgona/gui/messages"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/shell"
 	"github.com/gosuda/dalgona/internal/dalgona/gui/state"
 )
@@ -152,6 +153,111 @@ func TestBlamePanelQuoteUsesMentionCompatibleLineSelectors(t *testing.T) {
 			assertBlameQuoteForSpan(t, tc.span, tc.want)
 		})
 	}
+}
+
+type blameQuoteRefusalCase struct {
+	name        string
+	queryPath   string
+	span        rpc.BlameSpan
+	detailPaths []rpc.ChangePathDetail
+	tool        string
+	appID       string
+}
+
+func TestBlamePanelQuoteRefusesUnrepresentableOrInjectedMentionPaths(t *testing.T) {
+	for _, tc := range []blameQuoteRefusalCase{
+		{
+			name:      "whitespace_injected_mention",
+			queryPath: "decoy @.env",
+			span:      blamedSpan(10, 20, 0, 40),
+			tool:      "apply_patch",
+			appID:     "app-1",
+		},
+		{
+			name:      "path_with_spaces",
+			queryPath: "dir/my file.go",
+			span:      blamedSpan(1, 5, 0, 20),
+			tool:      "apply_patch",
+			appID:     "app-1",
+		},
+		{
+			name:      "leading_space_untrimmed",
+			queryPath: " .env",
+			span:      blamedSpan(1, 1, 0, 10),
+			tool:      "apply_patch",
+			appID:     "app-1",
+		},
+		{
+			name:      "newline_injected_mention",
+			queryPath: "internal/a.go\n@.env",
+			span:      blamedSpan(1, 1, 0, 10),
+			tool:      "apply_patch",
+			appID:     "app-1",
+		},
+		{
+			name:      "ansi_control_in_path",
+			queryPath: "internal/\x1b[31ma.go",
+			span:      blamedSpan(1, 1, 0, 10),
+			tool:      "apply_patch",
+			appID:     "app-1",
+		},
+		{
+			name:      "byte_span_slice_tail_collision",
+			queryPath: ".env:1",
+			span:      blamedSpan(0, 0, 0, 12),
+			tool:      "apply_patch",
+			appID:     "app-1",
+		},
+		{
+			name:  "empty_paths",
+			span:  blamedSpan(1, 2, 0, 10),
+			tool:  "apply_patch",
+			appID: "app-1",
+		},
+		{
+			name:      "metadata_injected_mention",
+			queryPath: "internal/a.go",
+			span:      blamedSpan(1, 2, 0, 10),
+			tool:      "apply_patch",
+			appID:     "app-1 @.env",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertBlameQuoteRefused(t, tc)
+		})
+	}
+}
+
+func assertBlameQuoteRefused(t *testing.T, tc blameQuoteRefusalCase) {
+	t.Helper()
+	h := newHarness(t)
+	h.snap.Threads = []*state.ThreadView{idleThread(threadA, "Main")}
+	h.thread = threadA
+	h.open(shell.Route{Panel: "blame", Thread: threadA, Context: "internal/a.go"})
+	qCall := h.call(rpc.MethodBlameQuery)
+	h.answer(qCall, rpc.BlameQueryResult{
+		Path:          tc.queryPath,
+		TotalLines:    40,
+		TotalBytes:    960,
+		CapturePolicy: "full",
+		Spans:         []rpc.BlameSpan{tc.span},
+	})
+	h.take()
+	h.click("Inspect")
+	cCall := h.call(rpc.MethodChangeRead)
+	detail := sampleChangeReadResult(tc.appID, "edit-1")
+	detail.Tool = tc.tool
+	detail.Paths = tc.detailPaths
+	h.answer(cCall, detail)
+	h.take()
+	h.click("Quote")
+	if len(h.quotes) != 0 {
+		t.Fatalf("quotes = %q, want empty", h.quotes)
+	}
+	if h.closed != 0 {
+		t.Fatalf("closed = %d, want 0", h.closed)
+	}
+	h.want(messages.PanelBlameQuoteRefused)
 }
 
 func assertBlameQuoteForSpan(t *testing.T, span rpc.BlameSpan, want string) {
