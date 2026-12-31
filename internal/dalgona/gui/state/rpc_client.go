@@ -32,6 +32,22 @@ func FlowQueryCall(id CallID, endpoint client.EndpointID, p rpc.FlowQueryParams)
 	return Call{ID: id, Endpoint: endpoint, Method: rpc.MethodFlowQuery, Params: p}
 }
 
+func BlameStatusCall(id CallID, endpoint client.EndpointID, p rpc.BlameStatusParams) Call {
+	return Call{ID: id, Endpoint: endpoint, Method: rpc.MethodBlameStatus, Params: p}
+}
+
+func BlameQueryCall(id CallID, endpoint client.EndpointID, p rpc.BlameQueryParams) Call {
+	return Call{ID: id, Endpoint: endpoint, Method: rpc.MethodBlameQuery, Params: p}
+}
+
+func ChangeReadCall(id CallID, endpoint client.EndpointID, p rpc.ChangeReadParams) Call {
+	return Call{ID: id, Endpoint: endpoint, Method: rpc.MethodChangeRead, Params: p}
+}
+
+func BlameContextReadCall(id CallID, endpoint client.EndpointID, p rpc.BlameContextReadParams) Call {
+	return Call{ID: id, Endpoint: endpoint, Method: rpc.MethodBlameContextRead, Params: p}
+}
+
 func SymbolSearchCall(id CallID, endpoint client.EndpointID, p rpc.SymbolSearchParams) Call {
 	return Call{ID: id, Endpoint: endpoint, Method: rpc.MethodSymbolSearch, Params: p}
 }

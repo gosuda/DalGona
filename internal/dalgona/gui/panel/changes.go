@@ -104,6 +104,7 @@ type changesPanel struct {
 	nextBtn         form.Control
 	unifiedBtn      form.Control
 	splitBtn        form.Control
+	blameBtn        form.Control
 	callersBtn      form.Control
 	quoteBtn        form.Control
 	backBtn         form.Control
@@ -190,6 +191,10 @@ func (c *changesPanel) layout(gtx layout.Context, s *scene) layout.Dimensions {
 	var actions []layout.Widget
 	if _, ok := c.activeChange(filtered); ok && !c.targetPending {
 		actions = append(actions,
+			func(gtx layout.Context) layout.Dimensions {
+				c.blameBtn.Disabled = s.env.Open == nil
+				return c.blameBtn.Button(gtx, s.frame.Focusable, s.env, "Blame", chrome.ButtonQuiet)
+			},
 			func(gtx layout.Context) layout.Dimensions {
 				c.callersBtn.Disabled = s.env.Open == nil
 				return c.callersBtn.Button(gtx, s.frame.Focusable, s.env, "Callers", chrome.ButtonQuiet)
@@ -308,11 +313,15 @@ func (c *changesPanel) handleControls(gtx layout.Context, s *scene, filtered []f
 }
 
 func (c *changesPanel) handleActions(gtx layout.Context, s *scene, filtered []fileDiffEntry) {
+	blame := c.blameBtn.Clicked(gtx)
 	callers := c.callersBtn.Clicked(gtx)
 	quote := c.quoteBtn.Clicked(gtx)
 	active, ok := c.activeChange(filtered)
 	if !ok {
 		return
+	}
+	if blame && s.env.Open != nil {
+		s.env.Open(shell.Route{Panel: "blame", Thread: c.thread, Context: active.path})
 	}
 	if callers && s.env.Open != nil {
 		s.env.Open(shell.Route{Panel: "flow", Thread: c.thread, Context: active.path})

@@ -56,6 +56,33 @@ func panelReply(method string) (any, bool) {
 			Untouched: []rpc.FlowCaller{{Path: "internal/dalgona/gui/shell/shell.go", Line: 451, Symbol: "FrostedBar", Updated: false, Snippet: "chrome.FrostedBar(gtx, style, fn)"}},
 		}, true
 	}
+	return blameReply(method)
+}
+
+func blameReply(method string) (any, bool) {
+	switch method {
+	case rpc.MethodBlameStatus:
+		return rpc.BlameStatusResult{
+			EditCount: 3, InstalledApplicationCount: 3, ApplicationCount: 4, FileCount: 2, ThreadCount: 1,
+			Threads: []rpc.BlameThreadWatermark{{ThreadID: ThreadID, Status: "verified", VerifiedSeq: 14, HeadSeq: 14}},
+		}, true
+	case rpc.MethodBlameQuery:
+		return rpc.BlameQueryResult{
+			Path: "internal/dalgona/gui/chrome/surface.go", TotalLines: 120, TotalBytes: 3400, CapturePolicy: "full",
+			Spans: []rpc.BlameSpan{{StartLine: 10, EndLine: 20, State: "exact", Evidence: "installed", Attributions: []rpc.BlameAttribution{{ApplicationID: "app-chrome-1", EditID: "edit-chrome-1", Tool: "apply_patch", Outcome: "applied", Origin: rpc.BlameOriginRef{ThreadID: ThreadID, TurnID: "turn-1", CallID: "call-1"}}}}},
+		}, true
+	case rpc.MethodChangeRead:
+		return rpc.ChangeReadResult{
+			ApplicationID: "app-chrome-1", EditID: "edit-chrome-1", Tool: "apply_patch", Outcome: "applied", CommitState: "committed", Installed: true,
+			Origin: rpc.BlameOriginRef{ThreadID: ThreadID, TurnID: "turn-1", CallID: "call-1"},
+			Paths:  []rpc.ChangePathDetail{{Path: "internal/dalgona/gui/chrome/surface.go", Op: "modify", PathState: "installed"}},
+		}, true
+	case rpc.MethodBlameContextRead:
+		return rpc.BlameContextReadResult{
+			ApplicationID: "app-chrome-1", EditID: "edit-chrome-1",
+			PromptRef: rpc.BlamePromptRef{Available: true, Text: "Verify translucent chrome"},
+		}, true
+	}
 	return nil, false
 }
 

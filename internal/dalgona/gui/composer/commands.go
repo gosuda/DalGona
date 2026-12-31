@@ -25,7 +25,7 @@ func paletteCommands() ([]command, []ranker.Candidate) {
 	out := make([]command, len(shell.Commands))
 	candidates := make([]ranker.Candidate, len(shell.Commands))
 	for i, c := range shell.Commands {
-		out[i] = command{name: c.Name, summary: c.Summary, needs: c.Needs, acceptsArgs: c.Name == "run" || c.Name == "sandbox"}
+		out[i] = command{name: c.Name, summary: c.Summary, needs: c.Needs, acceptsArgs: c.Name == "run" || c.Name == "sandbox" || c.Name == "blame"}
 		candidates[i] = ranker.Candidate{ID: c.Name, Fields: []string{c.Name}}
 	}
 	return out, candidates

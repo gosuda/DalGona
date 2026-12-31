@@ -171,7 +171,7 @@ Required component scenarios include the following cases.
 - Report unknown commands locally while preserving literal paths and escaped slash input.
 - Keep each operation's endpoint and workspace visible during remote operations.
 - Require explicit consent before sending the previewed failure report or tier-2 `/bug` bundle.
-- Verify `/preset`, `/usage`, `/flow`, `/agents`, `/btw`, `/undo-files`, `/bug`, `/handoff`, `/copy`, and `/keywords` against typed RPC payloads.
+- Verify `/preset`, `/usage`, `/flow`, `/blame`, `/agents`, `/btw`, `/undo-files`, `/bug`, `/handoff`, `/copy`, and `/keywords` against typed RPC payloads.
 - Verify Power Pack composer actions (`Ctrl+G`, `!!cmd`, `Shift+Tab`, `Ctrl+R`, WebP paste, `@folder/`, `@path:L1-L2`, and `@Symbol`).
 
 T09. Keyboard tests MUST cover each shortcut at the correct focus owner.

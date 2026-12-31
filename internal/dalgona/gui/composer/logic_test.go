@@ -64,7 +64,7 @@ func TestRankCommandsKeepsEveryRequiredCommand(t *testing.T) {
 	want := []string{
 		"model", "settings", "login", "resume", "new", "compact", "clear", "fork", "tree", "revert",
 		"advisor", "mail", "review", "help", "remote", "runner", "mcp", "changes", "files",
-		"terminal", "doctor", "failures", "preset", "usage", "flow", "agents", "btw",
+		"terminal", "doctor", "failures", "preset", "usage", "flow", "blame", "agents", "btw",
 		"undo-files", "bug", "handoff", "copy", "keywords", "run", "sandbox", "exit",
 	}
 	got := names(rankCommands(""))

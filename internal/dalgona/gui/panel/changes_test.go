@@ -718,8 +718,8 @@ func requireRetiredChangesDetail(t *testing.T, h *harness) {
 		t.Fatalf("retired detail status %+v, want visible published status without action", status)
 	}
 	h.want("Back", "This change is no longer available.")
-	h.reject("a/first.go", "b/middle.go", "c/last.go", "x/inserted.go", "new-first", "new-middle", "new-last", "new-inserted", "Quote", "Callers")
-	for _, action := range []string{"Quote", "Callers"} {
+	h.reject("a/first.go", "b/middle.go", "c/last.go", "x/inserted.go", "new-first", "new-middle", "new-last", "new-inserted", "Quote", "Callers", "Blame")
+	for _, action := range []string{"Quote", "Callers", "Blame"} {
 		if _, ok := h.button(action); ok {
 			t.Fatalf("retired detail still exposes a native %s button", action)
 		}
@@ -733,4 +733,14 @@ func requireRetiredChangesDetail(t *testing.T, h *harness) {
 	if got := h.take(); len(got) != 0 {
 		t.Fatalf("retired detail dispatched intents %v", got)
 	}
+}
+
+func TestChangesBlameActionOpensBlameRouteForSelectedFile(t *testing.T) {
+	h := changesTwoFiles(t)
+	h.click("Blame")
+	want := shell.Route{Panel: "blame", Thread: threadA, Context: "internal/gui/surface.go"}
+	if len(h.opened) != 1 || h.opened[0] != want {
+		t.Fatalf("Changes Blame opened %+v, want %+v", h.opened, want)
+	}
+	requireNoReviewStart(t, h, "Blame")
 }

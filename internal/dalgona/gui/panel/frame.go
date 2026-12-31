@@ -41,6 +41,7 @@ var wideModalTitles = map[string]bool{
 	"Open an earlier thread": true,
 	"Usage":                  true,
 	"Callers":                true,
+	"Agent blame":            true,
 	"Agents":                 true,
 	"Side question":          true,
 	"Report a bug":           true,
