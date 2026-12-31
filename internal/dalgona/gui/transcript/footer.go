@@ -60,9 +60,9 @@ type diffPoint struct {
 }
 
 type diffControls struct {
-	previousFile, nextFile, previousHunk, nextHunk form.Control
-	copyPatch, openFile, callers, full, mode       form.Control
-	scroll                                         [4]form.Control
+	previousFile, nextFile, previousHunk, nextHunk  form.Control
+	copyPatch, openFile, callers, blame, full, mode form.Control
+	scroll                                          [4]form.Control
 }
 
 const questionMethod = "item/tool/requestUserInput"
@@ -576,14 +576,19 @@ func (t *Transcript) diffFileActions(f *frame, d diffLine, c *diffControls, jump
 		mode = "Unified"
 	}
 	f.stack(func(gtx layout.Context) layout.Dimensions {
-		buttons := []layout.FlexChild{t.diffButton(f, &c.mode, mode, false, func() {
-			r.diffActions.split = !r.diffActions.split
-			r.diffActions.full = true
-			if f.pane.sel.Selection.Focus.Document == r.id || f.pane.sel.Selection.Anchor.Document == r.id {
-				f.pane.sel.Selected = false
-			}
-			jump(diffPoint{file: d.file})
-		})}
+		buttons := []layout.FlexChild{
+			t.diffButton(f, &c.blame, "Blame", r.sheet.diffPaths[d.file] == "", func() {
+				f.env.Open(shell.Route{Panel: "blame", Thread: diffRowThread(r), Context: r.sheet.diffPaths[d.file]})
+			}),
+			t.diffButton(f, &c.mode, mode, false, func() {
+				r.diffActions.split = !r.diffActions.split
+				r.diffActions.full = true
+				if f.pane.sel.Selection.Focus.Document == r.id || f.pane.sel.Selection.Anchor.Document == r.id {
+					f.pane.sel.Selected = false
+				}
+				jump(diffPoint{file: d.file})
+			}),
+		}
 		if r.sheet.diffLimited {
 			buttons = append(buttons, t.diffButton(f, &c.full, "Show all hunks", false, func() {
 				r.diffActions.full = true

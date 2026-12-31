@@ -1,8 +1,10 @@
 package messages
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -10,6 +12,12 @@ const (
 	SettingsSaved           = "Settings saved"
 	SettingsSaveUnconfirmed = "Settings save not confirmed. Open Settings to check the saved values."
 	ModelSaveUnconfirmed    = "Model change not confirmed. Check the selected model before saving again."
+	PanelBlameQuoteRefused  = "Cannot quote this receipt as an @ mention because its path or metadata cannot be represented as a single mention token."
+)
+
+var (
+	blameMentionSliceTail    = regexp.MustCompile(`^.+:[Ll]?\d+(?:-[Ll]?\d+)?$`)
+	blameMentionRangePattern = regexp.MustCompile(`^L(\d+)(?:-L(\d+))?$`)
 )
 
 func SettingsSaveFailed(cause string) string {
@@ -511,4 +519,290 @@ func PanelQuotaResets(time string) string { return strings.Replace("resets {time
 
 func PanelQuotaResetsIn(span string) string {
 	return strings.Replace("resets in {span}", "{span}", span, 1)
+}
+
+func PanelBlameFailed(cause string) string {
+	return strings.Replace("Could not load agent blame: {cause}", "{cause}", cause, 1)
+}
+
+func PanelBlameContextFailed(cause string) string {
+	return strings.Replace("Could not load receipt context: {cause}", "{cause}", cause, 1)
+}
+
+func PanelBlameInvalidRange(tail string) string {
+	return strings.Replace("Invalid line range {range}; use path:L1-L2.", "{range}", strconv.Quote(tail), 1)
+}
+
+func PanelBlameStatusSummary(edits, installed, totalApps, files int) string {
+	return strings.NewReplacer(
+		"{edits}", strconv.Itoa(edits),
+		"{installed}", strconv.Itoa(installed),
+		"{apps}", strconv.Itoa(totalApps),
+		"{files}", strconv.Itoa(files),
+	).Replace("Edits {edits} · Installed {installed}/{apps} · Files {files}")
+}
+
+func PanelBlameStatusWatermarks(threads, damaged, aliases, excluded int) string {
+	return strings.NewReplacer(
+		"{threads}", strconv.Itoa(threads),
+		"{damaged}", strconv.Itoa(damaged),
+		"{aliases}", strconv.Itoa(aliases),
+		"{excluded}", strconv.Itoa(excluded),
+	).Replace("Threads {threads} · Damaged {damaged} · Aliases {aliases} · Excluded {excluded}")
+}
+
+func PanelBlameThreadWatermark(threadID, status string, verifiedSeq, headSeq uint64) string {
+	return strings.NewReplacer(
+		"{thread}", threadID,
+		"{status}", status,
+		"{verified}", strconv.FormatUint(verifiedSeq, 10),
+		"{head}", strconv.FormatUint(headSeq, 10),
+	).Replace("{thread} · {status} · verified {verified}/{head}")
+}
+
+func PanelBlameFileHeader(path string, totalLines, totalBytes int, policy string) string {
+	return strings.NewReplacer(
+		"{path}", path,
+		"{lines}", counted(totalLines, "1 line", "{count} lines"),
+		"{bytes}", counted(totalBytes, "1 byte", "{count} bytes"),
+		"{policy}", policy,
+	).Replace("{path} · {lines} · {bytes} · {policy}")
+}
+
+func PanelBlameSpansHeading(count int) string {
+	return strings.Replace("Attribution spans ({count})", "{count}", strconv.Itoa(count), 1)
+}
+
+func PanelBlameSpanRange(startLine, endLine, startByte, endByte int) string {
+	if startLine > 0 && endLine > 0 {
+		if startLine == endLine {
+			return "L" + strconv.Itoa(startLine)
+		}
+		return "L" + strconv.Itoa(startLine) + "–L" + strconv.Itoa(endLine)
+	}
+	return "B" + strconv.Itoa(startByte) + ".." + strconv.Itoa(endByte)
+}
+
+func PanelBlameMentionRange(startLine, endLine int) string {
+	if startLine <= 0 || endLine < startLine {
+		return ""
+	}
+	if startLine == endLine {
+		return "L" + strconv.Itoa(startLine)
+	}
+	return "L" + strconv.Itoa(startLine) + "-L" + strconv.Itoa(endLine)
+}
+
+func PanelBlameSpanLine(loc, state, evidence, headline string) string {
+	return strings.NewReplacer(
+		"{loc}", loc,
+		"{state}", state,
+		"{evidence}", evidence,
+		"{headline}", headline,
+	).Replace("{loc} · {state} ({evidence}) · {headline}")
+}
+
+func PanelBlameAttributionHeadline(tool, applicationID string, extra int) string {
+	if extra <= 0 {
+		return strings.NewReplacer("{tool}", tool, "{app}", applicationID).Replace("{tool} · {app}")
+	}
+	return strings.NewReplacer(
+		"{tool}", tool,
+		"{app}", applicationID,
+		"{count}", strconv.Itoa(extra),
+	).Replace("{tool} · {app} +{count} more")
+}
+
+func PanelBlameReason(reason string) string {
+	return strings.Replace("Reason: {reason}", "{reason}", reason, 1)
+}
+
+func PanelBlameCandidateHeading(index, total int) string {
+	return strings.NewReplacer(
+		"{index}", strconv.Itoa(index),
+		"{total}", strconv.Itoa(total),
+	).Replace("Receipt candidate {index}/{total}")
+}
+
+func PanelBlameReceiptSummary(tool, outcome, commitState string, installed bool) string {
+	state := "not installed"
+	if installed {
+		state = "installed"
+	}
+	return strings.NewReplacer(
+		"{tool}", tool,
+		"{outcome}", outcome,
+		"{commit}", commitState,
+		"{installed}", state,
+	).Replace("{tool} · {outcome} · {commit} · {installed}")
+}
+
+func PanelBlameReceiptIDs(applicationID, editID string) string {
+	return strings.NewReplacer("{app}", applicationID, "{edit}", editID).Replace("Application {app} · Edit {edit}")
+}
+
+func PanelBlameReceiptOrigin(threadID, turnID, callID string) string {
+	if turnID == "" {
+		turnID = "—"
+	}
+	if callID == "" {
+		callID = "—"
+	}
+	return strings.NewReplacer(
+		"{thread}", threadID,
+		"{turn}", turnID,
+		"{call}", callID,
+	).Replace("Origin thread {thread} · turn {turn} · call {call}")
+}
+
+func PanelBlameReceiptFlags(legacy bool, interference, supersededBy, restoresApp string) string {
+	var parts []string
+	if legacy {
+		parts = append(parts, "legacy")
+	}
+	if interference != "" {
+		parts = append(parts, strings.Replace("interference {value}", "{value}", interference, 1))
+	}
+	if supersededBy != "" {
+		parts = append(parts, strings.Replace("superseded by {value}", "{value}", supersededBy, 1))
+	}
+	if restoresApp != "" {
+		parts = append(parts, strings.Replace("restores {value}", "{value}", restoresApp, 1))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Replace("Receipt flags: {flags}", "{flags}", strings.Join(parts, " · "), 1)
+}
+
+func PanelBlamePathsHeading(count int) string {
+	return strings.Replace("Touched paths ({count})", "{count}", strconv.Itoa(count), 1)
+}
+
+func PanelBlamePathRow(path, op, pathState string, splices int) string {
+	return strings.NewReplacer(
+		"{path}", path,
+		"{op}", op,
+		"{state}", pathState,
+		"{splices}", counted(splices, "1 splice", "{count} splices"),
+	).Replace("{path} · {op} · {state} · {splices}")
+}
+
+func PanelBlamePromptHeading(truncated bool) string {
+	if truncated {
+		return "Prompt snapshot (truncated)"
+	}
+	return "Prompt snapshot"
+}
+
+func PanelBlamePlanHeading(count int, truncated bool) string {
+	if truncated {
+		return strings.Replace("Plan snapshot ({count}, truncated)", "{count}", strconv.Itoa(count), 1)
+	}
+	return strings.Replace("Plan snapshot ({count})", "{count}", strconv.Itoa(count), 1)
+}
+
+func PanelBlamePlanItem(status, text string) string {
+	return strings.NewReplacer("{status}", status, "{text}", text).Replace("[{status}] {text}")
+}
+
+func PanelBlameDiffsHeading(count int) string {
+	return strings.Replace("Diff context ({count})", "{count}", strconv.Itoa(count), 1)
+}
+
+func PanelBlameDiffRowHeader(path, op, policy string, truncated bool) string {
+	replacer := strings.NewReplacer("{path}", path, "{op}", op, "{policy}", policy)
+	if truncated {
+		return replacer.Replace("{path} · {op} · {policy} (truncated)")
+	}
+	return replacer.Replace("{path} · {op} · {policy}")
+}
+
+func PanelInspectBlame(path, spanLoc, tool, applicationID string) (string, bool) {
+	if !validBlameMentionPath(path, spanLoc) {
+		return "", false
+	}
+	cleanTool, ok := cleanBlameMentionMeta(tool)
+	if !ok {
+		return "", false
+	}
+	cleanApp, ok := cleanBlameMentionMeta(applicationID)
+	if !ok {
+		return "", false
+	}
+	target := path
+	if spanLoc != "" {
+		target = strings.NewReplacer("{path}", path, "{loc}", spanLoc).Replace("{path}:{loc}")
+	}
+	out := strings.NewReplacer(
+		"{target}", target,
+		"{app}", cleanApp,
+		"{tool}", cleanTool,
+	).Replace("@{target} inspect edit receipt {app} ({tool})")
+	if countBlameMentionStarts(out) != 1 {
+		return "", false
+	}
+	return out, true
+}
+
+func validBlameMentionPath(path, spanLoc string) bool {
+	if path == "" || !utf8.ValidString(path) {
+		return false
+	}
+	for _, r := range path {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return false
+		}
+	}
+	if spanLoc == "" {
+		return !blameMentionSliceTail.MatchString(path)
+	}
+	return validBlameMentionRange(spanLoc)
+}
+
+func validBlameMentionRange(spanLoc string) bool {
+	m := blameMentionRangePattern.FindStringSubmatch(spanLoc)
+	if len(m) != 3 {
+		return false
+	}
+	start, err := strconv.Atoi(m[1])
+	if err != nil || start < 1 {
+		return false
+	}
+	if m[2] == "" {
+		return true
+	}
+	end, err := strconv.Atoi(m[2])
+	return err == nil && end >= start
+}
+
+func cleanBlameMentionMeta(raw string) (string, bool) {
+	if !utf8.ValidString(raw) {
+		return "", false
+	}
+	cleaned := strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' '
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, raw))
+	if cleaned == "" {
+		return "unknown", true
+	}
+	return cleaned, true
+}
+
+func countBlameMentionStarts(text string) int {
+	count := 0
+	prevSpace := true
+	for _, r := range text {
+		if r == '@' && prevSpace {
+			count++
+		}
+		prevSpace = unicode.IsSpace(r)
+	}
+	return count
 }

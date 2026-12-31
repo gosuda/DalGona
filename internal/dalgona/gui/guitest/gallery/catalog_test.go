@@ -47,7 +47,7 @@ var scenePart = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 const componentCount = 52
 
-const expectedRoutes = "advisor advisor-note agents approval archive archived attachments btw bug changes clear command compact completion composer copy doctor document failures file-change files flow fork handoff help keywords login mail mark mcp message model new notices notifications palette panel plan preset question queue remote rename resume revert review review-output runner sandbox settings shell status subagents terminal text thinking threads tool transcript tree turns undo-files usage"
+const expectedRoutes = "advisor advisor-note agents approval archive archived attachments blame btw bug changes clear command compact completion composer copy doctor document failures file-change files flow fork handoff help keywords login mail mark mcp message model new notices notifications palette panel plan preset question queue remote rename resume revert review review-output runner sandbox settings shell status subagents terminal text thinking threads tool transcript tree turns undo-files usage"
 
 func inventory(scenes []cases.Case) error {
 	var covered [componentCount + 1]bool
