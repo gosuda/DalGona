@@ -114,20 +114,21 @@ type server struct {
 }
 
 type watch struct {
-	thread     *agent.Thread
-	tracker    *tracker
-	head       uint64
-	ready      chan struct{}
-	initErr    error
-	overflowed func() bool
-	mu         sync.Mutex
-	ch         <-chan agent.Update
-	stopped    bool
-	apply      sync.Mutex
-	live       liveProjection
-	docs       map[string]func()
-	docSeen    map[string]bool
-	docInitial map[string]*documentPatchCoalescer
+	thread       *agent.Thread
+	tracker      *tracker
+	head         uint64
+	ready        chan struct{}
+	initErr      error
+	overflowed   func() bool
+	mu           sync.Mutex
+	ch           <-chan agent.Update
+	stopped      bool
+	apply        sync.Mutex
+	live         liveProjection
+	docs         map[string]func()
+	docSeen      map[string]bool
+	docAttempted map[string]bool
+	docInitial   map[string]*documentPatchCoalescer
 }
 
 type Extension func(ctx context.Context, params jsontext.Value) (jsontext.Value, error)
@@ -709,6 +710,9 @@ func (l liveSink) turn(method string, turn rpc.Turn) {
 
 func (l liveSink) item(method, turnID string, it *rpc.Item) {
 	now := nowMillis()
+	if method == methodItemCompleted && it.Type == rpc.KindAgent {
+		l.emitCompletedDocument(it.ID)
+	}
 	if l.s.native.Load() != nil {
 		l.s.nativeItem(l.w, method, turnID, it, now)
 		return

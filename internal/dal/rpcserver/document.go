@@ -712,6 +712,9 @@ func (w *watch) ensureDocumentMaps() {
 	if w.docSeen == nil {
 		w.docSeen = map[string]bool{}
 	}
+	if w.docAttempted == nil {
+		w.docAttempted = map[string]bool{}
+	}
 	if w.docInitial == nil {
 		w.docInitial = map[string]*documentPatchCoalescer{}
 	}
@@ -726,6 +729,46 @@ func (l liveSink) handleDocumentError(err error) bool {
 	}
 	l.s.closeStream(err)
 	return true
+}
+
+func (l liveSink) completedDocumentPending(itemID string) bool {
+	if l.w == nil {
+		return false
+	}
+	l.w.ensureDocumentMaps()
+	if !l.w.docAttempted[itemID] || l.w.docSeen[itemID] {
+		return false
+	}
+	if _, ok := l.w.docs[itemID]; ok {
+		return false
+	}
+	return l.s.host.Documents() != nil
+}
+
+func (l liveSink) emitCompletedDocument(itemID string) {
+	if !l.completedDocumentPending(itemID) {
+		return
+	}
+	text, found, err := l.s.completedMessageTextIfPresent(l.s.ctx, l.thread, itemID)
+	if err != nil {
+		l.s.closeStream(err)
+		return
+	}
+	if !found {
+		return
+	}
+	key := document.MessageKey{Thread: l.thread, Item: itemID}
+	wire, err := replayedWireSnapshot(key, itemID, text)
+	if err != nil {
+		l.s.closeStream(err)
+		return
+	}
+	template := documentFragmentTemplate(documentFragmentTemplateParams{threadID: wire.ThreadID, itemID: wire.ItemID, generation: wire.Generation, dialectRevision: wire.DialectRevision, method: rpc.MethodDocumentSnapshot, revision: wire.Revision})
+	if err := l.s.sendDocumentWire(rpc.MethodDocumentSnapshot, wire, template); err != nil {
+		l.s.closeStream(err)
+		return
+	}
+	l.w.docSeen[itemID] = true
 }
 
 func (l liveSink) seedDocument(itemID string) {
@@ -771,6 +814,7 @@ func (l liveSink) seedDocument(itemID string) {
 
 func (l liveSink) attachDocument(itemID string) {
 	l.w.ensureDocumentMaps()
+	l.w.docAttempted[itemID] = true
 	if pending, ok := l.w.docInitial[itemID]; ok {
 		delete(l.w.docInitial, itemID)
 		if err := pending.sendInitial(); err != nil {

@@ -195,13 +195,14 @@ func (k *boxRisk) text(b binding) (tone, string) {
 
 type Archive struct {
 	base
-	target  state.ThreadKey
-	stop    form.Control
-	archive form.Control
-	risk    boxRisk
-	riskGen uint64
-	pull    pullRun
-	op      mutation
+	target   state.ThreadKey
+	stop     form.Control
+	stopTurn string
+	archive  form.Control
+	risk     boxRisk
+	riskGen  uint64
+	pull     pullRun
+	op       mutation
 }
 
 func newArchive(h *Hub) *Archive {
@@ -216,6 +217,7 @@ func (a *Archive) Opened(route shell.Route) {
 	a.riskGen++
 	a.risk = boxRisk{}
 	a.pull.reset()
+	a.stopTurn = ""
 	a.op.state, a.op.err = outcomeIdle, nil
 }
 
@@ -231,9 +233,7 @@ func (a *Archive) Layout(gtx layout.Context, host shell.Env) layout.Dimensions {
 	}
 	turn := activeTurn(env.View, a.target)
 	running := turn != ""
-	if clicked(gtx, &a.stop, !running) {
-		env.Submit(state.Interrupt{Window: env.Window, Thread: a.target, Turn: turn})
-	}
+	a.interruptDisplayedTurn(gtx, env, running)
 	a.pull.update(gtx, pullWork{hub: a.hub, work: &a.work, view: env.View}, b, a.target.Thread)
 	off := a.blocked(b, running) != ""
 	if clicked(gtx, &a.archive, off) {
@@ -241,6 +241,7 @@ func (a *Archive) Layout(gtx layout.Context, host shell.Env) layout.Dimensions {
 	}
 	a.hub.checkOutcome(gtx, &a.work, env.View, &a.op, func(jsontext.Value) { a.done() })
 	a.flush(env)
+	a.stopTurn = turn
 	return a.show(gtx, env, page{
 		title:        "Archive thread",
 		context:      panel.ThreadContext(env.View, a.target),
@@ -248,6 +249,12 @@ func (a *Archive) Layout(gtx layout.Context, host shell.Env) layout.Dimensions {
 		body:         a.body(env, b, running),
 		footer:       a.footer(b, running),
 	})
+}
+
+func (a *Archive) interruptDisplayedTurn(gtx layout.Context, env scene, running bool) {
+	if clicked(gtx, &a.stop, !running) && a.stopTurn != "" {
+		env.Submit(state.Interrupt{Window: env.Window, Thread: a.target, Turn: a.stopTurn})
+	}
 }
 
 func (a *Archive) body(env scene, b binding, running bool) []layout.Widget {

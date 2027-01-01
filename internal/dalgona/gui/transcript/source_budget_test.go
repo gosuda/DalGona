@@ -39,7 +39,7 @@ func TestWindowSourceBudgetEvictsAndPagesAgain(t *testing.T) {
 		source := holdMarkdownForSave(t, h)
 		checkWindowSourceBudget(t, h, source)
 		proceed()
-		h.frame()
+		h.settleUntil("Saved the Markdown to " + path)
 		checkFinishedMarkdownSave(t, h, path, source)
 	})
 }

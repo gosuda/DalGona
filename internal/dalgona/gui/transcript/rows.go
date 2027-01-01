@@ -161,10 +161,14 @@ func (t *Transcript) turnRows(out []*row, p *pane, tv *state.ThreadView, turn st
 	for _, e := range orderTurn(key, turn, t.factsOf) {
 		r := p.row(identity(key, turn.ID, e.Item.Key.Item), synthNone)
 		r.entry, r.pres, r.turn, r.latest = e, present(e, t.level), turn, latest
+		hadReplica := r.replica != nil
 		if tv.Documents != nil {
 			r.replica = tv.Documents[e.Item.Key.Item]
 		} else {
 			r.replica = nil
+		}
+		if hadReplica && r.replica == nil {
+			r.replicaFor, r.docRequested = "", ""
 		}
 		out = append(out, r)
 	}

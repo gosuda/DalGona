@@ -686,10 +686,7 @@ verify-native-test scope="all":
         darwin)
             require_pass ./cmd/internal/herdr \
                 TestWaitDelayStopsDescendantAfterLeaderExits \
-                TestFIFOClosedWriterNeedsNoPoll \
-                TestFIFOReleaseMarkerSurvivesInterruptedReadAndPoll \
-                TestFIFOInterruptedPollsKeepOriginalDeadline \
-                TestFIFOSilentWriterIsNotEOF
+                TestFIFODrainControlsAndCleanup
             ;;
         windows)
             require_pass ./internal/dal/app \

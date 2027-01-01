@@ -772,7 +772,7 @@ func (t *Transcript) measure(gtx layout.Context, env shell.Env, p *pane, target 
 	exact := false
 	for range 3 {
 		top := p.vp.Offset()
-		remeasured := t.measureWindow(gtx, env, p, done)
+		remeasured := t.measureRows(gtx, env, p, done, target)
 		if remeasured || !exact {
 			p.restore(target, func(row int, pos document.Position) float32 { return p.lineTopIn(done, row, pos) })
 			exact = true
@@ -787,6 +787,26 @@ func (t *Transcript) measure(gtx layout.Context, env shell.Env, p *pane, target 
 		}
 	}
 	return done
+}
+
+func (t *Transcript) measureRows(gtx layout.Context, env shell.Env, p *pane, done map[int]laid, target int) bool {
+	anchorMeasured := t.measureAnchor(gtx, env, p, done, target)
+	windowMeasured := t.measureWindow(gtx, env, p, done)
+	return windowMeasured || anchorMeasured
+}
+
+func (t *Transcript) measureAnchor(gtx layout.Context, env shell.Env, p *pane, done map[int]laid, target int) bool {
+	if target >= 0 || !p.sel.Anchored {
+		return false
+	}
+	row, ok := p.vp.Locate(p.scope, p.sel.Anchor.Position)
+	if !ok {
+		return false
+	}
+	if _, measured := done[row]; measured {
+		return false
+	}
+	return t.recordRow(gtx, env, p, done, row)
 }
 
 func (t *Transcript) measureWindow(gtx layout.Context, env shell.Env, p *pane, done map[int]laid) bool {

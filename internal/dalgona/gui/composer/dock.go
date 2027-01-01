@@ -360,6 +360,9 @@ func threadOf(env frame) (*state.ThreadView, bool) {
 }
 
 func activeTurn(env frame) string {
+	if env.clickedTurn != nil {
+		return *env.clickedTurn
+	}
 	tv, ok := threadOf(env)
 	if !ok {
 		return ""
